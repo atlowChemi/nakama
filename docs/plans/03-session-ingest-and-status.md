@@ -1,0 +1,102 @@
+# Plan 03: Session ingest and status
+
+PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
+
+### ING-1 · Status reducer
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** SCH-1
+- **Build:** A pure reducer in `nakama-core` from (session state, event) to session state: status
+  transitions, session creation from any event, attention records, the Desktop-question rule, the
+  error marker for failed turns, and ignoring out-of-order events.
+- **Touches:** `crates/nakama-core/src/reducer*`
+- **Tests:** Table-driven tests for every transition in PRD 03 FR-8 to FR-13; property test that
+  applying events in order then replaying gives the same state.
+- **Done when:** PRD 03 AC-2 passes.
+
+### ING-2 · SQLite store
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** ING-1
+- **Build:** rusqlite with migrations; append-only `events` with unique event ids; `sessions` with
+  current state; a store API that appends, deduplicates, applies the reducer and saves in one
+  transaction; replay from events.
+- **Touches:** `crates/nakama-core/src/store*`
+- **Tests:** Duplicate id stored and applied once; replay of a fixture reproduces `sessions` exactly;
+  migrations run on an empty and on a previous-version database.
+- **Done when:** PRD 03 AC-3 and AC-4 pass.
+
+### ING-3 · Socket server
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** ING-2, SCH-2
+- **Build:** tokio Unix listener in the support directory (0700 directory, 0600 socket), stale socket
+  cleanup, single-instance check, concurrent connections, per-line size cap, validation, store, and
+  structured logging of rejects. Runs inside the Tauri app process.
+- **Touches:** `crates/nakama-core/src/ingest*`, `apps/desktop/src-tauri/src/**`
+- **Tests:** Permission bits; second instance exits; 2 MB line rejected and the next connection works;
+  10 concurrent producers at 1,000 events per second lose nothing.
+- **Done when:** PRD 03 AC-1, AC-7 and AC-8 pass.
+
+### ING-4 · UI bridge
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** ING-3, SCH-3
+- **Build:** Typed commands `list_sessions` and `get_session`, and a typed `sessions_changed` event,
+  coalesced to a few per second.
+- **Touches:** `apps/desktop/src-tauri/src/**`, generated bindings
+- **Tests:** A burst of 500 events produces at most a handful of UI events, and the final state is
+  correct.
+- **Done when:** The UI can list sessions and receive changes through generated bindings.
+
+### ING-P1 · Probe: session end and liveness in Desktop
+
+- **Kind:** probe
+- **Stage:** M2
+- **Blocked by:** none
+- **Build:** In Claude Desktop, open and close Code sessions and quit Desktop; log whether `SessionEnd`
+  fires, and whether a kqueue `NOTE_EXIT` registration on the hook's parent PID fires under Desktop's
+  `disclaimer` wrapper. Repeat for a terminal session killed with Ctrl+C and with the terminal closed.
+- **Touches:** `docs/probes/ING-P1-desktop-liveness.md`, `docs/probes/scripts/`
+- **Tests:** Recorded logs for each case.
+- **Done when:** The write-up says which signals ING-5 can rely on for each launcher.
+
+### ING-5 · Liveness with kqueue and startup reconciliation
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** ING-3, ING-P1
+- **Build:** Register `NOTE_EXIT` for each new PID; emit a synthetic `session.ended` on exit; record
+  the process start time with the PID; on startup, end sessions whose PID is gone or reused.
+- **Touches:** `crates/nakama-core/src/liveness*`
+- **Tests:** Spawn and kill a child process: Ended within 1 second; restart with a recorded PID that
+  now has a different start time: Ended.
+- **Done when:** PRD 03 AC-5 and AC-6 pass.
+
+### ING-6 · Staleness and retention
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** ING-2
+- **Build:** Stale marking for sessions with no PID and no events for a configurable period; retention
+  jobs for events (30 days) and ended sessions (7 days), both configurable.
+- **Touches:** `crates/nakama-core/src/retention*`
+- **Tests:** Fake-clock tests for each rule.
+- **Done when:** Rules run on a schedule and on startup, and tests pass.
+
+### ING-7 · Launcher resolution and ignore list
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** ING-3
+- **Build:** Resolve the launching app by walking the agent process's ancestry (libproc) to the
+  nearest app bundle or known terminal; store it with the session. Apply an ignore list (working
+  directory prefix or launcher) to session lists and notifications.
+- **Touches:** `crates/nakama-core/src/launcher*`, `crates/nakama-core/src/ignore*`
+- **Tests:** Ancestry fixtures map to Claude Desktop, Terminal, an IDE and another launcher; ignored
+  sessions are excluded from lists and notifications.
+- **Done when:** PRD 03 AC-9 and AC-10 pass.

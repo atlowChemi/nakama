@@ -1,0 +1,95 @@
+# Contributing to Nakama
+
+Thanks for your interest. Nakama is a personal project, built for interest and learning and
+maintained in spare time. Issues and pull requests are welcome, but there is no promise of review
+times, merges or support. It is also early: the product is specified and planned, and code is being
+written milestone by milestone. This guide covers how work is organized and what a good pull request
+looks like.
+
+## How work is organized
+
+The documents say what to build; GitHub tracks who is building it and where it stands.
+
+1. **PRDs** in [docs/prd/](docs/prd/) describe each capability: goal, user stories, functional
+   requirements, acceptance criteria, scope and dependencies.
+2. **Plans** in [docs/plans/](docs/plans/) break each PRD into tasks. Each plan is a **GitHub
+   milestone**, and each task (id such as `ING-3`) is an **issue** in that milestone. A task that
+   ships in smaller pieces has **sub-issues**.
+3. **Delivery stages** (`stage:M1` for the first end-to-end loop, then `stage:M2`, …) are labels,
+   because one stage spans several plans. [docs/plans/README.md](docs/plans/README.md) explains each
+   stage. Work on the earliest open stage first.
+4. **Dependencies** between tasks are GitHub "blocked by" links. Pick issues that nothing open
+   blocks.
+5. **The Nakama v1 project** on GitHub holds every issue and its status. Assign yourself before
+   starting, and keep the discussion on the issue.
+6. **Kinds:** `kind:task` builds something; `kind:probe` is a short experiment that tests an
+   assumption before the feature that depends on it, written up in [docs/probes/](docs/probes/);
+   `kind:decision` records a choice the spec leaves open as an ADR in [docs/adr/](docs/adr/), which
+   the maintainer signs off; `kind:design` adds a missing screen to the design.
+
+The spec's technical decisions are settled. If you think one is wrong or underspecified, do not work
+around it in code: add an entry to [docs/spec-questions.md](docs/spec-questions.md) with your
+reasoning, in a pull request of its own.
+
+## Pull requests
+
+- **One issue per pull request.** Put the task id in the title, for example
+  `feat(ingest): socket server with schema validation (ING-3)`, and `Closes #<issue>` in the
+  description.
+- **Conventional commits** for commit messages and PR titles: `feat`, `fix`, `docs`, `test`,
+  `refactor`, `chore`, `ci`, with a scope where it helps.
+- **Tests prove the task's done condition.** Each plan task lists the tests that show it works; the
+  pull request adds them.
+- **Update the docs you touch.** If behaviour differs from the PRD, update the PRD in the same pull
+  request and say why in the description.
+- **Keep it reviewable.** If a task grows past a few hundred lines of non-generated code, split it
+  and update the plan.
+
+## Tooling
+
+pnpm is the single entry point for both JavaScript and Rust.
+
+| Task           | Command (planned) | Runs                                    |
+| -------------- | ----------------- | --------------------------------------- |
+| Install        | `pnpm install`    | JS packages, Rust toolchain and crates  |
+| Run the app    | `pnpm tauri dev`  | The Tauri app with the dev UI           |
+| Lint           | `pnpm lint`       | oxlint and clippy (warnings are errors) |
+| Format         | `pnpm format`     | oxfmt and rustfmt, check only           |
+| Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                |
+| Test           | `pnpm test`       | Vitest and `cargo test`                 |
+| Generate types | `pnpm codegen`    | JSON Schema and TypeScript from Rust    |
+
+Plain Cargo commands (`cargo test`, `cargo clippy`) work too; the Cargo workspace stays valid on its
+own.
+
+Conventions:
+
+- **Rust types are the single source of truth** for anything that crosses a process boundary.
+  Never hand-write a TypeScript type or JSON Schema the schema crate can generate; run
+  `pnpm codegen` and commit the output. CI fails if generated files are stale.
+- **Plain CSS** with design tokens. No Tailwind, no CSS-in-JS.
+- **No network access** at runtime except the GitHub and Linear APIs. No analytics, and no fonts or
+  scripts from a CDN.
+- **Agents are untrusted input.** Text from agents is rendered as text or sanitized markdown, never
+  as HTML, and never becomes a UI control.
+
+## Testing with real agents
+
+Some behaviour can only be checked against a real Claude Code or OpenCode install. When you do:
+
+- Work on a copy of your config, or let Nakama's installer back it up first.
+- Strip prompts, file paths, repository names and anything private from fixtures before you commit
+  them. Fixtures live next to the tests that use them.
+
+## Reporting bugs and proposing features
+
+Use the issue templates. For a bug, include your macOS version, the Claude Code or OpenCode version,
+and what Nakama's integration health screen shows.
+
+## Code of conduct
+
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

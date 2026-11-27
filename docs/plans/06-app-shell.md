@@ -1,0 +1,113 @@
+# Plan 06: App shell
+
+PRD: [06 App shell](../prd/06-app-shell.md)
+
+### SHL-1 · Status components and live times
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-4
+- **Build:** Shared status pill and dot components (Needs you solid amber, Working spinning blue ring,
+  Idle hollow gray ring, Ended), and a relative-time component that ticks without re-rendering whole
+  screens.
+- **Touches:** `apps/desktop/src/components/status/**`, `apps/desktop/src/components/time/**`
+- **Tests:** Grayscale snapshot shows distinct shapes; relative time updates on a fake clock; reduced
+  motion stops the spinner.
+- **Done when:** PRD 06 AC-8 passes.
+
+### SHL-2 · Window shell, navigation and appearance
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** FND-4
+- **Build:** Sidebar with logo, Home, Summary, Agents, Usage, Stats, connected sources footer and
+  Settings; collapse to an icon rail, persisted; routing with deep links; Settings › Appearance
+  (Light, System, Dark) as designed; restore last screen.
+- **Touches:** `apps/desktop/src/shell/**`, `apps/desktop/src/screens/settings/appearance*`
+- **Tests:** Collapse and theme survive restart; deep link opens a session route; keyboard
+  navigation through the sidebar.
+- **Done when:** PRD 06 AC-5 passes and every screen route renders inside the shell.
+
+### SHL-P1 · Probe: menu bar mode, Dock, login item and notifications
+
+- **Kind:** probe
+- **Stage:** M2
+- **Blocked by:** FND-3
+- **Build:** In the Tauri skeleton, test: tray icon with a template image and a count, accessory
+  activation policy and showing the Dock icon only while the window is open, start at login, native
+  notifications and click handling, in a development build and in an ad hoc signed build.
+- **Touches:** `docs/probes/SHL-P1-menu-bar.md`
+- **Tests:** Recorded results per build type.
+- **Done when:** The write-up lists what works in development builds and what needs signing (feeding
+  PKG-P1).
+
+### SHL-3 · Menu bar agent
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** SHL-P1, ING-4
+- **Build:** Tray template icon from the Icon board with the Needs you count (hidden at zero); closing
+  the window keeps the app running; Dock icon policy per the Q27 decision; Open Nakama and Quit; start
+  at login, on after onboarding, toggle in Settings.
+- **Touches:** `apps/desktop/src-tauri/src/tray*`, icon assets
+- **Tests:** Count logic unit test (Idle never counts); manual checks recorded in the PR.
+- **Done when:** PRD 06 AC-1 to AC-3 pass.
+
+### SHL-4 · Notifications
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** SHL-3, HKH-3
+- **Build:** Native notification once per attention when a session enters Needs you, naming the
+  session and the ask; click opens the conversation route; ignored sessions never notify; denied
+  permission shown in Settings.
+- **Touches:** `apps/desktop/src-tauri/src/notify*`
+- **Tests:** Unit test: one notification per attention id across repeated events; none for Idle or
+  ignored sessions.
+- **Done when:** PRD 06 AC-4 passes.
+
+### SHL-D1 · Design: menu bar popover and search palette
+
+- **Kind:** design
+- **Stage:** M2
+- **Blocked by:** none
+- **Build:** Add to the design canvas, in dark and light: the menu bar popover (Needs you list with
+  inline actions and an empty state) and the ⌘K palette (results for sessions and projects, empty and
+  no-match states).
+- **Touches:** The design canvas
+- **Tests:** None (design).
+- **Done when:** The maintainer approves the boards.
+
+### SHL-5 · Menu bar popover
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** SHL-D1, SHL-3
+- **Build:** The popover as designed, listing Needs you sessions oldest first with project, launcher,
+  wait and ask, and opening the window on a session. Actions appear disabled until RPL-2 and RPL-5.
+  Implementation per the PRD 06 open option, decided in the PR with the maintainer.
+- **Touches:** `apps/desktop/src/popover/**`, `apps/desktop/src-tauri/src/tray*`
+- **Tests:** Component tests on fixture sessions; keyboard navigation inside the popover.
+- **Done when:** The popover reflects Needs you sessions live.
+
+### SHL-6 · ⌘K search
+
+- **Kind:** task
+- **Stage:** M5
+- **Blocked by:** SHL-D1, SHL-2
+- **Build:** The search palette over sessions (title, project, preview) and projects, opened by ⌘K and
+  by Home's search field, scoped per the Q21 decision.
+- **Touches:** `apps/desktop/src/search/**`
+- **Tests:** Search ranking tests; keyboard-only open, choose and close.
+- **Done when:** PRD 06 AC-6 passes.
+
+### SHL-7 · Accessibility checks in CI
+
+- **Kind:** task
+- **Stage:** M5
+- **Blocked by:** SHL-2
+- **Build:** Automated axe checks for every screen in both themes, run in CI against fixture data, and
+  a keyboard-path test per screen.
+- **Touches:** `apps/desktop/tests/a11y/**`, CI
+- **Tests:** The checks themselves.
+- **Done when:** PRD 06 AC-7 passes for every existing screen.

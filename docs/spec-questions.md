@@ -1,0 +1,308 @@
+# Spec questions
+
+Places where the spec (or the design) looks wrong, contradictory or underspecified. The spec's
+decisions are not changed in the PRDs; each question has a proposal, and names the tasks that need an
+answer before they start. Answered questions move to the end with their answer.
+
+Priority: **Before M1** questions block the first milestone. **Before task** questions block only the
+tasks listed.
+
+## Before M1
+
+### Q2 · Socket framing and the return channel
+
+- **Spec:** Producers send batches over the Unix socket; permission decisions "return through the
+  helper"; the MCP server "relays every call to the app". The helper must "exit 0 within a few hundred
+  milliseconds".
+- **Issue:** The framing is not specified, nor how the app answers on the same connection. The
+  few-hundred-milliseconds rule contradicts the permission hold (default 20 seconds).
+- **Proposal:** Newline-delimited JSON, one batch per line, producer to app. For requests (permission
+  decisions, MCP calls) the app writes exactly one response line on the same connection. The
+  time limit applies to every hook except `PermissionRequest`, whose limit is the hold time plus a
+  small margin.
+- **Blocks:** SCH-1 (framing), SCH-4, RPL-1, MCP-2.
+
+### Q3 · Ordering key for events
+
+- **Spec:** "Events older than the last applied one are ignored."
+- **Issue:** Each hook runs in its own helper process, so events from one session can arrive out of
+  order, and some (`PreToolUse` and `PermissionRequest`, or `PostToolUse` and `Stop`) fire within the
+  same millisecond. Comparing wall-clock timestamps can drop a real event or apply a stale one.
+- **Proposal:** Timestamps with microsecond precision from the helper, ties broken by a per-hook
+  precedence (for example `tool.finished` before `turn.finished`), and "older" judged per kind of
+  state (a late `tool.finished` must not undo a later `turn.finished`, but a late `attention.requested`
+  for the same tool call must still apply). The reducer tests in ING-1 encode the rule.
+- **Blocks:** ING-1.
+
+### Q6 · Where Nakama's files live
+
+- **Spec:** The socket is in "Nakama's support directory"; backups and other state are unspecified.
+  The app is signed and notarized.
+- **Design:** The guard script lives at `~/.nakama/bin/nakama-hook`; the helper at
+  `/Applications/Nakama.app/Contents/MacOS/nakama`.
+- **Issues:**
+  1. Two homes (`~/Library/Application Support/<bundle id>/` and `~/.nakama/`) need a rule for what
+     goes where.
+  2. Unix socket paths are limited to 104 bytes on macOS. `~/Library/Application Support/<bundle id>/`
+     plus a long user name and bundle id can come close.
+  3. The bundle id is not chosen, and it fixes the support directory path.
+  4. Editing other tools' configs and reading their transcripts rules out the App Sandbox; the spec
+     implies but does not say so.
+- **Proposal:** `~/.nakama/` for files other tools reference (the guard script and, to keep the path
+  short, the socket); the support directory for the database, backups and logs. A bundle id decided in
+  M1 (renamed if the name probe says so). Not sandboxed, stated in PRD 17.
+- **Blocks:** ING-3, INS-2.
+
+### Q9 · Guard script details
+
+- **Spec:** Hooks are wrapped in a guard that `exec`s the helper, so `$PPID` is Claude Code.
+- **Design:** Hook commands call a guard script, which `exec`s the helper. Backups are named
+  `settings.json.nakama-backup` next to the file. The sample hook list omits `PostToolUseFailure` and
+  `StopFailure`.
+- **Issues:**
+  1. Claude Code runs the command through a shell, which runs the script, which `exec`s the helper.
+     Whether the helper's parent is still Claude Code depends on the shell `exec`ing the script
+     itself (common for a single command, but not guaranteed). If not, the helper must walk up past
+     shell processes to find the agent.
+  2. One sibling backup name is overwritten by each write, so "back up before every write" keeps
+     only the latest. A timestamped backup in the support directory keeps history.
+  3. The spec's hook table also includes `PostToolUseFailure` and `StopFailure`.
+- **Proposal:** Measure (1) in INS-P1 and have the helper skip shell ancestors if needed; keep
+  timestamped backups in the support directory and show the latest in the review screen; register all
+  hooks from the spec's table.
+- **Blocks:** INS-2, HKH-2.
+
+### Q26 · pnpm Cargo support
+
+- **Spec:** "pnpm as the single entry point … `cargo.enabled` … Documented, experimental."
+- **Issue:** I could not confirm this feature from what I know of pnpm; it may be very recent or
+  named differently. The FND-P1 probe settles it either way, and the spec already names the plain
+  Cargo fallback.
+- **Proposal:** No change; FND-P1 runs first.
+- **Blocks:** FND-1.
+
+## Before task
+
+### Q1 · Cost needs stored token counts
+
+- **Spec:** "Transcripts read in place, on demand … never stored", read "while a conversation is
+  open". The Usage screen shows 30 days of API-equivalent cost by model and project, and the details
+  rail shows session tokens and cost.
+- **Issue:** Cost over 30 days needs token counts from every transcript, including sessions never
+  opened, so the backend must read transcripts in the background and keep the counts.
+- **Proposal:** Allow a background pass that extracts usage counts only (per session, model and day)
+  into a `usage_ledger` table; no message content is ever stored. Update the spec's Storage table.
+- **Blocks:** USG-5.
+
+### Q4 · One permission, two hooks
+
+- **Spec:** `PermissionRequest` and `Notification` (`permission_prompt`) both map to
+  `attention.requested` (permission).
+- **Issue:** If both fire for one prompt, the session gets two attentions and, without care, two
+  notifications.
+- **Proposal:** Deduplicate by session and tool call (`tool_use_id` or the preceding `PreToolUse`) and
+  treat the second as an update. HKH-P1 confirms which fields are available.
+- **Blocks:** HKH-3.
+
+### Q5 · Events while Nakama is not running
+
+- **Spec:** The helper exits when Nakama is not running; sessions are created from the first event
+  that arrives.
+- **Issue:** Events sent while Nakama is closed are lost. A session that started waiting on a
+  permission while Nakama was closed stays invisible (or shows its old status) until its next event,
+  which may not come until the user acts in the session.
+- **Proposal:** Accept the gap for v1 and show sessions with unknown recent state as "status unknown
+  since <time>". Optional later: the helper appends to a small bounded spool file when the socket is
+  missing, which the app replays on start (still never blocking the hook).
+- **Blocks:** ING-5 (startup reconciliation).
+
+### Q7 · How attention resolves
+
+- **Spec:** `attention.resolved` is an event kind; Needs you returns to Working "when answered or
+  resumed".
+- **Issue:** Claude Code has no hook for "the user answered the prompt in the terminal" or "the user
+  interrupted with Esc". Interrupting a turn may not fire `Stop`, leaving a session Working or Needs you
+  indefinitely.
+- **Proposal:** Infer resolution from the next event for the session (`PostToolUse`, another
+  `PreToolUse`, `Stop`, `UserPromptSubmit`) and, for permission holds, from the helper's own outcome.
+  For interrupts, rely on the next `UserPromptSubmit`, and show "no activity for <time>" on sessions
+  stuck mid-turn. A probe in M2 (with HKH-P1) records what an interrupt fires.
+- **Blocks:** RPL-2.
+
+### Q8 · Quick replies to `AskUserQuestion`
+
+- **Spec:** Quick replies "answer Desktop's next-step questions and `AskUserQuestion` prompts" by
+  sending the option as a message. Messages "arrive between tool calls if busy".
+- **Issue:** `AskUserQuestion` blocks inside a tool call waiting for the user's choice. A peer
+  message likely queues until after the tool call, so it would not answer the question.
+- **Proposal:** RPL-P3 tests it. If it does not work, quick replies apply only to Desktop's end-of-turn
+  questions, and `AskUserQuestion` cards say to answer in the session.
+- **Blocks:** RPL-5.
+
+### Q10 · MCP server identity, tokens and its config entry
+
+- **Spec:** "Each session's MCP connection gets a per-session token."
+- **Design:** The `~/.claude.json` entry runs the app's helper directly, with no guard.
+- **Issues:**
+  1. A stdio MCP server does not obviously know which session launched it, and nothing says who
+     issues the token or how the server receives it.
+  2. With no guard, deleting the app makes Claude Code report a failing MCP server in every session.
+     Not a broken session, but noisy, and against "a deleted app never breaks a session" in spirit.
+  3. `nakama push` has no session: its panels need an owner and a way to be removed.
+- **Proposal:** (1) The server identifies its session by its parent PID (matched to the PID from hook
+  events) and receives a token from the app on first contact; MCP-P1 checks this. (2) Point the entry
+  at the guard script with an `mcp` argument, which runs a minimal empty MCP server when the app is
+  gone. (3) Script owners named by a `--owner` flag, with the same retention.
+- **Blocks:** MCP-2, MCP-3.
+
+### Q11 · Aggregator output tools
+
+- **Spec:** The aggregator writes "through the same MCP tools agents use, every item marked
+  inferred".
+- **Issue:** The six tools cover panels and `workstream_report`; there is no tool for notes, phase
+  proposals or links to other sessions, and no way to mark items inferred.
+- **Proposal:** Aggregator-only tools (`note_upsert`, `phase_propose`, `session_link_propose`),
+  callable only with the aggregator's identity, that always write source Inferred.
+- **Blocks:** AGG-2.
+
+### Q12 · The aggregator sees itself
+
+- **Spec:** The aggregator is a headless Claude Code run, triggered after `turn.finished`. A
+  `SessionStart` hook adds one line of context to every session.
+- **Issues:**
+  1. The aggregator's own run fires Nakama's hooks: it appears as a session and its `turn.finished`
+     triggers the next run.
+  2. The `SessionStart` line costs tokens in every session, including the aggregator's.
+- **Proposal:** Launch the aggregator with an environment marker the helper forwards, so its session
+  is labelled, hidden and excluded from triggers; skip the `SessionStart` line for it. Keep the line
+  to one short sentence.
+- **Blocks:** AGG-3, SUM-3.
+
+### Q13 · Updates and network egress
+
+- **Spec:** "No network egress except GitHub and Linear APIs" and "Signed, notarized .dmg with the
+  Tauri updater".
+- **Issue:** The updater checks a remote manifest, which is egress the rule forbids.
+- **Proposal:** Allow update checks to the release host (GitHub Releases, so still GitHub), make them
+  a setting that is on by default, and list them in the privacy page.
+- **Blocks:** PKG-3.
+
+### Q14 · Claude limits for Desktop-only users
+
+- **Spec:** Claude limits come from the status line forwarder.
+- **Issue:** The status line runs in the CLI's terminal UI. If Desktop's Code tab does not run it,
+  someone using only Desktop gets no Claude limits.
+- **Proposal:** USG-P1 checks. If Desktop does not run it, the Usage screen says "limits update while
+  a terminal Claude Code session is open".
+- **Blocks:** USG-2, USG-4.
+
+### Q15 · Codex cost
+
+- **Spec:** Codex is read for `rate_limits` only.
+- **Design:** Codex appears in the cost chart and the by-model table.
+- **Issue:** Codex cost needs token counts from the same `token_count` events, and a price for each
+  Codex model.
+- **Proposal:** Read Codex token usage from `token_count` events too, counts only, as in Q1.
+- **Blocks:** USG-5.
+
+### Q16 · Color meaning in the design
+
+- **Spec:** "Color carries meaning only: amber = needs you, blue = working, gray = idle."
+- **Design:** Stats uses amber and blue as decoration (personal-best icons, review bars, the heatmap,
+  "up" deltas). The installer diff uses blue for added lines and amber for removed ones. The logo has
+  one amber node.
+- **Proposal:** Keep the logo (it signals "one of your crew needs you"). For Stats and the diff, use a
+  neutral accent palette that does not reuse the status hues, or confirm that the rule only applies
+  to session status.
+- **Blocks:** STA-3, INS-3 (colors only; both can start with the design as is).
+
+### Q17 · Copy: "your nakama", and "dashboard"
+
+- **Spec and design:** The screen is "Agents"; some design copy says "dashboard" ("Sent from the
+  dashboard", "the dashboard's MCP tools"). The footer of connected sources differs between boards
+  ("Codex · logs" versus "Linear · GitHub").
+- **Proposal:** Use "Nakama" wherever the design says "dashboard". Use "your nakama" for the crew of
+  agents where it reads naturally (the Agents list heading, empty states such as "None of your nakama
+  need you"), keeping the sidebar label "Agents" for clarity. List every connected source in the
+  footer.
+- **Blocks:** None (copy can change in any task).
+
+### Q18 · "Allow" or "Allow once"
+
+- **Spec:** "Allow or Deny for permissions". **Design:** "Allow once".
+- **Proposal:** "Allow once", since allowing never writes a rule and the label says so.
+- **Blocks:** None.
+
+### Q19 · Who "you" are, and what a streak is
+
+- **Spec:** Stats counts your commits and reviews, with streaks.
+- **Issues:** Which commits are yours (git author emails across work and personal identities, and
+  commits an agent made as you)? The design counts streaks in workdays; the spec does not say.
+- **Proposal:** You are the `gh` login plus all git author emails in your git configs, editable in
+  Settings. Streaks count consecutive workdays (Monday to Friday) with at least one commit; weekend
+  commits count toward totals but neither extend nor break a streak.
+- **Blocks:** SYN-1, STA-1.
+
+### Q20 · Supported macOS versions and architectures
+
+- **Spec:** macOS only, signed `.dmg`.
+- **Issue:** The minimum macOS version sets the WebKit version (CSS and JS features the UI may use)
+  and which login item and notification APIs exist. Apple Silicon only or universal is not stated.
+- **Proposal:** macOS 14 or later, Apple Silicon and Intel (universal) unless the build cost is high,
+  then Apple Silicon only.
+- **Blocks:** FND-D1 (feature baseline), PKG-2.
+
+### Q21 · Is ⌘K global?
+
+- **Spec:** "Search (⌘K) finds sessions and projects from anywhere."
+- **Issue:** "Anywhere" could mean anywhere in the app or a system-wide hotkey. A global ⌘K would
+  clash with many apps.
+- **Proposal:** ⌘K inside the window; optionally a configurable global hotkey later.
+- **Blocks:** SHL-6.
+
+### Q22 · Next step and Linear phases
+
+- **Spec:** Each workstream "ends with the next step"; Linear provides "any phases in their
+  description".
+- **Issues:** Where the next step comes from (rules or the aggregator) is not stated, nor the format
+  of phases in a Linear description.
+- **Proposal:** Next step from rules (PRD 14 FR-11), replaced by the aggregator's suggestion when
+  present, marked inferred. Phases are a Markdown task list or numbered list under a "Phases" heading
+  in the description; anything else is left to the aggregator.
+- **Blocks:** SUM-4, SYN-3.
+
+### Q23 · OpenCode conversation source
+
+- **Spec:** OpenCode has "Conversation: Yes"; transcripts are read in place.
+- **Issue:** OpenCode has no Claude-style transcript file; its conversations live in its own storage
+  and behind its server API (which disappears when the instance exits).
+- **Proposal:** OPC-P1 decides; prefer the on-disk storage (works after the instance exits), read on
+  demand.
+- **Blocks:** OPC-3.
+
+### Q24 · Ignore list matching
+
+- **Spec:** An ignore list for tool-internal agents, "for example a launcher's own background agent in
+  its support folder".
+- **Proposal:** Match by working directory prefix and by launcher; ship with no defaults, and offer
+  "Ignore sessions like this" on a session.
+- **Blocks:** ING-7.
+
+### Q25 · Docs site domain and analytics
+
+- **Not in the spec** (the docs site was added later).
+- **Proposal:** No analytics at all, matching the app's privacy principle; a `workers.dev` address
+  until the name probe ends, then a custom domain.
+- **Blocks:** DOC-1.
+
+### Q27 · Dock icon
+
+- **Spec:** "Nakama starts at login, has no Dock icon."
+- **Design (Icon board):** The icon appears in the Dock only while the window is open.
+- **Proposal:** Follow the design: no Dock icon while only the menu bar item is running; show it while
+  the window is open so ⌘Tab and Mission Control work.
+- **Blocks:** SHL-3.
+
+## Answered
+
+None yet.

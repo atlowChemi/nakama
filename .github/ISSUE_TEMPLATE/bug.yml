@@ -1,0 +1,34 @@
+name: Bug report
+description: Something in Nakama does not work as described.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: input
+    id: nakama
+    attributes:
+      label: Nakama version or commit
+  - type: input
+    id: agents
+    attributes:
+      label: Agent versions
+      description: Claude Code, OpenCode or Codex versions involved.
+  - type: textarea
+    id: health
+    attributes:
+      label: Integration health
+      description: What Nakama's settings screen shows for each integration, if relevant.
+  - type: markdown
+    attributes:
+      value: Do not paste prompts, transcripts or config files that contain private data. Report security problems privately (see SECURITY.md).

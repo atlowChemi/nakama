@@ -1,0 +1,78 @@
+# Plan 01: Foundation
+
+PRD: [01 Foundation](../prd/01-foundation.md)
+
+### FND-P1 · Probe: pnpm Cargo support with a Tauri 2 workspace
+
+- **Kind:** probe
+- **Stage:** M1
+- **Blocked by:** none
+- **Build:** On a clean macOS user account, create a throwaway pnpm workspace with `cargo.enabled`, a
+  `rust-toolchain.toml`, a two-crate Cargo workspace and a Tauri 2 app. Check that `pnpm install`
+  installs the toolchain and crates, `pnpm tauri dev` runs, and `cargo build` works without pnpm.
+  If it fails, document the fallback (plain Cargo plus a `rustup` step).
+- **Touches:** `docs/probes/FND-P1-pnpm-cargo.md`
+- **Tests:** The write-up records versions, commands, output and timings.
+- **Done when:** The write-up states keep or fall back, and FND-1 can start from it.
+
+### FND-D1 · Decision: UI framework
+
+- **Kind:** decision
+- **Stage:** M1
+- **Blocked by:** none
+- **Build:** An ADR comparing the options in PRD 01 against live-update performance, virtualized
+  lists, accessibility, oxlint and oxfmt coverage, and typed Tauri bindings. Optionally a one-day spike
+  that builds Home's "Needs you" card in the two front-runners.
+- **Touches:** `docs/adr/0001-ui-framework.md`
+- **Tests:** None (decision record).
+- **Done when:** The maintainer has approved the ADR and it is merged.
+
+### FND-1 · Workspace and tooling baseline
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-P1
+- **Build:** Root `package.json` with the scripts from PRD 01 (FR-3), `pnpm-workspace.yaml`,
+  `rust-toolchain.toml`, the Cargo workspace with empty `nakama-schema`, `nakama-core` and
+  `nakama-helper` crates, oxlint and oxfmt configs (warnings denied), `rustfmt.toml`, clippy lints.
+- **Touches:** repo root, `crates/*`
+- **Tests:** `pnpm lint`, `pnpm format`, `pnpm test` pass on the empty workspace; a deliberately
+  unformatted file makes `pnpm format` fail (checked once, by hand, in the PR).
+- **Done when:** A fresh clone runs `pnpm install` then all scripts successfully.
+
+### FND-2 · CI on macOS
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-1
+- **Build:** GitHub Actions workflow for pull requests and `main`: install, lint, format check, type
+  check, tests, with pnpm and Cargo caches. A job slot for the codegen drift check (filled by SCH-3).
+- **Touches:** `.github/workflows/ci.yml`
+- **Tests:** A PR with a clippy warning fails; the same PR fixed passes.
+- **Done when:** CI is required on `main` and green.
+
+### FND-3 · Tauri 2 app skeleton
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-1, FND-D1
+- **Build:** `apps/desktop` with the chosen UI framework, one window titled Nakama, tauri-specta wired
+  with one sample typed command called from the UI, and the frontend test runner. CI adds a debug
+  `tauri build`.
+- **Touches:** `apps/desktop/**`, `.github/workflows/ci.yml`
+- **Tests:** A Rust unit test for the command; a frontend test that renders the window's root; the
+  debug build in CI.
+- **Done when:** `pnpm tauri dev` opens the window and the sample command round-trips.
+
+### FND-4 · Design tokens, base styles and fonts
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-3
+- **Build:** Plain CSS custom properties for both themes from the design canvas (PRD 01, FR-7), the
+  System, Light and Dark switch mechanism, base element styles, and bundled Inter and JetBrains Mono
+  with their OFL licenses.
+- **Touches:** `apps/desktop/src/styles/**`, `apps/desktop/src/assets/fonts/**`
+- **Tests:** A contrast test over every text and background token pair (at least 4.5:1, both themes);
+  a test that the built app references no remote font or script URL.
+- **Done when:** Tokens are used by the skeleton window and both tests pass in CI.

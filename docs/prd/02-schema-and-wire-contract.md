@@ -1,0 +1,81 @@
+# PRD 02: Schema and wire contract
+
+## Goal
+
+One Rust crate, `nakama-schema`, defines every type that crosses a process boundary. JSON Schema
+(for validation and MCP tool inputs) and TypeScript (for the UI and the OpenCode plugin) are
+generated from it, so no consumer hand-writes a type and the contract cannot drift. The crate also
+defines how messages are framed on the Unix socket.
+
+## User stories
+
+- As a producer author (helper, plugin, MCP server), I build messages from generated types and know
+  that anything the backend would reject fails my tests too.
+- As the backend, I reject malformed or oversized input before deserializing it.
+- As a UI author, I import TypeScript types and typed Tauri commands that always match the backend.
+- As a reviewer, I see CI fail when someone changes a Rust type without regenerating the outputs.
+
+## Functional requirements
+
+- **FR-1 Batches.** Producers send batches. A batch holds one or more messages; each message is a
+  session event, a usage snapshot or a panel operation (spec: Wire format).
+- **FR-2 Session event envelope.** Every session event carries: schema version, a producer-generated
+  id (for deduplication), a timestamp, the session key (source and the source's session id), and
+  optionally the agent PID, working directory, parent session, and the session's inbox socket path.
+  The event body is **nested** under `body` and tagged by `kind` (no `serde(flatten)`).
+- **FR-3 Event kinds.** `session.started`, `session.updated`, `session.ended`, `turn.started`,
+  `tool.started`, `tool.finished`, `attention.requested` (permission or question, with options),
+  `attention.resolved`, `turn.finished`, `turn.failed`. Body fields per kind follow the hook mapping
+  in PRD 04 (title, prompt preview, tool name and one-line summary, question and options, last
+  assistant message preview, permission mode, effort, transcript path, plan progress).
+- **FR-4 Usage snapshots and panel operations.** Their types are added by PRD 10 (usage) and PRD 12
+  (panels) in this crate, following the same rules.
+- **FR-5 Limits in the schema.** Preview lengths, option counts, log sizes and batch sizes are
+  expressed as schema constraints (lengths, ranges, counts) and enforced at validation.
+- **FR-6 Validation.** A function validates raw bytes against the generated JSON Schema with the
+  `jsonschema` crate and only then deserializes with serde. Errors name the failing path and rule.
+- **FR-7 Generation.** `pnpm codegen` writes: JSON Schema files (schemars), TypeScript types (specta)
+  into a workspace package, and typed Tauri commands and events (tauri-specta) into the app. Output
+  is committed.
+- **FR-8 Drift check.** CI regenerates all outputs and fails if the committed files differ.
+- **FR-9 Framing.** The socket protocol is newline-delimited JSON: one batch per line from producer to
+  app. For request and response exchanges (permission decisions in PRD 09, MCP relays in PRD 12) the
+  app writes one response line on the same connection. Request and response types live in this
+  crate. _(The spec does not define framing; this is a proposal, see spec question Q2.)_
+- **FR-10 Versioning.** The schema version is an integer. The backend accepts the current version
+  and the previous one, and rejects others with an error the producer can log. A producer from a
+  newer app version is rejected, not misread.
+
+## Acceptance criteria
+
+- **AC-1** Every event kind round-trips through serde (Rust value to JSON and back) unchanged.
+- **AC-2** A payload exceeding any limit (preview length, option count, batch size) fails validation
+  with an error naming the field, without deserializing.
+- **AC-3** A payload with an unknown `kind` or a missing required envelope field is rejected.
+- **AC-4** Generated TypeScript for a session event includes both the envelope fields and the
+  nested `body` union (proving no fields were dropped by flattening).
+- **AC-5** Changing a field in Rust without running `pnpm codegen` fails CI.
+- **AC-6** Validation of a typical batch (10 events) takes under 1 ms on the CI runner (a benchmark
+  test with a generous threshold, to catch regressions rather than tune).
+- **AC-7** A framing test writes several batches on one connection and reads them back as separate
+  messages, and a request writes one response line that the client reads.
+
+## Out of scope
+
+- Storing or acting on events (PRD 03).
+- Producing events (PRDs 04, 11, 12).
+- The exact body fields of usage snapshots and panels (PRDs 10 and 12 add them).
+
+## Dependencies
+
+- PRD 01 (workspace, codegen script slot, CI).
+
+## Untested assumptions it depends on
+
+None. The schema crate, reducer test and round-trip test were validated in the spec's validation
+work, and the `jsonschema` crate was benchmarked against the alternative.
+
+## Open questions
+
+- Framing and the response channel (spec question Q2).
+- Ordering key for events from separate helper processes (spec question Q3).

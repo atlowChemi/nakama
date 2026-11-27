@@ -1,0 +1,33 @@
+name: Task
+description: One shippable piece of a plan in docs/plans (roughly one pull request).
+labels: ["kind:task"]
+body:
+  - type: input
+    id: id
+    attributes:
+      label: Task id
+      placeholder: ING-3
+    validations:
+      required: true
+  - type: textarea
+    id: build
+    attributes:
+      label: What to build
+    validations:
+      required: true
+  - type: textarea
+    id: touches
+    attributes:
+      label: Files or crates it touches
+  - type: textarea
+    id: tests
+    attributes:
+      label: Tests that prove it works
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+    validations:
+      required: true

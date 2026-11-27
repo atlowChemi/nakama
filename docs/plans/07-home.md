@@ -1,0 +1,50 @@
+# Plan 07: Home
+
+PRD: [07 Home](../prd/07-home.md)
+
+### HOM-1 · Live projects list
+
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** ING-4, SHL-1
+- **Build:** The Home screen's Projects section: sessions grouped by working directory, each project
+  with name, path and status summary, each row with status pill, title, meta (launcher and current
+  tool or last event) and time in status, updating live from `sessions_changed`.
+- **Touches:** `apps/desktop/src/screens/home/**`
+- **Tests:** Grouping and summary from a fixture; a status change event updates the row without
+  reload.
+- **Done when:** A Claude Code session's status changes appear on Home within 1 second (the M1 demo).
+
+### HOM-2 · Header and summary counts
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HOM-1
+- **Build:** Header line and search field (opens ⌘K once SHL-6 lands); the Needs you, Working and Idle
+  count cards with longest wait, working sub-line and ended today; the usage card slot (hidden).
+- **Touches:** `apps/desktop/src/screens/home/**`
+- **Tests:** Counts and sub-lines from fixtures.
+- **Done when:** PRD 07 AC-1 passes.
+
+### HOM-3 · Needs you cards
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HOM-1, HKH-3
+- **Build:** Cards oldest first, permission and question variants as designed, Open conversation link;
+  action buttons visible but disabled with an explanation until PRD 09.
+- **Touches:** `apps/desktop/src/screens/home/needs*`
+- **Tests:** Ordering and fields per variant; a card appears and leaves as attention starts and
+  resolves.
+- **Done when:** PRD 07 AC-2 passes.
+
+### HOM-4 · Empty states and narrow layout
+
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HOM-2
+- **Build:** Empty states (nothing connected, no sessions, nothing needs you, no projects), later
+  sections absent until their data exists, and wrapping grids at narrow widths.
+- **Touches:** `apps/desktop/src/screens/home/**`
+- **Tests:** Each empty state per condition; axe in both themes; no horizontal scroll at 640 px.
+- **Done when:** PRD 07 AC-4 to AC-6 pass.

@@ -1,0 +1,100 @@
+# PRD 04: Claude Code hook helper
+
+## Goal
+
+A small helper binary, run by Claude Code as a command hook, turns each hook payload into a schema
+event with only the fields Nakama needs, adds the agent's PID and inbox socket path, and forwards it
+to Nakama. It never slows down or breaks a session, whether or not Nakama is running.
+
+## User stories
+
+- As a developer, my Claude Code sessions in any terminal, IDE or Claude Desktop report their status
+  to Nakama without me changing how I start them.
+- As a developer, I trust that tool output, file diffs and full prompts never leave the session.
+- As a developer, my sessions behave exactly the same when Nakama is closed or uninstalled.
+- As a Claude Desktop user, a question Desktop asks at the end of a turn shows as Needs you, with its
+  options.
+
+## Functional requirements
+
+### Behaviour
+
+- **FR-1** The helper is one binary named `nakama`; hook mode is `nakama hook <HookName>`, reading the
+  hook payload from stdin.
+- **FR-2** It reads only the fields it needs (allowlist). It never forwards tool output, file diffs,
+  or full prompts. Previews are truncated to the schema's limits.
+- **FR-3** It exits 0 within a few hundred milliseconds in every case: socket missing, connection
+  refused, Nakama slow, malformed stdin. Connection and write have hard timeouts.
+- **FR-4** It writes nothing to stdout or stderr in normal operation. (stdout from some hooks, such
+  as `SessionStart` and `UserPromptSubmit`, is added to Claude's context.) The one deliberate
+  exception, the `SessionStart` context line, belongs to PRD 14; permission decisions belong to
+  PRD 09.
+- **FR-5** The agent PID is the helper's parent PID. This holds because the installer's guard `exec`s
+  the helper (PRD 05), making Claude Code the direct parent.
+- **FR-6** On every event it captures `CLAUDE_CODE_MESSAGING_SOCKET` from its environment as the
+  session's inbox socket path. It never reads or forwards `CLAUDE_CODE_MESSAGING_TOKEN`.
+
+### Hook mapping
+
+| Claude Code hook                                       | Event                                              | Status effect                               |
+| ------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------- |
+| `SessionStart`                                         | `session.started` (title if set)                   | Idle                                        |
+| `UserPromptSubmit`                                     | `turn.started` (prompt preview, `session_title`)   | Working                                     |
+| `PreToolUse`                                           | `tool.started` (tool, one-line summary)            | Working                                     |
+| `PreToolUse` for `AskUserQuestion`                     | `attention.requested` (question, options)          | Needs you                                   |
+| `PostToolUse`, `PostToolUseFailure`                    | `tool.finished`                                    | Working                                     |
+| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)              | Needs you                                   |
+| `Stop`                                                 | `turn.finished` (`last_assistant_message` preview) | Idle, or Needs you after a Desktop question |
+| `StopFailure`                                          | `turn.failed`                                      | Idle with error                             |
+| `SessionEnd`                                           | `session.ended`                                    | Ended                                       |
+
+- **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
+  `permission_mode`, `effort`, `prompt_id`. The one-line tool summary is built per tool (for example
+  the first line of a Bash command, the file path for Edit and Read), truncated.
+- **FR-8 Desktop questions.** When `PreToolUse` reports Desktop's internal `mcp__ccd_turn__wrap_up`
+  with an `ask` and options, the helper sends the question and options so the following `Stop` maps
+  to Needs you (question).
+- **FR-9 Desktop plans.** When `PreToolUse` reports `mcp__ccd_turn__update_plan`, the helper sends a
+  `session.updated` with plan steps and progress.
+- **FR-10** FR-8 and FR-9 live in one isolated module, since they use undocumented Desktop
+  internals. If the documented `Notification` type `agent_needs_input` covers the same moment (probe),
+  it is used instead and the module becomes optional enrichment.
+- **FR-11** `PermissionRequest` and `Notification` (`permission_prompt`) can describe the same
+  moment. Both carry enough to let the backend treat them as one attention (dedup key per spec
+  question Q4).
+
+## Acceptance criteria
+
+- **AC-1** Golden tests: for each hook in the mapping table, a fixture payload produces the expected
+  event (fixtures sanitized from the validation probe).
+- **AC-2** A `PostToolUse` fixture with 1 MB of command output produces an event under 4 KB that
+  contains none of the output.
+- **AC-3** With no socket present, the helper exits 0 in under 50 ms. With a socket that accepts but
+  never reads, it exits 0 within its timeout budget (under 500 ms).
+- **AC-4** stdout and stderr are empty for every fixture.
+- **AC-5** The forwarded PID equals the PID of the process that ran the guard command (checked in an
+  integration test that runs the guard through `sh -c` and inspects the result).
+- **AC-6** A `wrap_up` fixture followed by a `Stop` fixture yields Needs you (question) with the
+  fixture's options in the backend; an `update_plan` fixture yields plan progress.
+- **AC-7** A test fails if any forwarded event contains a field outside the allowlist.
+
+## Out of scope
+
+- Holding `PermissionRequest` to return a decision (PRD 09).
+- The status line forwarder (PRD 10), MCP server mode (PRD 12).
+- Writing the hook configuration (PRD 05).
+
+## Dependencies
+
+- PRD 02 (event types, framing), PRD 03 (a backend to receive events, for integration tests).
+
+## Untested assumptions it depends on
+
+- **Permission events in Desktop:** the probed sessions ran in `auto` mode and raised none; repeat in
+  a session using the default permission mode.
+- **`agent_needs_input`:** does this notification fire at the same moment as Desktop's `wrap_up`
+  question? If so, it replaces the internal tool.
+
+## Open questions
+
+- Q4 (deduplicating permission attention from two hooks).

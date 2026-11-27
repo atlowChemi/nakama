@@ -1,0 +1,71 @@
+# PRD 07: Home
+
+## Goal
+
+Home answers "what needs me right now?" at a glance: counts by status, the sessions blocked on you
+(answerable in place), every live session grouped by project, and, as later PRDs land, usage,
+workstreams and agent panels.
+
+## User stories
+
+- As a developer, I see how many sessions need me, how long the oldest has waited, and how many are
+  working or idle.
+- As a developer, I see each blocked session's ask and answer it without opening the conversation.
+- As a developer, I see all my sessions grouped by project, with what each is doing right now.
+- As a developer, Home updates live while I watch it.
+
+## Functional requirements
+
+- **FR-1 Header.** Title, a one-line summary ("3 sessions need you · 3 working · 3 idle, across 4
+  projects") and a search field that opens the ⌘K palette (PRD 06).
+- **FR-2 Summary counts.** Needs you (count and longest wait), Working (count and a short sub-line
+  derived from current tools, such as "2 running tests"), Idle (count and "7 ended today"), and a
+  usage card with the current windows per provider (PRD 10; hidden until then).
+- **FR-3 Needs you cards,** oldest first. Each shows the kind (Permission or Question) and wait time,
+  project, launching app, session title, and:
+  - Permission: "Wants to run <tool>" and the one-line summary (for example the Bash command) in a
+    code block, with Allow once and Deny.
+  - Question: the ask, and the agent's own options as buttons.
+  - An "Open conversation" link.
+  Action buttons are visible but disabled, with an explanation, until PRD 09 enables them.
+- **FR-4 Summary strip.** One compact card per active workstream (phase track, counts per phase
+  status, next step, amber when it waits on you), with an "Open summary" link. Provided by PRD 14;
+  hidden until then.
+- **FR-5 Projects.** Sessions grouped by working directory (project name and path) with a status
+  summary per project. Each row: status pill, title, meta (launching app and current tool or last
+  event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
+- **FR-6 Agent panels.** Live panels, each labelled "drawn by <session> · <age>". Provided by
+  PRD 12; hidden until then.
+- **FR-7 Empty states.** Nothing connected (points to onboarding), no sessions yet, nothing needs
+  you, no projects.
+- **FR-8 Live updates.** Changes appear without reload; times tick; a session moving into Needs you
+  moves its card into place without the page jumping under the pointer.
+
+## Acceptance criteria
+
+- **AC-1** With fixture sessions in each status, the counts, longest wait and grouping match the
+  fixture exactly.
+- **AC-2** Needs you cards are ordered oldest first, and permission and question cards show the
+  fields in FR-3.
+- **AC-3** A status change from the backend is visible on Home within 1 second, without reload.
+- **AC-4** Sections owned by later PRDs are absent (not empty boxes) until their data exists.
+- **AC-5** Each empty state appears for its condition.
+- **AC-6** Home has no accessibility violations (axe) in both themes and works at a narrow window
+  width (grids wrap, nothing scrolls sideways).
+
+## Out of scope
+
+- Performing replies (PRD 09); usage data (PRD 10); workstreams (PRD 14); panels (PRD 12).
+
+## Dependencies
+
+- PRD 03 (sessions), PRD 06 (shell, status components). Later, PRDs 09, 10, 12 and 14 fill their
+  sections.
+
+## Untested assumptions it depends on
+
+None directly.
+
+## Design references
+
+Design canvas: Home (dark and light).

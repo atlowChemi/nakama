@@ -1,0 +1,103 @@
+# Plan 09: Replies
+
+PRD: [09 Replies](../prd/09-replies.md)
+
+### RPL-P1 · Probe: permission hold
+
+- **Kind:** probe
+- **Stage:** M3
+- **Blocked by:** none
+- **Build:** Register a `PermissionRequest` hook that sleeps for 5, 20 and 60 seconds before
+  answering, in Desktop and CLI sessions using the default permission mode. Record whether each shows
+  its own prompt during the hold or only after, what happens when the user answers in the session
+  during the hold, and the exact decision output format that is honoured.
+- **Touches:** `docs/probes/RPL-P1-permission-hold.md`
+- **Tests:** Recorded observations and outputs.
+- **Done when:** The write-up sets the default hold time and confirms the output format.
+
+### RPL-P2 · Probe: messages to bypass-permissions sessions
+
+- **Kind:** probe
+- **Stage:** M3
+- **Blocked by:** none
+- **Build:** Post a peer message to a session running without permission prompts (CLI and Desktop).
+  Record whether it is held, whether and when it expires, and any signal Nakama can observe
+  (transcript lines, hooks).
+- **Touches:** `docs/probes/RPL-P2-bypass-messages.md`
+- **Tests:** Recorded observations.
+- **Done when:** The write-up defines what RPL-4's warning says and whether Nakama can detect the hold.
+
+### RPL-P3 · Probe: answering `AskUserQuestion` with a message
+
+- **Kind:** probe
+- **Stage:** M3
+- **Blocked by:** none
+- **Build:** While a CLI and a Desktop session wait on `AskUserQuestion`, post a peer message with one
+  option's text. Record whether it answers the question, queues behind it, or is lost.
+- **Touches:** `docs/probes/RPL-P3-askuserquestion.md`
+- **Tests:** Recorded observations.
+- **Done when:** The write-up decides whether RPL-5 enables quick replies for `AskUserQuestion`
+  (spec question Q8).
+
+### RPL-1 · Permission hold in the helper
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** SCH-4, HKH-3, RPL-P1
+- **Build:** On `PermissionRequest`, send the attention as a request and wait for the app's decision
+  up to the hold time; print Claude Code's decision output for allow or deny, nothing otherwise; exit
+  at once when the app is not running. App side: pending decisions keyed by attention, with expiry.
+- **Touches:** `crates/nakama-helper/src/hook/permission*`, `crates/nakama-core/src/replies/**`
+- **Tests:** PRD 09 AC-1 with a fake backend; no permission rule written anywhere.
+- **Done when:** A real default-mode session can be allowed and denied from a test client.
+
+### RPL-2 · Permission decision UI
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** RPL-1, HOM-3, CNV-5, SHL-5
+- **Build:** Enable Allow once and Deny on every surface, with the remaining hold time, the "now asking
+  in its own window" state after the hold, and resolution when answered elsewhere.
+- **Touches:** Home cards, conversation, popover
+- **Tests:** PRD 09 AC-2 and AC-7.
+- **Done when:** All sub-issues are closed.
+- **Sub-issues:**
+  - RPL-2a · Decisions on Home cards
+  - RPL-2b · Decisions in the conversation
+  - RPL-2c · Decisions in the menu bar popover
+
+### RPL-3 · Inbox message module
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** HKH-2
+- **Build:** One module that posts the message line to a session's inbox socket path (from the
+  session record), as an ordinary peer without the token, with a clear error when the socket is
+  missing. A harness that runs it against an installed Claude Code version, documented for use on
+  each new version.
+- **Touches:** `crates/nakama-core/src/replies/message*`, `docs/probes/scripts/`
+- **Tests:** Line format unit test; the token never appears; missing socket error.
+- **Done when:** A message from the harness starts a turn in an idle session.
+
+### RPL-4 · Composer and delivery tracking
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** RPL-3, CNV-3, RPL-P2
+- **Build:** The composer with its helper text; Sent, Delivered and Not delivered states from the
+  transcript; "Sent from Nakama" marking in the conversation; Messaging unavailable; the bypass warning
+  per RPL-P2.
+- **Touches:** `apps/desktop/src/screens/agents/composer*`, transcript matching in `nakama-core`
+- **Tests:** PRD 09 AC-3 to AC-5.
+- **Done when:** Messages show their delivery state reliably.
+
+### RPL-5 · Quick replies
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** RPL-3, HOM-3, RPL-P3, HKH-4
+- **Build:** Question options as buttons that send the option text, on Home, in the popover and in the
+  conversation; for `AskUserQuestion`, enabled or replaced with "answer in the session" per RPL-P3.
+- **Touches:** Home cards, conversation, popover
+- **Tests:** PRD 09 AC-6.
+- **Done when:** A Desktop question can be answered from Nakama in one click.

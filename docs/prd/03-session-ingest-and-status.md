@@ -1,0 +1,119 @@
+# PRD 03: Session ingest and status
+
+## Goal
+
+The backend receives every producer's messages over one user-only Unix socket, validates and stores
+them, and keeps an accurate status for every session: Working, Needs you, Idle or Ended. Status
+changes reach the UI within a second, and sessions whose process is gone become Ended immediately,
+without polling.
+
+## User stories
+
+- As a developer, I see a session appear in Nakama as soon as it reports anything, even if it was
+  already running when I connected Nakama.
+- As a developer, I trust that Needs you means a session is blocked on me, and that a session I
+  closed shows as Ended.
+- As a developer, I know nobody but my user can send events to Nakama or read its data.
+- As a developer, I can hide sessions from tool-internal agents I never want to see.
+
+## Functional requirements
+
+### Socket server
+
+- **FR-1** The backend listens on a Unix domain socket inside Nakama's support directory. The
+  directory is mode 0700 and the socket 0600. No TCP listener exists.
+- **FR-2** On start, a stale socket file from a crashed run is removed; if another Nakama instance is
+  already listening, the second instance exits (single instance).
+- **FR-3** Connections are handled concurrently. Each line is size-capped before parsing; oversized
+  or malformed input is rejected, logged with the producer's source, and does not affect other
+  connections.
+- **FR-4** Every message is validated with the generated JSON Schema before deserializing (PRD 02).
+
+### Storage
+
+- **FR-5** SQLite holds an append-only `events` table and a `sessions` table with each session's
+  current reducer state. Events with an id already stored are ignored (deduplication).
+- **FR-6** Session state can be rebuilt by replaying stored events through the reducer, and the
+  result equals the stored state.
+- **FR-7** Retention: events 30 days, ended sessions 7 days after ending (both configurable).
+
+### Status
+
+- **FR-8** Status is a pure reducer over events, with no clock and no I/O. Transitions follow the
+  spec's status machine:
+  - Idle to Working on a prompt or a tool call; Working to Idle on turn finished or failed.
+  - Working to Needs you on a permission or question; Needs you to Working when answered or resumed.
+  - Any state to Ended on session end or process exit.
+- **FR-9** A session is created from whatever event arrives first, not only `session.started`.
+- **FR-10** A `turn.finished` after a Desktop question (PRD 04, FR-8) maps to Needs you (question)
+  with its options, not Idle.
+- **FR-11** `turn.failed` maps to Idle with an error marker shown in the UI.
+- **FR-12** Events older than the last applied event for that session are ignored. The ordering key
+  is subject to spec question Q3.
+- **FR-13** Attention records why a session needs you (permission with tool and summary, or question
+  with options) and since when.
+
+### Liveness and staleness
+
+- **FR-14** On the first event carrying a PID, the backend registers a kqueue process-exit
+  notification for it. When the process exits, the backend emits a synthetic `session.ended`.
+- **FR-15** To protect against PID reuse across Nakama restarts, the backend records the process
+  start time with the PID and, on startup, ends sessions whose PID is gone or now belongs to a
+  different process.
+- **FR-16** Sessions with no PID and no events for a configurable period are marked Ended as stale.
+
+### Launcher and ignore list
+
+- **FR-17** The backend resolves the launching app (Claude Desktop, a terminal app, an IDE, or
+  another launcher) by walking the agent process's ancestry, and stores it with the session.
+- **FR-18** An ignore list (by working directory prefix or launcher) hides matching sessions from
+  every view and from notifications. It is edited in Settings (PRD 05).
+
+### UI bridge
+
+- **FR-19** Typed Tauri commands list sessions and get one session; a typed event notifies the UI of
+  changed sessions. Notifications are coalesced so a burst of tool events causes at most a few UI
+  updates per second.
+
+## Acceptance criteria
+
+- **AC-1** The socket file is mode 0600 inside a 0700 directory; a test connecting as the same user
+  succeeds, and the socket path is the only listening endpoint (no TCP port open).
+- **AC-2** Reducer tests cover every transition in FR-8 plus FR-9 to FR-12, including: first event is
+  `tool.started` creates a Working session; out-of-order event ignored; `turn.finished` after a
+  Desktop question is Needs you.
+- **AC-3** Replaying the stored events of a fixture day reproduces the stored `sessions` table
+  exactly.
+- **AC-4** A duplicate event id is stored once and applied once.
+- **AC-5** Killing a registered process makes its session Ended within 1 second, with no polling
+  loop in the code path.
+- **AC-6** After restarting Nakama with a recorded PID that now belongs to another process, that
+  session is Ended.
+- **AC-7** A 2 MB line is rejected without parsing, and the next valid batch on a new connection
+  succeeds.
+- **AC-8** 1,000 events per second from 10 concurrent producers are stored and applied without loss,
+  with UI notifications capped as in FR-19.
+- **AC-9** A session whose working directory matches the ignore list never appears in session lists
+  or triggers a notification.
+- **AC-10** Sessions launched from Claude Desktop, Terminal and one other launcher show the right
+  launching app.
+
+## Out of scope
+
+- Producing events (PRD 04 and others).
+- Screens (PRDs 06 to 08). This PRD exposes data and events only.
+- Workstreams and usage tables (PRDs 10 and 14).
+
+## Dependencies
+
+- PRD 01 (workspace), PRD 02 (types, validation, framing).
+
+## Untested assumptions it depends on
+
+- **Session end and liveness in Desktop:** does closing a Desktop session fire `SessionEnd`, and does
+  kqueue see the Claude Code process exit under Desktop's `disclaimer` wrapper?
+
+## Open questions
+
+- Q3 (event ordering key), Q5 (events lost while Nakama is not running), Q6 (support directory and
+  bundle id; Unix socket paths are limited to 104 bytes on macOS).

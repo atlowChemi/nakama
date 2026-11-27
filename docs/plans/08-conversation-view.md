@@ -1,0 +1,86 @@
+# Plan 08: Conversation view
+
+PRD: [08 Conversation view](../prd/08-conversation-view.md)
+
+### CNV-P1 · Probe: transcript line types
+
+- **Kind:** probe
+- **Stage:** M3
+- **Blocked by:** none
+- **Build:** Sample real transcripts from CLI and Desktop sessions (including tool calls, errors,
+  compaction, sub-agents, messages from other sessions, and a session that answered a question).
+  Catalogue every line type and field the view needs, and where Desktop differs from the CLI. Also
+  note the usage fields per assistant message (for USG-5).
+- **Touches:** `docs/probes/CNV-P1-transcripts.md`, sanitized fixtures
+- **Tests:** Sanitized fixtures committed for CNV-1.
+- **Done when:** The write-up lists the line types to support and the fixtures exist.
+
+### CNV-D1 · Decision: markdown rendering
+
+- **Kind:** decision
+- **Stage:** M3
+- **Blocked by:** FND-D1
+- **Build:** ADR choosing between a UI-side CommonMark parser with an allowlist sanitizer and a
+  Rust-side AST sent as structured nodes (PRD 08 open option), covering panel markdown too.
+- **Touches:** `docs/adr/0002-markdown-rendering.md`
+- **Tests:** None (decision record).
+- **Done when:** The maintainer has approved the ADR.
+
+### CNV-1 · Transcript parser and tail reader
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** CNV-P1
+- **Build:** One module in `nakama-core` that parses transcript lines into conversation items,
+  skipping and counting unknown types; an incremental reader that tails a file while a conversation is
+  open; a typed command and event stream for the UI. Nothing is stored.
+- **Touches:** `crates/nakama-core/src/transcript/**`
+- **Tests:** Fixture parse tests for CLI and Desktop; unknown line skipped; appended lines streamed;
+  50,000-line parse time; database scan finds no transcript text.
+- **Done when:** PRD 08 AC-1, AC-2, AC-6 and the parse-time part of AC-3 pass.
+
+### CNV-2 · Agents session list
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** SHL-2, ING-4
+- **Build:** The Agents screen's list: filter chips with counts, live count, rows as designed,
+  selection reflected in the route.
+- **Touches:** `apps/desktop/src/screens/agents/list*`
+- **Tests:** Chip counts and filtering on fixtures; selection by route.
+- **Done when:** PRD 08 AC-5 passes.
+
+### CNV-3 · Conversation rendering
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** CNV-1, CNV-2, CNV-D1
+- **Build:** Prompts, sanitized assistant markdown, collapsed tool calls that expand to output, live
+  tail that follows the bottom unless scrolled up, virtualization, and the missing-transcript state.
+- **Touches:** `apps/desktop/src/screens/agents/conversation*`
+- **Tests:** Rendering order on fixtures; HTML and script in a message render as text; expand and
+  collapse by keyboard; scroll-follow behaviour.
+- **Done when:** PRD 08 AC-3 and AC-4 pass.
+
+### CNV-4 · Header and details rail
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** CNV-2, HKH-4
+- **Build:** Header (title, project, launcher, mode, status pill) and rail (state, launcher,
+  directory, mode and effort, process and liveness, start time, plan with progress, usage slot,
+  Reveal transcript in Finder).
+- **Touches:** `apps/desktop/src/screens/agents/details*`, a reveal command
+- **Tests:** Rail fields from a fixture session; plan progress rendering; reveal command test.
+- **Done when:** PRD 08 AC-7 passes and the rail matches the design (usage filled by USG-6).
+
+### CNV-5 · Inline pending attention
+
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** CNV-3, HKH-3
+- **Build:** The pending question or permission at the end of the conversation ("Claude is asking"),
+  with its actions disabled until RPL-2 and RPL-5.
+- **Touches:** `apps/desktop/src/screens/agents/conversation*`
+- **Tests:** Appears and resolves with attention events.
+- **Done when:** A pending attention shows inline in the conversation.
