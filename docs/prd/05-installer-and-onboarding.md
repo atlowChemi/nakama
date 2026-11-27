@@ -28,13 +28,15 @@ so plainly when managed settings block it.
   file changed between preview and confirm, the preview is rebuilt.
 - **FR-2 Merge, never replace.** Only Nakama's own entries are added, changed or removed. Every other
   byte of the file is preserved (formatting, key order, comments where the format allows them).
-- **FR-3 Backup.** Each file is backed up before every write, including repairs. Backups can be
-  restored from Settings.
+- **FR-3 Backup.** Before every write, including repairs, the file is copied to a single sibling
+  backup (for example `settings.json.nakama-backup`), as designed (spec question Q9). Each write
+  replaces the previous backup, so it always holds the file as it was just before Nakama's last
+  write. The backup can be restored from Settings.
 - **FR-4 Tagging.** Every entry Nakama adds is recognizable as Nakama's by its command, so Disconnect
   removes exactly those: hook commands point at Nakama's guard script, the status line command is
   Nakama's forwarder wrapping the original command, and the MCP server entry is named `nakama`.
-- **FR-5 Guard.** Hooks run a small guard script that Nakama installs (`~/.nakama/bin/nakama-hook` in
-  the design). If the app is missing it exits 0 quietly; otherwise it `exec`s the helper, so the
+- **FR-5 Guard.** Hooks run a small guard script that Nakama installs at
+  `~/.nakama/bin/nakama-hook`. If the app is missing it exits 0 quietly; otherwise it `exec`s the helper, so the
   agent process stays the helper's parent (PRD 04, FR-5).
 - **FR-6 Verify and repair.** On every launch, Nakama checks its entries and the guard script are
   present and point at the current app path, and repairs them (with a backup) if the app moved or
@@ -137,8 +139,7 @@ so plainly when managed settings block it.
 
 ## Open questions
 
-- Q6 (app path, support directory and the `~/.nakama` folder), Q9 (guard script and the parent PID;
-  backup naming), Q10 (the MCP entry has no guard).
+- Q10 (the MCP entry has no guard).
 
 ## Design references
 

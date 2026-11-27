@@ -34,7 +34,7 @@ What this makes easier or harder, and what follows from it.
 
 | Issue  | Decision                                  |
 | ------ | ----------------------------------------- |
-| FND-D1 | UI framework                              |
+| FND-D1 | UI framework: [0001](0001-ui-framework.md), Vue 3 (accepted) |
 | CNV-D1 | Markdown rendering                        |
 | SYN-D1 | GitHub access and git reading             |
 | DOC-D1 | Docs site generator                       |

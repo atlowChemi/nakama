@@ -29,6 +29,7 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Touches:** `docs/adr/0001-ui-framework.md`
 - **Tests:** None (decision record).
 - **Done when:** The maintainer has approved the ADR and it is merged.
+- **Outcome:** Vue 3 with TypeScript ([ADR 0001](../adr/0001-ui-framework.md)).
 
 ### FND-1 · Workspace and tooling baseline
 
@@ -39,6 +40,8 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Build:** Root `package.json` with the scripts from PRD 01 (FR-3), `pnpm-workspace.yaml`,
   `rust-toolchain.toml`, the Cargo workspace with empty `nakama-schema`, `nakama-core` and
   `nakama-helper` crates, oxlint and oxfmt configs (warnings denied), `rustfmt.toml`, clippy lints.
+  Verify how much of a Vue single-file component oxlint and oxfmt cover, and record any gap in
+  ADR 0001.
 - **Touches:** repo root, `crates/*`
 - **Tests:** `pnpm lint`, `pnpm format`, `pnpm test` pass on the empty workspace; a deliberately
   unformatted file makes `pnpm format` fail (checked once, by hand, in the PR).
@@ -62,7 +65,10 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-1, FND-D1
-- **Build:** `apps/desktop` with the chosen UI framework, one window titled Nakama, tauri-specta wired
+- **Build:** `apps/desktop` with Vue 3 and TypeScript (ADR 0001), `vue-tsc` in the `check` script,
+  macOS 15 as the minimum and Apple Silicon as the only target, components written only with
+  `<script setup>` and the Composition API (so they can move to Vapor Mode later), one window titled
+  Nakama, tauri-specta wired
   with one sample typed command called from the UI, and the frontend test runner. CI adds a debug
   `tauri build`.
 - **Touches:** `apps/desktop/**`, `.github/workflows/ci.yml`

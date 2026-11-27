@@ -20,7 +20,7 @@ defines how messages are framed on the Unix socket.
 - **FR-1 Batches.** Producers send batches. A batch holds one or more messages; each message is a
   session event, a usage snapshot or a panel operation (spec: Wire format).
 - **FR-2 Session event envelope.** Every session event carries: schema version, a producer-generated
-  id (for deduplication), a timestamp, the session key (source and the source's session id), and
+  id (for deduplication), a timestamp with microsecond precision, the session key (source and the source's session id), and
   optionally the agent PID, working directory, parent session, and the session's inbox socket path.
   The event body is **nested** under `body` and tagged by `kind` (no `serde(flatten)`).
 - **FR-3 Event kinds.** `session.started`, `session.updated`, `session.ended`, `turn.started`,
@@ -38,10 +38,10 @@ defines how messages are framed on the Unix socket.
   into a workspace package, and typed Tauri commands and events (tauri-specta) into the app. Output
   is committed.
 - **FR-8 Drift check.** CI regenerates all outputs and fails if the committed files differ.
-- **FR-9 Framing.** The socket protocol is newline-delimited JSON: one batch per line from producer to
-  app. For request and response exchanges (permission decisions in PRD 09, MCP relays in PRD 12) the
-  app writes one response line on the same connection. Request and response types live in this
-  crate. _(The spec does not define framing; this is a proposal, see spec question Q2.)_
+- **FR-9 Framing** (spec question Q2). The socket protocol is newline-delimited JSON: one batch per
+  line from producer to app. For request and response exchanges (permission decisions in PRD 09, MCP
+  relays in PRD 12) the app writes exactly one response line on the same connection. Request and
+  response types live in this crate.
 - **FR-10 Versioning.** The schema version is an integer. The backend accepts the current version
   and the previous one, and rejects others with an error the producer can log. A producer from a
   newer app version is rejected, not misread.
@@ -75,7 +75,7 @@ defines how messages are framed on the Unix socket.
 None. The schema crate, reducer test and round-trip test were validated in the spec's validation
 work, and the `jsonschema` crate was benchmarked against the alternative.
 
-## Open questions
+## Answered questions
 
-- Framing and the response channel (spec question Q2).
-- Ordering key for events from separate helper processes (spec question Q3).
+- Q2: framing is newline-delimited JSON with one response line for requests (FR-9).
+- Q3: events carry microsecond timestamps; ordering rules live in the reducer (PRD 03, FR-12).

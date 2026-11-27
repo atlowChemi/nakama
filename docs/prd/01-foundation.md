@@ -53,13 +53,17 @@ options below, with the maintainer's sign-off.
 - **FR-8 Fonts.** Inter (interface) and JetBrains Mono (paths, commands, ids, times, numbers) are
   bundled with the app, never loaded from the network at runtime. Their licenses (SIL OFL) are
   included.
-- **FR-9 UI framework decision.** An ADR in `docs/adr/` records the chosen framework. It must run in
-  WKWebView on the minimum supported macOS, consume the generated TypeScript types and typed Tauri
-  commands, and work with plain CSS.
+- **FR-9 UI framework.** Vue 3 with TypeScript, single-file components and scoped plain CSS
+  ([ADR 0001](../adr/0001-ui-framework.md)). It consumes the generated TypeScript types and typed
+  Tauri commands; `.vue` files are type-checked with `vue-tsc` and covered by oxlint and oxfmt (FND-1
+  verifies the coverage).
+- **FR-10 Platform.** macOS 15 Sequoia or later, Apple Silicon only (spec question Q20). The Tauri
+  config, CI runners and CSS baseline (Safari 18-level WebKit) follow from this.
 
-### UI framework options
+### UI framework options (decided: Vue 3)
 
-The spec leaves this open. Options, for the maintainer to choose:
+The spec left this open. The options considered; the maintainer chose Vue 3
+([ADR 0001](../adr/0001-ui-framework.md)):
 
 | Option       | For                                                                                                                   | Against                                                                                        |
 | ------------ | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -72,8 +76,7 @@ The spec leaves this open. Options, for the maintainer to choose:
 
 What matters most here: live updates many times a second without jank (Home, Agents), long
 virtualized lists (conversations), accessible keyboard-first controls, and that oxlint and oxfmt
-cover the component files. A one-day spike that builds the Home "Needs you" card in the two
-front-runners is a cheap way to decide.
+cover the component files.
 
 ## Acceptance criteria
 

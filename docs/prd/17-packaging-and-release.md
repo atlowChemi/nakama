@@ -14,8 +14,8 @@ stable path the installer can point to, and updates in place.
 ## Functional requirements
 
 - **FR-1** A Developer ID signed, notarized and stapled `.dmg`, with the hardened runtime. The app is
-  not sandboxed, since it must edit other tools' configs and read their transcripts (spec question
-  Q6).
+  not sandboxed, since it must edit other tools' configs and read their transcripts. Bundle
+  identifier `dev.atlow.nakama` (spec question Q6), renamed only if the name probe requires it.
 - **FR-2** The `nakama` helper ships inside the bundle (as in the design:
   `Nakama.app/Contents/MacOS/nakama`), signed with the app, so the guard script and MCP entry can point
   to it.
@@ -25,7 +25,8 @@ stable path the installer can point to, and updates in place.
   whether checking for updates counts as network egress the spec forbids, is spec question Q13.
 - **FR-5** A release workflow on tag builds, signs, notarizes and publishes the `.dmg` and update
   manifest, with release notes from the changelog.
-- **FR-6** Supported macOS versions and architectures are fixed and documented (spec question Q20).
+- **FR-6** macOS 15 Sequoia or later, Apple Silicon only (spec question Q20), stated on the download
+  page and enforced by the bundle's minimum system version.
 - **FR-7** The app name, bundle identifier and icon are final before the first public release (name
   probe).
 - **FR-8** An uninstall section in the docs: Disconnect integrations, then delete the app; the guard
@@ -61,4 +62,4 @@ stable path the installer can point to, and updates in place.
 
 ## Open questions
 
-- Q6 (bundle id, sandbox), Q13 (updater egress and hosting), Q20 (minimum macOS, architectures).
+- Q13 (updater egress and hosting).

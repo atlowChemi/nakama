@@ -11,7 +11,8 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Blocked by:** SCH-1
 - **Build:** A pure reducer in `nakama-core` from (session state, event) to session state: status
   transitions, session creation from any event, attention records, the Desktop-question rule, the
-  error marker for failed turns, and ignoring out-of-order events.
+  error marker for failed turns, and the ordering rules from spec question Q3 (microsecond
+  timestamps, hook precedence on ties, "older" judged per kind of state).
 - **Touches:** `crates/nakama-core/src/reducer*`
 - **Tests:** Table-driven tests for every transition in PRD 03 FR-8 to FR-13; property test that
   applying events in order then replaying gives the same state.
@@ -37,7 +38,8 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-2, SCH-2
-- **Build:** tokio Unix listener in the support directory (0700 directory, 0600 socket), stale socket
+- **Build:** tokio Unix listener at `~/.nakama/nakama.sock` (0700 directory, 0600 socket; the
+  database stays in Application Support, per Q6), stale socket
   cleanup, single-instance check, concurrent connections, per-line size cap, validation, store, and
   structured logging of rejects. Runs inside the Tauri app process.
 - **Touches:** `crates/nakama-core/src/ingest*`, `apps/desktop/src-tauri/src/**`

@@ -38,9 +38,10 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** INS-1, HKH-1
-- **Build:** The target interface (detect, plan, diff, apply, verify, repair, disconnect); backups
+- **Build:** The target interface (detect, plan, diff, apply, verify, repair, disconnect); a single
+  sibling backup (`<file>.nakama-backup`) written
   before every write; atomic writes; re-planning if a file changed since preview; the guard script
-  (`~/.nakama/bin/nakama-hook` per the design, subject to Q6); the Claude Code hooks target for every
+  (`~/.nakama/bin/nakama-hook`); the Claude Code hooks target for every
   hook in PRD 04's table.
 - **Touches:** `crates/nakama-core/src/installer/**`
 - **Tests:** Preview equals applied change; backup exists before each write; atomic write survives a
@@ -127,4 +128,4 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Sub-issues:**
   - INS-7a · Integrations section: health, Connect and Disconnect, repairs list ([#34](https://github.com/atlowChemi/nakama/issues/34))
   - INS-7b · Ignore list, retention and permission hold settings ([#35](https://github.com/atlowChemi/nakama/issues/35))
-  - INS-7c · Backups list and restore ([#36](https://github.com/atlowChemi/nakama/issues/36))
+  - INS-7c · Backup restore ([#36](https://github.com/atlowChemi/nakama/issues/36))

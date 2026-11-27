@@ -110,5 +110,5 @@ acting in the session itself.
 
 ## Open questions
 
-- Q2 (response channel), Q7 (attention resolution and interrupts), Q8 (`AskUserQuestion` replies),
+- Q7 (attention resolution and interrupts), Q8 (`AskUserQuestion` replies),
   Q18 ("Allow once" wording).

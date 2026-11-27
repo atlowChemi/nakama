@@ -20,8 +20,9 @@ without polling.
 
 ### Socket server
 
-- **FR-1** The backend listens on a Unix domain socket inside Nakama's support directory. The
-  directory is mode 0700 and the socket 0600. No TCP listener exists.
+- **FR-1** The backend listens on a Unix domain socket at `~/.nakama/nakama.sock`, a short path well
+  under macOS's 104-byte limit (spec question Q6). The directory is mode 0700 and the socket 0600. No
+  TCP listener exists.
 - **FR-2** On start, a stale socket file from a crashed run is removed; if another Nakama instance is
   already listening, the second instance exits (single instance).
 - **FR-3** Connections are handled concurrently. Each line is size-capped before parsing; oversized
@@ -31,6 +32,7 @@ without polling.
 
 ### Storage
 
+- **FR-4a** The database and logs live in `~/Library/Application Support/dev.atlow.nakama/` (Q6).
 - **FR-5** SQLite holds an append-only `events` table and a `sessions` table with each session's
   current reducer state. Events with an id already stored are ignored (deduplication).
 - **FR-6** Session state can be rebuilt by replaying stored events through the reducer, and the
@@ -48,8 +50,11 @@ without polling.
 - **FR-10** A `turn.finished` after a Desktop question (PRD 04, FR-8) maps to Needs you (question)
   with its options, not Idle.
 - **FR-11** `turn.failed` maps to Idle with an error marker shown in the UI.
-- **FR-12** Events older than the last applied event for that session are ignored. The ordering key
-  is subject to spec question Q3.
+- **FR-12** Events older than the last applied event for that session are ignored, by these rules
+  (spec question Q3): microsecond timestamps from the producer; ties broken by hook precedence (for
+  example `tool.finished` before `turn.finished`); and "older" judged per kind of state, so a late
+  `tool.finished` cannot undo a newer `turn.finished`, while a late `attention.requested` for the same
+  tool call still applies.
 - **FR-13** Attention records why a session needs you (permission with tool and summary, or question
   with options) and since when.
 
@@ -115,5 +120,4 @@ without polling.
 
 ## Open questions
 
-- Q3 (event ordering key), Q5 (events lost while Nakama is not running), Q6 (support directory and
-  bundle id; Unix socket paths are limited to 104 bytes on macOS).
+- Q5 (events lost while Nakama is not running).

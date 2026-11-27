@@ -9,68 +9,7 @@ tasks listed.
 
 ## Before M1
 
-### Q2 · Socket framing and the return channel
-
-- **Spec:** Producers send batches over the Unix socket; permission decisions "return through the
-  helper"; the MCP server "relays every call to the app". The helper must "exit 0 within a few hundred
-  milliseconds".
-- **Issue:** The framing is not specified, nor how the app answers on the same connection. The
-  few-hundred-milliseconds rule contradicts the permission hold (default 20 seconds).
-- **Proposal:** Newline-delimited JSON, one batch per line, producer to app. For requests (permission
-  decisions, MCP calls) the app writes exactly one response line on the same connection. The
-  time limit applies to every hook except `PermissionRequest`, whose limit is the hold time plus a
-  small margin.
-- **Blocks:** SCH-1 (framing), SCH-4, RPL-1, MCP-2.
-
-### Q3 · Ordering key for events
-
-- **Spec:** "Events older than the last applied one are ignored."
-- **Issue:** Each hook runs in its own helper process, so events from one session can arrive out of
-  order, and some (`PreToolUse` and `PermissionRequest`, or `PostToolUse` and `Stop`) fire within the
-  same millisecond. Comparing wall-clock timestamps can drop a real event or apply a stale one.
-- **Proposal:** Timestamps with microsecond precision from the helper, ties broken by a per-hook
-  precedence (for example `tool.finished` before `turn.finished`), and "older" judged per kind of
-  state (a late `tool.finished` must not undo a later `turn.finished`, but a late `attention.requested`
-  for the same tool call must still apply). The reducer tests in ING-1 encode the rule.
-- **Blocks:** ING-1.
-
-### Q6 · Where Nakama's files live
-
-- **Spec:** The socket is in "Nakama's support directory"; backups and other state are unspecified.
-  The app is signed and notarized.
-- **Design:** The guard script lives at `~/.nakama/bin/nakama-hook`; the helper at
-  `/Applications/Nakama.app/Contents/MacOS/nakama`.
-- **Issues:**
-  1. Two homes (`~/Library/Application Support/<bundle id>/` and `~/.nakama/`) need a rule for what
-     goes where.
-  2. Unix socket paths are limited to 104 bytes on macOS. `~/Library/Application Support/<bundle id>/`
-     plus a long user name and bundle id can come close.
-  3. The bundle id is not chosen, and it fixes the support directory path.
-  4. Editing other tools' configs and reading their transcripts rules out the App Sandbox; the spec
-     implies but does not say so.
-- **Proposal:** `~/.nakama/` for files other tools reference (the guard script and, to keep the path
-  short, the socket); the support directory for the database, backups and logs. A bundle id decided in
-  M1 (renamed if the name probe says so). Not sandboxed, stated in PRD 17.
-- **Blocks:** ING-3, INS-2.
-
-### Q9 · Guard script details
-
-- **Spec:** Hooks are wrapped in a guard that `exec`s the helper, so `$PPID` is Claude Code.
-- **Design:** Hook commands call a guard script, which `exec`s the helper. Backups are named
-  `settings.json.nakama-backup` next to the file. The sample hook list omits `PostToolUseFailure` and
-  `StopFailure`.
-- **Issues:**
-  1. Claude Code runs the command through a shell, which runs the script, which `exec`s the helper.
-     Whether the helper's parent is still Claude Code depends on the shell `exec`ing the script
-     itself (common for a single command, but not guaranteed). If not, the helper must walk up past
-     shell processes to find the agent.
-  2. One sibling backup name is overwritten by each write, so "back up before every write" keeps
-     only the latest. A timestamped backup in the support directory keeps history.
-  3. The spec's hook table also includes `PostToolUseFailure` and `StopFailure`.
-- **Proposal:** Measure (1) in INS-P1 and have the helper skip shell ancestors if needed; keep
-  timestamped backups in the support directory and show the latest in the review screen; register all
-  hooks from the spec's table.
-- **Blocks:** INS-2, HKH-2.
+All answered except Q26, which needs no decision: the FND-P1 probe settles it.
 
 ### Q26 · pnpm Cargo support
 
@@ -78,7 +17,7 @@ tasks listed.
 - **Issue:** I could not confirm this feature from what I know of pnpm; it may be very recent or
   named differently. The FND-P1 probe settles it either way, and the spec already names the plain
   Cargo fallback.
-- **Proposal:** No change; FND-P1 runs first.
+- **Proposal:** No change and no decision needed; FND-P1 runs first.
 - **Blocks:** FND-1.
 
 ## Before task
@@ -243,15 +182,6 @@ tasks listed.
   commits count toward totals but neither extend nor break a streak.
 - **Blocks:** SYN-1, STA-1.
 
-### Q20 · Supported macOS versions and architectures
-
-- **Spec:** macOS only, signed `.dmg`.
-- **Issue:** The minimum macOS version sets the WebKit version (CSS and JS features the UI may use)
-  and which login item and notification APIs exist. Apple Silicon only or universal is not stated.
-- **Proposal:** macOS 14 or later, Apple Silicon and Intel (universal) unless the build cost is high,
-  then Apple Silicon only.
-- **Blocks:** FND-D1 (feature baseline), PKG-2.
-
 ### Q21 · Is ⌘K global?
 
 - **Spec:** "Search (⌘K) finds sessions and projects from anywhere."
@@ -305,4 +235,74 @@ tasks listed.
 
 ## Answered
 
-None yet.
+### Q2 · Socket framing and the return channel
+
+- **Spec:** Producers send batches over the Unix socket; permission decisions "return through the
+  helper"; the MCP server "relays every call to the app". The helper must "exit 0 within a few hundred
+  milliseconds".
+- **Issue:** The framing is not specified, nor how the app answers on the same connection. The
+  few-hundred-milliseconds rule contradicts the permission hold (default 20 seconds).
+- **Proposal:** Newline-delimited JSON, one batch per line, producer to app. For requests (permission
+  decisions, MCP calls) the app writes exactly one response line on the same connection. The
+  time limit applies to every hook except `PermissionRequest`, whose limit is the hold time plus a
+  small margin.
+- **Answer (2026-11-27):** Newline-delimited JSON, one batch per line; for requests the app writes exactly one response line on the same connection. The helper's time limit applies to every hook except `PermissionRequest`, whose limit is the hold time plus a margin.
+
+### Q3 · Ordering key for events
+
+- **Spec:** "Events older than the last applied one are ignored."
+- **Issue:** Each hook runs in its own helper process, so events from one session can arrive out of
+  order, and some (`PreToolUse` and `PermissionRequest`, or `PostToolUse` and `Stop`) fire within the
+  same millisecond. Comparing wall-clock timestamps can drop a real event or apply a stale one.
+- **Proposal:** Timestamps with microsecond precision from the helper, ties broken by a per-hook
+  precedence (for example `tool.finished` before `turn.finished`), and "older" judged per kind of
+  state (a late `tool.finished` must not undo a later `turn.finished`, but a late `attention.requested`
+  for the same tool call must still apply). The reducer tests in ING-1 encode the rule.
+- **Answer (2026-11-27):** Microsecond timestamps, ties broken by hook precedence, and "older" judged per kind of state.
+
+### Q6 · Where Nakama's files live
+
+- **Spec:** The socket is in "Nakama's support directory"; backups and other state are unspecified.
+  The app is signed and notarized.
+- **Design:** The guard script lives at `~/.nakama/bin/nakama-hook`; the helper at
+  `/Applications/Nakama.app/Contents/MacOS/nakama`.
+- **Issues:**
+  1. Two homes (`~/Library/Application Support/<bundle id>/` and `~/.nakama/`) need a rule for what
+     goes where.
+  2. Unix socket paths are limited to 104 bytes on macOS. `~/Library/Application Support/<bundle id>/`
+     plus a long user name and bundle id can come close.
+  3. The bundle id is not chosen, and it fixes the support directory path.
+  4. Editing other tools' configs and reading their transcripts rules out the App Sandbox; the spec
+     implies but does not say so.
+- **Proposal:** `~/.nakama/` for files other tools reference (the guard script and, to keep the path
+  short, the socket); the support directory for the database, backups and logs. A bundle id decided in
+  M1 (renamed if the name probe says so). Not sandboxed, stated in PRD 17.
+- **Answer (2026-11-27):** Split by role: `~/.nakama/` for what other tools reference (guard script, socket at `~/.nakama/nakama.sock`); `~/Library/Application Support/dev.atlow.nakama/` for the database, backups and logs. Bundle identifier `dev.atlow.nakama`. Not sandboxed.
+
+### Q9 · Guard script details
+
+- **Spec:** Hooks are wrapped in a guard that `exec`s the helper, so `$PPID` is Claude Code.
+- **Design:** Hook commands call a guard script, which `exec`s the helper. Backups are named
+  `settings.json.nakama-backup` next to the file. The sample hook list omits `PostToolUseFailure` and
+  `StopFailure`.
+- **Issues:**
+  1. Claude Code runs the command through a shell, which runs the script, which `exec`s the helper.
+     Whether the helper's parent is still Claude Code depends on the shell `exec`ing the script
+     itself (common for a single command, but not guaranteed). If not, the helper must walk up past
+     shell processes to find the agent.
+  2. One sibling backup name is overwritten by each write, so "back up before every write" keeps
+     only the latest. A timestamped backup in the support directory keeps history.
+  3. The spec's hook table also includes `PostToolUseFailure` and `StopFailure`.
+- **Proposal:** Measure (1) in INS-P1 and have the helper skip shell ancestors if needed; keep
+  timestamped backups in the support directory and show the latest in the review screen; register all
+  hooks from the spec's table.
+- **Answer (2026-11-27):** Backups: a single sibling file per config (`<file>.nakama-backup`), as designed, rewritten before every write. The parent-PID question is measured in INS-P1, and all hooks from the spec's table are registered.
+
+### Q20 · Supported macOS versions and architectures
+
+- **Spec:** macOS only, signed `.dmg`.
+- **Issue:** The minimum macOS version sets the WebKit version (CSS and JS features the UI may use)
+  and which login item and notification APIs exist. Apple Silicon only or universal is not stated.
+- **Proposal:** macOS 14 or later, Apple Silicon and Intel (universal) unless the build cost is high,
+  then Apple Silicon only.
+- **Answer (2026-11-27):** macOS 15 Sequoia or later, Apple Silicon only.
