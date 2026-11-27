@@ -1,9 +1,11 @@
 # Plan 07: Home
 
-PRD: [07 Home](../prd/07-home.md)
+PRD: [07 Home](../prd/07-home.md)\
+Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 
 ### HOM-1 · Live projects list
 
+- **Issue:** [#46](https://github.com/atlowChemi/nakama/issues/46)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-4, SHL-1
@@ -17,6 +19,7 @@ PRD: [07 Home](../prd/07-home.md)
 
 ### HOM-2 · Header and summary counts
 
+- **Issue:** [#47](https://github.com/atlowChemi/nakama/issues/47)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HOM-1
@@ -28,6 +31,7 @@ PRD: [07 Home](../prd/07-home.md)
 
 ### HOM-3 · Needs you cards
 
+- **Issue:** [#48](https://github.com/atlowChemi/nakama/issues/48)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HOM-1, HKH-3
@@ -40,6 +44,7 @@ PRD: [07 Home](../prd/07-home.md)
 
 ### HOM-4 · Empty states and narrow layout
 
+- **Issue:** [#49](https://github.com/atlowChemi/nakama/issues/49)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HOM-2

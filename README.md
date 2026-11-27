@@ -9,7 +9,7 @@ Claude Desktop app, OpenCode) instead of only the ones it launched itself.
 
 > **Status: planning.** There is no application code yet. This repository currently holds the
 > product requirements and the implementation plan. See [docs/plans/README.md](docs/plans/README.md)
-> for the build order.
+> for the build order, and the [Nakama v1 project](https://github.com/users/atlowChemi/projects/2) for live progress.
 
 Nakama is a personal project, built out of interest and for learning. It runs only on your own
 machine, and comes with no support commitment or service-level agreement of any kind.

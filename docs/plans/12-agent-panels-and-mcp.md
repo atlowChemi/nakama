@@ -1,9 +1,11 @@
 # Plan 12: Agent panels and MCP
 
-PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)
+PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)\
+Milestone: [12 Agent panels and MCP](https://github.com/atlowChemi/nakama/milestone/12)
 
 ### MCP-P1 · Probe: MCP server session identity
 
+- **Issue:** [#83](https://github.com/atlowChemi/nakama/issues/83)
 - **Kind:** probe
 - **Stage:** M7
 - **Blocked by:** none
@@ -17,6 +19,7 @@ PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)
 
 ### MCP-1 · Panel types and store
 
+- **Issue:** [#84](https://github.com/atlowChemi/nakama/issues/84)
 - **Kind:** task
 - **Stage:** M7
 - **Blocked by:** SCH-4, ING-2
@@ -29,6 +32,7 @@ PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)
 
 ### MCP-2 · `nakama mcp` server
 
+- **Issue:** [#85](https://github.com/atlowChemi/nakama/issues/85)
 - **Kind:** task
 - **Stage:** M7
 - **Blocked by:** MCP-1, MCP-P1
@@ -41,6 +45,7 @@ PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)
 
 ### MCP-3 · MCP installer targets
 
+- **Issue:** [#86](https://github.com/atlowChemi/nakama/issues/86)
 - **Kind:** task
 - **Stage:** M7
 - **Blocked by:** MCP-2, INS-2
@@ -53,6 +58,7 @@ PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)
 
 ### MCP-4 · Panel rendering and Home section
 
+- **Issue:** [#87](https://github.com/atlowChemi/nakama/issues/87)
 - **Kind:** task
 - **Stage:** M7
 - **Blocked by:** MCP-1, HOM-2, CNV-D1
@@ -64,6 +70,7 @@ PRD: [12 Agent panels and MCP](../prd/12-agent-panels-and-mcp.md)
 
 ### MCP-5 · `nakama push`
 
+- **Issue:** [#88](https://github.com/atlowChemi/nakama/issues/88)
 - **Kind:** task
 - **Stage:** M7
 - **Blocked by:** MCP-2

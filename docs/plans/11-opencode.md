@@ -1,9 +1,11 @@
 # Plan 11: OpenCode
 
-PRD: [11 OpenCode](../prd/11-opencode.md)
+PRD: [11 OpenCode](../prd/11-opencode.md)\
+Milestone: [11 OpenCode](https://github.com/atlowChemi/nakama/milestone/11)
 
 ### OPC-P1 · Probe: OpenCode plugin events and server API
 
+- **Issue:** [#78](https://github.com/atlowChemi/nakama/issues/78)
 - **Kind:** probe
 - **Stage:** M6
 - **Blocked by:** none
@@ -18,6 +20,7 @@ PRD: [11 OpenCode](../prd/11-opencode.md)
 
 ### OPC-1 · Plugin package
 
+- **Issue:** [#79](https://github.com/atlowChemi/nakama/issues/79)
 - **Kind:** task
 - **Stage:** M6
 - **Blocked by:** OPC-P1, SCH-3
@@ -30,6 +33,7 @@ PRD: [11 OpenCode](../prd/11-opencode.md)
 
 ### OPC-2 · OpenCode installer target
 
+- **Issue:** [#80](https://github.com/atlowChemi/nakama/issues/80)
 - **Kind:** task
 - **Stage:** M6
 - **Blocked by:** OPC-1, INS-2
@@ -41,6 +45,7 @@ PRD: [11 OpenCode](../prd/11-opencode.md)
 
 ### OPC-3 · OpenCode conversation source
 
+- **Issue:** [#81](https://github.com/atlowChemi/nakama/issues/81)
 - **Kind:** task
 - **Stage:** M6
 - **Blocked by:** OPC-P1, CNV-3
@@ -52,6 +57,7 @@ PRD: [11 OpenCode](../prd/11-opencode.md)
 
 ### OPC-4 · OpenCode replies
 
+- **Issue:** [#82](https://github.com/atlowChemi/nakama/issues/82)
 - **Kind:** task
 - **Stage:** M6
 - **Blocked by:** OPC-1, RPL-2, RPL-4

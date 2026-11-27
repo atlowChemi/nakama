@@ -1,9 +1,11 @@
 # Plan 08: Conversation view
 
-PRD: [08 Conversation view](../prd/08-conversation-view.md)
+PRD: [08 Conversation view](../prd/08-conversation-view.md)\
+Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone/8)
 
 ### CNV-P1 · Probe: transcript line types
 
+- **Issue:** [#50](https://github.com/atlowChemi/nakama/issues/50)
 - **Kind:** probe
 - **Stage:** M3
 - **Blocked by:** none
@@ -17,6 +19,7 @@ PRD: [08 Conversation view](../prd/08-conversation-view.md)
 
 ### CNV-D1 · Decision: markdown rendering
 
+- **Issue:** [#51](https://github.com/atlowChemi/nakama/issues/51)
 - **Kind:** decision
 - **Stage:** M3
 - **Blocked by:** FND-D1
@@ -28,6 +31,7 @@ PRD: [08 Conversation view](../prd/08-conversation-view.md)
 
 ### CNV-1 · Transcript parser and tail reader
 
+- **Issue:** [#52](https://github.com/atlowChemi/nakama/issues/52)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** CNV-P1
@@ -41,6 +45,7 @@ PRD: [08 Conversation view](../prd/08-conversation-view.md)
 
 ### CNV-2 · Agents session list
 
+- **Issue:** [#53](https://github.com/atlowChemi/nakama/issues/53)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** SHL-2, ING-4
@@ -52,6 +57,7 @@ PRD: [08 Conversation view](../prd/08-conversation-view.md)
 
 ### CNV-3 · Conversation rendering
 
+- **Issue:** [#54](https://github.com/atlowChemi/nakama/issues/54)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** CNV-1, CNV-2, CNV-D1
@@ -64,6 +70,7 @@ PRD: [08 Conversation view](../prd/08-conversation-view.md)
 
 ### CNV-4 · Header and details rail
 
+- **Issue:** [#55](https://github.com/atlowChemi/nakama/issues/55)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** CNV-2, HKH-4
@@ -76,6 +83,7 @@ PRD: [08 Conversation view](../prd/08-conversation-view.md)
 
 ### CNV-5 · Inline pending attention
 
+- **Issue:** [#56](https://github.com/atlowChemi/nakama/issues/56)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** CNV-3, HKH-3

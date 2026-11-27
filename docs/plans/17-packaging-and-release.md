@@ -1,9 +1,11 @@
 # Plan 17: Packaging and release
 
-PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)
+PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)\
+Milestone: [17 Packaging and release](https://github.com/atlowChemi/nakama/milestone/17)
 
 ### PKG-P1 · Probe: signing, notarization and updates
 
+- **Issue:** [#119](https://github.com/atlowChemi/nakama/issues/119)
 - **Kind:** probe
 - **Stage:** M5
 - **Blocked by:** FND-3
@@ -17,6 +19,7 @@ PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)
 
 ### PKG-P2 · Probe: the name
 
+- **Issue:** [#120](https://github.com/atlowChemi/nakama/issues/120)
 - **Kind:** probe
 - **Stage:** parallel
 - **Blocked by:** none
@@ -30,6 +33,7 @@ PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)
 
 ### PKG-1 · Bundled helper and app icon
 
+- **Issue:** [#121](https://github.com/atlowChemi/nakama/issues/121)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** PKG-P1, HKH-1
@@ -41,6 +45,7 @@ PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)
 
 ### PKG-2 · Release workflow
 
+- **Issue:** [#122](https://github.com/atlowChemi/nakama/issues/122)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** PKG-1, PKG-P2
@@ -52,6 +57,7 @@ PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)
 
 ### PKG-3 · Updates
 
+- **Issue:** [#123](https://github.com/atlowChemi/nakama/issues/123)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** PKG-2
@@ -63,6 +69,7 @@ PRD: [17 Packaging and release](../prd/17-packaging-and-release.md)
 
 ### PKG-4 · Versioning, changelog and uninstall docs
 
+- **Issue:** [#124](https://github.com/atlowChemi/nakama/issues/124)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** PKG-2

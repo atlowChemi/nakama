@@ -1,9 +1,11 @@
 # Plan 02: Schema and wire contract
 
-PRD: [02 Schema and wire contract](../prd/02-schema-and-wire-contract.md)
+PRD: [02 Schema and wire contract](../prd/02-schema-and-wire-contract.md)\
+Milestone: [02 Schema and wire contract](https://github.com/atlowChemi/nakama/milestone/2)
 
 ### SCH-1 · Session event types and one-way framing
 
+- **Issue:** [#7](https://github.com/atlowChemi/nakama/issues/7)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-1
@@ -18,6 +20,7 @@ PRD: [02 Schema and wire contract](../prd/02-schema-and-wire-contract.md)
 
 ### SCH-2 · JSON Schema generation and validation
 
+- **Issue:** [#8](https://github.com/atlowChemi/nakama/issues/8)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** SCH-1
@@ -32,6 +35,7 @@ PRD: [02 Schema and wire contract](../prd/02-schema-and-wire-contract.md)
 
 ### SCH-3 · TypeScript generation, `pnpm codegen` and drift check
 
+- **Issue:** [#9](https://github.com/atlowChemi/nakama/issues/9)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** SCH-2, FND-2, FND-3
@@ -45,6 +49,7 @@ PRD: [02 Schema and wire contract](../prd/02-schema-and-wire-contract.md)
 
 ### SCH-4 · Request and response framing
 
+- **Issue:** [#10](https://github.com/atlowChemi/nakama/issues/10)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** SCH-1

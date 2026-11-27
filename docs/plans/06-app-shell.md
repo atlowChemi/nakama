@@ -1,9 +1,11 @@
 # Plan 06: App shell
 
-PRD: [06 App shell](../prd/06-app-shell.md)
+PRD: [06 App shell](../prd/06-app-shell.md)\
+Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
 
 ### SHL-1 · Status components and live times
 
+- **Issue:** [#37](https://github.com/atlowChemi/nakama/issues/37)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-4
@@ -17,6 +19,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-2 · Window shell, navigation and appearance
 
+- **Issue:** [#38](https://github.com/atlowChemi/nakama/issues/38)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** FND-4
@@ -30,6 +33,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-P1 · Probe: menu bar mode, Dock, login item and notifications
 
+- **Issue:** [#39](https://github.com/atlowChemi/nakama/issues/39)
 - **Kind:** probe
 - **Stage:** M2
 - **Blocked by:** FND-3
@@ -43,6 +47,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-3 · Menu bar agent
 
+- **Issue:** [#40](https://github.com/atlowChemi/nakama/issues/40)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** SHL-P1, ING-4
@@ -55,6 +60,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-4 · Notifications
 
+- **Issue:** [#41](https://github.com/atlowChemi/nakama/issues/41)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** SHL-3, HKH-3
@@ -68,6 +74,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-D1 · Design: menu bar popover and search palette
 
+- **Issue:** [#42](https://github.com/atlowChemi/nakama/issues/42)
 - **Kind:** design
 - **Stage:** M2
 - **Blocked by:** none
@@ -80,6 +87,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-5 · Menu bar popover
 
+- **Issue:** [#43](https://github.com/atlowChemi/nakama/issues/43)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** SHL-D1, SHL-3
@@ -92,6 +100,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-6 · ⌘K search
 
+- **Issue:** [#44](https://github.com/atlowChemi/nakama/issues/44)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** SHL-D1, SHL-2
@@ -103,6 +112,7 @@ PRD: [06 App shell](../prd/06-app-shell.md)
 
 ### SHL-7 · Accessibility checks in CI
 
+- **Issue:** [#45](https://github.com/atlowChemi/nakama/issues/45)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** SHL-2

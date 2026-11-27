@@ -1,9 +1,11 @@
 # Plan 10: Usage and cost
 
-PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
+PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)\
+Milestone: [10 Usage and cost](https://github.com/atlowChemi/nakama/milestone/10)
 
 ### USG-P1 · Probe: status line rate limits and wrapping
 
+- **Issue:** [#68](https://github.com/atlowChemi/nakama/issues/68)
 - **Kind:** probe
 - **Stage:** M4
 - **Blocked by:** none
@@ -18,6 +20,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-P2 · Probe: Codex `token_count` events
 
+- **Issue:** [#69](https://github.com/atlowChemi/nakama/issues/69)
 - **Kind:** probe
 - **Stage:** M4
 - **Blocked by:** none
@@ -29,6 +32,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-1 · Usage snapshots
 
+- **Issue:** [#70](https://github.com/atlowChemi/nakama/issues/70)
 - **Kind:** task
 - **Stage:** M4
 - **Blocked by:** SCH-2, ING-2
@@ -41,6 +45,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-2 · Status line forwarder and installer target
 
+- **Issue:** [#71](https://github.com/atlowChemi/nakama/issues/71)
 - **Kind:** task
 - **Stage:** M4
 - **Blocked by:** USG-1, USG-P1, INS-2
@@ -53,6 +58,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-3 · Codex rollout watcher
 
+- **Issue:** [#72](https://github.com/atlowChemi/nakama/issues/72)
 - **Kind:** task
 - **Stage:** M4
 - **Blocked by:** USG-1, USG-P2
@@ -64,6 +70,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-4 · Limits on screen
 
+- **Issue:** [#73](https://github.com/atlowChemi/nakama/issues/73)
 - **Kind:** task
 - **Stage:** M4
 - **Blocked by:** USG-1, SHL-2, HOM-2
@@ -75,6 +82,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-5 · Token ledger and price table
 
+- **Issue:** [#74](https://github.com/atlowChemi/nakama/issues/74)
 - **Kind:** task
 - **Stage:** M4
 - **Blocked by:** CNV-1, USG-3
@@ -87,6 +95,7 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 
 ### USG-6 · Cost on screen
 
+- **Issue:** [#75](https://github.com/atlowChemi/nakama/issues/75)
 - **Kind:** task
 - **Stage:** M4
 - **Blocked by:** USG-5, USG-4, CNV-4
@@ -96,5 +105,5 @@ PRD: [10 Usage and cost](../prd/10-usage-and-cost.md)
 - **Tests:** Rendering from fixture ledgers per period; chart text alternative.
 - **Done when:** All sub-issues are closed.
 - **Sub-issues:**
-  - USG-6a · Usage screen cost section
-  - USG-6b · Session tokens and cost in the details rail
+  - USG-6a · Usage screen cost section ([#76](https://github.com/atlowChemi/nakama/issues/76))
+  - USG-6b · Session tokens and cost in the details rail ([#77](https://github.com/atlowChemi/nakama/issues/77))

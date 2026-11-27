@@ -1,9 +1,11 @@
 # Plan 01: Foundation
 
-PRD: [01 Foundation](../prd/01-foundation.md)
+PRD: [01 Foundation](../prd/01-foundation.md)\
+Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 
 ### FND-P1 · Probe: pnpm Cargo support with a Tauri 2 workspace
 
+- **Issue:** [#1](https://github.com/atlowChemi/nakama/issues/1)
 - **Kind:** probe
 - **Stage:** M1
 - **Blocked by:** none
@@ -17,6 +19,7 @@ PRD: [01 Foundation](../prd/01-foundation.md)
 
 ### FND-D1 · Decision: UI framework
 
+- **Issue:** [#2](https://github.com/atlowChemi/nakama/issues/2)
 - **Kind:** decision
 - **Stage:** M1
 - **Blocked by:** none
@@ -29,6 +32,7 @@ PRD: [01 Foundation](../prd/01-foundation.md)
 
 ### FND-1 · Workspace and tooling baseline
 
+- **Issue:** [#3](https://github.com/atlowChemi/nakama/issues/3)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-P1
@@ -42,6 +46,7 @@ PRD: [01 Foundation](../prd/01-foundation.md)
 
 ### FND-2 · CI on macOS
 
+- **Issue:** [#4](https://github.com/atlowChemi/nakama/issues/4)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-1
@@ -53,6 +58,7 @@ PRD: [01 Foundation](../prd/01-foundation.md)
 
 ### FND-3 · Tauri 2 app skeleton
 
+- **Issue:** [#5](https://github.com/atlowChemi/nakama/issues/5)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-1, FND-D1
@@ -66,6 +72,7 @@ PRD: [01 Foundation](../prd/01-foundation.md)
 
 ### FND-4 · Design tokens, base styles and fonts
 
+- **Issue:** [#6](https://github.com/atlowChemi/nakama/issues/6)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** FND-3

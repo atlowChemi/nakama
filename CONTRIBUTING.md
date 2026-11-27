@@ -20,7 +20,7 @@ The documents say what to build; GitHub tracks who is building it and where it s
    stage. Work on the earliest open stage first.
 4. **Dependencies** between tasks are GitHub "blocked by" links. Pick issues that nothing open
    blocks.
-5. **The Nakama v1 project** on GitHub holds every issue and its status. Assign yourself before
+5. **The [Nakama v1 project](https://github.com/users/atlowChemi/projects/2)** on GitHub holds every issue and its status. Assign yourself before
    starting, and keep the discussion on the issue.
 6. **Kinds:** `kind:task` builds something; `kind:probe` is a short experiment that tests an
    assumption before the feature that depends on it, written up in [docs/probes/](docs/probes/);

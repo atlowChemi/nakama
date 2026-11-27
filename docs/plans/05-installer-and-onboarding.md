@@ -1,9 +1,11 @@
 # Plan 05: Installer and onboarding
 
-PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
+PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)\
+Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/milestone/5)
 
 ### INS-P1 · Probe: merging into a real Claude Code config
 
+- **Issue:** [#25](https://github.com/atlowChemi/nakama/issues/25)
 - **Kind:** probe
 - **Stage:** M1
 - **Blocked by:** none
@@ -19,6 +21,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-1 · Format-preserving JSON editing
 
+- **Issue:** [#26](https://github.com/atlowChemi/nakama/issues/26)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** INS-P1, FND-1
@@ -31,6 +34,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-2 · Integration target framework, guard script and Claude Code hooks target
 
+- **Issue:** [#27](https://github.com/atlowChemi/nakama/issues/27)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** INS-1, HKH-1
@@ -46,6 +50,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-3 · Connect review screen and Disconnect
 
+- **Issue:** [#28](https://github.com/atlowChemi/nakama/issues/28)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** INS-2, FND-4
@@ -59,6 +64,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-4 · Verify and repair on launch
 
+- **Issue:** [#29](https://github.com/atlowChemi/nakama/issues/29)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** INS-2
@@ -71,6 +77,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-5 · Managed settings detection
 
+- **Issue:** [#30](https://github.com/atlowChemi/nakama/issues/30)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** INS-2
@@ -83,6 +90,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-D1 · Design: onboarding and Settings sections
 
+- **Issue:** [#31](https://github.com/atlowChemi/nakama/issues/31)
 - **Kind:** design
 - **Stage:** M5
 - **Blocked by:** none
@@ -95,6 +103,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-6 · Onboarding flow
 
+- **Issue:** [#32](https://github.com/atlowChemi/nakama/issues/32)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** INS-D1, INS-3
@@ -106,6 +115,7 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
 
 ### INS-7 · Settings: integrations and preferences
 
+- **Issue:** [#33](https://github.com/atlowChemi/nakama/issues/33)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** INS-D1, SHL-2, ING-7
@@ -115,6 +125,6 @@ PRD: [05 Installer and onboarding](../prd/05-installer-and-onboarding.md)
   restores files.
 - **Done when:** PRD 05 FR-19 and FR-20 are met.
 - **Sub-issues:**
-  - INS-7a · Integrations section: health, Connect and Disconnect, repairs list
-  - INS-7b · Ignore list, retention and permission hold settings
-  - INS-7c · Backups list and restore
+  - INS-7a · Integrations section: health, Connect and Disconnect, repairs list ([#34](https://github.com/atlowChemi/nakama/issues/34))
+  - INS-7b · Ignore list, retention and permission hold settings ([#35](https://github.com/atlowChemi/nakama/issues/35))
+  - INS-7c · Backups list and restore ([#36](https://github.com/atlowChemi/nakama/issues/36))

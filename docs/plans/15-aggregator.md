@@ -1,9 +1,11 @@
 # Plan 15: Aggregator
 
-PRD: [15 Aggregator](../prd/15-aggregator.md)
+PRD: [15 Aggregator](../prd/15-aggregator.md)\
+Milestone: [15 Aggregator](https://github.com/atlowChemi/nakama/milestone/15)
 
 ### AGG-P1 · Probe: headless Claude Code run
 
+- **Issue:** [#106](https://github.com/atlowChemi/nakama/issues/106)
 - **Kind:** probe
 - **Stage:** M9
 - **Blocked by:** none
@@ -17,6 +19,7 @@ PRD: [15 Aggregator](../prd/15-aggregator.md)
 
 ### AGG-1 · Digest builder
 
+- **Issue:** [#107](https://github.com/atlowChemi/nakama/issues/107)
 - **Kind:** task
 - **Stage:** M9
 - **Blocked by:** SUM-4
@@ -28,6 +31,7 @@ PRD: [15 Aggregator](../prd/15-aggregator.md)
 
 ### AGG-2 · Aggregator-only MCP tools
 
+- **Issue:** [#108](https://github.com/atlowChemi/nakama/issues/108)
 - **Kind:** task
 - **Stage:** M9
 - **Blocked by:** MCP-2, SUM-1
@@ -39,6 +43,7 @@ PRD: [15 Aggregator](../prd/15-aggregator.md)
 
 ### AGG-3 · Runner and cost limits
 
+- **Issue:** [#109](https://github.com/atlowChemi/nakama/issues/109)
 - **Kind:** task
 - **Stage:** M9
 - **Blocked by:** AGG-1, AGG-2, AGG-P1, USG-1
@@ -51,6 +56,7 @@ PRD: [15 Aggregator](../prd/15-aggregator.md)
 
 ### AGG-4 · Summary integration
 
+- **Issue:** [#110](https://github.com/atlowChemi/nakama/issues/110)
 - **Kind:** task
 - **Stage:** M9
 - **Blocked by:** AGG-3, SUM-5, SUM-D1
@@ -63,6 +69,7 @@ PRD: [15 Aggregator](../prd/15-aggregator.md)
 
 ### AGG-5 · Aggregator on the Usage screen
 
+- **Issue:** [#111](https://github.com/atlowChemi/nakama/issues/111)
 - **Kind:** task
 - **Stage:** M9
 - **Blocked by:** AGG-3, USG-6

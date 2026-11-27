@@ -1,9 +1,11 @@
 # Plan 03: Session ingest and status
 
-PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
+PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)\
+Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/milestone/3)
 
 ### ING-1 · Status reducer
 
+- **Issue:** [#11](https://github.com/atlowChemi/nakama/issues/11)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** SCH-1
@@ -17,6 +19,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-2 · SQLite store
 
+- **Issue:** [#12](https://github.com/atlowChemi/nakama/issues/12)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-1
@@ -30,6 +33,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-3 · Socket server
 
+- **Issue:** [#13](https://github.com/atlowChemi/nakama/issues/13)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-2, SCH-2
@@ -43,6 +47,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-4 · UI bridge
 
+- **Issue:** [#14](https://github.com/atlowChemi/nakama/issues/14)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-3, SCH-3
@@ -55,6 +60,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-P1 · Probe: session end and liveness in Desktop
 
+- **Issue:** [#15](https://github.com/atlowChemi/nakama/issues/15)
 - **Kind:** probe
 - **Stage:** M2
 - **Blocked by:** none
@@ -67,6 +73,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-5 · Liveness with kqueue and startup reconciliation
 
+- **Issue:** [#16](https://github.com/atlowChemi/nakama/issues/16)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** ING-3, ING-P1
@@ -79,6 +86,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-6 · Staleness and retention
 
+- **Issue:** [#17](https://github.com/atlowChemi/nakama/issues/17)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** ING-2
@@ -90,6 +98,7 @@ PRD: [03 Session ingest and status](../prd/03-session-ingest-and-status.md)
 
 ### ING-7 · Launcher resolution and ignore list
 
+- **Issue:** [#18](https://github.com/atlowChemi/nakama/issues/18)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** ING-3

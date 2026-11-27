@@ -1,9 +1,11 @@
 # Plan 09: Replies
 
-PRD: [09 Replies](../prd/09-replies.md)
+PRD: [09 Replies](../prd/09-replies.md)\
+Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 
 ### RPL-P1 · Probe: permission hold
 
+- **Issue:** [#57](https://github.com/atlowChemi/nakama/issues/57)
 - **Kind:** probe
 - **Stage:** M3
 - **Blocked by:** none
@@ -17,6 +19,7 @@ PRD: [09 Replies](../prd/09-replies.md)
 
 ### RPL-P2 · Probe: messages to bypass-permissions sessions
 
+- **Issue:** [#58](https://github.com/atlowChemi/nakama/issues/58)
 - **Kind:** probe
 - **Stage:** M3
 - **Blocked by:** none
@@ -29,6 +32,7 @@ PRD: [09 Replies](../prd/09-replies.md)
 
 ### RPL-P3 · Probe: answering `AskUserQuestion` with a message
 
+- **Issue:** [#59](https://github.com/atlowChemi/nakama/issues/59)
 - **Kind:** probe
 - **Stage:** M3
 - **Blocked by:** none
@@ -41,6 +45,7 @@ PRD: [09 Replies](../prd/09-replies.md)
 
 ### RPL-1 · Permission hold in the helper
 
+- **Issue:** [#60](https://github.com/atlowChemi/nakama/issues/60)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** SCH-4, HKH-3, RPL-P1
@@ -53,6 +58,7 @@ PRD: [09 Replies](../prd/09-replies.md)
 
 ### RPL-2 · Permission decision UI
 
+- **Issue:** [#61](https://github.com/atlowChemi/nakama/issues/61)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** RPL-1, HOM-3, CNV-5, SHL-5
@@ -62,12 +68,13 @@ PRD: [09 Replies](../prd/09-replies.md)
 - **Tests:** PRD 09 AC-2 and AC-7.
 - **Done when:** All sub-issues are closed.
 - **Sub-issues:**
-  - RPL-2a · Decisions on Home cards
-  - RPL-2b · Decisions in the conversation
-  - RPL-2c · Decisions in the menu bar popover
+  - RPL-2a · Decisions on Home cards ([#62](https://github.com/atlowChemi/nakama/issues/62))
+  - RPL-2b · Decisions in the conversation ([#63](https://github.com/atlowChemi/nakama/issues/63))
+  - RPL-2c · Decisions in the menu bar popover ([#64](https://github.com/atlowChemi/nakama/issues/64))
 
 ### RPL-3 · Inbox message module
 
+- **Issue:** [#65](https://github.com/atlowChemi/nakama/issues/65)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** HKH-2
@@ -81,6 +88,7 @@ PRD: [09 Replies](../prd/09-replies.md)
 
 ### RPL-4 · Composer and delivery tracking
 
+- **Issue:** [#66](https://github.com/atlowChemi/nakama/issues/66)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** RPL-3, CNV-3, RPL-P2
@@ -93,6 +101,7 @@ PRD: [09 Replies](../prd/09-replies.md)
 
 ### RPL-5 · Quick replies
 
+- **Issue:** [#67](https://github.com/atlowChemi/nakama/issues/67)
 - **Kind:** task
 - **Stage:** M3
 - **Blocked by:** RPL-3, HOM-3, RPL-P3, HKH-4

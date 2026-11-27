@@ -1,9 +1,11 @@
 # Plan 16: Stats
 
-PRD: [16 Stats](../prd/16-stats.md)
+PRD: [16 Stats](../prd/16-stats.md)\
+Milestone: [16 Stats](https://github.com/atlowChemi/nakama/milestone/16)
 
 ### STA-1 · Stats computation
 
+- **Issue:** [#112](https://github.com/atlowChemi/nakama/issues/112)
 - **Kind:** task
 - **Stage:** M10
 - **Blocked by:** SYN-1, SYN-2
@@ -16,6 +18,7 @@ PRD: [16 Stats](../prd/16-stats.md)
 
 ### STA-2 · Stats cache
 
+- **Issue:** [#113](https://github.com/atlowChemi/nakama/issues/113)
 - **Kind:** task
 - **Stage:** M10
 - **Blocked by:** STA-1
@@ -26,6 +29,7 @@ PRD: [16 Stats](../prd/16-stats.md)
 
 ### STA-3 · Stats screen
 
+- **Issue:** [#114](https://github.com/atlowChemi/nakama/issues/114)
 - **Kind:** task
 - **Stage:** M10
 - **Blocked by:** STA-2, SHL-2
@@ -34,7 +38,7 @@ PRD: [16 Stats](../prd/16-stats.md)
 - **Tests:** Rendering per sub-issue from fixtures; PRD 16 AC-6.
 - **Done when:** All sub-issues are closed.
 - **Sub-issues:**
-  - STA-3a · Period switch and headline numbers
-  - STA-3b · Activity heatmap, streaks and personal bests
-  - STA-3c · Commits by repo, your pull requests and co-authors
-  - STA-3d · Reviews and the sources footnote
+  - STA-3a · Period switch and headline numbers ([#115](https://github.com/atlowChemi/nakama/issues/115))
+  - STA-3b · Activity heatmap, streaks and personal bests ([#116](https://github.com/atlowChemi/nakama/issues/116))
+  - STA-3c · Commits by repo, your pull requests and co-authors ([#117](https://github.com/atlowChemi/nakama/issues/117))
+  - STA-3d · Reviews and the sources footnote ([#118](https://github.com/atlowChemi/nakama/issues/118))

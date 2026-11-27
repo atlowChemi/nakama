@@ -1,9 +1,11 @@
 # Plan 13: Git, GitHub and Linear sync
 
-PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)
+PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)\
+Milestone: [13 Git, GitHub and Linear sync](https://github.com/atlowChemi/nakama/milestone/13)
 
 ### SYN-P1 · Probe: sync sources
 
+- **Issue:** [#89](https://github.com/atlowChemi/nakama/issues/89)
 - **Kind:** probe
 - **Stage:** M8
 - **Blocked by:** none
@@ -17,6 +19,7 @@ PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)
 
 ### SYN-D1 · Decision: GitHub access and git reading
 
+- **Issue:** [#90](https://github.com/atlowChemi/nakama/issues/90)
 - **Kind:** decision
 - **Stage:** M8
 - **Blocked by:** SYN-P1
@@ -28,6 +31,7 @@ PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)
 
 ### SYN-1 · Repositories and local git
 
+- **Issue:** [#91](https://github.com/atlowChemi/nakama/issues/91)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SYN-D1, ING-2
@@ -40,6 +44,7 @@ PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)
 
 ### SYN-2 · GitHub sync
 
+- **Issue:** [#92](https://github.com/atlowChemi/nakama/issues/92)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SYN-D1, ING-2
@@ -52,6 +57,7 @@ PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)
 
 ### SYN-3 · Linear key and sync
 
+- **Issue:** [#93](https://github.com/atlowChemi/nakama/issues/93)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SYN-P1, INS-7
@@ -63,6 +69,7 @@ PRD: [13 Git, GitHub and Linear sync](../prd/13-git-github-linear-sync.md)
 
 ### SYN-4 · Sync status and egress check
 
+- **Issue:** [#94](https://github.com/atlowChemi/nakama/issues/94)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SYN-2, SYN-3

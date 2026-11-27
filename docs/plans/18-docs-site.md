@@ -1,9 +1,11 @@
 # Plan 18: Docs site
 
-PRD: [18 Docs site](../prd/18-docs-site.md)
+PRD: [18 Docs site](../prd/18-docs-site.md)\
+Milestone: [18 Docs site](https://github.com/atlowChemi/nakama/milestone/18)
 
 ### DOC-D1 · Decision: site generator
 
+- **Issue:** [#125](https://github.com/atlowChemi/nakama/issues/125)
 - **Kind:** decision
 - **Stage:** parallel
 - **Blocked by:** none
@@ -15,6 +17,7 @@ PRD: [18 Docs site](../prd/18-docs-site.md)
 
 ### DOC-1 · Site skeleton and Cloudflare Workers deploy
 
+- **Issue:** [#126](https://github.com/atlowChemi/nakama/issues/126)
 - **Kind:** task
 - **Stage:** parallel
 - **Blocked by:** DOC-D1, FND-1
@@ -27,6 +30,7 @@ PRD: [18 Docs site](../prd/18-docs-site.md)
 
 ### DOC-2 · Get started, guides and privacy
 
+- **Issue:** [#127](https://github.com/atlowChemi/nakama/issues/127)
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** DOC-1
@@ -39,6 +43,7 @@ PRD: [18 Docs site](../prd/18-docs-site.md)
 
 ### DOC-3 · Generated reference
 
+- **Issue:** [#128](https://github.com/atlowChemi/nakama/issues/128)
 - **Kind:** task
 - **Stage:** M7
 - **Blocked by:** DOC-1, MCP-2, HKH-2
@@ -50,6 +55,7 @@ PRD: [18 Docs site](../prd/18-docs-site.md)
 
 ### DOC-4 · Contributor pages
 
+- **Issue:** [#129](https://github.com/atlowChemi/nakama/issues/129)
 - **Kind:** task
 - **Stage:** parallel
 - **Blocked by:** DOC-1
@@ -61,6 +67,7 @@ PRD: [18 Docs site](../prd/18-docs-site.md)
 
 ### DOC-5 · Design screenshots
 
+- **Issue:** [#130](https://github.com/atlowChemi/nakama/issues/130)
 - **Kind:** task
 - **Stage:** parallel
 - **Blocked by:** none

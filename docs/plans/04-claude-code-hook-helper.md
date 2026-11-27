@@ -1,9 +1,11 @@
 # Plan 04: Claude Code hook helper
 
-PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)
+PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)\
+Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/milestone/4)
 
 ### HKH-1 · Helper binary skeleton
 
+- **Issue:** [#19](https://github.com/atlowChemi/nakama/issues/19)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** SCH-1, FND-1
@@ -17,6 +19,7 @@ PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)
 
 ### HKH-2 · Core hook mapping
 
+- **Issue:** [#20](https://github.com/atlowChemi/nakama/issues/20)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** HKH-1
@@ -31,6 +34,7 @@ PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)
 
 ### HKH-P1 · Probe: permission events in Desktop
 
+- **Issue:** [#21](https://github.com/atlowChemi/nakama/issues/21)
 - **Kind:** probe
 - **Stage:** M2
 - **Blocked by:** none
@@ -45,6 +49,7 @@ PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)
 
 ### HKH-P2 · Probe: `agent_needs_input` versus Desktop `wrap_up`
 
+- **Issue:** [#22](https://github.com/atlowChemi/nakama/issues/22)
 - **Kind:** probe
 - **Stage:** M2
 - **Blocked by:** none
@@ -57,6 +62,7 @@ PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)
 
 ### HKH-3 · Attention mapping
 
+- **Issue:** [#23](https://github.com/atlowChemi/nakama/issues/23)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HKH-2, HKH-P1
@@ -70,6 +76,7 @@ PRD: [04 Claude Code hook helper](../prd/04-claude-code-hook-helper.md)
 
 ### HKH-4 · Desktop enrichment
 
+- **Issue:** [#24](https://github.com/atlowChemi/nakama/issues/24)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HKH-2, HKH-P2

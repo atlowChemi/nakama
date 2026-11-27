@@ -1,9 +1,11 @@
 # Plan 14: Workstreams and Summary
 
-PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
+PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)\
+Milestone: [14 Workstreams and Summary](https://github.com/atlowChemi/nakama/milestone/14)
 
 ### SUM-1 · Workstream model and provenance
 
+- **Issue:** [#95](https://github.com/atlowChemi/nakama/issues/95)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** ING-2
@@ -15,6 +17,7 @@ PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
 
 ### SUM-2 · Synced workstreams and branch linking
 
+- **Issue:** [#96](https://github.com/atlowChemi/nakama/issues/96)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SUM-1, SYN-1, SYN-2, SYN-3
@@ -26,6 +29,7 @@ PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
 
 ### SUM-3 · Agent reports and the SessionStart reminder
 
+- **Issue:** [#97](https://github.com/atlowChemi/nakama/issues/97)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SUM-1, MCP-2
@@ -37,6 +41,7 @@ PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
 
 ### SUM-4 · Phase status and next step
 
+- **Issue:** [#98](https://github.com/atlowChemi/nakama/issues/98)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SUM-2
@@ -47,6 +52,7 @@ PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
 
 ### SUM-5 · Summary screen
 
+- **Issue:** [#99](https://github.com/atlowChemi/nakama/issues/99)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SUM-4, SHL-2
@@ -55,13 +61,14 @@ PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
 - **Tests:** Component tests per sub-issue; PRD 14 AC-6 and AC-7; axe in both themes.
 - **Done when:** All sub-issues are closed.
 - **Sub-issues:**
-  - SUM-5a · Workstream cards with phase track and phase table
-  - SUM-5b · Repo filter
-  - SUM-5c · Not linked list and the Link action
-  - SUM-5d · Sources legend and italic inferred rendering
+  - SUM-5a · Workstream cards with phase track and phase table ([#100](https://github.com/atlowChemi/nakama/issues/100))
+  - SUM-5b · Repo filter ([#101](https://github.com/atlowChemi/nakama/issues/101))
+  - SUM-5c · Not linked list and the Link action ([#102](https://github.com/atlowChemi/nakama/issues/102))
+  - SUM-5d · Sources legend and italic inferred rendering ([#103](https://github.com/atlowChemi/nakama/issues/103))
 
 ### SUM-6 · Home summary strip
 
+- **Issue:** [#104](https://github.com/atlowChemi/nakama/issues/104)
 - **Kind:** task
 - **Stage:** M8
 - **Blocked by:** SUM-4, HOM-2
@@ -73,6 +80,7 @@ PRD: [14 Workstreams and Summary](../prd/14-workstreams-and-summary.md)
 
 ### SUM-D1 · Design: confirm and dismiss inferred facts
 
+- **Issue:** [#105](https://github.com/atlowChemi/nakama/issues/105)
 - **Kind:** design
 - **Stage:** M9
 - **Blocked by:** none
