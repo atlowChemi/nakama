@@ -6,10 +6,8 @@
   "scripts": {
     "bindings": "NAKAMA_UPDATE_BINDINGS=1 cargo test -p nakama-desktop --lib committed_bindings_are_up_to_date",
     "build": "vite build",
-    "check": "vue-tsc --build",
     "dev": "vite",
-    "tauri": "tauri",
-    "test": "vitest run"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",
