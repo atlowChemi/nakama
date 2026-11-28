@@ -3,5 +3,38 @@ packages:
   - packages/*
   - site
 
+# The root's scripts are tasks too (lint, format and test run from the root).
+includeWorkspaceRoot: true
+
 cargo:
   enabled: true
+
+# Each task is a root script. `outputs: []` makes a task cacheable (it produces no files); tasks
+# whose script does not exist yet (check, test:js until the app lands) are skipped.
+tasks:
+  lint:js:
+    outputs: []
+  lint:rust:
+    outputs: []
+    concurrencyGroup: cargo
+  format:js:
+    outputs: []
+  format:rust:
+    outputs: []
+  check:
+    outputs: []
+  test:js:
+    outputs: []
+  test:rust:
+    outputs: []
+    concurrencyGroup: cargo
+
+# Cargo tasks share `target/`, so running two at once only makes them wait on Cargo's lock.
+concurrencyGroups:
+  cargo: 1
+
+pipelines:
+  lint: [lint:js, lint:rust]
+  format: [format:js, format:rust]
+  test: [test:js, test:rust]
+  verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:rust]

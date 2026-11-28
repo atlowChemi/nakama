@@ -5,13 +5,17 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "lint": "pnpm run lint:js && pnpm run lint:rust",
+    "lint": "pnpm pipeline lint --full",
     "lint:js": "oxlint --no-error-on-unmatched-pattern",
     "lint:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings",
     "lint:fix": "oxlint --fix && cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged",
-    "format": "oxfmt --check && cargo fmt --all --check",
+    "format": "pnpm pipeline format --full",
+    "format:js": "oxfmt --check",
+    "format:rust": "cargo fmt --all --check",
     "format:fix": "oxfmt && cargo fmt --all",
-    "test": "cargo test --workspace --locked"
+    "test": "pnpm pipeline test --full",
+    "test:rust": "cargo test --workspace --locked",
+    "verify": "pnpm pipeline verify --full"
   },
   "devDependencies": {
     "oxfmt": "0.80.0",

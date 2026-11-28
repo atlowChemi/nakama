@@ -52,6 +52,7 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Task           | Command           | Runs                                                       |
 | -------------- | ----------------- | ---------------------------------------------------------- |
 | Install        | `pnpm install`    | JS packages, the pinned Rust toolchain and crates          |
+| Verify         | `pnpm verify`     | Everything CI runs: lint, format, type check, tests        |
 | Lint           | `pnpm lint`       | oxlint and clippy (warnings are errors)                    |
 | Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
@@ -59,6 +60,10 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Test           | `pnpm test`       | `cargo test` (Vitest joins with the app, FND-3)            |
 | Run the app    | `pnpm tauri dev`  | The Tauri app (arrives with FND-3)                         |
 | Generate types | `pnpm codegen`    | JSON Schema and TypeScript from Rust (arrives with SCH-3)  |
+
+`verify`, `lint`, `format` and `test` are [pnpm pipelines](https://pnpm.io/cli/pipeline) defined in
+`pnpm-workspace.yaml`: their tasks (`lint:js`, `lint:rust`, …) run in parallel, Cargo tasks one at a
+time, and unchanged results come from pnpm's cache. Run a single task with `pnpm run lint:rust`.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see
