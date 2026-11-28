@@ -1,0 +1,427 @@
+//! Session events: the envelope and the ten event kinds (PRD 02 FR-2 and FR-3).
+//!
+//! Body fields follow the Claude Code hook mapping in PRD 04. Previews are plain strings here;
+//! their limits are in [`crate::limits`] and become schema constraints in SCH-2.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+/// One thing that happened in an agent session.
+///
+/// The envelope fields identify the session and order the event; the [`EventBody`] is nested under
+/// `body` and tagged by `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionEvent {
+    /// Schema version the producer wrote this event with ([`crate::SCHEMA_VERSION`]).
+    pub schema_version: u32,
+    /// Producer-generated id, unique per event; the backend drops an id it has already stored.
+    pub id: String,
+    /// When the producer saw the event, in microseconds since the Unix epoch.
+    #[serde(rename = "timestamp_us")]
+    pub timestamp: Timestamp,
+    /// The session this event belongs to.
+    pub session: SessionKey,
+    /// The tool whose hook produced the event (spec question Q28).
+    pub tool: ReportingTool,
+    /// PID of the agent process, used for liveness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// The session's working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The session that started this one, such as the dispatcher of a background job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session: Option<SessionKey>,
+    /// Path of the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), for replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_socket: Option<String>,
+    /// What happened.
+    pub body: EventBody,
+}
+
+/// A point in time with microsecond precision: microseconds since the Unix epoch.
+///
+/// Microseconds order events that fire within the same millisecond (spec question Q3); ties are
+/// broken by kind in the reducer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Timestamp(u64);
+
+impl Timestamp {
+    /// A timestamp from microseconds since the Unix epoch.
+    #[must_use]
+    pub const fn from_micros(micros: u64) -> Self {
+        Self(micros)
+    }
+
+    /// Microseconds since the Unix epoch.
+    #[must_use]
+    pub const fn as_micros(self) -> u64 {
+        self.0
+    }
+
+    /// The current time. A clock before the Unix epoch reads as the epoch.
+    #[must_use]
+    pub fn now() -> Self {
+        let micros = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_micros());
+        Self(u64::try_from(micros).unwrap_or(u64::MAX))
+    }
+}
+
+/// Identifies a session: the source and the source's own session id (`claude-code:<session_id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionKey {
+    /// The integration the session reports through.
+    pub source: Source,
+    /// The session id the source assigned.
+    pub id: String,
+}
+
+/// The integration a session reports through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    /// Claude Code hooks, in the CLI, IDEs or Claude Desktop, and any tool that imports them.
+    ClaudeCode,
+    /// The OpenCode plugin (PRD 11).
+    #[serde(rename = "opencode")]
+    OpenCode,
+}
+
+/// The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).
+///
+/// Every process that runs the hook is reported; this says what it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReportingTool {
+    /// Claude Code itself.
+    ClaudeCode,
+    /// A Claude Code background job or daemon worker (`CLAUDE_JOB_DIR` set). Its dispatching
+    /// session, when known, is the event's `parent_session`.
+    ClaudeCodeBackgroundJob,
+    /// Another agent, recognized by its environment markers and reported under its own name
+    /// (for example a CLI that imports Claude Code's hooks, or OpenCode).
+    OtherAgent {
+        /// The agent's name.
+        name: String,
+    },
+    /// A process that ran the hook but was not recognized. Never reported as Claude Code.
+    Unknown {
+        /// The process name, when it could be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process_name: Option<String>,
+    },
+}
+
+/// What happened in a session, tagged by `kind` and nested under the envelope's `body`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum EventBody {
+    /// The session started or resumed (`SessionStart`).
+    #[serde(rename = "session.started")]
+    SessionStarted(SessionStarted),
+    /// Session-level facts changed: title, plan, sub-agents, mode.
+    #[serde(rename = "session.updated")]
+    SessionUpdated(SessionUpdated),
+    /// The session ended (`SessionEnd`).
+    #[serde(rename = "session.ended")]
+    SessionEnded(SessionEnded),
+    /// The user submitted a prompt (`UserPromptSubmit`).
+    #[serde(rename = "turn.started")]
+    TurnStarted(TurnStarted),
+    /// The agent is about to run a tool (`PreToolUse`).
+    #[serde(rename = "tool.started")]
+    ToolStarted(ToolStarted),
+    /// A tool call finished (`PostToolUse`, `PostToolUseFailure`).
+    #[serde(rename = "tool.finished")]
+    ToolFinished(ToolFinished),
+    /// The session is blocked on the user: a permission or a question.
+    #[serde(rename = "attention.requested")]
+    AttentionRequested(AttentionRequested),
+    /// A permission or question was settled.
+    #[serde(rename = "attention.resolved")]
+    AttentionResolved(AttentionResolved),
+    /// The turn ended (`Stop`, or a manual compaction).
+    #[serde(rename = "turn.finished")]
+    TurnFinished(TurnFinished),
+    /// The turn ended with an error (`StopFailure`).
+    #[serde(rename = "turn.failed")]
+    TurnFailed(TurnFailed),
+}
+
+impl EventBody {
+    /// The `kind` tag this body is serialized with, such as `"turn.started"`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::SessionStarted(_) => "session.started",
+            Self::SessionUpdated(_) => "session.updated",
+            Self::SessionEnded(_) => "session.ended",
+            Self::TurnStarted(_) => "turn.started",
+            Self::ToolStarted(_) => "tool.started",
+            Self::ToolFinished(_) => "tool.finished",
+            Self::AttentionRequested(_) => "attention.requested",
+            Self::AttentionResolved(_) => "attention.resolved",
+            Self::TurnFinished(_) => "turn.finished",
+            Self::TurnFailed(_) => "turn.failed",
+        }
+    }
+}
+
+/// Body of `session.started`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionStarted {
+    /// The session's title, if one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Path of the session's transcript file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
+    /// The agent's permission mode, as the agent names it (for example `default` or `plan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// The agent's reasoning effort, as the agent names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Body of `session.updated`. Only the facts that changed are present.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUpdated {
+    /// The session's new title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Path of the session's transcript file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
+    /// The agent's permission mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// The agent's reasoning effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent's current plan, replacing any earlier one (PRD 04 FR-9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+    /// A sub-agent started or stopped (`SubagentStart`, `SubagentStop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentActivity>,
+}
+
+/// An agent's plan: its steps in order, each with a status.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// The steps, in order.
+    pub steps: Vec<PlanStep>,
+}
+
+impl Plan {
+    /// Progress as (completed steps, total steps), for "step 2 of 4".
+    #[must_use]
+    pub fn progress(&self) -> (usize, usize) {
+        let completed = self
+            .steps
+            .iter()
+            .filter(|step| step.status == PlanStepStatus::Completed)
+            .count();
+        (completed, self.steps.len())
+    }
+}
+
+/// One step of a [`Plan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    /// What the step does.
+    pub content: String,
+    /// Where the step stands.
+    pub status: PlanStepStatus,
+}
+
+/// Where a [`PlanStep`] stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    /// Not started.
+    Pending,
+    /// Being worked on.
+    InProgress,
+    /// Done.
+    Completed,
+}
+
+/// A sub-agent starting or stopping inside a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentActivity {
+    /// The sub-agent's id.
+    pub agent_id: String,
+    /// The sub-agent's type, as the agent names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// Whether it started or stopped.
+    pub state: SubagentState,
+}
+
+/// Whether a sub-agent started or stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentState {
+    /// The sub-agent started.
+    Started,
+    /// The sub-agent stopped.
+    Stopped,
+}
+
+/// Body of `session.ended`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionEnded {
+    /// Why the session ended, as the agent names it (for example `logout` or `clear`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Body of `turn.started`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnStarted {
+    /// The agent's id for this prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    /// The start of the prompt, truncated to [`crate::limits::MAX_PREVIEW_CHARS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_preview: Option<String>,
+    /// The session's title (`session_title`), if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The agent's permission mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// The agent's reasoning effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Body of `tool.started`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolStarted {
+    /// The agent's id for this tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    /// The tool's name, such as `Bash`.
+    pub tool_name: String,
+    /// A one-line summary of the call (the first line of a command, a file path), truncated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// Body of `tool.finished`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolFinished {
+    /// The agent's id for this tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    /// The tool's name.
+    pub tool_name: String,
+    /// Whether the call succeeded. Tool output is never forwarded.
+    pub outcome: ToolOutcome,
+}
+
+/// How a tool call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    /// `PostToolUse`.
+    Succeeded,
+    /// `PostToolUseFailure`.
+    Failed,
+}
+
+/// Body of `attention.requested`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionRequested {
+    /// The tool call this attention belongs to, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    /// What the session is waiting for.
+    pub request: AttentionRequest,
+}
+
+/// What a session is waiting for, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AttentionRequest {
+    /// The agent wants permission to run a tool (`PermissionRequest`, `Notification`
+    /// `permission_prompt`).
+    Permission {
+        /// The tool asking for permission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
+        /// A one-line summary of the call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        /// The agent's own message about the prompt, truncated.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The agent asked the user a question.
+    Question {
+        /// Where the question came from.
+        origin: QuestionOrigin,
+        /// The question, truncated to [`crate::limits::MAX_QUESTION_CHARS`].
+        question: String,
+        /// The options offered, at most [`crate::limits::MAX_OPTIONS`].
+        #[serde(default)]
+        options: Vec<AttentionOption>,
+        /// Whether more than one option may be chosen.
+        #[serde(default)]
+        multi_select: bool,
+    },
+}
+
+/// Where a question came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionOrigin {
+    /// The agent's question tool (`AskUserQuestion`), asked mid-turn.
+    AskUserQuestion,
+    /// A question that ends the turn, such as Claude Desktop's (PRD 04 FR-8): the following
+    /// `turn.finished` leaves the session waiting on the user.
+    EndOfTurn,
+    /// An MCP server's dialog (`Elicitation`).
+    McpElicitation,
+}
+
+/// One option offered with a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionOption {
+    /// The option's label, as shown on a quick-reply button.
+    pub label: String,
+    /// A longer description, if the agent gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Body of `attention.resolved`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionResolved {
+    /// The tool call whose attention was settled, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+}
+
+/// Body of `turn.finished`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFinished {
+    /// The start of the agent's last message (`last_assistant_message`), truncated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_preview: Option<String>,
+}
+
+/// Body of `turn.failed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFailed {
+    /// The error, as the agent reported it, truncated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
