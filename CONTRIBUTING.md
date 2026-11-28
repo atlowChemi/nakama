@@ -58,7 +58,7 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
 | Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
 | Type check     | `pnpm check`      | `vue-tsc` over the app's `.vue` and `.ts` files            |
-| Test           | `pnpm test`       | `cargo test` (`pnpm test:js` runs Vitest)                  |
+| Test           | `pnpm test`       | `cargo test` and Vitest                                    |
 | Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
 | Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
 | Tauri CLI      | `pnpm tauri …`    | Any Tauri CLI command, run in `apps/desktop`               |
