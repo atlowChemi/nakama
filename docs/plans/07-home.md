@@ -53,3 +53,16 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Touches:** `apps/desktop/src/screens/home/**`
 - **Tests:** Each empty state per condition; axe in both themes; no horizontal scroll at 640 px.
 - **Done when:** PRD 07 AC-4 to AC-6 pass.
+
+### HOM-5 · Unread and tool labels on Home
+
+- **Issue:** [#136](https://github.com/atlowChemi/nakama/issues/136)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** ING-8, HOM-2, SHL-D2
+- **Build:** Unread marking and ordering in Projects, the unread count on the Idle card, and tool
+  labels on rows, as designed in SHL-D2.
+- **Touches:** `apps/desktop/src/screens/home/**`, `apps/desktop/src/components/status/**`
+- **Tests:** Fixtures with unread and non-Claude sessions render as designed; ordering; the Idle card
+  count.
+- **Done when:** PRD 07 FR-5a is met.

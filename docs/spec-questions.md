@@ -243,35 +243,6 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
   the window is open so ⌘Tab and Mission Control work.
 - **Blocks:** SHL-3.
 
-### Q28 · Inherited environment and other agents using Claude Code's hooks
-
-- **Spec:** Hooks in `~/.claude/settings.json` report Claude Code sessions; the helper captures
-  `CLAUDE_CODE_MESSAGING_SOCKET` from its environment.
-- **Issues (found in prior art):**
-  1. Background jobs and daemon workers (`CLAUDE_JOB_DIR`) and agents a session starts inherit the
-     session's environment, including `CLAUDE_CODE_MESSAGING_SOCKET`. Nakama could attribute their
-     events to the wrong session, or message the wrong session.
-  2. Other CLIs (Devin, Cursor, Grok and more) import `~/.claude/settings.json` hooks, so Nakama's
-     hooks fire for them and would show them as Claude Code sessions.
-  3. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` can remove variables from hook processes.
-- **Proposal:** Skip background jobs. Recognize importing CLIs by their environment markers and
-  report them under their own source (they are sessions the user may want to see) rather than as
-  Claude Code; skip them where the payload is not Claude's. Trust an inbox socket only when it belongs
-  to the hook's own session. Treat scrubbed variables as missing (messaging unavailable).
-- **Blocks:** HKH-5.
-
-### Q29 · A "done, not yet seen" state
-
-- **Spec:** Four statuses; Idle means the turn finished and nothing is blocked.
-- **Prior art:** Orca ranks sessions as Needs you, then recently finished and not yet looked at, then
-  Working, then stale, then Idle.
-- **Issue:** On Home, a session that just finished its task looks the same as one idle for hours,
-  though the first usually wants a look.
-- **Proposal:** Keep the four statuses (the status machine is settled), and add a presentation-only
-  "finished, not yet seen" marker on Idle sessions whose turn ended since you last opened them, used
-  for ordering on Home and in Agents. It never drives the badge or notifications.
-- **Blocks:** None (a later addition to HOM-1 and CNV-2).
-
 ## Answered
 
 ### Q2 · Socket framing and the return channel
@@ -345,3 +316,32 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
 - **Proposal:** macOS 14 or later, Apple Silicon and Intel (universal) unless the build cost is high,
   then Apple Silicon only.
 - **Answer (2026-11-27):** macOS 15 Sequoia or later, Apple Silicon only.
+
+### Q28 · Inherited environment and other agents using Claude Code's hooks
+
+- **Spec:** Hooks in `~/.claude/settings.json` report Claude Code sessions; the helper captures
+  `CLAUDE_CODE_MESSAGING_SOCKET` from its environment.
+- **Issues (found in prior art):**
+  1. Background jobs and daemon workers (`CLAUDE_JOB_DIR`) and agents a session starts inherit the
+     session's environment, including `CLAUDE_CODE_MESSAGING_SOCKET`. Nakama could attribute their
+     events to the wrong session, or message the wrong session.
+  2. Other CLIs (Devin, Cursor, Grok and more) import `~/.claude/settings.json` hooks, so Nakama's
+     hooks fire for them and would show them as Claude Code sessions.
+  3. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` can remove variables from hook processes.
+- **Proposal:** Skip background jobs. Recognize importing CLIs by their environment markers and
+  report them under their own source (they are sessions the user may want to see) rather than as
+  Claude Code; skip them where the payload is not Claude's. Trust an inbox socket only when it belongs
+  to the hook's own session. Treat scrubbed variables as missing (messaging unavailable).
+- **Answer (2026-11-28):** Show everything that ran the hook, and mark which tool it is: Claude Code, a Claude Code background job, another agent that imports the hooks (by name), or an unknown tool. Nothing is skipped. Inherited socket paths are still not trusted.
+
+### Q29 · A "done, not yet seen" state
+
+- **Spec:** Four statuses; Idle means the turn finished and nothing is blocked.
+- **Prior art:** Orca ranks sessions as Needs you, then recently finished and not yet looked at, then
+  Working, then stale, then Idle.
+- **Issue:** On Home, a session that just finished its task looks the same as one idle for hours,
+  though the first usually wants a look.
+- **Proposal:** Keep the four statuses (the status machine is settled), and add a presentation-only
+  "finished, not yet seen" marker on Idle sessions whose turn ended since you last opened them, used
+  for ordering on Home and in Agents. It never drives the badge or notifications.
+- **Answer (2026-11-28):** Yes: an **Unread** state for sessions not waiting on you whose agent posted a message you have not seen. It is layered on Idle (the status machine is unchanged), clears when you open the conversation, send a new prompt, or mark it read, and never drives the menu bar badge. Its look is a design task (SHL-D2).

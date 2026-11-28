@@ -111,3 +111,17 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Tests:** Ancestry fixtures map to Claude Desktop, Terminal, an IDE and another launcher; ignored
   sessions are excluded from lists and notifications.
 - **Done when:** PRD 03 AC-9 and AC-10 pass.
+
+### ING-8 · Tool and unread state
+
+- **Issue:** [#134](https://github.com/atlowChemi/nakama/issues/134)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** ING-2, HKH-5
+- **Build:** Store the reporting tool per session; track when each session's last assistant message
+  arrived and when you last saw it; derive Unread (PRD 03, FR-18b); commands to mark seen and mark
+  read; clear on the next `turn.started`.
+- **Touches:** `crates/nakama-core/src/reducer*`, `crates/nakama-core/src/store*`, typed commands
+- **Tests:** Unread after a finished turn with a message; cleared by opening, by a new prompt and by
+  mark read; never set while Needs you; never counted in the badge.
+- **Done when:** Sessions expose tool and unread state to the UI.

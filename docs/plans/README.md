@@ -87,15 +87,15 @@ process exits; the menu bar shows the count, notifications fire, and the full wi
 Home gains counts and Needs you cards (read-only). The installer repairs itself and detects managed
 settings.
 
-Tasks: ING-P1, ING-5, ING-6, ING-7, HKH-P1, HKH-P2, HKH-3, HKH-4, HKH-5, HKH-6, INS-4, INS-5, INS-8,
-SHL-2, SHL-P1, SHL-3, SHL-4, SHL-D1, SHL-5, HOM-2, HOM-3, HOM-4.
+Tasks: ING-P1, ING-5, ING-6, ING-7, ING-8, HKH-P1, HKH-P2, HKH-3, HKH-4, HKH-5, HKH-6, INS-4, INS-5,
+INS-8, SHL-2, SHL-P1, SHL-3, SHL-4, SHL-D1, SHL-D2, SHL-5, HOM-2, HOM-3, HOM-4, HOM-5.
 
 ### M3 · Read and reply
 
 The Agents screen shows conversations live; permissions, quick replies and messages work from Home,
 the popover and the conversation.
 
-Tasks: SCH-4, CNV-P1, CNV-D1, CNV-1, CNV-2, CNV-3, CNV-4, CNV-5, RPL-P1, RPL-P2, RPL-P3, RPL-1, RPL-2,
+Tasks: SCH-4, CNV-P1, CNV-D1, CNV-1, CNV-2, CNV-3, CNV-4, CNV-5, CNV-6, RPL-P1, RPL-P2, RPL-P3, RPL-1, RPL-2,
 RPL-3, RPL-4, RPL-5.
 
 ### M4 · Know your budget

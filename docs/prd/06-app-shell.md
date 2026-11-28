@@ -60,7 +60,9 @@ language, theming, navigation, search and accessibility rules every screen inher
   it currently is. The choice persists and applies immediately.
 - **FR-13** Color carries meaning only: amber means needs you, blue means working, gray means idle.
   Each status also has its own dot shape (solid, spinning ring, hollow ring), so status never relies
-  on hue. Shared status pill and dot components implement this once.
+  on hue. Shared status pill and dot components implement this once. They also cover **Unread**
+  (PRD 03, FR-18b), whose look is set by a design task (spec question Q29), and a label for the tool
+  that reports a session when it is not Claude Code.
 - **FR-14** Inter for interface text; JetBrains Mono for paths, commands, ids, times and numbers.
 - **FR-15** Text contrast at least 4.5:1, targets at least 44 px, real buttons and links, visible
   focus, and full keyboard use (sidebar, filters, cards, popover, palette).

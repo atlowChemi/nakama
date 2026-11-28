@@ -78,14 +78,15 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   `PreToolUse` with the same agent id, agent type, tool name and input; open tool calls are capped
   (interrupted calls never resolve).
 
-### Guards (spec question Q28)
+### Tools and environment (spec question Q28)
 
-- **FR-12** Background work: when `CLAUDE_JOB_DIR` is set (Claude's background jobs and daemon
-  workers), the helper exits without forwarding, since those processes inherit their dispatcher's
-  environment.
-- **FR-13** Other agents that import `~/.claude/settings.json` hooks (for example Devin, Cursor and
-  Grok CLIs) are recognized by their environment markers and either skipped or reported under their
-  own source, never as Claude Code sessions.
+- **FR-12** Every process that runs the hook is reported; nothing is skipped. Each event carries the
+  **tool** that ran it, so the UI can say what it is (spec question Q28).
+- **FR-13** Tool detection: Claude Code itself; Claude Code background jobs and daemon workers
+  (`CLAUDE_JOB_DIR` set), reported as background work of their dispatching session where it can be
+  identified; and other agents that import `~/.claude/settings.json` hooks (for example Devin, Cursor
+  and Grok CLIs), recognized by their environment markers and reported under their own name. An
+  unrecognized importer is reported as "unknown tool" with its process name, never as Claude Code.
 - **FR-14** The inbox socket path is only trusted when it belongs to the hook's own session (for
   example by checking the socket's owning PID against the agent PID), because child processes
   inherit `CLAUDE_CODE_MESSAGING_SOCKET` from a parent session.

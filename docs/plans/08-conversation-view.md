@@ -92,3 +92,15 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Touches:** `apps/desktop/src/screens/agents/conversation*`
 - **Tests:** Appears and resolves with attention events.
 - **Done when:** A pending attention shows inline in the conversation.
+
+### CNV-6 · Unread in Agents
+
+- **Issue:** [#137](https://github.com/atlowChemi/nakama/issues/137)
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** ING-8, CNV-2, SHL-D2
+- **Build:** The Unread filter chip and count, unread row marking, marking seen on open, "Mark as
+  read", and tool labels on rows and the header.
+- **Touches:** `apps/desktop/src/screens/agents/**`
+- **Tests:** Opening a conversation clears Unread; Mark as read clears it; chip counts match.
+- **Done when:** PRD 08 FR-2a is met.

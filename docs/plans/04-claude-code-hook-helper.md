@@ -94,19 +94,22 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Tests:** PRD 04 AC-6 with fixtures.
 - **Done when:** A Desktop question shows as Needs you with options, and plan progress is stored.
 
-### HKH-5 · Guards for background jobs and other agents
+### HKH-5 · Tool detection and environment guards
 
 - **Issue:** [#131](https://github.com/atlowChemi/nakama/issues/131)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HKH-2
-- **Build:** Skip forwarding when `CLAUDE_JOB_DIR` is set; recognize other CLIs that import
-  `~/.claude/settings.json` hooks (Devin, Cursor, Grok and others, by their environment markers) and
-  skip or relabel them per spec question Q28; trust the inbox socket path only when it belongs to the
-  hook's own session; forward without variables an environment scrub removed.
+- **Build:** Report every process that runs the hook, with the tool that ran it (spec question Q28):
+  Claude Code; Claude Code background jobs (`CLAUDE_JOB_DIR`), tied to their dispatching session
+  where possible; other CLIs that import `~/.claude/settings.json` hooks (Devin, Cursor, Grok and
+  others, by environment markers), under their own name; unknown importers by process name. Trust the
+  inbox socket path only when it belongs to the hook's own session; forward without variables an
+  environment scrub removed.
 - **Touches:** `crates/nakama-helper/src/hook/guards*`
-- **Tests:** Fixture environments for each case: background job skipped, foreign agent skipped or
-  relabelled, inherited socket path dropped, scrubbed environment still forwards.
+- **Tests:** Fixture environments for each case: background job labelled and tied to its dispatcher,
+  each known importer labelled, an unknown importer labelled by process name, inherited socket path
+  dropped, scrubbed environment still forwards.
 - **Done when:** PRD 04 FR-12 to FR-15 are met.
 
 ### HKH-6 · Additional lifecycle hooks

@@ -90,6 +90,7 @@ docs/
   plans/             Implementation plans, one per PRD, plus the overall order
   probes/            Results of short experiments that test unverified assumptions
   adr/               Architecture decision records
+  spec.md            The product specification
   spec-questions.md  Open questions about the spec, for the maintainer
   prior-art.md       Related projects and what Nakama learned from them
 ```

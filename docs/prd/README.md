@@ -56,8 +56,8 @@ organized by **what can ship and be accepted independently**, following the data
 
 Every PRD has: goal, user stories, functional requirements (`FR-n`), acceptance criteria (`AC-n`,
 each testable), out of scope, dependencies, the spec's "Not yet tested" items it depends on, open
-options where the spec leaves a choice, and design references. Requirements trace to spec sections
-by name.
+options where the spec leaves a choice, and design references. Requirements trace to sections of the
+[product spec](../spec.md) by name.
 
 The design canvas is the visual reference for every screen, in dark and light. Its boards: Home,
 Summary, Agents, Usage, Stats, Settings (Appearance), Connect Claude Code (the installer's review

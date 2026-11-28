@@ -34,6 +34,9 @@ workstreams and agent panels.
 - **FR-5 Projects.** Sessions grouped by working directory (project name and path) with a status
   summary per project. Each row: status pill, title, meta (launching app and current tool or last
   event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
+- **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the
+  Idle card shows how many are unread ("3 idle · 2 unread"). Rows show the tool when it is not
+  Claude Code (PRD 03, FR-18a and FR-18b).
 - **FR-6 Agent panels.** Live panels, each labelled "drawn by <session> · <age>". Provided by
   PRD 12; hidden until then.
 - **FR-7 Empty states.** Nothing connected (points to onboarding), no sessions yet, nothing needs

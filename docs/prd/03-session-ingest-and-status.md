@@ -74,6 +74,19 @@ without polling.
 - **FR-18** An ignore list (by working directory prefix or launcher) hides matching sessions from
   every view and from notifications. It is edited in Settings (PRD 05).
 
+### Tool and unread state
+
+- **FR-18a Tool.** Each session records the tool that reports it (Claude Code, a Claude Code
+  background job, or another agent that imports Claude Code hooks, by name), shown wherever the
+  session appears (spec question Q28).
+- **FR-18b Unread** (spec question Q29). A session that is not waiting on you, but whose agent posted
+  a message you have not seen, is **Unread**: its turn finished with a message after the time you
+  last saw the session. It is a presentation state layered on Idle, so the four-state status machine
+  is unchanged. It clears when you open the session's conversation in Nakama, when you send the
+  session a new prompt (from anywhere, through `UserPromptSubmit`), or when you mark it read. Nakama
+  cannot tell when you read the reply in the session's own window without answering, so marking read
+  by hand is always available. Unread never drives the menu bar badge, which stays Needs you only.
+
 ### UI bridge
 
 - **FR-19** Typed Tauri commands list sessions and get one session; a typed event notifies the UI of

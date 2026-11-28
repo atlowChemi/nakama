@@ -85,6 +85,19 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
 - **Tests:** None (design).
 - **Done when:** The maintainer approves the boards.
 
+### SHL-D2 · Design: Unread and tool labels
+
+- **Issue:** [#135](https://github.com/atlowChemi/nakama/issues/135)
+- **Kind:** design
+- **Stage:** M2
+- **Blocked by:** none
+- **Build:** Add to the design canvas, in dark and light: how an Unread session looks (pill, dot shape
+  that differs from the other statuses without relying on hue, ordering on Home, the Agents chip and
+  "Mark as read"), and how a session's tool is labelled when it is not Claude Code.
+- **Touches:** The design canvas
+- **Tests:** None (design).
+- **Done when:** The maintainer approves the design.
+
 ### SHL-5 · Menu bar popover
 
 - **Issue:** [#43](https://github.com/atlowChemi/nakama/issues/43)

@@ -23,6 +23,9 @@ session and a details rail, without Nakama ever copying a transcript into its da
   live"). Rows show the status dot, title, time, status label with project and launching app, and a
   one-line preview (the ask, the current tool, or the last message).
 - **FR-2** The selected session is highlighted and reflected in the route.
+- **FR-2a Unread.** An Unread filter chip with its count; unread rows are marked; opening a session's
+  conversation marks it seen, and a "Mark as read" action covers replies read elsewhere (PRD 03,
+  FR-18b). Rows and the header show the tool when it is not Claude Code.
 
 ### Conversation
 
