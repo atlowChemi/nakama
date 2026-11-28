@@ -16,6 +16,7 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Touches:** `docs/probes/FND-P1-pnpm-cargo.md`
 - **Tests:** The write-up records versions, commands, output and timings.
 - **Done when:** The write-up states keep or fall back, and FND-1 can start from it.
+- **Outcome:** Keep pnpm as the entry point ([write-up](../probes/FND-P1-pnpm-cargo.md)).
 
 ### FND-D1 · Decision: UI framework
 
@@ -41,7 +42,9 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
   `rust-toolchain.toml`, the Cargo workspace with empty `nakama-schema`, `nakama-core` and
   `nakama-helper` crates, oxlint and oxfmt configs (warnings denied), `rustfmt.toml`, clippy lints.
   Verify how much of a Vue single-file component oxlint and oxfmt cover, and record any gap in
-  ADR 0001.
+  ADR 0001. Follow the FND-P1 consequences: Rust pinned exactly with the default profile, Tauri's
+  crate and npm packages pinned to the same minor version, `.pnpm/` ignored, pnpm's managed
+  `.cargo/config.toml` block committed.
 - **Touches:** repo root, `crates/*`
 - **Tests:** `pnpm lint`, `pnpm format`, `pnpm test` pass on the empty workspace; a deliberately
   unformatted file makes `pnpm format` fail (checked once, by hand, in the PR).
