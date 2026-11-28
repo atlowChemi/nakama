@@ -14,5 +14,5 @@
     "denyWarnings": true,
     "reportUnusedDisableDirectives": "error"
   },
-  "ignorePatterns": ["target", "dist", "coverage", ".pnpm"]
+  "ignorePatterns": ["target", "dist", "coverage", ".pnpm", "apps/desktop/src/bindings.ts"]
 }
