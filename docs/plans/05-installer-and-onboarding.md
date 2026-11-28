@@ -70,10 +70,12 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Stage:** M2
 - **Blocked by:** INS-2
 - **Build:** On every launch, verify every connected target and the guard script; repair drifted
-  entries and a moved app path, with backups; record repairs for Settings.
+  entries and a moved app path, with backups; record repairs for Settings. An install marker per
+  target tells "removed by the user" apart from "never installed", so a deliberate removal is shown
+  in Settings and never silently re-added.
 - **Touches:** `crates/nakama-core/src/installer/**`
-- **Tests:** App path changed: entries updated, other bytes unchanged; entry deleted by hand: restored
-  and recorded.
+- **Tests:** App path changed: entries updated, other bytes unchanged; entry removed by the user:
+  not re-added, and shown as removed in Settings.
 - **Done when:** PRD 05 AC-4 passes.
 
 ### INS-5 · Managed settings detection
@@ -88,6 +90,21 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Touches:** `crates/nakama-core/src/installer/managed*`, the review screen
 - **Tests:** Fixtures for each flag: Connect blocked, nothing written, message shown.
 - **Done when:** PRD 05 AC-6 passes.
+
+### INS-8 · Version-aware hook plan
+
+- **Issue:** [#133](https://github.com/atlowChemi/nakama/issues/133)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** INS-2, HKH-P1
+- **Build:** Read the installed Claude Code version; install only the hooks it supports and delivers
+  reliably (from HKH-P1); retire entries an older version rejects; change nothing installed for a
+  known version when the version cannot be read; install hooks that never return a decision as
+  `async` where supported.
+- **Touches:** `crates/nakama-core/src/installer/targets/claude_hooks*`
+- **Tests:** Plans for a table of versions, including an unreadable version and a downgrade; the
+  review diff shows only the planned hooks.
+- **Done when:** PRD 05 FR-11a is met.
 
 ### INS-D1 · Design: onboarding and Settings sections
 

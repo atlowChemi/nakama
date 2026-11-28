@@ -12,7 +12,8 @@ Milestone: [10 Usage and cost](https://github.com/atlowChemi/nakama/milestone/10
 - **Build:** On the owner's plan and current Claude Code version, log status line payloads from a CLI
   session and check whether `rate_limits` is present and its shape. Wrap the owner's existing status
   line command with a pass-through script and compare outputs. Check whether Desktop's Code tab runs
-  the status line at all.
+  the status line at all. Note, without adopting it, whether Claude's OAuth usage endpoint (used by
+  prior art) would cover Desktop-only users (spec question Q14).
 - **Touches:** `docs/probes/USG-P1-statusline.md`
 - **Tests:** Recorded payloads (sanitized) and output comparisons.
 - **Done when:** The write-up confirms the field and the wrapping approach, and answers the Desktop

@@ -14,7 +14,7 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   Kept small and fast to start (no async runtime on this path).
 - **Touches:** `crates/nakama-helper/**`
 - **Tests:** No socket: exit 0 under 50 ms; a socket that never reads: exit 0 under 500 ms; malformed
-  stdin: exit 0; stdout and stderr empty in all cases.
+  stdin: exit 0; stdout and stderr empty in all cases (`PermissionRequest`'s `{}` is added in HKH-3).
 - **Done when:** PRD 04 AC-3 and AC-4 pass.
 
 ### HKH-2 · Core hook mapping
@@ -41,7 +41,11 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Build:** Repeat the hook probe in a Desktop Code session and a CLI session using the default
   permission mode. Record which of `PermissionRequest` and `Notification` (`permission_prompt`) fire,
   their order and timing, and their payloads. Also record which hooks fire when the user answers the
-  prompt in the session, and when they interrupt a turn with Esc (spec question Q7).
+  prompt in the session, and when they interrupt a turn with Esc (spec question Q7). Also record, per
+  Claude Code version, whether `Elicitation`, `ElicitationResult`, `PostToolBatch`, `PostCompact`,
+  `PreCompact`, `SubagentStart`, `SubagentStop` and `SessionEnd` fire and with which fields, and which
+  fields tie a `PermissionRequest` to its `PreToolUse` (prior art: agent id, agent type, tool name
+  and input).
 - **Touches:** `docs/probes/HKH-P1-permission-events.md`
 - **Tests:** Recorded sanitized payloads become fixtures for HKH-3.
 - **Done when:** The write-up answers the probe question and proposes the dedup key (spec question
@@ -68,8 +72,11 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Blocked by:** HKH-2, HKH-P1
 - **Build:** `PermissionRequest` and `Notification` (`permission_prompt`) to `attention.requested`
   (permission, with tool and summary), forward only (holding is RPL-1); `PreToolUse` for
-  `AskUserQuestion` to `attention.requested` (question with options); the dedup key from HKH-P1 so the
-  backend records one attention.
+  `AskUserQuestion` to `attention.requested` (question with options); `Elicitation` and
+  `ElicitationResult` to a question attention and its resolution; `PostToolBatch` settling waits that
+  fired no `Post*` hook; matching `PermissionRequest` to its open `PreToolUse` (bounded number of open
+  calls) and the dedup key from HKH-P1, so the backend records one attention. `PermissionRequest`
+  prints `{}` on every path.
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
 - **Tests:** Golden tests from HKH-P1 fixtures; both hooks for one prompt produce one attention.
 - **Done when:** A permission prompt or question in a real session shows the session as Needs you.
@@ -86,3 +93,33 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Touches:** `crates/nakama-helper/src/hook/desktop*`
 - **Tests:** PRD 04 AC-6 with fixtures.
 - **Done when:** A Desktop question shows as Needs you with options, and plan progress is stored.
+
+### HKH-5 · Guards for background jobs and other agents
+
+- **Issue:** [#131](https://github.com/atlowChemi/nakama/issues/131)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HKH-2
+- **Build:** Skip forwarding when `CLAUDE_JOB_DIR` is set; recognize other CLIs that import
+  `~/.claude/settings.json` hooks (Devin, Cursor, Grok and others, by their environment markers) and
+  skip or relabel them per spec question Q28; trust the inbox socket path only when it belongs to the
+  hook's own session; forward without variables an environment scrub removed.
+- **Touches:** `crates/nakama-helper/src/hook/guards*`
+- **Tests:** Fixture environments for each case: background job skipped, foreign agent skipped or
+  relabelled, inherited socket path dropped, scrubbed environment still forwards.
+- **Done when:** PRD 04 FR-12 to FR-15 are met.
+
+### HKH-6 · Additional lifecycle hooks
+
+- **Issue:** [#132](https://github.com/atlowChemi/nakama/issues/132)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HKH-2, HKH-P1
+- **Build:** Map `PostCompact` (ending a turn that a manual compaction left open) and `SubagentStart`
+  and `SubagentStop` (running sub-agents on the session) as confirmed by HKH-P1; leave `PreCompact`
+  unmapped.
+- **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
+- **Tests:** Golden tests from HKH-P1 fixtures; a manual compaction without `Stop` leaves the session
+  Idle, not Working.
+- **Done when:** Sessions no longer stick in Working after a manual compaction, and sub-agent activity
+  shows on the session.

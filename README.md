@@ -91,6 +91,7 @@ docs/
   probes/            Results of short experiments that test unverified assumptions
   adr/               Architecture decision records
   spec-questions.md  Open questions about the spec, for the maintainer
+  prior-art.md       Related projects and what Nakama learned from them
 ```
 
 Application code (a pnpm and Cargo workspace with the Tauri app, the schema crate, the helper, the

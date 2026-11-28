@@ -40,7 +40,10 @@ so plainly when managed settings block it.
   agent process stays the helper's parent (PRD 04, FR-5).
 - **FR-6 Verify and repair.** On every launch, Nakama checks its entries and the guard script are
   present and point at the current app path, and repairs them (with a backup) if the app moved or
-  updated. Repairs that change a file are listed in Settings.
+  updated. Repairs that change a file are listed in Settings. Repair never re-adds an entry the user
+  removed on purpose: Nakama records what it installed (an install marker per target), so a missing
+  entry with a marker present is treated as "removed by the user", shown in Settings, and only
+  restored by Connect.
 - **FR-7 Managed settings.** Nakama reads managed settings and reports `allowManagedHooksOnly` and
   `disableAllHooks` (and the user-level `disableAllHooks`) as a clear, blocking message on the
   integration, instead of connecting.
@@ -61,6 +64,12 @@ so plainly when managed settings block it.
   target. PRD 10 adds the status line target, PRD 11 the OpenCode plugin target, PRD 12 the MCP
   targets.
 - **FR-11** Running sessions pick up hook changes without restart, so the UI never asks for one.
+- **FR-11a Version-aware plan.** The hooks target reads the installed Claude Code version and installs
+  only the hooks that version supports (and delivers reliably, per the probes), retiring entries for
+  hooks an older version rejects. If the version cannot be read, it changes nothing that was installed
+  for a known version. Hooks that never return a decision are installed as `async` where Claude Code
+  supports it, so they never sit on the critical path (for example `UserPromptSubmit`, which can hold
+  the model request).
 
 ### Review screen ("Connect Claude Code" in the design)
 

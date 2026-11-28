@@ -31,8 +31,9 @@ acting in the session itself.
   open, waiting for a decision for the hold time (default 20 seconds, configurable in Settings; the
   default is set by the permission hold probe).
 - **FR-2** It returns allow, deny or no decision in Claude Code's `PermissionRequest` hook output
-  format. No decision, a timeout, or Nakama not running means it returns nothing, and the session
-  shows its own prompt as if Nakama did not exist.
+  format. No decision, a timeout, or Nakama not running means it returns a neutral output (`{}`),
+  never empty output: prior art reports that permission hooks fail closed on empty stdout (to confirm
+  in RPL-P1). The session then shows its own prompt as if Nakama did not exist.
 - **FR-3** Allowing is always for this one call. Nakama never writes permission rules.
 - **FR-4** The card shows the remaining hold time. After the hold, the card says the session is now
   asking in its own window, and its buttons are disabled.
@@ -77,8 +78,8 @@ acting in the session itself.
 ## Acceptance criteria
 
 - **AC-1** With a fake backend that answers allow, the helper prints the allow output and exits 0
-  within the hold; with no answer, it prints nothing after the hold; with no backend, it exits at
-  once.
+  within the hold; with no answer, it prints `{}` after the hold; with no backend, it prints `{}` and
+  exits at once.
 - **AC-2** In a real Claude Code session using the default permission mode, Allow once from Nakama
   runs the tool and Deny blocks it, and no permission rule is written to any settings file.
 - **AC-3** A message sent to an idle Desktop session starts a turn; the message goes from Sent to

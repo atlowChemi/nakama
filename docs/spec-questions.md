@@ -39,8 +39,10 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
   `attention.requested` (permission).
 - **Issue:** If both fire for one prompt, the session gets two attentions and, without care, two
   notifications.
-- **Proposal:** Deduplicate by session and tool call (`tool_use_id` or the preceding `PreToolUse`) and
-  treat the second as an update. HKH-P1 confirms which fields are available.
+- **Proposal:** Deduplicate by session and tool call and treat the second as an update.
+  `PermissionRequest` carries no `tool_use_id`; prior art ([Orca](prior-art.md)) matches it to the
+  open `PreToolUse` with the same agent id, agent type, tool name and input, and caps open calls at 32
+  because interrupted calls never resolve. Adopt that rule; HKH-P1 confirms the fields.
 - **Blocks:** HKH-3.
 
 ### Q5 · Events while Nakama is not running
@@ -50,9 +52,11 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
 - **Issue:** Events sent while Nakama is closed are lost. A session that started waiting on a
   permission while Nakama was closed stays invisible (or shows its old status) until its next event,
   which may not come until the user acts in the session.
-- **Proposal:** Accept the gap for v1 and show sessions with unknown recent state as "status unknown
-  since <time>". Optional later: the helper appends to a small bounded spool file when the socket is
-  missing, which the app replays on start (still never blocking the hook).
+- **Proposal:** Show sessions with unknown recent state as "status unknown since <time>", and add a
+  bounded spool: when the socket is missing, the helper appends lifecycle events (not tool events) to
+  a per-session file in `~/.nakama/spool/` (0700 directory, 0600 files, capped at 5 MB, emptied after 7
+  days), which the app replays on start. Prior art ships exactly this, which makes it lower risk than
+  it looked; it still never blocks the hook.
 - **Blocks:** ING-5 (startup reconciliation).
 
 ### Q7 · How attention resolves
@@ -65,7 +69,10 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
 - **Proposal:** Infer resolution from the next event for the session (`PostToolUse`, another
   `PreToolUse`, `Stop`, `UserPromptSubmit`) and, for permission holds, from the helper's own outcome.
   For interrupts, rely on the next `UserPromptSubmit`, and show "no activity for <time>" on sessions
-  stuck mid-turn. A probe in M2 (with HKH-P1) records what an interrupt fires.
+  stuck mid-turn. Prior art adds three signals to use: `PostToolBatch` settles a permission wait Claude
+  denied itself (no `Post*` hook fires), `PostCompact` ends a manual compaction that fired no `Stop`,
+  and `Elicitation` and `ElicitationResult` open and close MCP dialogs. HKH-P1 records what an
+  interrupt fires and confirms these.
 - **Blocks:** RPL-2.
 
 ### Q8 · Quick replies to `AskUserQuestion`
@@ -132,7 +139,10 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
 - **Issue:** The status line runs in the CLI's terminal UI. If Desktop's Code tab does not run it,
   someone using only Desktop gets no Claude limits.
 - **Proposal:** USG-P1 checks. If Desktop does not run it, the Usage screen says "limits update while
-  a terminal Claude Code session is open".
+  a terminal Claude Code session is open". Prior art also reads limits from Claude's OAuth usage
+  endpoint (`api.anthropic.com/api/oauth/usage`) with the user's Claude credentials, which works
+  without the status line. It is undocumented, reads credentials, and adds network egress the spec
+  forbids, so it is listed only as an option for the maintainer to accept or reject.
 - **Blocks:** USG-2, USG-4.
 
 ### Q15 · Codex cost
@@ -232,6 +242,35 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
 - **Proposal:** Follow the design: no Dock icon while only the menu bar item is running; show it while
   the window is open so ⌘Tab and Mission Control work.
 - **Blocks:** SHL-3.
+
+### Q28 · Inherited environment and other agents using Claude Code's hooks
+
+- **Spec:** Hooks in `~/.claude/settings.json` report Claude Code sessions; the helper captures
+  `CLAUDE_CODE_MESSAGING_SOCKET` from its environment.
+- **Issues (found in prior art):**
+  1. Background jobs and daemon workers (`CLAUDE_JOB_DIR`) and agents a session starts inherit the
+     session's environment, including `CLAUDE_CODE_MESSAGING_SOCKET`. Nakama could attribute their
+     events to the wrong session, or message the wrong session.
+  2. Other CLIs (Devin, Cursor, Grok and more) import `~/.claude/settings.json` hooks, so Nakama's
+     hooks fire for them and would show them as Claude Code sessions.
+  3. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` can remove variables from hook processes.
+- **Proposal:** Skip background jobs. Recognize importing CLIs by their environment markers and
+  report them under their own source (they are sessions the user may want to see) rather than as
+  Claude Code; skip them where the payload is not Claude's. Trust an inbox socket only when it belongs
+  to the hook's own session. Treat scrubbed variables as missing (messaging unavailable).
+- **Blocks:** HKH-5.
+
+### Q29 · A "done, not yet seen" state
+
+- **Spec:** Four statuses; Idle means the turn finished and nothing is blocked.
+- **Prior art:** Orca ranks sessions as Needs you, then recently finished and not yet looked at, then
+  Working, then stale, then Idle.
+- **Issue:** On Home, a session that just finished its task looks the same as one idle for hours,
+  though the first usually wants a look.
+- **Proposal:** Keep the four statuses (the status machine is settled), and add a presentation-only
+  "finished, not yet seen" marker on Idle sessions whose turn ended since you last opened them, used
+  for ordering on Home and in Agents. It never drives the badge or notifications.
+- **Blocks:** None (a later addition to HOM-1 and CNV-2).
 
 ## Answered
 

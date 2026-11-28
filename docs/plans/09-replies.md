@@ -12,7 +12,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Build:** Register a `PermissionRequest` hook that sleeps for 5, 20 and 60 seconds before
   answering, in Desktop and CLI sessions using the default permission mode. Record whether each shows
   its own prompt during the hold or only after, what happens when the user answers in the session
-  during the hold, and the exact decision output format that is honoured.
+  during the hold, and the exact decision output format that is honoured. Also check what an empty
+  stdout does (prior art reports permission hooks fail closed on it) compared with `{}`.
 - **Touches:** `docs/probes/RPL-P1-permission-hold.md`
 - **Tests:** Recorded observations and outputs.
 - **Done when:** The write-up sets the default hold time and confirms the output format.
@@ -50,8 +51,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Stage:** M3
 - **Blocked by:** SCH-4, HKH-3, RPL-P1
 - **Build:** On `PermissionRequest`, send the attention as a request and wait for the app's decision
-  up to the hold time; print Claude Code's decision output for allow or deny, nothing otherwise; exit
-  at once when the app is not running. App side: pending decisions keyed by attention, with expiry.
+  up to the hold time; print Claude Code's decision output for allow or deny, `{}` otherwise; print
+  `{}` and exit at once when the app is not running. App side: pending decisions keyed by attention, with expiry.
 - **Touches:** `crates/nakama-helper/src/hook/permission*`, `crates/nakama-core/src/replies/**`
 - **Tests:** PRD 09 AC-1 with a fake backend; no permission rule written anywhere.
 - **Done when:** A real default-mode session can be allowed and denied from a test client.

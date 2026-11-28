@@ -87,8 +87,8 @@ process exits; the menu bar shows the count, notifications fire, and the full wi
 Home gains counts and Needs you cards (read-only). The installer repairs itself and detects managed
 settings.
 
-Tasks: ING-P1, ING-5, ING-6, ING-7, HKH-P1, HKH-P2, HKH-3, HKH-4, INS-4, INS-5, SHL-2, SHL-P1, SHL-3,
-SHL-4, SHL-D1, SHL-5, HOM-2, HOM-3, HOM-4.
+Tasks: ING-P1, ING-5, ING-6, ING-7, HKH-P1, HKH-P2, HKH-3, HKH-4, HKH-5, HKH-6, INS-4, INS-5, INS-8,
+SHL-2, SHL-P1, SHL-3, SHL-4, SHL-D1, SHL-5, HOM-2, HOM-3, HOM-4.
 
 ### M3 · Read and reply
 

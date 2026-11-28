@@ -30,7 +30,8 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 - **FR-4** It writes nothing to stdout or stderr in normal operation. (stdout from some hooks, such
   as `SessionStart` and `UserPromptSubmit`, is added to Claude's context.) The one deliberate
   exception, the `SessionStart` context line, belongs to PRD 14; permission decisions belong to
-  PRD 09.
+  PRD 09. `PermissionRequest` always prints the neutral `{}` when it has no decision, never empty
+  output, since permission hooks may fail closed on empty stdout (RPL-P1 confirms).
 - **FR-5** The agent PID is the helper's parent PID. This holds because the installer's guard `exec`s
   the helper (PRD 05), making Claude Code the direct parent.
 - **FR-6** On every event it captures `CLAUDE_CODE_MESSAGING_SOCKET` from its environment as the
@@ -50,6 +51,16 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 | `StopFailure`                                          | `turn.failed`                                      | Idle with error                             |
 | `SessionEnd`                                           | `session.ended`                                    | Ended                                       |
 
+Additional hooks, not in the spec's table, that prior art ([Orca](../prior-art.md)) registers for
+good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
+
+| Claude Code hook                    | Event                                                  | Why                                                                                       |
+| ----------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `Elicitation`, `ElicitationResult`  | `attention.requested` (question), `attention.resolved` | An MCP server's dialog blocks on the user: another Needs you source                        |
+| `PostToolBatch`                     | `attention.resolved` for waits it settles              | Ends a permission wait that Claude denied itself, which fires no `Post*` hook (spec Q7)    |
+| `PostCompact`                       | `turn.finished` when a manual compaction ends a turn   | A manual `/compact` may not fire `Stop`; `PreCompact` can fire on abort, so it is not mapped |
+| `SubagentStart`, `SubagentStop`     | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn        |
+
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
   `permission_mode`, `effort`, `prompt_id`. The one-line tool summary is built per tool (for example
   the first line of a Bash command, the file path for Edit and Read), truncated.
@@ -63,7 +74,23 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   it is used instead and the module becomes optional enrichment.
 - **FR-11** `PermissionRequest` and `Notification` (`permission_prompt`) can describe the same
   moment. Both carry enough to let the backend treat them as one attention (dedup key per spec
-  question Q4).
+  question Q4). `PermissionRequest` carries no `tool_use_id`, so it is matched to the open
+  `PreToolUse` with the same agent id, agent type, tool name and input; open tool calls are capped
+  (interrupted calls never resolve).
+
+### Guards (spec question Q28)
+
+- **FR-12** Background work: when `CLAUDE_JOB_DIR` is set (Claude's background jobs and daemon
+  workers), the helper exits without forwarding, since those processes inherit their dispatcher's
+  environment.
+- **FR-13** Other agents that import `~/.claude/settings.json` hooks (for example Devin, Cursor and
+  Grok CLIs) are recognized by their environment markers and either skipped or reported under their
+  own source, never as Claude Code sessions.
+- **FR-14** The inbox socket path is only trusted when it belongs to the hook's own session (for
+  example by checking the socket's owning PID against the agent PID), because child processes
+  inherit `CLAUDE_CODE_MESSAGING_SOCKET` from a parent session.
+- **FR-15** If `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (or similar) removes variables the helper needs, the
+  event is still forwarded without them, and the session shows messaging as unavailable.
 
 ## Acceptance criteria
 
@@ -73,7 +100,8 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   contains none of the output.
 - **AC-3** With no socket present, the helper exits 0 in under 50 ms. With a socket that accepts but
   never reads, it exits 0 within its timeout budget (under 500 ms).
-- **AC-4** stdout and stderr are empty for every fixture.
+- **AC-4** stdout and stderr are empty for every fixture except `PermissionRequest`, whose stdout is
+  exactly `{}`, on every path including a missing socket and malformed stdin.
 - **AC-5** The forwarded PID equals the PID of the process that ran the guard command (checked in an
   integration test that runs the guard through `sh -c` and inspects the result).
 - **AC-6** A `wrap_up` fixture followed by a `Stop` fixture yields Needs you (question) with the
@@ -96,7 +124,10 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   a session using the default permission mode.
 - **`agent_needs_input`:** does this notification fire at the same moment as Desktop's `wrap_up`
   question? If so, it replaces the internal tool.
+- Not in the spec's list: which of the additional hooks above fire, in which Claude Code versions,
+  and with which fields (covered by HKH-P1).
 
 ## Open questions
 
-- Q4 (deduplicating permission attention from two hooks).
+- Q4 (deduplicating permission attention from two hooks), Q28 (inherited environment and other
+  agents that import Claude Code hooks).
