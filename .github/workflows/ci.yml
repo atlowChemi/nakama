@@ -21,25 +21,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # pnpm's version comes from `packageManager` in package.json.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # Installs pnpm (version from `packageManager`) and Node.js, then runs a frozen `pnpm install`,
+      # which also installs the crates and the Rust toolchain pinned in rust-toolchain.toml (FND-P1).
+      # The store holds all three, so its cache key covers all three lockfiles; only `main` saves it.
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version: 24
-
-      # pnpm's store holds npm packages, crates and the Rust toolchain (FND-P1), so the key covers
-      # all three lockfiles.
-      - name: Locate the pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
+          runtime: node@24
+          require-lockfile: true
+          cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            Cargo.lock
+            rust-toolchain.toml
 
       - name: Cache Cargo build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -49,10 +43,6 @@ jobs:
           restore-keys: |
             cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             cargo-target-${{ runner.os }}-${{ runner.arch }}-
-
-      # Installs npm packages, crates and the Rust toolchain pinned in rust-toolchain.toml.
-      - name: Install
-        run: pnpm install --frozen-lockfile
 
       - name: Lint
         run: pnpm lint
