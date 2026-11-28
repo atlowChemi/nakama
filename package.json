@@ -1,0 +1,25 @@
+{
+  "name": "nakama",
+  "private": true,
+  "description": "A local macOS app that tracks every AI coding agent session you run.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "lint": "pnpm run lint:js && pnpm run lint:rust",
+    "lint:js": "oxlint --no-error-on-unmatched-pattern",
+    "lint:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "lint:fix": "oxlint --fix && cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged",
+    "format": "oxfmt --check && cargo fmt --all --check",
+    "format:fix": "oxfmt && cargo fmt --all",
+    "test": "cargo test --workspace --locked"
+  },
+  "devDependencies": {
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0"
+  },
+  "engines": {
+    "node": ">=24",
+    "pnpm": ">=12.23.0"
+  },
+  "packageManager": "pnpm@12.23.0"
+}

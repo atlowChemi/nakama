@@ -42,13 +42,13 @@ One developer on their own Mac, running several agent sessions in parallel acros
 
 Nakama v1 is a signed macOS app, delivered as a `.dmg`, for Claude Code first, with OpenCode and Codex as further sources.
 
-| Source | Session status | Conversation | Reply | Usage limits |
-| --- | --- | --- | --- | --- |
-| Claude Code CLI (any terminal, IDE, or launcher app) | Yes | Yes | Yes | Yes |
-| Claude Code in Claude Desktop (the Code tab) | Yes | Yes | Yes | Yes |
-| OpenCode | Yes | Yes | Yes | No |
-| Codex | Not in v1 | Not in v1 | No | Yes |
-| GitHub, Linear | Not sessions: workstreams and stats |  |  |  |
+| Source                                               | Session status                      | Conversation | Reply | Usage limits |
+| ---------------------------------------------------- | ----------------------------------- | ------------ | ----- | ------------ |
+| Claude Code CLI (any terminal, IDE, or launcher app) | Yes                                 | Yes          | Yes   | Yes          |
+| Claude Code in Claude Desktop (the Code tab)         | Yes                                 | Yes          | Yes   | Yes          |
+| OpenCode                                             | Yes                                 | Yes          | Yes   | No           |
+| Codex                                                | Not in v1                           | Not in v1    | No    | Yes          |
+| GitHub, Linear                                       | Not sessions: workstreams and stats |              |       |              |
 
 ### Out of scope
 
@@ -63,15 +63,15 @@ Nakama v1 is a signed macOS app, delivered as a `.dmg`, for Claude Code first, w
 
 Everything in Nakama is built from seven concepts.
 
-| Concept | Definition |
-| --- | --- |
-| Session | One agent conversation, identified by its source and the source's own id (`claude-code:<session_id>`). Belongs to a project (its working directory) and was launched by an app (Desktop, a terminal, another tool). |
-| Session status | **Working** (mid-turn), **Needs you** (blocked mid-turn on a permission or a question), **Idle** (turn finished, nothing blocked), **Ended** (closed, or its process is gone). |
-| Attention | Why a session needs you: a permission (a tool call to approve) or a question (the agent asked something, with optional answer options). |
-| Workstream | A unit of work you are carrying: a Linear ticket, a GitHub milestone, or an inferred project. Has phases, repos, and linked sessions. |
-| Phase | A step of a workstream: Planned, In progress, In review, Needs you, Merged or Done. Links to pull requests and sessions. |
-| Panel | A live table, key-value list, progress bar, log or markdown block that an agent draws in Nakama through MCP tools. |
-| Usage window | A subscription limit measured over a duration (5 hours, a week), with percent used and reset time. Labelled by duration, never by slot. |
+| Concept        | Definition                                                                                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session        | One agent conversation, identified by its source and the source's own id (`claude-code:<session_id>`). Belongs to a project (its working directory) and was launched by an app (Desktop, a terminal, another tool). |
+| Session status | **Working** (mid-turn), **Needs you** (blocked mid-turn on a permission or a question), **Idle** (turn finished, nothing blocked), **Ended** (closed, or its process is gone).                                      |
+| Attention      | Why a session needs you: a permission (a tool call to approve) or a question (the agent asked something, with optional answer options).                                                                             |
+| Workstream     | A unit of work you are carrying: a Linear ticket, a GitHub milestone, or an inferred project. Has phases, repos, and linked sessions.                                                                               |
+| Phase          | A step of a workstream: Planned, In progress, In review, Needs you, Merged or Done. Links to pull requests and sessions.                                                                                            |
+| Panel          | A live table, key-value list, progress bar, log or markdown block that an agent draws in Nakama through MCP tools.                                                                                                  |
+| Usage window   | A subscription limit measured over a duration (5 hours, a week), with percent used and reset time. Labelled by duration, never by slot.                                                                             |
 
 Two rules cut across all of them:
 
@@ -146,17 +146,17 @@ Sessions report themselves to Nakama; Nakama never polls agents for status.
 
 Claude Code fires the same hooks in the terminal, IDEs and the Desktop app, from user settings in `~/.claude/settings.json`. Nakama registers command hooks that run its bundled helper, which maps each hook to a schema event, adds the agent's PID and the inbox socket path, and forwards it.
 
-| Claude Code hook | Nakama event | Status effect |
-| --- | --- | --- |
-| `SessionStart` | `session.started` (title if set) | Idle |
-| `UserPromptSubmit` | `turn.started` (prompt preview, `session_title`) | Working |
-| `PreToolUse` | `tool.started` (tool, one-line summary) | Working |
-| `PreToolUse` for `AskUserQuestion` | `attention.requested` (question, options) | Needs you |
-| `PostToolUse`, `PostToolUseFailure` | `tool.finished` | Working |
-| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission) | Needs you |
-| `Stop` | `turn.finished` (`last_assistant_message` as preview) | Idle, or Needs you after a Desktop question |
-| `StopFailure` | `turn.failed` | Idle with error |
-| `SessionEnd` | `session.ended` | Ended |
+| Claude Code hook                                          | Nakama event                                          | Status effect                               |
+| --------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------- |
+| `SessionStart`                                            | `session.started` (title if set)                      | Idle                                        |
+| `UserPromptSubmit`                                        | `turn.started` (prompt preview, `session_title`)      | Working                                     |
+| `PreToolUse`                                              | `tool.started` (tool, one-line summary)               | Working                                     |
+| `PreToolUse` for `AskUserQuestion`                        | `attention.requested` (question, options)             | Needs you                                   |
+| `PostToolUse`, `PostToolUseFailure`                       | `tool.finished`                                       | Working                                     |
+| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)                    | Needs you                                   |
+| `Stop`                                                    | `turn.finished` (`last_assistant_message` as preview) | Idle, or Needs you after a Desktop question |
+| `StopFailure`                                             | `turn.failed`                                         | Idle with error                             |
+| `SessionEnd`                                              | `session.ended`                                       | Ended                                       |
 
 Desktop-specific behaviour:
 
@@ -209,11 +209,11 @@ Claude Code picks up hook changes in running sessions, so sessions already open 
 
 Nakama replies to Claude Code sessions through two supported channels with different powers, and labels each honestly.
 
-| Channel | Mechanism | Can do | Cannot do |
-| --- | --- | --- | --- |
-| Permission decisions | `PermissionRequest` hook: the helper holds the request and returns Nakama's decision | Allow or deny a tool call, as you | Wait indefinitely: after a short hold it hands back to the session's normal prompt |
-| Messages | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), the same channel cross-session messaging uses | Send free text; start a turn if the session is idle, or arrive between tool calls if busy | Approve anything, change configuration, or count as typed by you |
-| Quick replies | A message whose text is the chosen option | Answer Desktop's next-step questions and `AskUserQuestion` prompts | Press Desktop's own buttons |
+| Channel              | Mechanism                                                                                                  | Can do                                                                                    | Cannot do                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Permission decisions | `PermissionRequest` hook: the helper holds the request and returns Nakama's decision                       | Allow or deny a tool call, as you                                                         | Wait indefinitely: after a short hold it hands back to the session's normal prompt |
+| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), the same channel cross-session messaging uses | Send free text; start a turn if the session is idle, or arrive between tool calls if busy | Approve anything, change configuration, or count as typed by you                   |
+| Quick replies        | A message whose text is the chosen option                                                                  | Answer Desktop's next-step questions and `AskUserQuestion` prompts                        | Press Desktop's own buttons                                                        |
 
 ### Permission decisions
 
@@ -244,13 +244,13 @@ The Nakama helper binary doubles as a stdio MCP server (`nakama mcp`). Claude Co
 
 ### Tools
 
-| Tool | Purpose |
-| --- | --- |
-| `panel_upsert` | Create or replace a whole panel: id, title, kind, body |
-| `panel_rows_upsert` | Add or update table rows by row id |
-| `panel_rows_remove` | Remove table rows by id |
-| `panel_log_append` | Append lines to a log panel |
-| `panel_remove` | Remove a panel |
+| Tool                | Purpose                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| `panel_upsert`      | Create or replace a whole panel: id, title, kind, body                              |
+| `panel_rows_upsert` | Add or update table rows by row id                                                  |
+| `panel_rows_remove` | Remove table rows by id                                                             |
+| `panel_log_append`  | Append lines to a log panel                                                         |
+| `panel_remove`      | Remove a panel                                                                      |
 | `workstream_report` | Report which workstream and phase this session is on, with its PR, branch or ticket |
 
 Tool input schemas are the JSON Schemas generated from the Rust types, so the MCP contract cannot drift from the backend.
@@ -336,23 +336,23 @@ _Sessions report into one local app over a Unix socket._
 
 The dashed line is the only path back to agents: permission decisions return through the helper, and messages go to each session's own inbox socket.
 
-| Decision | Why | Rejected |
-| --- | --- | --- |
-| Native macOS app with **Tauri 2** | Small bundle on the system WebKit; the UI is web work, the strongest skill set; a web UI keeps remote access possible later | Electron (ships Chromium and V8); egui, iced, gpui (rich tables, charts and markdown would be built by hand; no web reuse); Perry (pre-1.0) |
-| **Rust backend inside the app process**, running as a login-item menu bar app | No bundled JS runtime; one process; mature crates (tokio, rusqlite, notify, kqueue, rmcp) | Node sidecar (ships V8); a separate LaunchAgent daemon (more moving parts with no benefit) |
-| **Local only** | Work data never leaves the machine; no account or server | Cloudflare Worker with Durable Objects (still needs a local forwarder for PIDs and logs, and moves work data off the machine) |
-| **Unix domain socket**, user-only permissions | Unreachable from browsers, no port to discover, no shared secret | Localhost TCP with a token file (any web page can reach localhost ports) |
-| **One helper binary** in the bundle: hook command, stdio MCP server (`nakama mcp`), and `nakama push` CLI | Hooks need an executable; one small artifact serves all three roles | HTTP hooks (no parent PID, noisy failures when the app is down) |
-| **kqueue** process-exit notifications for liveness | Instant, zero polling, immune to PID reuse | Polling PIDs every few seconds |
-| **Rust types are the single source of truth**: serde for parsing, schemars for JSON Schema (validation and MCP tool schemas), specta and tauri-specta for TypeScript types and typed commands and events | One definition; no consumer hand-writes a type | Hand-written TS schemas; zod; ata as the source |
-| **Validate with the `jsonschema` crate** before deserializing | Enforces the schema's limits that serde ignores (lengths, ranges, counts); fastest in our benchmark; pure Rust | ata through its C API (slower on our schema, C++20 build) |
-| **Nested event body**, not flattened | Generated types stay complete | serde `flatten` (shared fields dropped from generated TS types) |
-| **SQLite**: append-only events plus current-state tables | Replay events through a fixed reducer | Key-value store only |
-| **Transcripts read in place**, on demand | Privacy and size | Copying conversations into the database |
-| **pnpm as the single entry point**: pnpm workspace, `cargo.enabled`, `rust-toolchain.toml`, `@tauri-apps/cli` | `pnpm install` installs JS packages, crates and the Rust toolchain; `pnpm tauri dev` runs the app | Separate rustup and Cargo steps |
-| **OpenCode through a plugin** | Each OpenCode instance runs its own server on a random port, and its SSE stream has regressed before | Subscribing to each instance's SSE endpoint |
-| **Signed, notarized `.dmg` with the Tauri updater | Installs without Gatekeeper warnings; updates in place | Unsigned builds |
-| **Frontend tooling**: plain CSS with design tokens, oxlint and oxfmt; clippy and rustfmt for Rust | Matches the owner's conventions | Tailwind |
+| Decision                                                                                                                                                                                                 | Why                                                                                                                         | Rejected                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native macOS app with **Tauri 2**                                                                                                                                                                        | Small bundle on the system WebKit; the UI is web work, the strongest skill set; a web UI keeps remote access possible later | Electron (ships Chromium and V8); egui, iced, gpui (rich tables, charts and markdown would be built by hand; no web reuse); Perry (pre-1.0) |
+| **Rust backend inside the app process**, running as a login-item menu bar app                                                                                                                            | No bundled JS runtime; one process; mature crates (tokio, rusqlite, notify, kqueue, rmcp)                                   | Node sidecar (ships V8); a separate LaunchAgent daemon (more moving parts with no benefit)                                                  |
+| **Local only**                                                                                                                                                                                           | Work data never leaves the machine; no account or server                                                                    | Cloudflare Worker with Durable Objects (still needs a local forwarder for PIDs and logs, and moves work data off the machine)               |
+| **Unix domain socket**, user-only permissions                                                                                                                                                            | Unreachable from browsers, no port to discover, no shared secret                                                            | Localhost TCP with a token file (any web page can reach localhost ports)                                                                    |
+| **One helper binary** in the bundle: hook command, stdio MCP server (`nakama mcp`), and `nakama push` CLI                                                                                                | Hooks need an executable; one small artifact serves all three roles                                                         | HTTP hooks (no parent PID, noisy failures when the app is down)                                                                             |
+| **kqueue** process-exit notifications for liveness                                                                                                                                                       | Instant, zero polling, immune to PID reuse                                                                                  | Polling PIDs every few seconds                                                                                                              |
+| **Rust types are the single source of truth**: serde for parsing, schemars for JSON Schema (validation and MCP tool schemas), specta and tauri-specta for TypeScript types and typed commands and events | One definition; no consumer hand-writes a type                                                                              | Hand-written TS schemas; zod; ata as the source                                                                                             |
+| **Validate with the `jsonschema` crate** before deserializing                                                                                                                                            | Enforces the schema's limits that serde ignores (lengths, ranges, counts); fastest in our benchmark; pure Rust              | ata through its C API (slower on our schema, C++20 build)                                                                                   |
+| **Nested event body**, not flattened                                                                                                                                                                     | Generated types stay complete                                                                                               | serde `flatten` (shared fields dropped from generated TS types)                                                                             |
+| **SQLite**: append-only events plus current-state tables                                                                                                                                                 | Replay events through a fixed reducer                                                                                       | Key-value store only                                                                                                                        |
+| **Transcripts read in place**, on demand                                                                                                                                                                 | Privacy and size                                                                                                            | Copying conversations into the database                                                                                                     |
+| **pnpm as the single entry point**: pnpm workspace, `cargo.enabled`, `rust-toolchain.toml`, `@tauri-apps/cli`                                                                                            | `pnpm install` installs JS packages, crates and the Rust toolchain; `pnpm tauri dev` runs the app                           | Separate rustup and Cargo steps                                                                                                             |
+| **OpenCode through a plugin**                                                                                                                                                                            | Each OpenCode instance runs its own server on a random port, and its SSE stream has regressed before                        | Subscribing to each instance's SSE endpoint                                                                                                 |
+| **Signed, notarized `.dmg` with the Tauri updater                                                                                                                                                        | Installs without Gatekeeper warnings; updates in place                                                                      | Unsigned builds                                                                                                                             |
+| **Frontend tooling**: plain CSS with design tokens, oxlint and oxfmt; clippy and rustfmt for Rust                                                                                                        | Matches the owner's conventions                                                                                             | Tailwind                                                                                                                                    |
 
 The UI framework inside the webview is open, to be chosen in the first PRD; it must work in WKWebView and consume the generated types.
 
@@ -395,14 +395,14 @@ Status is a pure reducer over events: no clock, no I/O. Events older than the la
 
 ### Storage
 
-| Table | Holds | Retention |
-| --- | --- | --- |
-| `events` | Every accepted event, append-only | 30 days, configurable |
-| `sessions` | Current reducer state per session | Until ended plus 7 days |
-| `panels` | Current panel state, owner session, staleness | 24 hours after the owner ends |
-| `usage_snapshots` | Usage windows over time | 90 days |
-| `workstreams`, `phases`, `links` | Workstream model with provenance per fact | While active, then archived |
-| `stats_cache` | Aggregated git and GitHub figures | Refreshed hourly |
+| Table                            | Holds                                         | Retention                     |
+| -------------------------------- | --------------------------------------------- | ----------------------------- |
+| `events`                         | Every accepted event, append-only             | 30 days, configurable         |
+| `sessions`                       | Current reducer state per session             | Until ended plus 7 days       |
+| `panels`                         | Current panel state, owner session, staleness | 24 hours after the owner ends |
+| `usage_snapshots`                | Usage windows over time                       | 90 days                       |
+| `workstreams`, `phases`, `links` | Workstream model with provenance per fact     | While active, then archived   |
+| `stats_cache`                    | Aggregated git and GitHub figures             | Refreshed hourly              |
 
 Transcripts are never stored; the backend reads them from `transcript_path` while a conversation is open.
 
@@ -433,18 +433,18 @@ The core bet, that Claude Code sessions in Desktop can be observed and messaged 
 
 ### What was confirmed
 
-| Finding | Consequence for Nakama |
-| --- | --- |
-| Claude Code sessions in Desktop fire hooks from `~/.claude/settings.json`, like the CLI | Desktop is a first-class source with no special integration |
-| A hook's parent process is the Claude Code binary itself (Desktop's copy under `~/Library/Application Support/Claude/claude-code/<version>/`, launched by Desktop's `disclaimer` helper) | `$PPID` is the right PID for liveness, provided the hook guard `exec`s the helper |
-| Hooks run unsandboxed and can write to `/tmp` | The Unix socket in Nakama's support directory is reachable |
-| Sessions already running started reporting after hooks were added, without a restart | No restart warning in onboarding; sessions appear mid-turn and must be created from any event |
-| Desktop sessions in `auto` mode raised no permission prompts; turns ended with `mcp__ccd_turn__wrap_up` carrying an `ask` and options | A `Stop` after a Desktop question is Needs you, with quick replies |
-| Payloads carry `session_title` (`UserPromptSubmit`), `last_assistant_message` (`Stop`), `permission_mode`, `effort`, `prompt_id` | Titles and previews need no transcript reads |
-| Sessions launched by other apps (other launcher apps, including one launcher's own background agent) also reported | Show the launching app; keep an ignore list |
-| `PostToolUse` payloads include full command output and file diffs | The helper must strip them before forwarding |
-| A line posted to the session's inbox socket (`/tmp/cc-socks/<pid>.sock`) started a new turn in an idle Desktop session, framed as a message from another session, and Claude answered | Messaging works; the socket returns nothing, so delivery is confirmed from the transcript |
-| On Nakama's ingest schema, the Rust `jsonschema` crate validated 3–4.5× faster than ata's C API, and ata's native build needed a C++20 toolchain and about 90 static libraries | Validation uses `jsonschema`; no C++ in the build |
+| Finding                                                                                                                                                                                  | Consequence for Nakama                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Claude Code sessions in Desktop fire hooks from `~/.claude/settings.json`, like the CLI                                                                                                  | Desktop is a first-class source with no special integration                                   |
+| A hook's parent process is the Claude Code binary itself (Desktop's copy under `~/Library/Application Support/Claude/claude-code/<version>/`, launched by Desktop's `disclaimer` helper) | `$PPID` is the right PID for liveness, provided the hook guard `exec`s the helper             |
+| Hooks run unsandboxed and can write to `/tmp`                                                                                                                                            | The Unix socket in Nakama's support directory is reachable                                    |
+| Sessions already running started reporting after hooks were added, without a restart                                                                                                     | No restart warning in onboarding; sessions appear mid-turn and must be created from any event |
+| Desktop sessions in `auto` mode raised no permission prompts; turns ended with `mcp__ccd_turn__wrap_up` carrying an `ask` and options                                                    | A `Stop` after a Desktop question is Needs you, with quick replies                            |
+| Payloads carry `session_title` (`UserPromptSubmit`), `last_assistant_message` (`Stop`), `permission_mode`, `effort`, `prompt_id`                                                         | Titles and previews need no transcript reads                                                  |
+| Sessions launched by other apps (other launcher apps, including one launcher's own background agent) also reported                                                                       | Show the launching app; keep an ignore list                                                   |
+| `PostToolUse` payloads include full command output and file diffs                                                                                                                        | The helper must strip them before forwarding                                                  |
+| A line posted to the session's inbox socket (`/tmp/cc-socks/<pid>.sock`) started a new turn in an idle Desktop session, framed as a message from another session, and Claude answered    | Messaging works; the socket returns nothing, so delivery is confirmed from the transcript     |
+| On Nakama's ingest schema, the Rust `jsonschema` crate validated 3–4.5× faster than ata's C API, and ata's native build needed a C++20 toolchain and about 90 static libraries           | Validation uses `jsonschema`; no C++ in the build                                             |
 
 ### Not yet tested
 
@@ -468,14 +468,13 @@ Each item below is a short probe, ideally run before the feature that depends on
 
 Nakama depends on several behaviours that are real today but not all documented, so each is isolated behind one module and degrades visibly when it changes.
 
-| Dependency | Status | If it changes |
-| --- | --- | --- |
-| Claude Code hooks and payload fields | Documented | Low risk; follow the hooks reference |
-| Inbox socket path and auth line | Documented | Low risk |
-| Inbox socket message line format | Undocumented; open documentation requests on the Claude Code repo | Replies stop; the composer shows "messaging unavailable" and everything else works |
-| Desktop's `ccd_turn` tools (`wrap_up`, `update_plan`) | Undocumented internals | Desktop questions show as Idle and plans disappear; fall back to `agent_needs_input` |
-| Transcript JSONL format | Internal | The conversation view skips lines it does not recognize instead of failing |
-| Status line `rate_limits` | Documented, but missing in some versions | Usage shows the last known value with its age, then "unknown" |
-| Codex `rollout-*.jsonl` `token_count` events | Undocumented | Codex usage shows "unknown" |
-| pnpm Cargo support (`cargo.enabled`) | Documented, experimental | Fall back to plain Cargo; `Cargo.lock` stays valid either way |
-
+| Dependency                                            | Status                                                            | If it changes                                                                        |
+| ----------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Claude Code hooks and payload fields                  | Documented                                                        | Low risk; follow the hooks reference                                                 |
+| Inbox socket path and auth line                       | Documented                                                        | Low risk                                                                             |
+| Inbox socket message line format                      | Undocumented; open documentation requests on the Claude Code repo | Replies stop; the composer shows "messaging unavailable" and everything else works   |
+| Desktop's `ccd_turn` tools (`wrap_up`, `update_plan`) | Undocumented internals                                            | Desktop questions show as Idle and plans disappear; fall back to `agent_needs_input` |
+| Transcript JSONL format                               | Internal                                                          | The conversation view skips lines it does not recognize instead of failing           |
+| Status line `rate_limits`                             | Documented, but missing in some versions                          | Usage shows the last known value with its age, then "unknown"                        |
+| Codex `rollout-*.jsonl` `token_count` events          | Undocumented                                                      | Codex usage shows "unknown"                                                          |
+| pnpm Cargo support (`cargo.enabled`)                  | Documented, experimental                                          | Fall back to plain Cargo; `Cargo.lock` stays valid either way                        |

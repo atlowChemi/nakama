@@ -3,26 +3,26 @@
 Each PRD covers one capability that can be specified, built and accepted on its own terms. Each plan
 in [../plans/](../plans/) matches one PRD and is one GitHub milestone.
 
-| #   | PRD                                                                | Capability                                                              |
-| --- | ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| 01  | [Foundation](01-foundation.md)                                     | Workspace, toolchain, CI, Tauri skeleton, UI framework, design tokens   |
-| 02  | [Schema and wire contract](02-schema-and-wire-contract.md)         | `nakama-schema` crate, generated JSON Schema and TS, socket framing     |
-| 03  | [Session ingest and status](03-session-ingest-and-status.md)       | Socket server, SQLite, status reducer, liveness, retention              |
-| 04  | [Claude Code hook helper](04-claude-code-hook-helper.md)           | The `nakama hook` binary: hook-to-event mapping and stripping           |
-| 05  | [Installer and onboarding](05-installer-and-onboarding.md)         | Safe config edits, Connect and Disconnect, onboarding, Settings         |
-| 06  | [App shell](06-app-shell.md)                                       | Window, sidebar, menu bar, popover, notifications, search, theming      |
-| 07  | [Home](07-home.md)                                                 | The "what needs me right now" screen                                    |
-| 08  | [Conversation view](08-conversation-view.md)                       | Agents screen: session list, transcript, details rail                   |
-| 09  | [Replies](09-replies.md)                                           | Permission decisions, messages, quick replies                           |
-| 10  | [Usage and cost](10-usage-and-cost.md)                             | Claude and Codex limits, API-equivalent cost                            |
-| 11  | [OpenCode](11-opencode.md)                                         | OpenCode plugin, conversation and replies                               |
-| 12  | [Agent panels and MCP](12-agent-panels-and-mcp.md)                 | `nakama mcp`, `nakama push`, panel kinds and ownership                  |
-| 13  | [Git, GitHub and Linear sync](13-git-github-linear-sync.md)        | Polling the real sources that workstreams and Stats rely on             |
-| 14  | [Workstreams and Summary](14-workstreams-and-summary.md)           | Workstream model with provenance, linking, the Summary screen           |
-| 15  | [Aggregator](15-aggregator.md)                                     | The headless Claude Code run that fills gaps, within cost limits        |
-| 16  | [Stats](16-stats.md)                                               | Personal commit, pull request and review stats                          |
-| 17  | [Packaging and release](17-packaging-and-release.md)               | Signed, notarized `.dmg`, bundled helper, updates                       |
-| 18  | [Docs site](18-docs-site.md)                                       | Public documentation on Cloudflare Workers                              |
+| #   | PRD                                                          | Capability                                                            |
+| --- | ------------------------------------------------------------ | --------------------------------------------------------------------- |
+| 01  | [Foundation](01-foundation.md)                               | Workspace, toolchain, CI, Tauri skeleton, UI framework, design tokens |
+| 02  | [Schema and wire contract](02-schema-and-wire-contract.md)   | `nakama-schema` crate, generated JSON Schema and TS, socket framing   |
+| 03  | [Session ingest and status](03-session-ingest-and-status.md) | Socket server, SQLite, status reducer, liveness, retention            |
+| 04  | [Claude Code hook helper](04-claude-code-hook-helper.md)     | The `nakama hook` binary: hook-to-event mapping and stripping         |
+| 05  | [Installer and onboarding](05-installer-and-onboarding.md)   | Safe config edits, Connect and Disconnect, onboarding, Settings       |
+| 06  | [App shell](06-app-shell.md)                                 | Window, sidebar, menu bar, popover, notifications, search, theming    |
+| 07  | [Home](07-home.md)                                           | The "what needs me right now" screen                                  |
+| 08  | [Conversation view](08-conversation-view.md)                 | Agents screen: session list, transcript, details rail                 |
+| 09  | [Replies](09-replies.md)                                     | Permission decisions, messages, quick replies                         |
+| 10  | [Usage and cost](10-usage-and-cost.md)                       | Claude and Codex limits, API-equivalent cost                          |
+| 11  | [OpenCode](11-opencode.md)                                   | OpenCode plugin, conversation and replies                             |
+| 12  | [Agent panels and MCP](12-agent-panels-and-mcp.md)           | `nakama mcp`, `nakama push`, panel kinds and ownership                |
+| 13  | [Git, GitHub and Linear sync](13-git-github-linear-sync.md)  | Polling the real sources that workstreams and Stats rely on           |
+| 14  | [Workstreams and Summary](14-workstreams-and-summary.md)     | Workstream model with provenance, linking, the Summary screen         |
+| 15  | [Aggregator](15-aggregator.md)                               | The headless Claude Code run that fills gaps, within cost limits      |
+| 16  | [Stats](16-stats.md)                                         | Personal commit, pull request and review stats                        |
+| 17  | [Packaging and release](17-packaging-and-release.md)         | Signed, notarized `.dmg`, bundled helper, updates                     |
+| 18  | [Docs site](18-docs-site.md)                                 | Public documentation on Cloudflare Workers                            |
 
 ## Why this split
 

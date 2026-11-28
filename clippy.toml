@@ -1,0 +1,2 @@
+# Product names that appear in doc comments; ".." keeps clippy's default list.
+doc-valid-idents = ["TypeScript", "OpenCode", "macOS", "SQLite", "GitHub", ".."]

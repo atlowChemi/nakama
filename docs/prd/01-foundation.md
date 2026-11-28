@@ -65,14 +65,14 @@ options below, with the maintainer's sign-off.
 The spec left this open. The options considered; the maintainer chose Vue 3
 ([ADR 0001](../adr/0001-ui-framework.md)):
 
-| Option       | For                                                                                                                   | Against                                                                                        |
-| ------------ | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| React 19     | Largest ecosystem (virtual lists, markdown, accessible primitives); most contributors and agents know it well         | Largest runtime of the options; re-render discipline needed for a live, high-frequency feed    |
-| SolidJS      | Fine-grained reactivity suits many small live updates (timers, status pills); small runtime; JSX                      | Smaller ecosystem; fewer ready-made accessible components                                      |
-| Svelte 5     | Runes give fine-grained updates; very little runtime; scoped plain CSS is native to the component format              | Its own file format and tooling; oxlint support for `.svelte` files is limited today           |
-| Preact       | React's model in a few KB; most React libraries work through `preact/compat`                                          | Compatibility edges with newer React-only libraries                                            |
-| Vue 3        | Mature, reactive, scoped plain CSS in single-file components                                                          | Own file format and tooling; same oxlint limitation as Svelte                                  |
-| Lit (web components) | Standards-based, tiny, no build-time framework lock-in                                                        | Least help with app-scale state and routing; smaller set of ready components                   |
+| Option               | For                                                                                                           | Against                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| React 19             | Largest ecosystem (virtual lists, markdown, accessible primitives); most contributors and agents know it well | Largest runtime of the options; re-render discipline needed for a live, high-frequency feed |
+| SolidJS              | Fine-grained reactivity suits many small live updates (timers, status pills); small runtime; JSX              | Smaller ecosystem; fewer ready-made accessible components                                   |
+| Svelte 5             | Runes give fine-grained updates; very little runtime; scoped plain CSS is native to the component format      | Its own file format and tooling; oxlint support for `.svelte` files is limited today        |
+| Preact               | React's model in a few KB; most React libraries work through `preact/compat`                                  | Compatibility edges with newer React-only libraries                                         |
+| Vue 3                | Mature, reactive, scoped plain CSS in single-file components                                                  | Own file format and tooling; same oxlint limitation as Svelte                               |
+| Lit (web components) | Standards-based, tiny, no build-time framework lock-in                                                        | Least help with app-scale state and routing; smaller set of ready components                |
 
 What matters most here: live updates many times a second without jank (Home, Agents), long
 virtualized lists (conversations), accessible keyboard-first controls, and that oxlint and oxfmt

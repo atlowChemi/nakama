@@ -19,11 +19,11 @@ acting in the session itself.
 
 ### Channels (spec: Replying to agents)
 
-| Channel              | Mechanism                                                        | Can do                                                                  | Cannot do                                                     |
-| -------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Permission decisions | `PermissionRequest` hook: the helper holds it and returns a decision | Allow or deny one tool call, as you                                     | Wait indefinitely; after the hold it hands back to the session |
-| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`)      | Send free text; start a turn if idle, or arrive between tool calls     | Approve anything, change config, or count as typed by you     |
-| Quick replies        | A message whose text is the chosen option                        | Answer Desktop's next-step questions and `AskUserQuestion` prompts     | Press Desktop's own buttons                                   |
+| Channel              | Mechanism                                                            | Can do                                                             | Cannot do                                                      |
+| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------- |
+| Permission decisions | `PermissionRequest` hook: the helper holds it and returns a decision | Allow or deny one tool call, as you                                | Wait indefinitely; after the hold it hands back to the session |
+| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`)          | Send free text; start a turn if idle, or arrive between tool calls | Approve anything, change config, or count as typed by you      |
+| Quick replies        | A message whose text is the chosen option                            | Answer Desktop's next-step questions and `AskUserQuestion` prompts | Press Desktop's own buttons                                    |
 
 ### Permission decisions
 

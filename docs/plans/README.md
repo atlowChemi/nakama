@@ -5,15 +5,15 @@ page explains how the work is tracked on GitHub and the order it is built in.
 
 ## Tracking on GitHub
 
-| In the docs                       | On GitHub                                                       |
-| --------------------------------- | --------------------------------------------------------------- |
-| A plan (`docs/plans/03-…md`)      | A **milestone** with the plan's name, linking back to the plan  |
-| A task (`ING-3`)                  | An **issue** in that milestone, titled `ING-3 · …`              |
-| A task's sub-deliverables         | **Sub-issues** of the task's issue                              |
-| "Blocked by"                      | GitHub's **blocked by** issue relationships                     |
-| Stage (`M1` … `M10`, `parallel`)  | A `stage:…` **label**                                           |
-| Kind                              | A `kind:task`, `kind:probe`, `kind:decision` or `kind:design` label |
-| Everything                        | The [**Nakama v1** project](https://github.com/users/atlowChemi/projects/2), with Status and Stage fields |
+| In the docs                      | On GitHub                                                                                                 |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| A plan (`docs/plans/03-…md`)     | A **milestone** with the plan's name, linking back to the plan                                            |
+| A task (`ING-3`)                 | An **issue** in that milestone, titled `ING-3 · …`                                                        |
+| A task's sub-deliverables        | **Sub-issues** of the task's issue                                                                        |
+| "Blocked by"                     | GitHub's **blocked by** issue relationships                                                               |
+| Stage (`M1` … `M10`, `parallel`) | A `stage:…` **label**                                                                                     |
+| Kind                             | A `kind:task`, `kind:probe`, `kind:decision` or `kind:design` label                                       |
+| Everything                       | The [**Nakama v1** project](https://github.com/users/atlowChemi/projects/2), with Status and Stage fields |
 
 The plan documents say _what_ to build and how to prove it; the issues track _who_ is building it and
 where it stands. If a task changes while it is being built, update both. New tasks are added to the
@@ -208,23 +208,23 @@ reports wait for the MCP server (M7).
 
 ## Plans
 
-| Plan                                                         | Milestone on GitHub |
-| ------------------------------------------------------------ | ------------------- |
-| [01 Foundation](01-foundation.md)                            | [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)       |
-| [02 Schema and wire contract](02-schema-and-wire-contract.md) | [02 Schema and wire contract](https://github.com/atlowChemi/nakama/milestone/2) |
-| [03 Session ingest and status](03-session-ingest-and-status.md) | [03 Session ingest and status](https://github.com/atlowChemi/nakama/milestone/3) |
-| [04 Claude Code hook helper](04-claude-code-hook-helper.md)  | [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/milestone/4) |
-| [05 Installer and onboarding](05-installer-and-onboarding.md) | [05 Installer and onboarding](https://github.com/atlowChemi/nakama/milestone/5) |
-| [06 App shell](06-app-shell.md)                              | [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)        |
-| [07 Home](07-home.md)                                        | [07 Home](https://github.com/atlowChemi/nakama/milestone/7)             |
-| [08 Conversation view](08-conversation-view.md)              | [08 Conversation view](https://github.com/atlowChemi/nakama/milestone/8) |
-| [09 Replies](09-replies.md)                                  | [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)          |
-| [10 Usage and cost](10-usage-and-cost.md)                    | [10 Usage and cost](https://github.com/atlowChemi/nakama/milestone/10)   |
-| [11 OpenCode](11-opencode.md)                                | [11 OpenCode](https://github.com/atlowChemi/nakama/milestone/11)         |
-| [12 Agent panels and MCP](12-agent-panels-and-mcp.md)        | [12 Agent panels and MCP](https://github.com/atlowChemi/nakama/milestone/12) |
-| [13 Git, GitHub and Linear sync](13-git-github-linear-sync.md) | [13 Git, GitHub and Linear sync](https://github.com/atlowChemi/nakama/milestone/13) |
-| [14 Workstreams and Summary](14-workstreams-and-summary.md)  | [14 Workstreams and Summary](https://github.com/atlowChemi/nakama/milestone/14) |
-| [15 Aggregator](15-aggregator.md)                            | [15 Aggregator](https://github.com/atlowChemi/nakama/milestone/15)       |
-| [16 Stats](16-stats.md)                                      | [16 Stats](https://github.com/atlowChemi/nakama/milestone/16)            |
-| [17 Packaging and release](17-packaging-and-release.md)      | [17 Packaging and release](https://github.com/atlowChemi/nakama/milestone/17) |
-| [18 Docs site](18-docs-site.md)                              | [18 Docs site](https://github.com/atlowChemi/nakama/milestone/18)        |
+| Plan                                                            | Milestone on GitHub                                                                 |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [01 Foundation](01-foundation.md)                               | [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)                   |
+| [02 Schema and wire contract](02-schema-and-wire-contract.md)   | [02 Schema and wire contract](https://github.com/atlowChemi/nakama/milestone/2)     |
+| [03 Session ingest and status](03-session-ingest-and-status.md) | [03 Session ingest and status](https://github.com/atlowChemi/nakama/milestone/3)    |
+| [04 Claude Code hook helper](04-claude-code-hook-helper.md)     | [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/milestone/4)      |
+| [05 Installer and onboarding](05-installer-and-onboarding.md)   | [05 Installer and onboarding](https://github.com/atlowChemi/nakama/milestone/5)     |
+| [06 App shell](06-app-shell.md)                                 | [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)                    |
+| [07 Home](07-home.md)                                           | [07 Home](https://github.com/atlowChemi/nakama/milestone/7)                         |
+| [08 Conversation view](08-conversation-view.md)                 | [08 Conversation view](https://github.com/atlowChemi/nakama/milestone/8)            |
+| [09 Replies](09-replies.md)                                     | [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)                      |
+| [10 Usage and cost](10-usage-and-cost.md)                       | [10 Usage and cost](https://github.com/atlowChemi/nakama/milestone/10)              |
+| [11 OpenCode](11-opencode.md)                                   | [11 OpenCode](https://github.com/atlowChemi/nakama/milestone/11)                    |
+| [12 Agent panels and MCP](12-agent-panels-and-mcp.md)           | [12 Agent panels and MCP](https://github.com/atlowChemi/nakama/milestone/12)        |
+| [13 Git, GitHub and Linear sync](13-git-github-linear-sync.md)  | [13 Git, GitHub and Linear sync](https://github.com/atlowChemi/nakama/milestone/13) |
+| [14 Workstreams and Summary](14-workstreams-and-summary.md)     | [14 Workstreams and Summary](https://github.com/atlowChemi/nakama/milestone/14)     |
+| [15 Aggregator](15-aggregator.md)                               | [15 Aggregator](https://github.com/atlowChemi/nakama/milestone/15)                  |
+| [16 Stats](16-stats.md)                                         | [16 Stats](https://github.com/atlowChemi/nakama/milestone/16)                       |
+| [17 Packaging and release](17-packaging-and-release.md)         | [17 Packaging and release](https://github.com/atlowChemi/nakama/milestone/17)       |
+| [18 Docs site](18-docs-site.md)                                 | [18 Docs site](https://github.com/atlowChemi/nakama/milestone/18)                   |

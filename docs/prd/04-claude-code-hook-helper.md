@@ -39,27 +39,27 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 
 ### Hook mapping
 
-| Claude Code hook                                       | Event                                              | Status effect                               |
-| ------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------- |
-| `SessionStart`                                         | `session.started` (title if set)                   | Idle                                        |
-| `UserPromptSubmit`                                     | `turn.started` (prompt preview, `session_title`)   | Working                                     |
-| `PreToolUse`                                           | `tool.started` (tool, one-line summary)            | Working                                     |
-| `PreToolUse` for `AskUserQuestion`                     | `attention.requested` (question, options)          | Needs you                                   |
-| `PostToolUse`, `PostToolUseFailure`                    | `tool.finished`                                    | Working                                     |
-| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)              | Needs you                                   |
-| `Stop`                                                 | `turn.finished` (`last_assistant_message` preview) | Idle, or Needs you after a Desktop question |
-| `StopFailure`                                          | `turn.failed`                                      | Idle with error                             |
-| `SessionEnd`                                           | `session.ended`                                    | Ended                                       |
+| Claude Code hook                                          | Event                                              | Status effect                               |
+| --------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------- |
+| `SessionStart`                                            | `session.started` (title if set)                   | Idle                                        |
+| `UserPromptSubmit`                                        | `turn.started` (prompt preview, `session_title`)   | Working                                     |
+| `PreToolUse`                                              | `tool.started` (tool, one-line summary)            | Working                                     |
+| `PreToolUse` for `AskUserQuestion`                        | `attention.requested` (question, options)          | Needs you                                   |
+| `PostToolUse`, `PostToolUseFailure`                       | `tool.finished`                                    | Working                                     |
+| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)                 | Needs you                                   |
+| `Stop`                                                    | `turn.finished` (`last_assistant_message` preview) | Idle, or Needs you after a Desktop question |
+| `StopFailure`                                             | `turn.failed`                                      | Idle with error                             |
+| `SessionEnd`                                              | `session.ended`                                    | Ended                                       |
 
 Additional hooks, not in the spec's table, that prior art ([Orca](../prior-art.md)) registers for
 good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 
-| Claude Code hook                    | Event                                                  | Why                                                                                       |
-| ----------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `Elicitation`, `ElicitationResult`  | `attention.requested` (question), `attention.resolved` | An MCP server's dialog blocks on the user: another Needs you source                        |
-| `PostToolBatch`                     | `attention.resolved` for waits it settles              | Ends a permission wait that Claude denied itself, which fires no `Post*` hook (spec Q7)    |
-| `PostCompact`                       | `turn.finished` when a manual compaction ends a turn   | A manual `/compact` may not fire `Stop`; `PreCompact` can fire on abort, so it is not mapped |
-| `SubagentStart`, `SubagentStop`     | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn        |
+| Claude Code hook                   | Event                                                  | Why                                                                                          |
+| ---------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `Elicitation`, `ElicitationResult` | `attention.requested` (question), `attention.resolved` | An MCP server's dialog blocks on the user: another Needs you source                          |
+| `PostToolBatch`                    | `attention.resolved` for waits it settles              | Ends a permission wait that Claude denied itself, which fires no `Post*` hook (spec Q7)      |
+| `PostCompact`                      | `turn.finished` when a manual compaction ends a turn   | A manual `/compact` may not fire `Stop`; `PreCompact` can fire on abort, so it is not mapped |
+| `SubagentStart`, `SubagentStop`    | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn           |
 
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
   `permission_mode`, `effort`, `prompt_id`. The one-line tool summary is built per tool (for example
