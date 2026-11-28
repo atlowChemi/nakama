@@ -9,16 +9,7 @@ tasks listed.
 
 ## Before M1
 
-All answered except Q26, which needs no decision: the FND-P1 probe settles it.
-
-### Q26 · pnpm Cargo support
-
-- **Spec:** "pnpm as the single entry point … `cargo.enabled` … Documented, experimental."
-- **Issue:** I could not confirm this feature from what I know of pnpm; it may be very recent or
-  named differently. The FND-P1 probe settles it either way, and the spec already names the plain
-  Cargo fallback.
-- **Proposal:** No change and no decision needed; FND-P1 runs first.
-- **Blocks:** FND-1.
+All answered.
 
 ## Before task
 
@@ -345,3 +336,12 @@ All answered except Q26, which needs no decision: the FND-P1 probe settles it.
   "finished, not yet seen" marker on Idle sessions whose turn ended since you last opened them, used
   for ordering on Home and in Agents. It never drives the badge or notifications.
 - **Answer (2026-11-28):** Yes: an **Unread** state for sessions not waiting on you whose agent posted a message you have not seen. It is layered on Idle (the status machine is unchanged), clears when you open the conversation, send a new prompt, or mark it read, and never drives the menu bar badge. Its look is a design task (SHL-D2).
+
+### Q26 · pnpm Cargo support
+
+- **Spec:** "pnpm as the single entry point … `cargo.enabled` … Documented, experimental."
+- **Issue:** I could not confirm this feature from what I know of pnpm; it may be very recent or
+  named differently. The FND-P1 probe settles it either way, and the spec already names the plain
+  Cargo fallback.
+- **Proposal:** No change and no decision needed; FND-P1 runs first.
+- **Answer (2026-11-28, FND-P1):** The feature exists (Cargo support since pnpm 12.4, toolchain installs since 12.11) and works for Nakama's layout; see [the probe](probes/FND-P1-pnpm-cargo.md).
