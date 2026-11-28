@@ -23,9 +23,15 @@ Vue 3 with TypeScript, using single-file components and the Composition API.
   tokens as CSS custom properties; no CSS-in-JS or utility framework.
 - **Type checking** of `.vue` files uses `vue-tsc` in the `check` script, alongside the generated
   types in `packages/schema-ts` and the tauri-specta bindings.
-- **Lint and format coverage:** oxlint and oxfmt must cover `.vue` files with warnings denied. FND-1
-  verifies how much of a single-file component each tool covers today. If either falls short, keep
-  logic in plain `.ts` composables (fully covered) and templates thin, and record the gap here.
+- **Lint and format coverage** (measured in FND-1 with oxlint 1.95.0 and oxfmt 0.80.0):
+  - oxfmt formats the whole single-file component: `<script>`, `<template>` and `<style>`.
+  - oxlint lints only the `<script>` block. Its Vue plugin has 13 rules, all about script-level APIs
+    (props, emits, compiler macros); it does not lint templates, so for example a `v-for` without a
+    `:key` passes.
+  - Consequences: keep logic in plain `.ts` composables, which are fully linted; keep templates thin;
+    rely on `vue-tsc` (FND-3) to type-check templates; and review template conventions in code
+    review. Adding ESLint with `eslint-plugin-vue` only for templates is possible later, but would
+    add a second linter against the oxlint convention, so it needs its own decision.
 - **Testing** uses Vitest with Vue Test Utils for components, and the same axe checks as every
   screen (PRD 06).
 - **Routing and state** (for example Vue Router and plain composables or Pinia) are chosen in FND-3,

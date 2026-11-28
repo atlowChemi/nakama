@@ -28,17 +28,17 @@ or `rustup` reachable) and empty `CARGO_HOME` and `RUSTUP_HOME`. A second run us
 
 ## Observations
 
-| Check                                                                 | Result                                                                                                                              |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Feature exists (Q26)                                                  | Yes. Cargo support since pnpm 12.4, toolchain install since 12.11. The docs mark it experimental.                                   |
-| `pnpm install` with no Rust on the machine                            | Installed Rust 1.98.0 into pnpm's store, linked it at `.pnpm/rust`, vendored about 211 crates into `.pnpm/crates`, about 60 s.        |
-| Managed Cargo config                                                  | Wrote an optional `[[include]]` of `.pnpm/crates/config.toml` into `.cargo/config.toml`, between `pnpm-managed cargo sources` markers. |
-| Toolchain through pnpm                                                | `pnpm run` and `pnpm exec` find `cargo`, `rustc`, `clippy` and `rustfmt` from the linked 1.98.0 toolchain.                             |
-| `pnpm exec cargo test -p nakama-core`                                 | Passes.                                                                                                                             |
-| `pnpm tauri build --debug --no-bundle` (no rustup)                    | Builds the app (about 24 s incremental after the first compile).                                                                     |
-| `pnpm tauri dev` (no rustup)                                          | The Vite server starts and the app window process is up about 22 s after launch.                                                     |
-| `cargo build --workspace` with rustup, without pnpm                   | Builds (about 41 s); rustup honours `rust-toolchain.toml` (1.98.0 "overridden by rust-toolchain.toml").                              |
-| Cold install with an empty pnpm store                                 | About 19 s on this machine (pnpm's download cache was warm), store grew to 1.8 GB for npm packages, crates and the toolchain.          |
+| Check                                               | Result                                                                                                                                 |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Feature exists (Q26)                                | Yes. Cargo support since pnpm 12.4, toolchain install since 12.11. The docs mark it experimental.                                      |
+| `pnpm install` with no Rust on the machine          | Installed Rust 1.98.0 into pnpm's store, linked it at `.pnpm/rust`, vendored about 211 crates into `.pnpm/crates`, about 60 s.         |
+| Managed Cargo config                                | Wrote an optional `[[include]]` of `.pnpm/crates/config.toml` into `.cargo/config.toml`, between `pnpm-managed cargo sources` markers. |
+| Toolchain through pnpm                              | `pnpm run` and `pnpm exec` find `cargo`, `rustc`, `clippy` and `rustfmt` from the linked 1.98.0 toolchain.                             |
+| `pnpm exec cargo test -p nakama-core`               | Passes.                                                                                                                                |
+| `pnpm tauri build --debug --no-bundle` (no rustup)  | Builds the app (about 24 s incremental after the first compile).                                                                       |
+| `pnpm tauri dev` (no rustup)                        | The Vite server starts and the app window process is up about 22 s after launch.                                                       |
+| `cargo build --workspace` with rustup, without pnpm | Builds (about 41 s); rustup honours `rust-toolchain.toml` (1.98.0 "overridden by rust-toolchain.toml").                                |
+| Cold install with an empty pnpm store               | About 19 s on this machine (pnpm's download cache was warm), store grew to 1.8 GB for npm packages, crates and the toolchain.          |
 
 ### Problems found
 

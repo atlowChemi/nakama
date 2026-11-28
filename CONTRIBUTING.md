@@ -49,15 +49,20 @@ reasoning, in a pull request of its own.
 
 pnpm is the single entry point for both JavaScript and Rust.
 
-| Task           | Command (planned) | Runs                                    |
-| -------------- | ----------------- | --------------------------------------- |
-| Install        | `pnpm install`    | JS packages, Rust toolchain and crates  |
-| Run the app    | `pnpm tauri dev`  | The Tauri app with the dev UI           |
-| Lint           | `pnpm lint`       | oxlint and clippy (warnings are errors) |
-| Format         | `pnpm format`     | oxfmt and rustfmt, check only           |
-| Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                |
-| Test           | `pnpm test`       | Vitest and `cargo test`                 |
-| Generate types | `pnpm codegen`    | JSON Schema and TypeScript from Rust    |
+| Task           | Command           | Runs                                                       |
+| -------------- | ----------------- | ---------------------------------------------------------- |
+| Install        | `pnpm install`    | JS packages, the pinned Rust toolchain and crates          |
+| Lint           | `pnpm lint`       | oxlint and clippy (warnings are errors)                    |
+| Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
+| Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
+| Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
+| Test           | `pnpm test`       | `cargo test` (Vitest joins with the app, FND-3)            |
+| Run the app    | `pnpm tauri dev`  | The Tauri app (arrives with FND-3)                         |
+| Generate types | `pnpm codegen`    | JSON Schema and TypeScript from Rust (arrives with SCH-3)  |
+
+You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
+the Rust version pinned in `rust-toolchain.toml` (see
+[the FND-P1 probe](docs/probes/FND-P1-pnpm-cargo.md)).
 
 Plain Cargo commands (`cargo test`, `cargo clippy`) work too; the Cargo workspace stays valid on its
 own.

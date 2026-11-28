@@ -1,6 +1,6 @@
 name: Bug report
 description: Something in Nakama does not work as described.
-labels: ["bug"]
+labels: ['bug']
 body:
   - type: textarea
     id: what

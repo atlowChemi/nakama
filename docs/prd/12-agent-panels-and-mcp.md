@@ -29,13 +29,13 @@ by Nakama's own components, and each session can only change its own.
 
 ### Tools
 
-| Tool                | Purpose                                                                                  |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `panel_upsert`      | Create or replace a whole panel: id, title, kind, body                                    |
-| `panel_rows_upsert` | Add or update table rows by row id                                                        |
-| `panel_rows_remove` | Remove table rows by id                                                                   |
-| `panel_log_append`  | Append lines to a log panel                                                               |
-| `panel_remove`      | Remove a panel                                                                            |
+| Tool                | Purpose                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------- |
+| `panel_upsert`      | Create or replace a whole panel: id, title, kind, body                                       |
+| `panel_rows_upsert` | Add or update table rows by row id                                                           |
+| `panel_rows_remove` | Remove table rows by id                                                                      |
+| `panel_log_append`  | Append lines to a log panel                                                                  |
+| `panel_remove`      | Remove a panel                                                                               |
 | `workstream_report` | Report which workstream and phase this session is on, with its PR, branch or ticket (PRD 14) |
 
 - **FR-4** Tool input schemas are the JSON Schemas generated from the Rust types (PRD 02).

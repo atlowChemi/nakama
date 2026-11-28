@@ -27,7 +27,7 @@ workstreams and agent panels.
     code block, with Allow once and Deny.
   - Question: the ask, and the agent's own options as buttons.
   - An "Open conversation" link.
-  Action buttons are visible but disabled, with an explanation, until PRD 09 enables them.
+    Action buttons are visible but disabled, with an explanation, until PRD 09 enables them.
 - **FR-4 Summary strip.** One compact card per active workstream (phase track, counts per phase
   status, next step, amber when it waits on you), with an "Open summary" link. Provided by PRD 14;
   hidden until then.

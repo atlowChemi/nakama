@@ -1,6 +1,6 @@
 name: Task
 description: One shippable piece of a plan in docs/plans (roughly one pull request).
-labels: ["kind:task"]
+labels: ['kind:task']
 body:
   - type: input
     id: id
