@@ -1,0 +1,8 @@
+/*
+ * Inter (interface) and JetBrains Mono (paths, commands, ids, times, numbers), bundled from the
+ * Fontsource variable packages so Vite copies the .woff2 files into the app. Nothing is loaded from
+ * the network. Both are under the SIL Open Font License 1.1; the notices ship in public/licenses/.
+ */
+@import '@fontsource-variable/inter/index.css';
+@import '@fontsource-variable/inter/wght-italic.css';
+@import '@fontsource-variable/jetbrains-mono/index.css';
