@@ -34,6 +34,10 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   output, since permission hooks may fail closed on empty stdout (RPL-P1 confirms).
 - **FR-5** The agent PID is the helper's parent PID. This holds because the installer's guard `exec`s
   the helper (PRD 05), making Claude Code the direct parent.
+- **FR-5a** On every event it captures `CLAUDE_PROJECT_DIR` from its environment as the session's
+  project folder. Claude Code sets it for hook commands to the project root the session started in,
+  and it stays there after `cd` or entering a worktree, while the payload's `cwd` follows the
+  shell. Home groups sessions by the project folder (PRD 07 FR-5).
 - **FR-6** On every event it captures `CLAUDE_CODE_MESSAGING_SOCKET` from its environment as the
   session's inbox socket path. It never reads or forwards `CLAUDE_CODE_MESSAGING_TOKEN`.
 
@@ -62,7 +66,9 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 | `SubagentStart`, `SubagentStop`    | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn           |
 
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
-  `permission_mode`, `effort`, `prompt_id`. The one-line tool summary is built per tool (for example
+  `permission_mode`, `effort`, `prompt_id`. `session_title` is the session's custom title only
+  (`--name`, `/rename`): Claude Code never sends the title it generates, so an unnamed session has
+  none and Home titles it by its latest prompt preview. The one-line tool summary is built per tool (for example
   the first line of a Bash command, the file path for Edit and Read); it is one line but not cut to
   a length, since only the two previews are (spec question Q30).
 - **FR-8 Desktop questions.** When `PreToolUse` reports Desktop's internal `mcp__ccd_turn__wrap_up`

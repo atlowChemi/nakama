@@ -53,6 +53,7 @@ describe('session event envelope', () => {
       tool: ReportingTool;
       pid?: number | null;
       cwd?: string | null;
+      project_dir?: string | null;
       parent_session?: SessionKey | null;
       inbox_socket?: string | null;
       body: EventBody;

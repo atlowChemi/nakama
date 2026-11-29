@@ -186,10 +186,27 @@ export type SessionSummary = {
 	status: SessionStatus,
 	/**  When the status last changed. */
 	status_since: Timestamp,
-	/**  The session's title, once the agent has reported one. */
+	/**
+	 *  The session's title, once the agent has reported one. Claude Code reports only a custom
+	 *  title (`--name`, `/rename`), so most sessions have none.
+	 */
 	title: string | null,
-	/**  The working directory; sessions are grouped into projects by it. */
+	/**
+	 *  The working directory as of the newest event. It follows the shell (`cd`), so it is not
+	 *  what Home groups by.
+	 */
 	cwd: string | null,
+	/**
+	 *  The project folder the session was started in (`CLAUDE_PROJECT_DIR`), which never follows
+	 *  `cd`. Home groups sessions into projects by it.
+	 */
+	project_dir: string | null,
+	/**
+	 *  The working directory where the session started (the newest session start that reported
+	 *  one, else the first event that did). Home groups by it when there is no `project_dir`:
+	 *  older helpers and agents that report no project folder.
+	 */
+	start_cwd: string | null,
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
 	tool: ReportingTool | null,
 	/**  The session that started this one, for a sub-session or background job. */

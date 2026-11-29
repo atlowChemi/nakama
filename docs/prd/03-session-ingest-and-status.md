@@ -37,7 +37,8 @@ without polling.
   current reducer state. Events with an id already stored are ignored (deduplication). The
   `sessions` row is the source of truth; events are a recent log (Q32).
 - **FR-6** Session state can be rebuilt by replaying the kept events through the reducer, on top of
-  the session's stored facts (title, working directory, start time, transcript path). For every
+  the session's stored facts (title, working directory, project folder, start time, transcript
+  path). For every
   session whose events are all kept, the result equals the stored state (Q32).
 - **FR-7** Retention: events 7 days by age, ended sessions 7 days after ending (both configurable,
   Q32).
@@ -62,6 +63,11 @@ without polling.
   tool call still applies.
 - **FR-13** Attention records why a session needs you (permission with tool and summary, or question
   with options) and since when.
+- **FR-13a** The project folder and the working directory the session started in are sticky facts:
+  each keeps the value from the newest `session.started` that carried one, else the oldest event
+  that did. Later events of the same process never move them, whatever order they arrive in, so a
+  session that runs `cd` stays in one project. A session resumed from another folder
+  (`claude --resume <id>` works from any folder) moves with its new process.
 
 ### Liveness and staleness
 

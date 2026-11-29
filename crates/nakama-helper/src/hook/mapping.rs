@@ -17,8 +17,8 @@
 //! turn, so a compaction sends only the session's facts, as `session.updated`. HKH-P1 confirms
 //! when it fires.
 //!
-//! Every event also carries the session id, working directory, agent PID, inbox socket and the
-//! tool that ran the hook. Other hooks send nothing until a later task maps them (attention in
+//! Every event also carries the session id, working directory, project folder
+//! (`CLAUDE_PROJECT_DIR`), agent PID, inbox socket and the tool that ran the hook. Other hooks send nothing until a later task maps them (attention in
 //! HKH-3, Desktop enrichment in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read
 //! at all is decided in [`HookPayload`].
 
@@ -40,6 +40,8 @@ pub struct Envelope {
     pub timestamp: Timestamp,
     /// The agent's PID: the helper's parent (PRD 04 FR-5).
     pub pid: u32,
+    /// The session's project folder, from `CLAUDE_PROJECT_DIR` (PRD 04 FR-5a).
+    pub project_dir: Option<String>,
     /// The session's inbox socket path (PRD 04 FR-6).
     pub inbox_socket: Option<String>,
     /// The tool that ran the hook (spec question Q28).
@@ -127,6 +129,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         tool: envelope.tool,
         pid: Some(envelope.pid),
         cwd,
+        project_dir: envelope.project_dir,
         parent_session: None,
         inbox_socket: envelope.inbox_socket,
         body,

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { events, type SessionSummary } from '../../bindings';
 import { axeViolations, rootElement } from '../../test-utils/axe';
-import { agoUs, fixture, HOME, NOW_MS, summary } from './fixtures';
+import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import type { ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
 
@@ -82,7 +82,7 @@ describe('ProjectsSection', () => {
         rows: ['Socket server', 'Fix the flaky test'],
       },
       { name: 'gamma', path: '/srv/gamma', summary: '1 idle', rows: ['Portfolio'] },
-      { name: 'No working directory', path: null, summary: '1 idle', rows: ['Scratch'] },
+      { name: 'No project folder', path: null, summary: '1 idle', rows: ['Scratch'] },
     ]);
 
     expect(rowTexts(view).slice(0, 5)).toEqual([
@@ -116,7 +116,7 @@ describe('ProjectsSection', () => {
     await events.sessionsChanged.emit({
       sessions: [
         summary('g-idle', {
-          cwd: '/srv/gamma',
+          ...folder('/srv/gamma'),
           status: 'working',
           status_since: agoUs(0),
           title: 'Portfolio',
@@ -138,6 +138,37 @@ describe('ProjectsSection', () => {
     expect(listCalls).toBe(1);
   });
 
+  it('keeps a session in its card when it changes folder', async () => {
+    mockBackend();
+    const view = await render();
+    const cards = () =>
+      view.findAll('[data-test="project"]').map((project) => ({
+        name: project.find('[data-test="project-name"]').text(),
+        rows: project.findAll('[data-test="session-title"]').map((title) => title.text()),
+      }));
+    const before = cards();
+
+    // b-work runs `cd apps/desktop`: Claude Code's cwd follows, its project folder does not.
+    const beta = `${HOME}/work/beta`;
+    await events.sessionsChanged.emit({
+      sessions: [
+        summary('b-work', {
+          ...folder(beta),
+          cwd: `${beta}/apps/desktop`,
+          status: 'working',
+          status_since: agoUs(30),
+          title: 'Socket server',
+          last_event_at: agoUs(0),
+          last_event_kind: 'tool.finished',
+        }),
+      ],
+    });
+    await flushPromises();
+
+    expect(cards()).toEqual(before);
+    expect(cards().map((card) => card.name)).not.toContain('desktop');
+  });
+
   it('adds a new session, and its project, as it arrives', async () => {
     listed = [];
     mockBackend();
@@ -145,7 +176,9 @@ describe('ProjectsSection', () => {
     expect(view.find('[data-test="projects-empty"]').exists()).toBe(true);
 
     await events.sessionsChanged.emit({
-      sessions: [summary('new', { cwd: `${HOME}/code/delta`, status: 'working', title: 'Fresh' })],
+      sessions: [
+        summary('new', { ...folder(`${HOME}/code/delta`), status: 'working', title: 'Fresh' }),
+      ],
     });
     await flushPromises();
 
@@ -250,7 +283,7 @@ describe('ProjectsSection', () => {
   it('renders agent text as text, never as HTML', async () => {
     listed = [
       summary('x', {
-        cwd: '/tmp/<img src=x onerror=alert(1)>',
+        ...folder('/tmp/<img src=x onerror=alert(1)>'),
         title: '<b>bold</b>',
         running_tool: { tool_name: '<script>', summary: '<i>hi</i>', since: 1 },
         status: 'working',

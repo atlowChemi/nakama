@@ -19,7 +19,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -50,7 +51,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -100,7 +102,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -128,7 +131,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -160,7 +164,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -190,7 +195,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -220,7 +226,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -263,7 +270,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -291,7 +299,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -319,7 +328,8 @@ export const samples = [
           "kind": "claude_code"
         },
         "pid": 4242,
-        "cwd": "/tmp/project",
+        "cwd": "/tmp/project/src",
+        "project_dir": "/tmp/project",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"

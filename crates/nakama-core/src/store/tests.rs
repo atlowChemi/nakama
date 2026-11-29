@@ -19,7 +19,8 @@ use crate::reducer::{Status, reduce, replay};
 /// A day of synthetic traffic from five sessions, in arrival order: a permission, an ended and
 /// resumed session, a question, parallel calls, sub-agents and a plan, an end-of-turn question, a
 /// session first seen mid-turn, a failed turn, a background job, an OpenCode session, late
-/// deliveries and three retried (duplicate) events.
+/// deliveries and three retried (duplicate) events. `beta` comes from a helper that sends the
+/// project folder and runs `cd apps/desktop`; the others come from an older helper that does not.
 const FIXTURE_DAY: &str = include_str!("fixtures/day.ndjson");
 
 fn fixture_day() -> Vec<SessionEvent> {
@@ -45,6 +46,7 @@ fn event(id: &str, micros: u64, body: EventBody) -> SessionEvent {
         tool: ReportingTool::ClaudeCode,
         pid: Some(4242),
         cwd: Some("/work/project".to_owned()),
+        project_dir: None,
         parent_session: None,
         inbox_socket: None,
         body,
@@ -218,6 +220,20 @@ fn fixture_day_ends_in_the_expected_states() {
             .is_some_and(crate::reducer::Attention::is_end_of_turn)
     );
     assert_eq!(beta.facts().running_subagents().count(), 0);
+    assert_eq!(
+        beta.facts().project_dir.get().map(String::as_str),
+        Some("/work/beta")
+    );
+    assert_eq!(
+        beta.facts().cwd.get().map(String::as_str),
+        Some("/work/beta/apps/desktop"),
+        "the working directory follows `cd`; the project folder does not"
+    );
+    assert_eq!(alpha.facts().project_dir.get(), None, "an older helper");
+    assert_eq!(
+        alpha.facts().start_cwd.get().map(String::as_str),
+        Some("/work/alpha")
+    );
 
     let gamma = session(Source::ClaudeCode, "gamma");
     assert_eq!(gamma.status(), Status::Idle);
@@ -337,6 +353,48 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
         assert_eq!(session_rows(&store.conn), rows, "after: {stale}");
         assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
     }
+}
+
+/// A database from before the project folder was tracked (`STATE_FORMAT` 2): its sessions have no
+/// `project_dir` or `start_cwd`, and are rebuilt with them at open.
+#[test]
+fn sessions_from_before_the_project_folder_are_rebuilt_with_it() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store.append_all(&fixture_day()).expect("append_all");
+    let rows = session_rows(&store.conn);
+    drop(store);
+
+    let conn = Connection::open(&path).expect("open");
+    conn.execute("UPDATE meta SET value = 2 WHERE key = 'state_format'", [])
+        .expect("older format");
+    let states: Vec<(String, String)> = conn
+        .prepare("SELECT session_id, state FROM sessions")
+        .expect("prepare")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    for (id, state) in states {
+        let mut state: serde_json::Value = serde_json::from_str(&state).expect("state");
+        let facts = state["facts"].as_object_mut().expect("facts");
+        assert!(facts.remove("project_dir").is_some() && facts.remove("start_cwd").is_some());
+        conn.execute(
+            "UPDATE sessions SET state = ?1 WHERE session_id = ?2",
+            [state.to_string(), id],
+        )
+        .expect("write the older state");
+    }
+    drop(conn);
+
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
+    assert_eq!(session_rows(&store.conn), rows);
+    let beta = store.session(&key("beta")).expect("read").expect("stored");
+    assert_eq!(
+        beta.facts().project_dir.get().map(String::as_str),
+        Some("/work/beta")
+    );
 }
 
 #[test]

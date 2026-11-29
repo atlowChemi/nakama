@@ -26,6 +26,7 @@ fn at(micros: u64, body: EventBody) -> SessionEvent {
         tool: ReportingTool::ClaudeCode,
         pid: None,
         cwd: None,
+        project_dir: None,
         parent_session: None,
         inbox_socket: None,
         body,
@@ -771,6 +772,145 @@ fn ended_session_records_its_reason() {
     );
 }
 
+/// `body` at `micros`, from a process started in `project` whose shell is now in `cwd`.
+fn in_folder(micros: u64, body: EventBody, project: Option<&str>, cwd: &str) -> SessionEvent {
+    let mut event = at(micros, body);
+    event.project_dir = project.map(str::to_owned);
+    event.cwd = Some(cwd.to_owned());
+    event
+}
+
+fn project_dir(state: &SessionState) -> Option<&str> {
+    state.facts().project_dir.get().map(String::as_str)
+}
+
+fn start_cwd(state: &SessionState) -> Option<&str> {
+    state.facts().start_cwd.get().map(String::as_str)
+}
+
+/// Every order of `events`.
+fn every_order(events: &[SessionEvent]) -> Vec<Vec<SessionEvent>> {
+    if events.len() <= 1 {
+        return vec![events.to_vec()];
+    }
+    let mut orders = Vec::new();
+    for (index, first) in events.iter().enumerate() {
+        let mut rest = events.to_vec();
+        rest.remove(index);
+        for mut order in every_order(&rest) {
+            order.insert(0, first.clone());
+            orders.push(order);
+        }
+    }
+    orders
+}
+
+#[test]
+fn the_project_folder_does_not_follow_cd() {
+    let project = Some("/work/nakama");
+    let events = [
+        in_folder(10, session_started(), project, "/work/nakama"),
+        in_folder(20, prompt(), project, "/work/nakama"),
+        // The session ran `cd apps/desktop`: Claude Code's `cwd` follows the shell.
+        in_folder(
+            30,
+            tool_started(Some("a")),
+            project,
+            "/work/nakama/apps/desktop",
+        ),
+        in_folder(
+            40,
+            tool_finished(Some("a")),
+            project,
+            "/work/nakama/apps/desktop",
+        ),
+        in_folder(50, turn_finished(), project, "/work/nakama"),
+    ];
+    for order in every_order(&events[..4]) {
+        let mut order = order;
+        order.push(events[4].clone());
+        let state = run(&order);
+        assert_eq!(project_dir(&state), Some("/work/nakama"));
+        assert_eq!(start_cwd(&state), Some("/work/nakama"));
+        assert_eq!(
+            state.facts().cwd.get().map(String::as_str),
+            Some("/work/nakama")
+        );
+    }
+    let mid_cd = run(&events[..4]);
+    assert_eq!(project_dir(&mid_cd), Some("/work/nakama"));
+    assert_eq!(start_cwd(&mid_cd), Some("/work/nakama"));
+    assert_eq!(
+        mid_cd.facts().cwd.get().map(String::as_str),
+        Some("/work/nakama/apps/desktop")
+    );
+}
+
+#[test]
+fn without_a_project_folder_the_first_cwd_stands() {
+    // An older helper, or an agent with no project folder: no `project_dir` on any event.
+    let events = [
+        in_folder(20, prompt(), None, "/work/app"),
+        in_folder(30, tool_started(Some("a")), None, "/work/app/src"),
+        in_folder(40, tool_finished(Some("a")), None, "/work/app/src/deep"),
+    ];
+    for order in every_order(&events) {
+        let state = run(&order);
+        assert_eq!(project_dir(&state), None);
+        assert_eq!(start_cwd(&state), Some("/work/app"), "never the latest cwd");
+    }
+}
+
+#[test]
+fn a_session_resumed_in_another_folder_moves_with_its_new_process() {
+    // `claude --resume <id>` works from any folder, and the resumed process reports its own
+    // project folder. The newest `session.started` decides; the old process's late events do not
+    // move it back.
+    let events = [
+        in_folder(10, session_started(), Some("/work/a"), "/work/a"),
+        in_folder(20, prompt(), Some("/work/a"), "/work/a/sub"),
+        in_folder(30, session_ended(), Some("/work/a"), "/work/a/sub"),
+        in_folder(40, session_started(), Some("/work/b"), "/work/b"),
+        in_folder(50, prompt(), Some("/work/b"), "/work/b/sub"),
+    ];
+    for order in every_order(&events) {
+        let state = run(&order);
+        assert_eq!(project_dir(&state), Some("/work/b"));
+        assert_eq!(start_cwd(&state), Some("/work/b"));
+    }
+
+    // A compaction (`session.updated`) or any other event of the same process never moves it.
+    let compacted = run(&[
+        in_folder(10, session_started(), Some("/work/a"), "/work/a"),
+        in_folder(
+            20,
+            EventBody::SessionUpdated(SessionUpdated::default()),
+            Some("/work/elsewhere"),
+            "/work/elsewhere",
+        ),
+    ]);
+    assert_eq!(project_dir(&compacted), Some("/work/a"));
+    assert_eq!(start_cwd(&compacted), Some("/work/a"));
+}
+
+#[test]
+fn the_project_folder_from_before_the_first_session_start_is_kept_until_one_carries_it() {
+    // Nakama was connected mid-session: no `session.started` yet, so the oldest value stands, and
+    // an older helper's `session.started` without a project folder does not clear it.
+    let state = run(&[
+        in_folder(20, prompt(), Some("/work/a"), "/work/a/sub"),
+        in_folder(
+            30,
+            tool_started(None),
+            Some("/work/a"),
+            "/work/a/sub/deeper",
+        ),
+        in_folder(40, session_started(), None, "/work/a/sub/deeper"),
+    ]);
+    assert_eq!(project_dir(&state), Some("/work/a"));
+    assert_eq!(start_cwd(&state), Some("/work/a/sub/deeper"));
+}
+
 /// A small deterministic generator, so the property tests need no extra crate.
 struct Rng(u64);
 
@@ -789,15 +929,30 @@ struct Trace<'r> {
     rng: &'r mut Rng,
     now: u64,
     calls: usize,
+    /// Counts the processes: each `session.started` starts one, possibly in another folder.
+    process: usize,
     events: Vec<SessionEvent>,
     /// The status the trace should end in, when it is clear from how it ends.
     expected: Option<Status>,
 }
 
 impl Trace<'_> {
+    /// Pushes `body`, from the current process's project folder, with the shell in one of its
+    /// subfolders: the project folder changes only with a new process, the `cwd` with any event.
     fn push(&mut self, body: EventBody) {
         self.now += 1 + self.rng.below(3) as u64;
-        self.events.push(at(self.now, body));
+        if matches!(body, EventBody::SessionStarted(_)) {
+            self.process += 1;
+        }
+        let project = format!("/work/project-{}", self.process);
+        let cwd = match self.rng.below(3) {
+            0 => project.clone(),
+            n => format!("{project}/sub-{n}"),
+        };
+        let mut event = at(self.now, body);
+        event.project_dir = Some(project);
+        event.cwd = Some(cwd);
+        self.events.push(event);
     }
 
     fn new_call(&mut self) -> String {
@@ -888,6 +1043,7 @@ impl Trace<'_> {
             rng,
             now: 0,
             calls: 0,
+            process: 0,
             events: Vec::new(),
             expected: None,
         };

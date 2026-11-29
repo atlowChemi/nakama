@@ -18,7 +18,11 @@
 //!   same for events with no `tool_use_id`;
 //! - the newest `attention.requested` and the newest `tool.started`, with their details;
 //! - each fact (title, working directory, plan, previews, …), which keeps the value from the
-//!   newest event that carried it ([`Fact`]).
+//!   newest event that carried it ([`Fact`]);
+//! - the project folder and the starting working directory, which stay where the session started
+//!   ([`StartFact`]): the newest `session.started` that carried one, else the oldest event that
+//!   did. The working directory follows the shell (`cd`); these do not, so Home groups a session
+//!   in one project card for its whole life.
 //!
 //! Status, attention, running tool and error marker are then derived from these marks, so a late
 //! event can never undo a newer one of a kind it is compared with: a late `tool.finished` cannot
@@ -77,7 +81,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use order::{Fact, OrderKey, precedence};
+pub use order::{Fact, OrderKey, StartFact, precedence};
 pub use state::{Attention, RunningTool, SessionFacts, SessionState, Status, Subagent, TurnError};
 
 use nakama_schema::{QuestionOrigin, SessionEvent};

@@ -236,6 +236,7 @@ mod tests {
             tool: ReportingTool::ClaudeCode,
             pid: None,
             cwd: None,
+            project_dir: None,
             parent_session: None,
             inbox_socket: None,
             body: EventBody::TurnStarted(TurnStarted::default()),

@@ -20,7 +20,8 @@ pub fn event(id: &str, body: EventBody) -> SessionEvent {
         },
         tool: ReportingTool::ClaudeCode,
         pid: Some(4242),
-        cwd: Some("/tmp/project".to_owned()),
+        cwd: Some("/tmp/project/src".to_owned()),
+        project_dir: Some("/tmp/project".to_owned()),
         parent_session: Some(SessionKey {
             source: Source::ClaudeCode,
             id: "session-0".to_owned(),

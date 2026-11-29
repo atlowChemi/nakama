@@ -22,7 +22,8 @@ defines how messages are framed on the Unix socket.
   session event, a usage snapshot or a panel operation (spec: Wire format).
 - **FR-2 Session event envelope.** Every session event carries: schema version, a producer-generated
   id (for deduplication), a timestamp with microsecond precision, the session key (source and the source's session id), and
-  optionally the agent PID, working directory, parent session, and the session's inbox socket path.
+  optionally the agent PID, working directory, project folder (where the agent was started; it
+  does not follow `cd`), parent session, and the session's inbox socket path.
   The event body is **nested** under `body` and tagged by `kind` (no `serde(flatten)`).
 - **FR-3 Event kinds.** `session.started`, `session.updated`, `session.ended`, `turn.started`,
   `tool.started`, `tool.finished`, `attention.requested` (permission or question, with options),

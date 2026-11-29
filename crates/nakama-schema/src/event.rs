@@ -30,9 +30,15 @@ pub struct SessionEvent {
     /// PID of the agent process, used for liveness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
-    /// The session's working directory.
+    /// The session's working directory: the agent's current directory when the event fired, which
+    /// follows the shell (`cd`) during the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The session's project folder: the directory the agent was started in, which does not
+    /// follow `cd` (`CLAUDE_PROJECT_DIR` for Claude Code). Home groups sessions by it. Optional:
+    /// older producers and agents without one leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_dir: Option<String>,
     /// The session that started this one, such as the dispatcher of a background job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<SessionKey>,

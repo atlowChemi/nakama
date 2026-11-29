@@ -27,6 +27,8 @@ function summary(
     status_since: lastEventAt,
     title: null,
     cwd: '/work/nakama',
+    project_dir: '/work/nakama',
+    start_cwd: '/work/nakama',
     tool: { kind: 'claude_code' },
     parent_session: null,
     running_tool: null,

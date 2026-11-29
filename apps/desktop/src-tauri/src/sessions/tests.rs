@@ -69,7 +69,13 @@ fn scripted(index: usize) -> SessionEvent {
         session: key(session),
         tool: ReportingTool::ClaudeCode,
         pid: Some(4242),
-        cwd: Some(format!("/work/project-{}", session % 3)),
+        // After its first event, each session runs `cd apps/desktop`.
+        cwd: Some(if index < SESSIONS {
+            format!("/work/project-{}", session % 3)
+        } else {
+            format!("/work/project-{}/apps/desktop", session % 3)
+        }),
+        project_dir: Some(format!("/work/project-{}", session % 3)),
         parent_session: None,
         inbox_socket: None,
         body,
@@ -225,7 +231,9 @@ fn summaries_carry_the_reducer_state() {
 
     // s0 saw: prompt, tool call, permission.
     assert_eq!(s0.status, SessionStatus::NeedsYou);
-    assert_eq!(s0.cwd.as_deref(), Some("/work/project-0"));
+    assert_eq!(s0.cwd.as_deref(), Some("/work/project-0/apps/desktop"));
+    assert_eq!(s0.project_dir.as_deref(), Some("/work/project-0"));
+    assert_eq!(s0.start_cwd.as_deref(), Some("/work/project-0"));
     assert_eq!(s0.tool, Some(ReportingTool::ClaudeCode));
     assert_eq!(s0.last_prompt_preview.as_deref(), Some("prompt 0"));
     let attention = s0.attention.as_ref().unwrap();
@@ -290,7 +298,7 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 16, "{fields:?}");
+    assert_eq!(fields.len(), 18, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");

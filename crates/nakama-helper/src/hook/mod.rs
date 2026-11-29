@@ -39,6 +39,12 @@ const STDIN_TIMEOUT: Duration = Duration::from_millis(150);
 /// `CLAUDE_CODE_MESSAGING_TOKEN`, its companion, is never read.
 const INBOX_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 
+/// The session's project folder: the directory Claude Code was started in (PRD 04 FR-5a).
+///
+/// Claude Code sets it for every hook command, and unlike the payload's `cwd` it does not follow
+/// the shell when the session runs `cd`.
+const PROJECT_DIR_ENV: &str = "CLAUDE_PROJECT_DIR";
+
 /// Set in Claude Code background jobs and daemon workers (PRD 04 FR-13).
 const BACKGROUND_JOB_ENV: &str = "CLAUDE_JOB_DIR";
 
@@ -65,6 +71,7 @@ pub fn run(hook_name: &str) {
         timestamp: Timestamp::now(),
         // The guard `exec`s the helper, so its parent is the agent (FR-5).
         pid: std::os::unix::process::parent_id(),
+        project_dir: project_dir(),
         inbox_socket: inbox_socket(),
         tool: reporting_tool(),
     };
@@ -116,10 +123,20 @@ fn reporting_tool() -> ReportingTool {
 
 /// The session's inbox socket path, if the agent set one.
 fn inbox_socket() -> Option<String> {
-    std::env::var_os(INBOX_SOCKET_ENV)?
+    non_empty_env(INBOX_SOCKET_ENV)
+}
+
+/// The session's project folder, if the agent set one.
+fn project_dir() -> Option<String> {
+    non_empty_env(PROJECT_DIR_ENV)
+}
+
+/// An environment variable's value, unless it is unset, empty or not valid UTF-8.
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var_os(name)?
         .into_string()
         .ok()
-        .filter(|path| !path.is_empty())
+        .filter(|value| !value.is_empty())
 }
 
 /// A random event id: 128 bits as 32 lowercase hex digits.

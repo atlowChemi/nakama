@@ -102,6 +102,14 @@ impl<T> Fact<T> {
         }
     }
 
+    /// Sets the value unless an older event, or one at the same key, already set one: the oldest
+    /// value wins, whatever order the events arrive in.
+    pub(crate) fn set_first(&mut self, value: T, at: OrderKey) {
+        if self.slot.as_ref().is_none_or(|(_, key)| at < *key) {
+            self.slot = Some((value, at));
+        }
+    }
+
     /// Sets the value if the event carried one.
     pub(crate) fn set_some(&mut self, value: Option<&T>, at: OrderKey)
     where
@@ -110,5 +118,45 @@ impl<T> Fact<T> {
         if let Some(value) = value {
             self.set(value.clone(), at);
         }
+    }
+}
+
+/// A session fact that stays where the session started, such as its project folder.
+///
+/// It keeps the value from the newest `session.started` that carried one, so a session resumed
+/// elsewhere (`claude --resume <id>` from another folder) moves with its new process. Until a
+/// `session.started` carries one, the oldest value any event carried stands. Later events of the
+/// same process never move it, however late they arrive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFact<T> {
+    at_start: Fact<T>,
+    first: Fact<T>,
+}
+
+impl<T> Default for StartFact<T> {
+    fn default() -> Self {
+        Self {
+            at_start: Fact::default(),
+            first: Fact::default(),
+        }
+    }
+}
+
+impl<T: Clone> StartFact<T> {
+    /// The value from the newest `session.started` that carried one, else the oldest seen.
+    #[must_use]
+    pub fn get(&self) -> Option<&T> {
+        self.at_start.get().or_else(|| self.first.get())
+    }
+
+    /// Records the value an event carried, if any.
+    pub(crate) fn set_some(&mut self, value: Option<&T>, at: OrderKey, starts_session: bool) {
+        let Some(value) = value else {
+            return;
+        };
+        if starts_session {
+            self.at_start.set(value.clone(), at);
+        }
+        self.first.set_first(value.clone(), at);
     }
 }

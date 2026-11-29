@@ -102,10 +102,19 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     /// When the status last changed.
     pub status_since: Timestamp,
-    /// The session's title, once the agent has reported one.
+    /// The session's title, once the agent has reported one. Claude Code reports only a custom
+    /// title (`--name`, `/rename`), so most sessions have none.
     pub title: Option<String>,
-    /// The working directory; sessions are grouped into projects by it.
+    /// The working directory as of the newest event. It follows the shell (`cd`), so it is not
+    /// what Home groups by.
     pub cwd: Option<String>,
+    /// The project folder the session was started in (`CLAUDE_PROJECT_DIR`), which never follows
+    /// `cd`. Home groups sessions into projects by it.
+    pub project_dir: Option<String>,
+    /// The working directory where the session started (the newest session start that reported
+    /// one, else the first event that did). Home groups by it when there is no `project_dir`:
+    /// older helpers and agents that report no project folder.
+    pub start_cwd: Option<String>,
     /// The tool whose hooks report the session (Claude Code, a background job, another agent).
     pub tool: Option<ReportingTool>,
     /// The session that started this one, for a sub-session or background job.
@@ -141,6 +150,8 @@ impl From<&SessionState> for SessionSummary {
             status_since: state.status_since(),
             title: facts.title.get().cloned(),
             cwd: facts.cwd.get().cloned(),
+            project_dir: facts.project_dir.get().cloned(),
+            start_cwd: facts.start_cwd.get().cloned(),
             tool: facts.tool.get().cloned(),
             parent_session: facts.parent_session.get().cloned(),
             running_tool: state.running_tool().map(|tool| RunningTool {

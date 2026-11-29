@@ -202,8 +202,17 @@ export type SessionEvent = {
 	tool: ReportingTool,
 	/**  PID of the agent process, used for liveness. */
 	pid?: number | null,
-	/**  The session's working directory. */
+	/**
+	 *  The session's working directory: the agent's current directory when the event fired, which
+	 *  follows the shell (`cd`) during the session.
+	 */
 	cwd?: string | null,
+	/**
+	 *  The session's project folder: the directory the agent was started in, which does not
+	 *  follow `cd` (`CLAUDE_PROJECT_DIR` for Claude Code). Home groups sessions by it. Optional:
+	 *  older producers and agents without one leave it out.
+	 */
+	project_dir?: string | null,
 	/**  The session that started this one, such as the dispatcher of a background job. */
 	parent_session?: SessionKey | null,
 	/**  Path of the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), for replies. */
