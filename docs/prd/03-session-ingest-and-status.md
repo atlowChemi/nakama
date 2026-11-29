@@ -34,10 +34,13 @@ without polling.
 
 - **FR-4a** The database and logs live in `~/Library/Application Support/dev.atlow.nakama/` (Q6).
 - **FR-5** SQLite holds an append-only `events` table and a `sessions` table with each session's
-  current reducer state. Events with an id already stored are ignored (deduplication).
-- **FR-6** Session state can be rebuilt by replaying stored events through the reducer, and the
-  result equals the stored state.
-- **FR-7** Retention: events 30 days, ended sessions 7 days after ending (both configurable).
+  current reducer state. Events with an id already stored are ignored (deduplication). The
+  `sessions` row is the source of truth; events are a recent log (Q32).
+- **FR-6** Session state can be rebuilt by replaying the kept events through the reducer, on top of
+  the session's stored facts (title, working directory, start time, transcript path). For every
+  session whose events are all kept, the result equals the stored state (Q32).
+- **FR-7** Retention: events 7 days by age, ended sessions 7 days after ending (both configurable,
+  Q32).
 
 ### Status
 

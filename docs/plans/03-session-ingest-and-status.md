@@ -93,11 +93,15 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Stage:** M2
 - **Blocked by:** ING-2
 - **Build:** Stale marking for sessions with no PID and no events for a configurable period; retention
-  jobs for events (30 days) and ended sessions (7 days), both configurable.
+  jobs for events (7 days by age) and ended sessions (7 days after ending), both configurable.
   After each retention pass, run `PRAGMA incremental_vacuum` (the store creates the database with
-  `auto_vacuum = INCREMENTAL`), so the file shrinks.
+  `auto_vacuum = INCREMENTAL`), so the file shrinks. Per Q32, the `sessions` row becomes the source
+  of truth: add plain columns for facts set once (title, working directory, start time, transcript
+  path), make the store's rebuild replay the kept events on top of them, and update the store's
+  docs, which today call the events the source of truth.
 - **Touches:** `crates/nakama-core/src/retention*`
-- **Tests:** Fake-clock tests for each rule.
+- **Tests:** Fake-clock tests for each rule; a session whose oldest events were deleted keeps its
+  facts and, if active within the window, its status after a rebuild.
 - **Done when:** Rules run on a schedule and on startup, and tests pass.
 
 ### ING-7 · Launcher resolution and ignore list

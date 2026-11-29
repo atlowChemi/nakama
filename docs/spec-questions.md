@@ -260,27 +260,6 @@ All answered.
   neighbours). Rows and toggles that are 40 px grow to 44 px.
 - **Blocks:** SHL-1.
 
-### Q32 · Event retention and exact replay
-
-- **Spec:** "Session state can be rebuilt by replaying stored events through the reducer, and the
-  result equals the stored state" (PRD 03, FR-6). "Retention: events 30 days, ended sessions 7 days
-  after ending" (FR-7).
-- **Issue:** The reducer needs a session's whole history: an old `session.started`, an old
-  `turn.failed` or a fact set once (title, working directory) still decides today's state. A session
-  that stays open longer than 30 days, or is resumed after that, loses its oldest events to
-  retention, and replaying what is left no longer equals the stored state. The store (ING-2)
-  replays all stored events, so a rebuild after retention would silently change such sessions.
-- **Options:**
-  1. Delete events by session, not by age: a session's events go when the session itself is
-     deleted (7 days after it ends). An open session keeps its whole history, however old.
-  2. Checkpoints: before deleting a session's old events, store its state as of the newest deleted
-     event; replay starts from the checkpoint. Exact, but adds a table and a second replay path.
-  3. Accept it: FR-6 holds only while all of a session's events are kept; a rebuild leaves sessions
-     with deleted events as stored instead of replaying them.
-- **Proposal:** Option 1. It keeps FR-6 exact with no new machinery; only sessions that stay open
-  for more than a month keep more than 30 days of events.
-- **Blocks:** ING-6.
-
 ## Answered
 
 ### Q2 · Socket framing and the return channel
@@ -405,3 +384,36 @@ All answered.
   Cargo fallback.
 - **Proposal:** No change and no decision needed; FND-P1 runs first.
 - **Answer (2026-11-28, FND-P1):** The feature exists (Cargo support since pnpm 12.4, toolchain installs since 12.11) and works for Nakama's layout; see [the probe](probes/FND-P1-pnpm-cargo.md).
+
+### Q32 · Event retention and exact replay
+
+- **Spec:** "Session state can be rebuilt by replaying stored events through the reducer, and the
+  result equals the stored state" (PRD 03, FR-6). "Retention: events 30 days, ended sessions 7 days
+  after ending" (FR-7).
+- **Issue:** The reducer needs a session's whole history: an old `session.started`, an old
+  `turn.failed` or a fact set once (title, working directory) still decides today's state. A session
+  that stays open longer than the retention period loses its oldest events, and replaying what is
+  left no longer equals the stored state. The store (ING-2) replays all stored events, so a rebuild
+  after retention would silently change such sessions.
+- **Options:**
+  1. Delete events by session, not by age: a session's events go when the session itself is
+     deleted (7 days after it ends). An open session keeps its whole history, however old.
+  2. Checkpoints: before deleting a session's old events, store its state as of the newest deleted
+     event; replay starts from the checkpoint. Exact, but adds a table and a second replay path.
+  3. Accept it: FR-6 holds only while all of a session's events are kept.
+  4. The `sessions` row is the source of truth and events are a recent log, deleted by age. No
+     feature reads old events: conversations come from transcripts, Stats from git and GitHub, usage
+     from its own table. Facts set once are kept as plain columns on the session, so they outlive
+     their events, and a rebuild replays the kept events on top of them.
+- **Proposal (ING-2):** Option 1.
+- **Answer (2026-11-29):** Option 4, with events kept **7 days** by age (configurable).
+  - The `sessions` row is the source of truth; events are a recent log for ordering, deduplication
+    and repair.
+  - Facts set once (title, working directory, start time, transcript path) are plain columns on
+    `sessions`, so they survive when the events that set them are deleted.
+  - A rebuild (for example after a stored-state format change) replays the kept events on top of
+    those columns. A session active within the last 7 days still has its latest turn, so its status
+    comes out right. A session still running but silent for longer loses its status until its next
+    event.
+  - FR-6 now reads: a rebuild equals the stored state for every session whose events are all kept.
+  - Ended sessions are still deleted 7 days after ending.
