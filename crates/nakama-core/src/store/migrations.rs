@@ -12,7 +12,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::StoreError;
 
-/// Version 1: the event log and the session table.
+/// Version 1: the event log, the session table and store settings.
 const V1: &str = "
 CREATE TABLE events (
     -- Arrival order. AUTOINCREMENT never reuses a number, even after retention deletes the
@@ -48,6 +48,12 @@ CREATE TABLE sessions (
     state             TEXT    NOT NULL,
     PRIMARY KEY (source, session_id)
 ) STRICT, WITHOUT ROWID;
+
+-- Store settings, such as the format the session states were written in (`state_format`).
+CREATE TABLE meta (
+    key   TEXT    NOT NULL PRIMARY KEY,
+    value INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
 ";
 
 /// The store's migrations, oldest first.
@@ -68,23 +74,34 @@ pub(super) fn version(conn: &Connection) -> Result<u32, StoreError> {
 
 /// Brings the database up to the last of `migrations`. A database newer than that is refused,
 /// since this build cannot know what changed.
+///
+/// Each step re-reads the version inside its write transaction, so when two connections open a
+/// new database at once, the second skips the steps the first already applied.
 pub(super) fn run(conn: &mut Connection, migrations: &[&str]) -> Result<(), StoreError> {
     let latest = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
+    // Read without a lock first, so opening a current database never waits for a writer.
     let current = version(conn)?;
-    if current > latest {
-        return Err(StoreError::NewerDatabase {
-            found: current,
-            supported: latest,
-        });
-    }
+    check_not_newer(current, latest)?;
     for (version, sql) in (1..=latest)
         .zip(migrations)
         .filter(|(version, _)| *version > current)
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let applied = self::version(&tx)?;
+        check_not_newer(applied, latest)?;
+        if applied >= version {
+            continue;
+        }
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
+    }
+    Ok(())
+}
+
+fn check_not_newer(found: u32, supported: u32) -> Result<(), StoreError> {
+    if found > supported {
+        return Err(StoreError::NewerDatabase { found, supported });
     }
     Ok(())
 }

@@ -11,8 +11,8 @@ use nakama_schema::{
 use rusqlite::Connection;
 
 use super::{
-    DATA_DIR, DATABASE_FILE, Store, StoreError, default_path, latest_version, migrations,
-    source_name, status_name,
+    DATA_DIR, DATABASE_FILE, STATE_FORMAT, Store, StoreError, append_in, default_path,
+    latest_version, migrations, source_name, status_name,
 };
 use crate::reducer::{Status, reduce, replay};
 
@@ -253,7 +253,106 @@ fn sessions_are_listed_most_recently_active_first() {
     assert_eq!(listed, ["alpha", "omega", "delta", "gamma", "beta"]);
 }
 
-// --- Transactions and storage ---
+// --- Stored state format ---
+
+/// The fixture day's `sessions` rows as they are stored: each row's columns on one line, then its
+/// state JSON exactly as written. A change to the reducer state's serde form shows up here.
+const GOLDEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/src/store/fixtures/day.sessions.golden"
+);
+
+fn golden_text(conn: &Connection) -> String {
+    let mut text = String::new();
+    for row in session_rows(conn) {
+        let (state, columns) = row.split_last().expect("columns");
+        let state: String = serde_json::from_str(
+            state
+                .strip_prefix("Text(")
+                .and_then(|state| state.strip_suffix(')'))
+                .expect("state is text"),
+        )
+        .expect("debug-quoted text");
+        for line in [columns.join(" "), state] {
+            text.push_str(&line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+#[test]
+fn stored_sessions_match_the_golden_file() {
+    // If this fails because the reducer's state changed shape on purpose, bump STATE_FORMAT so
+    // existing databases rebuild their sessions, then regenerate the file with
+    // `NAKAMA_UPDATE_GOLDEN=1 cargo test -p nakama-core stored_sessions_match_the_golden_file`.
+    let mut store = Store::open_in_memory().expect("open");
+    store.append_all(&fixture_day()).expect("append_all");
+    let actual = golden_text(&store.conn);
+    if std::env::var_os("NAKAMA_UPDATE_GOLDEN").is_some() {
+        std::fs::write(GOLDEN, &actual).expect("write golden file");
+    }
+    let expected = std::fs::read_to_string(GOLDEN).expect("golden file");
+    assert!(
+        actual == expected,
+        "stored sessions differ from {GOLDEN} (STATE_FORMAT is {STATE_FORMAT}); see the comment \
+         in this test.\n--- actual ---\n{actual}"
+    );
+}
+
+fn stored_state_format(conn: &Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'state_format'",
+        [],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+#[test]
+fn sessions_in_another_state_format_are_rebuilt_at_open() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
+    store.append_all(&fixture_day()).expect("append_all");
+    let rows = session_rows(&store.conn);
+    drop(store);
+
+    // Sessions written in an older format (here: unreadable, and one missing), and a database
+    // that recorded no format at all, are both rebuilt from the events.
+    for stale in [
+        "UPDATE meta SET value = value - 1 WHERE key = 'state_format'",
+        "DELETE FROM meta WHERE key = 'state_format'",
+    ] {
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch(&format!(
+            "{stale};
+             UPDATE sessions SET state = '{{\"older\":true}}';
+             DELETE FROM sessions WHERE session_id = 'beta';"
+        ))
+        .expect("make stale");
+        drop(conn);
+
+        let store = Store::open(&path).expect("reopen");
+        assert_eq!(session_rows(&store.conn), rows, "after: {stale}");
+        assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
+    }
+}
+
+#[test]
+fn sessions_in_the_current_state_format_are_not_rebuilt() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store.append(&prompt("e1", 1_000)).expect("append");
+    store
+        .conn
+        .execute("DELETE FROM sessions", [])
+        .expect("delete");
+    drop(store);
+
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(count(&store, "sessions"), 0, "opening does not replay");
+}
 
 #[test]
 fn a_failed_append_saves_nothing() {
@@ -509,4 +608,62 @@ fn a_newer_database_is_refused() {
         matches!(error, StoreError::NewerDatabase { found, supported } if found == newer && supported == latest_version()),
         "{error}"
     );
+}
+
+// --- Concurrency ---
+
+#[test]
+fn connections_opening_a_new_database_at_once_all_succeed() {
+    // Each migration step re-reads the version under the write lock, so only one connection
+    // creates the tables and the others skip that step.
+    for _ in 0..10 {
+        let (_dir, path) = temp_db();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let openers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        Store::open(&path)
+                            .map(|store| migrations::version(&store.conn).expect("version"))
+                    })
+                })
+                .collect();
+            for opener in openers {
+                let version = opener.join().expect("thread").expect("open");
+                assert_eq!(version, latest_version());
+            }
+        });
+    }
+}
+
+#[test]
+fn a_reader_sees_committed_state_while_an_append_is_in_progress() {
+    // ING-3 writes through one connection while ING-4 reads through another (WAL).
+    let (_dir, path) = temp_db();
+    let mut writer = Store::open(&path).expect("open writer");
+    writer.append(&prompt("e1", 1_000)).expect("append");
+
+    let tx = writer.write().expect("begin");
+    append_in(&tx, &finished("e2", 2_000)).expect("append in progress");
+
+    let started = std::time::Instant::now();
+    let reader = Store::open(&path).expect("open reader while the write lock is held");
+    let before = reader.session(&key("s1")).expect("read").expect("stored");
+    assert!(
+        started.elapsed() < super::BUSY_TIMEOUT / 2,
+        "the reader did not wait for the writer"
+    );
+    assert_eq!(
+        before.status(),
+        Status::Working,
+        "uncommitted append not visible"
+    );
+    assert_eq!(reader.events(&key("s1")).expect("events").len(), 1);
+
+    tx.commit().expect("commit");
+
+    let after = reader.session(&key("s1")).expect("read").expect("stored");
+    assert_eq!(after.status(), Status::Idle);
+    assert_eq!(reader.events(&key("s1")).expect("events").len(), 2);
 }
