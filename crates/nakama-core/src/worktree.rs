@@ -476,13 +476,16 @@ fn group_key(folder: &Path) -> Result<Option<PathBuf>, Unreadable> {
 
 /// The branch `HEAD` names in `git_dir` (`ref: refs/heads/<branch>`).
 fn branch(git_dir: &Path) -> Result<Option<String>, Unreadable> {
-    Ok(read_line(&git_dir.join("HEAD"))?.and_then(|head| {
-        let branch = head
-            .strip_prefix("ref:")?
-            .trim()
-            .strip_prefix("refs/heads/")?;
-        (!branch.is_empty()).then(|| branch.to_owned())
-    }))
+    Ok(read_line(&git_dir.join("HEAD"))?.and_then(|head| branch_named(&head)))
+}
+
+/// The branch a `HEAD` line names; `None` when it is detached (or names something else).
+fn branch_named(head: &str) -> Option<String> {
+    let branch = head
+        .strip_prefix("ref:")?
+        .trim()
+        .strip_prefix("refs/heads/")?;
+    (!branch.is_empty()).then(|| branch.to_owned())
 }
 
 /// Whether `path` is a directory: `false` when it is missing or something else.
@@ -958,10 +961,14 @@ fn work(shared: &Shared, folder: &Path) {
             else {
                 return;
             };
-            // A branch that cannot be read now keeps the one shown.
-            let Ok(branch) = branch(git_dir) else {
+            // A `HEAD` that cannot be read now keeps the branch shown, and so does one that is gone
+            // or empty (the worktree being removed, even while this runs): only a `HEAD` holding
+            // an object id is a switch to a detached one. The label saved for a deleted worktree
+            // stays.
+            let Ok(Some(head)) = read_line(&git_dir.join("HEAD")) else {
                 return;
             };
+            let branch = branch_named(&head);
             let mut updated = resolution.clone();
             if let Some(worktree) = &mut updated.worktree {
                 worktree.branch = branch;

@@ -1384,3 +1384,41 @@ fn a_locked_folder_database_is_skipped_quickly() {
     assert_eq!(memory.recall(folder), Some(saved));
     assert_eq!(memory.recall(Path::new("/repos/other")), None, "skipped");
 }
+
+#[test]
+fn a_branch_reread_after_the_worktree_is_removed_keeps_its_label() {
+    let root = TempDir::new().unwrap();
+    let (_, folder, git_dir) = sibling(root.path(), "feature");
+    let database = root.path().join("data/folders.db");
+    let worktrees = Worktrees::start_with_memory(
+        resolve_folder,
+        Duration::from_secs(60),
+        Some(Box::new(FolderMemory::at(database.clone()))),
+    );
+    let changes = watched(&worktrees);
+    wait_until(&worktrees, &folder, |_| true);
+    changes.recv_timeout(WAIT).unwrap();
+
+    // Mid-removal: `HEAD` is gone, its folder not yet. A re-read then is no switch to detached.
+    fs::remove_file(git_dir.join("HEAD")).unwrap();
+    worktrees.refresh(&folder);
+    assert!(
+        changes.recv_timeout(Duration::from_millis(300)).is_err(),
+        "a missing HEAD is no branch change"
+    );
+    write(&git_dir.join("HEAD"), "ref: refs/heads/feature\n");
+
+    // `git worktree remove`: the folder and its git directory go; a re-read comes after.
+    fs::remove_dir_all(&folder).unwrap();
+    fs::remove_dir_all(&git_dir).unwrap();
+    worktrees.refresh(&folder);
+    assert!(
+        changes.recv_timeout(Duration::from_millis(300)).is_err(),
+        "no branch change"
+    );
+    let shown = worktrees.get(&folder).unwrap();
+    assert_eq!(shown.worktree.unwrap().branch.as_deref(), Some("feature"));
+    drop(worktrees);
+    let saved = FolderMemory::at(database).recall(&folder).unwrap();
+    assert_eq!(saved.branch.as_deref(), Some("feature"));
+}
