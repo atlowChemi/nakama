@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { sessionId } from '../../sessions/useSessions';
-import type { Project } from './projects';
+import { hiddenEndedText, type Project } from './projects';
 import SessionRow from './SessionRow.vue';
 
 defineProps<{ project: Project }>();
@@ -25,6 +25,9 @@ defineProps<{ project: Project }>();
     <ul class="project-rows">
       <SessionRow v-for="session in project.sessions" :key="sessionId(session.key)" :session />
     </ul>
+    <p v-if="project.hiddenEnded > 0" class="project-more" data-test="project-more">
+      {{ hiddenEndedText(project.hiddenEnded) }}
+    </p>
   </article>
 </template>
 
@@ -77,5 +80,12 @@ defineProps<{ project: Project }>();
   margin: 0;
   padding: 0 6px 8px;
   list-style: none;
+}
+
+/* Lines up with the rows' titles: card padding, row padding, pill column and gap. */
+.project-more {
+  padding: 0 16px 12px calc(6px + 10px + 104px + 10px);
+  color: var(--color-subtle);
+  font-size: var(--text-xs);
 }
 </style>

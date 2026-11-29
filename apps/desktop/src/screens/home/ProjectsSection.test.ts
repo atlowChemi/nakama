@@ -80,8 +80,8 @@ describe('ProjectsSection', () => {
         summary: '1 working · 1 ended',
         rows: ['Socket server', 'Fix the flaky test'],
       },
-      { name: 'No working directory', path: null, summary: '1 idle', rows: ['Scratch'] },
       { name: 'gamma', path: '/srv/gamma', summary: '1 idle', rows: ['Portfolio'] },
+      { name: 'No working directory', path: null, summary: '1 idle', rows: ['Scratch'] },
     ]);
 
     expect(rowTexts(view).slice(0, 5)).toEqual([
@@ -173,6 +173,30 @@ describe('ProjectsSection', () => {
     expect(view.find('[data-test="project"]').exists()).toBe(false);
   });
 
+  it('counts the Ended rows a card leaves out', async () => {
+    listed = [
+      summary('live', { status: 'working' }),
+      ...Array.from({ length: 5 }, (_, index) =>
+        summary(`e${index}`, { status: 'ended', status_since: agoUs(600 + index) }),
+      ),
+    ];
+    mockBackend();
+    const view = await render();
+
+    expect(view.findAll('[data-test="session-row"]')).toHaveLength(4);
+    expect(view.find('[data-test="project-more"]').text()).toBe('2 more ended');
+    expect(view.find('[data-test="project-summary"]').text()).toBe('1 working · 5 ended');
+  });
+
+  it('says so when every session ended over a day ago', async () => {
+    listed = [summary('old', { status: 'ended', status_since: agoUs(2 * 24 * 3600) })];
+    mockBackend();
+    const view = await render();
+
+    expect(view.find('[data-test="project"]').exists()).toBe(false);
+    expect(view.find('[data-test="projects-empty"]').text()).toContain('No recent sessions');
+  });
+
   it('shows neither rows nor the empty state while loading', () => {
     mockBackend();
     wrapper = mount(ProjectsSection, { attachTo: document.body });
@@ -240,8 +264,8 @@ describe('ProjectsSection', () => {
       'Vault backup PR',
       'Socket server',
       'Fix the flaky test',
-      'Scratch',
       'Portfolio',
+      'Scratch',
     ]);
     for (const element of focusable) {
       element.focus();

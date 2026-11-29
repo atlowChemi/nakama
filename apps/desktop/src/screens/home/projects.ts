@@ -52,6 +52,17 @@ export const NO_DIRECTORY_NAME = 'No working directory';
 
 const UNTITLED = 'Untitled session';
 
+/** How many Ended rows a project card shows, most recent first; the rest are counted. */
+export const MAX_ENDED_ROWS = 3;
+
+/** A project whose sessions have all ended leaves Home this long after the last one ended. */
+export const ENDED_PROJECT_TTL_US = 24 * 60 * 60 * 1_000_000;
+
+/** "2 more ended", for the Ended rows a card leaves out. */
+export function hiddenEndedText(count: number): string {
+  return `${count} more ended`;
+}
+
 export type StatusCounts = Readonly<Record<SessionStatus, number>>;
 
 export interface Project {
@@ -61,8 +72,11 @@ export interface Project {
   readonly name: string;
   /** The directory as shown, with the home directory written `~`; null when there is none. */
   readonly path: string | null;
-  /** Its sessions, most urgent first (see {@link compareSessions}). */
+  /** The rows it shows, most urgent first (see {@link compareSessions}). */
   readonly sessions: readonly SessionSummary[];
+  /** Ended sessions left out of `sessions` beyond the {@link MAX_ENDED_ROWS} most recent. */
+  readonly hiddenEnded: number;
+  /** Counts of every session, shown or not. */
   readonly counts: StatusCounts;
   /** The counts as one line, most urgent first, such as "1 needs you · 2 working". */
   readonly summary: string;
@@ -126,13 +140,37 @@ export function summarize(counts: StatusCounts): string {
 }
 
 /**
- * Groups sessions into projects by working directory (`cwd`). Rows in a project are ordered by
- * {@link compareSessions}, and projects by their first row the same way, so the project with the
- * longest-waiting Needs you session comes first. Sessions without a directory form one group.
+ * Projects in a stable order: by name, then by path, with the no-directory group last. Status
+ * never moves a card, so a card does not jump under the pointer at every turn boundary or
+ * permission prompt (PRD 07 FR-8); its rows and summary show that it needs you.
+ */
+export function compareProjects(a: Project, b: Project): number {
+  if ((a.id === '') !== (b.id === '')) return a.id === '' ? 1 : -1;
+  return (
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+export interface GroupOptions {
+  /** The home directory, written `~` in paths; null shows paths in full. */
+  readonly home?: string | null;
+  /** The current time in epoch microseconds, to drop projects that ended long ago. */
+  readonly nowUs?: number;
+}
+
+/**
+ * Groups sessions into projects by working directory (`cwd`). Sessions without a directory form
+ * one group. Rows in a project are ordered by {@link compareSessions}, projects by
+ * {@link compareProjects}.
+ *
+ * Ended sessions pile up (every `/clear` ends one), so a card shows only its
+ * {@link MAX_ENDED_ROWS} most recent Ended rows and counts the rest, and a project whose sessions
+ * have all ended is left out once the last one ended more than {@link ENDED_PROJECT_TTL_US} ago.
  */
 export function groupProjects(
   sessions: readonly SessionSummary[],
-  home: string | null = null,
+  { home = null, nowUs = Number.POSITIVE_INFINITY }: GroupOptions = {},
 ): Project[] {
   const groups = new Map<string, SessionSummary[]>();
   for (const session of sessions) {
@@ -146,22 +184,25 @@ export function groupProjects(
   for (const [cwd, members] of groups) {
     const sorted = members.toSorted(compareSessions);
     const counts = countStatuses(sorted);
+    if (counts.ended === sorted.length) {
+      // Sorted most recent first, so the first row ended last.
+      const lastEnded = sorted[0]?.status_since ?? 0;
+      if (Number.isFinite(nowUs) && nowUs - lastEnded > ENDED_PROJECT_TTL_US) continue;
+    }
+    const live = sorted.length - counts.ended;
+    const shown = sorted.slice(0, live + MAX_ENDED_ROWS);
     projects.push({
       id: cwd,
       name: projectName(cwd === '' ? null : cwd),
       path: cwd === '' ? null : displayPath(cwd, home),
-      sessions: sorted,
+      sessions: shown,
+      hiddenEnded: sorted.length - shown.length,
       counts,
       summary: summarize(counts),
     });
   }
 
-  return projects.toSorted((a, b) => {
-    const [first] = a.sessions;
-    const [second] = b.sessions;
-    const byFirst = first && second ? compareSessions(first, second) : 0;
-    return byFirst || a.id.localeCompare(b.id);
-  });
+  return projects.toSorted(compareProjects);
 }
 
 /** The row's title: the agent's title, else the start of the last prompt. */

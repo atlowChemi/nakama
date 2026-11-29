@@ -3,7 +3,7 @@ import ProjectCard from './ProjectCard.vue';
 import { sessionsErrorText } from './projects';
 import { useProjects } from './useProjects';
 
-const { projects, loading, error } = useProjects();
+const { projects, hasSessions, loading, error } = useProjects();
 </script>
 
 <template>
@@ -14,10 +14,19 @@ const { projects, loading, error } = useProjects();
       <ProjectCard v-for="project in projects" :key="project.id" :project />
     </div>
     <div v-else-if="!loading && !error" class="projects-empty" data-test="projects-empty">
-      <p class="projects-empty-title">No sessions yet</p>
-      <p class="projects-empty-hint">
-        Start <code>claude</code> in a terminal and the session shows up here, under its project.
-      </p>
+      <template v-if="hasSessions">
+        <p class="projects-empty-title">No recent sessions</p>
+        <p class="projects-empty-hint">
+          Projects leave Home a day after their last session ended. Start <code>claude</code> in a
+          terminal to begin another.
+        </p>
+      </template>
+      <template v-else>
+        <p class="projects-empty-title">No sessions yet</p>
+        <p class="projects-empty-hint">
+          Start <code>claude</code> in a terminal and the session shows up here, under its project.
+        </p>
+      </template>
     </div>
   </section>
 </template>
