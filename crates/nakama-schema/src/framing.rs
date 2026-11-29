@@ -2,8 +2,13 @@
 //!
 //! A producer writes one [`Batch`] per line: compact JSON followed by `\n`. Compact JSON never
 //! contains a raw newline (newlines inside strings are escaped), so a line is always exactly one
-//! batch. The reader caps each line at a byte limit before parsing it, skips blank lines and
-//! accepts a trailing `\r`.
+//! batch. The reader skips blank lines and accepts a trailing `\r`.
+//!
+//! The only size check is the line cap, [`MAX_LINE_BYTES`] (16 MiB), which protects memory: no
+//! field is rejected for its length (spec question Q30). A line over the cap is rejected with
+//! [`FrameError::LineTooLong`] without being buffered or parsed. It is never dropped silently:
+//! the backend must log it loudly with the producer's source (ING-3), since it means a real event
+//! was lost.
 //!
 //! Request and response framing (permission decisions, MCP relays) arrives with SCH-4.
 
@@ -187,7 +192,8 @@ enum Line {
 pub enum FrameError {
     /// Reading from the stream failed.
     Io(io::Error),
-    /// The line exceeded the byte limit and was not parsed.
+    /// The line exceeded the memory-protection cap and was not parsed. The caller must log this
+    /// loudly (ING-3), not drop it silently.
     LineTooLong {
         /// The limit, in bytes.
         limit: usize,

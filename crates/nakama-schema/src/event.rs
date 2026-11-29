@@ -1,7 +1,8 @@
 //! Session events: the envelope and the ten event kinds (PRD 02 FR-2 and FR-3).
 //!
-//! Body fields follow the Claude Code hook mapping in PRD 04. Previews are plain strings here;
-//! their limits are in [`crate::limits`] and become schema constraints in SCH-2.
+//! Body fields follow the Claude Code hook mapping in PRD 04. No field is rejected for its length
+//! (spec question Q30): only the two previews are cut by the producer (see [`crate::limits`]);
+//! everything the user may act on travels in full.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -288,7 +289,8 @@ pub struct TurnStarted {
     /// The agent's id for this prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_id: Option<String>,
-    /// The start of the prompt, truncated to [`crate::limits::MAX_PREVIEW_CHARS`].
+    /// The start of the prompt, cut by the producer to
+    /// [`crate::limits::PROMPT_PREVIEW_CHARS`]. The full prompt is in the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_preview: Option<String>,
     /// The session's title (`session_title`), if set.
@@ -310,7 +312,7 @@ pub struct ToolStarted {
     pub tool_use_id: Option<String>,
     /// The tool's name, such as `Bash`.
     pub tool_name: String,
-    /// A one-line summary of the call (the first line of a command, a file path), truncated.
+    /// A one-line summary of the call (the first line of a command, a file path), in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
 }
@@ -357,10 +359,10 @@ pub enum AttentionRequest {
         /// The tool asking for permission.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_name: Option<String>,
-        /// A one-line summary of the call.
+        /// A one-line summary of the call, in full.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
-        /// The agent's own message about the prompt, truncated.
+        /// The agent's own message about the prompt, in full.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
@@ -368,9 +370,9 @@ pub enum AttentionRequest {
     Question {
         /// Where the question came from.
         origin: QuestionOrigin,
-        /// The question, truncated to [`crate::limits::MAX_QUESTION_CHARS`].
+        /// The question, in full.
         question: String,
-        /// The options offered, at most [`crate::limits::MAX_OPTIONS`].
+        /// Every option offered, with its description, in full.
         #[serde(default)]
         options: Vec<AttentionOption>,
         /// Whether more than one option may be chosen.
@@ -413,7 +415,8 @@ pub struct AttentionResolved {
 /// Body of `turn.finished`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnFinished {
-    /// The start of the agent's last message (`last_assistant_message`), truncated.
+    /// The start of the agent's last message (`last_assistant_message`), cut by the producer to
+    /// [`crate::limits::LAST_MESSAGE_PREVIEW_CHARS`]. The full message is in the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message_preview: Option<String>,
 }
@@ -421,7 +424,7 @@ pub struct TurnFinished {
 /// Body of `turn.failed`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnFailed {
-    /// The error, as the agent reported it, truncated.
+    /// The error, as the agent reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

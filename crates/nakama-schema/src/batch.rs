@@ -6,8 +6,8 @@ use crate::event::SessionEvent;
 
 /// One or more messages a producer sends together, framed as one line ([`crate::framing`]).
 ///
-/// At most [`crate::limits::MAX_BATCH_MESSAGES`] messages; an empty batch is rejected at
-/// validation (SCH-2).
+/// There is no cap on the number of messages; only the framed line as a whole is capped, for
+/// memory protection ([`crate::limits::MAX_LINE_BYTES`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Batch {
     /// The messages, in the order the producer saw them.

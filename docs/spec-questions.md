@@ -337,6 +337,19 @@ All answered.
   for ordering on Home and in Agents. It never drives the badge or notifications.
 - **Answer (2026-11-28):** Yes: an **Unread** state for sessions not waiting on you whose agent posted a message you have not seen. It is layered on Idle (the status machine is unchanged), clears when you open the conversation, send a new prompt, or mark it read, and never drives the menu bar badge. Its look is a design task (SHL-D2).
 
+### Q30 · Size limits on the wire
+
+- **Spec:** "Limits live in the schema (preview lengths, log size, batch size) and are enforced at
+  validation."
+- **Issue:** Nakama is local-only, and its producers are the user's own agents. Rejecting an event
+  because a field is long (a long question, a big plan, many options) drops a legitimate event and
+  leaves the session's status wrong, with no benefit in exchange.
+- **Answer (2026-11-29):** No size-based rejection: validation checks structure, not length. The
+  helper truncates only the two preview fields (the prompt preview and the last message preview);
+  the full text stays in the transcript. Fields the user may act on travel in full. A single 16 MiB
+  line cap protects memory, and a line over it is rejected and logged loudly. The UI truncates for
+  display.
+
 ### Q26 · pnpm Cargo support
 
 - **Spec:** "pnpm as the single entry point … `cargo.enabled` … Documented, experimental."

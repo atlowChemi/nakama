@@ -11,7 +11,8 @@ defines how messages are framed on the Unix socket.
 
 - As a producer author (helper, plugin, MCP server), I build messages from generated types and know
   that anything the backend would reject fails my tests too.
-- As the backend, I reject malformed or oversized input before deserializing it.
+- As the backend, I reject malformed input before deserializing it, and never drop an event because
+  a field is long.
 - As a UI author, I import TypeScript types and typed Tauri commands that always match the backend.
 - As a reviewer, I see CI fail when someone changes a Rust type without regenerating the outputs.
 
@@ -30,8 +31,12 @@ defines how messages are framed on the Unix socket.
   assistant message preview, permission mode, effort, transcript path, plan progress).
 - **FR-4 Usage snapshots and panel operations.** Their types are added by PRD 10 (usage) and PRD 12
   (panels) in this crate, following the same rules.
-- **FR-5 Limits in the schema.** Preview lengths, option counts, log sizes and batch sizes are
-  expressed as schema constraints (lengths, ranges, counts) and enforced at validation.
+- **FR-5 No size-based rejection** (spec question Q30). Validation checks structure, not length.
+  The helper truncates only the two preview fields (the prompt preview and the last message
+  preview); the full text stays in the transcript. Fields the user may act on (a question and its
+  options, plan steps, titles, tool summaries, a permission request) travel in full. A single 16 MiB
+  line cap protects memory; a line over it is rejected and logged loudly. The UI truncates for
+  display.
 - **FR-6 Validation.** A function validates raw bytes against the generated JSON Schema with the
   `jsonschema` crate and only then deserializes with serde. Errors name the failing path and rule.
 - **FR-7 Generation.** `pnpm codegen` writes: JSON Schema files (schemars), TypeScript types (specta)
@@ -49,8 +54,9 @@ defines how messages are framed on the Unix socket.
 ## Acceptance criteria
 
 - **AC-1** Every event kind round-trips through serde (Rust value to JSON and back) unchanged.
-- **AC-2** A payload exceeding any limit (preview length, option count, batch size) fails validation
-  with an error naming the field, without deserializing.
+- **AC-2** A line over the 16 MiB cap is rejected without being parsed, and the rejection is logged.
+  A payload with long fields (a long question with many options, a large plan, many messages in one
+  batch) is accepted.
 - **AC-3** A payload with an unknown `kind` or a missing required envelope field is rejected.
 - **AC-4** Generated TypeScript for a session event includes both the envelope fields and the
   nested `body` union (proving no fields were dropped by flattening).
@@ -79,3 +85,4 @@ work, and the `jsonschema` crate was benchmarked against the alternative.
 
 - Q2: framing is newline-delimited JSON with one response line for requests (FR-9).
 - Q3: events carry microsecond timestamps; ordering rules live in the reducer (PRD 03, FR-12).
+- Q30: no size-based rejection; only a 16 MiB line cap (FR-5).

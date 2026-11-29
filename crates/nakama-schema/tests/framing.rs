@@ -6,7 +6,10 @@ mod common;
 use std::io::{BufReader, Cursor};
 
 use nakama_schema::framing::{BatchReader, FrameError, decode_batch, encode_batch, write_batch};
-use nakama_schema::{Batch, EventBody, TurnFinished, TurnStarted};
+use nakama_schema::{
+    AttentionOption, AttentionRequest, AttentionRequested, Batch, EventBody, Plan, PlanStep,
+    PlanStepStatus, QuestionOrigin, SessionUpdated, TurnFinished, TurnStarted,
+};
 
 fn batches() -> Vec<Batch> {
     let mut batches: Vec<Batch> = common::bodies()
@@ -133,4 +136,66 @@ fn a_line_one_byte_over_the_limit_is_rejected() {
 #[test]
 fn an_empty_stream_has_no_batches() {
     assert_eq!(BatchReader::new(Cursor::new(Vec::new())).count(), 0);
+}
+
+#[test]
+fn long_fields_and_large_batches_are_accepted() {
+    // Nothing is rejected for length (spec question Q30): a long question with many options, a
+    // big plan and a batch of many messages all read back unchanged with the default line cap.
+    let long = "word ".repeat(2_000);
+    let question = common::event(
+        "long-question",
+        EventBody::AttentionRequested(AttentionRequested {
+            tool_use_id: None,
+            request: AttentionRequest::Question {
+                origin: QuestionOrigin::AskUserQuestion,
+                question: long.clone(),
+                options: (0..200)
+                    .map(|index| AttentionOption {
+                        label: format!("Option {index}: {long}"),
+                        description: Some(long.clone()),
+                    })
+                    .collect(),
+                multi_select: true,
+            },
+        }),
+    );
+    let plan = common::event(
+        "big-plan",
+        EventBody::SessionUpdated(SessionUpdated {
+            title: Some(long.clone()),
+            plan: Some(Plan {
+                steps: (0..500)
+                    .map(|index| PlanStep {
+                        content: format!("Step {index}: {long}"),
+                        status: PlanStepStatus::Pending,
+                    })
+                    .collect(),
+            }),
+            ..SessionUpdated::default()
+        }),
+    );
+    let many: Batch = Batch::new(
+        (0..5_000)
+            .map(|index| {
+                common::event(
+                    &format!("many-{index}"),
+                    EventBody::TurnFinished(TurnFinished::default()),
+                )
+                .into()
+            })
+            .collect(),
+    );
+    let sent = vec![Batch::from(question), Batch::from(plan), many];
+
+    let mut stream = Vec::new();
+    for batch in &sent {
+        write_batch(&mut stream, batch).expect("writes");
+    }
+    assert!(stream.len() > 1024 * 1024, "well past the old 1 MiB cap");
+
+    let received: Vec<Batch> = BatchReader::new(Cursor::new(stream))
+        .collect::<Result<_, _>>()
+        .expect("long fields are accepted");
+    assert_eq!(received, sent);
 }
