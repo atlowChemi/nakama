@@ -9,24 +9,14 @@ describe('App', () => {
     clearMocks();
   });
 
-  it('renders the name and version from the app_info command', async () => {
-    mockIPC((cmd) => (cmd === 'app_info' ? { name: 'Nakama', version: '1.2.3' } : undefined));
+  it('shows Home, with the Projects section, as its main view', async () => {
+    mockIPC((cmd) => (cmd === 'list_sessions' ? [] : undefined), { shouldMockEvents: true });
 
     const wrapper = mount(App);
     await flushPromises();
 
-    expect(wrapper.find('h1').text()).toBe('Nakama');
-    expect(wrapper.find('[data-test="app-info"]').text()).toBe('Nakama 1.2.3');
-  });
-
-  it('shows the error when the command fails', async () => {
-    mockIPC(() => {
-      throw new Error('no backend');
-    });
-
-    const wrapper = mount(App);
-    await flushPromises();
-
-    expect(wrapper.find('[role="alert"]').text()).toContain('no backend');
+    expect(wrapper.find('main h1').text()).toBe('Home');
+    expect(wrapper.find('#projects-heading').text()).toBe('Projects');
+    wrapper.unmount();
   });
 });

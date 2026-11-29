@@ -1,0 +1,81 @@
+<script setup lang="ts">
+import { sessionId } from '../../sessions/useSessions';
+import type { Project } from './projects';
+import SessionRow from './SessionRow.vue';
+
+defineProps<{ project: Project }>();
+</script>
+
+<template>
+  <article class="project" data-test="project">
+    <header class="project-head">
+      <div class="project-names">
+        <h3 class="project-name" data-test="project-name">{{ project.name }}</h3>
+        <span
+          v-if="project.path"
+          class="project-path"
+          :title="project.path"
+          data-test="project-path"
+        >
+          {{ project.path }}
+        </span>
+      </div>
+      <span class="project-summary" data-test="project-summary">{{ project.summary }}</span>
+    </header>
+    <ul class="project-rows">
+      <SessionRow v-for="session in project.sessions" :key="sessionId(session.key)" :session />
+    </ul>
+  </article>
+</template>
+
+<style scoped>
+.project {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.project-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 16px 10px;
+}
+
+.project-names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.project-name {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.project-path {
+  overflow: hidden;
+  color: var(--color-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-summary {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.project-rows {
+  margin: 0;
+  padding: 0 6px 8px;
+  list-style: none;
+}
+</style>

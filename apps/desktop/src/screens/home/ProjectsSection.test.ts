@@ -1,0 +1,269 @@
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { events, type SessionSummary } from '../../bindings';
+import { axeViolations, rootElement } from '../../test-utils/axe';
+import { agoUs, fixture, HOME, NOW_MS, summary } from './fixtures';
+import ProjectsSection from './ProjectsSection.vue';
+
+let listed: SessionSummary[] = [];
+let listCalls = 0;
+let wrapper: VueWrapper | null = null;
+
+/** Mocks the backend: `list_sessions` returns `listed`, the home directory is {@link HOME}. */
+function mockBackend(list: () => SessionSummary[] = () => listed): void {
+  mockIPC(
+    (cmd) => {
+      if (cmd === 'list_sessions') {
+        listCalls += 1;
+        return list();
+      }
+      if (cmd === 'plugin:path|resolve_directory') return HOME;
+      return undefined;
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+async function render(): Promise<VueWrapper> {
+  wrapper = mount(ProjectsSection, { attachTo: document.body });
+  await flushPromises();
+  return wrapper;
+}
+
+function rowTexts(view: VueWrapper): { title: string; meta: string; time: string }[] {
+  return view.findAll('[data-test="session-row"]').map((row) => ({
+    title: row.find('[data-test="session-title"]').text(),
+    meta: row.find('[data-test="session-meta"]').text(),
+    time: row.find('[data-test="session-time"] [aria-hidden="true"]').text(),
+  }));
+}
+
+describe('ProjectsSection', () => {
+  beforeEach(() => {
+    listed = fixture();
+    listCalls = 0;
+    // Only the clock is fake: promises and Vue Test Utils' flushPromises keep real timers.
+    vi.useFakeTimers({ now: NOW_MS, toFake: ['Date', 'setInterval', 'clearInterval'] });
+  });
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+    clearMocks();
+    vi.useRealTimers();
+  });
+
+  it('renders each project with its name, path, summary and rows', async () => {
+    mockBackend();
+    const view = await render();
+
+    const projects = view.findAll('[data-test="project"]').map((project) => ({
+      name: project.find('[data-test="project-name"]').text(),
+      path: project.find('[data-test="project-path"]').exists()
+        ? project.find('[data-test="project-path"]').text()
+        : null,
+      summary: project.find('[data-test="project-summary"]').text(),
+      rows: project.findAll('[data-test="session-title"]').map((title) => title.text()),
+    }));
+    expect(projects).toEqual([
+      {
+        name: 'alpha',
+        path: '~/work/alpha',
+        summary: '2 needs you · 2 working · 1 idle',
+        rows: ['Stream review', 'Hook helper', 'Restore fixes', 'Schema tests', 'Vault backup PR'],
+      },
+      {
+        name: 'beta',
+        path: '~/work/beta',
+        summary: '1 working · 1 ended',
+        rows: ['Socket server', 'Fix the flaky test'],
+      },
+      { name: 'No working directory', path: null, summary: '1 idle', rows: ['Scratch'] },
+      { name: 'gamma', path: '/srv/gamma', summary: '1 idle', rows: ['Portfolio'] },
+    ]);
+
+    expect(rowTexts(view).slice(0, 5)).toEqual([
+      { title: 'Stream review', meta: 'asked a question', time: '12m' },
+      { title: 'Hook helper', meta: 'permission for Bash', time: '4m' },
+      { title: 'Restore fixes', meta: 'Bash · pnpm test', time: '2m' },
+      { title: 'Schema tests', meta: 'Edit · src/state.rs', time: '15s' },
+      { title: 'Vault backup PR', meta: 'finished turn', time: '25m' },
+    ]);
+    // Each row shows its status pill.
+    expect(
+      view.findAll('[data-test="session-row"]').map((row) => row.find('.pill').text()),
+    ).toEqual([
+      'Needs you',
+      'Needs you',
+      'Working',
+      'Working',
+      'Idle',
+      'Working',
+      'Ended',
+      'Idle',
+      'Idle',
+    ]);
+  });
+
+  it('updates a row from sessions_changed, without listing again', async () => {
+    mockBackend();
+    const view = await render();
+    expect(listCalls).toBe(1);
+
+    await events.sessionsChanged.emit({
+      sessions: [
+        summary('g-idle', {
+          cwd: '/srv/gamma',
+          status: 'working',
+          status_since: agoUs(0),
+          title: 'Portfolio',
+          running_tool: { tool_name: 'Bash', summary: 'make build', since: agoUs(0) },
+          last_event_at: agoUs(0),
+          last_event_kind: 'tool.started',
+        }),
+      ],
+    });
+    await flushPromises();
+
+    const gamma = view.findAll('[data-test="project"]').find((project) => {
+      return project.find('[data-test="project-name"]').text() === 'gamma';
+    });
+    expect(gamma?.find('[data-test="project-summary"]').text()).toBe('1 working');
+    expect(gamma?.find('.pill').text()).toBe('Working');
+    expect(gamma?.find('[data-test="session-meta"]').text()).toBe('Bash · make build');
+    expect(gamma?.find('[data-test="session-time"] [aria-hidden="true"]').text()).toBe('just now');
+    expect(listCalls).toBe(1);
+  });
+
+  it('adds a new session, and its project, as it arrives', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render();
+    expect(view.find('[data-test="projects-empty"]').exists()).toBe(true);
+
+    await events.sessionsChanged.emit({
+      sessions: [summary('new', { cwd: `${HOME}/code/delta`, status: 'working', title: 'Fresh' })],
+    });
+    await flushPromises();
+
+    expect(view.find('[data-test="projects-empty"]').exists()).toBe(false);
+    expect(view.find('[data-test="project-name"]').text()).toBe('delta');
+    expect(view.find('[data-test="session-title"]').text()).toBe('Fresh');
+  });
+
+  it('ticks the time in status', async () => {
+    mockBackend();
+    const view = await render();
+    expect(rowTexts(view)[1]?.time).toBe('4m');
+
+    vi.advanceTimersByTime(60_000);
+    await flushPromises();
+
+    expect(rowTexts(view)[1]?.time).toBe('5m');
+  });
+
+  it('shows the empty state when there are no sessions yet', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render();
+
+    expect(view.find('[data-test="projects-empty"]').text()).toContain('No sessions yet');
+    expect(view.find('[data-test="project"]').exists()).toBe(false);
+  });
+
+  it('shows neither rows nor the empty state while loading', () => {
+    mockBackend();
+    wrapper = mount(ProjectsSection, { attachTo: document.body });
+
+    expect(wrapper.attributes('aria-busy')).toBe('true');
+    expect(wrapper.find('[data-test="projects-empty"]').exists()).toBe(false);
+  });
+
+  it('says why when the sessions cannot be read', async () => {
+    mockIPC(
+      (cmd) => {
+        // Tauri rejects a failed command with its error value, which is not an Error.
+        // oxlint-disable-next-line typescript/only-throw-error
+        if (cmd === 'list_sessions') throw { kind: 'storage', message: 'disk I/O error' };
+        return undefined;
+      },
+      { shouldMockEvents: true },
+    );
+    const view = await render();
+
+    expect(view.find('[role="alert"]').text()).toBe('Sessions could not be read: disk I/O error');
+    expect(view.find('[data-test="projects-empty"]').exists()).toBe(false);
+  });
+
+  it('renders agent text as text, never as HTML', async () => {
+    listed = [
+      summary('x', {
+        cwd: '/tmp/<img src=x onerror=alert(1)>',
+        title: '<b>bold</b>',
+        running_tool: { tool_name: '<script>', summary: '<i>hi</i>', since: 1 },
+        status: 'working',
+      }),
+    ];
+    mockBackend();
+    const view = await render();
+
+    expect(view.find('[data-test="session-title"]').text()).toBe('<b>bold</b>');
+    expect(view.find('[data-test="session-meta"]').text()).toBe('<script> · <i>hi</i>');
+    expect(view.find('[data-test="project-name"]').text()).toBe('<img src=x onerror=alert(1)>');
+    expect(view.find('b').exists()).toBe(false);
+    expect(view.find('img').exists()).toBe(false);
+    expect(view.find('i').exists()).toBe(false);
+  });
+
+  it('moves keyboard focus through the rows in the order they are shown', async () => {
+    mockBackend();
+    const view = await render();
+    const root = rootElement(view);
+
+    const focusable = [
+      ...root.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]'),
+    ];
+    // Nothing reorders Tab with a positive tabindex, and the rows are the only stops.
+    expect(focusable.every((element) => element.tabIndex <= 0)).toBe(true);
+    expect(focusable.map((element) => element.dataset.test)).toEqual(
+      Array.from({ length: 9 }, () => 'session-row'),
+    );
+    expect(
+      focusable.map((element) => element.querySelector('[data-test="session-title"]')?.textContent),
+    ).toEqual([
+      'Stream review',
+      'Hook helper',
+      'Restore fixes',
+      'Schema tests',
+      'Vault backup PR',
+      'Socket server',
+      'Fix the flaky test',
+      'Scratch',
+      'Portfolio',
+    ]);
+    for (const element of focusable) {
+      element.focus();
+      expect(document.activeElement).toBe(element);
+    }
+  });
+
+  it('has no accessibility violations in either theme', async () => {
+    mockBackend();
+    const view = await render();
+    // axe schedules its work with timers.
+    vi.useRealTimers();
+
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
+  it('has no accessibility violations in the empty state', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render();
+    vi.useRealTimers();
+
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+});
