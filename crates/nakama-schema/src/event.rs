@@ -8,13 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 /// One thing that happened in an agent session.
 ///
 /// The envelope fields identify the session and order the event; the [`EventBody`] is nested under
 /// `body` and tagged by `kind`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SessionEvent {
     /// Schema version the producer wrote this event with ([`crate::SCHEMA_VERSION`]).
     pub schema_version: u32,
@@ -48,24 +48,14 @@ pub struct SessionEvent {
 /// Microseconds order events that fire within the same millisecond (spec question Q3); ties are
 /// broken by kind in the reducer.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    Type,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(transparent)]
 // TypeScript sees a `number`, not a `bigint` (specta refuses `u64` by default): `JSON.parse` yields
 // a number, and microseconds since the epoch stay below 2^53, exact in a double, until the year
 // 2255. `u32` is only the stand-in specta renders as a plain `number`; `f64` would add `| null`.
-pub struct Timestamp(#[specta(type = u32)] u64);
+pub struct Timestamp(#[cfg_attr(feature = "specta", specta(type = u32))] u64);
 
 impl Timestamp {
     /// A timestamp from microseconds since the Unix epoch.
@@ -91,7 +81,8 @@ impl Timestamp {
 }
 
 /// Identifies a session: the source and the source's own session id (`claude-code:<session_id>`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SessionKey {
     /// The integration the session reports through.
     pub source: Source,
@@ -100,7 +91,8 @@ pub struct SessionKey {
 }
 
 /// The integration a session reports through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     /// Claude Code hooks, in the CLI, IDEs or Claude Desktop, and any tool that imports them.
@@ -113,7 +105,8 @@ pub enum Source {
 /// The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).
 ///
 /// Every process that runs the hook is reported; this says what it was.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReportingTool {
     /// Claude Code itself.
@@ -136,7 +129,8 @@ pub enum ReportingTool {
 }
 
 /// What happened in a session, tagged by `kind` and nested under the envelope's `body`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind")]
 pub enum EventBody {
     /// The session started or resumed (`SessionStart`).
@@ -191,7 +185,8 @@ impl EventBody {
 }
 
 /// Body of `session.started`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SessionStarted {
     /// The session's title, if one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,7 +203,8 @@ pub struct SessionStarted {
 }
 
 /// Body of `session.updated`. Only the facts that changed are present.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SessionUpdated {
     /// The session's new title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,7 +227,8 @@ pub struct SessionUpdated {
 }
 
 /// An agent's plan: its steps in order, each with a status.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Plan {
     /// The steps, in order.
     pub steps: Vec<PlanStep>,
@@ -251,7 +248,8 @@ impl Plan {
 }
 
 /// One step of a [`Plan`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct PlanStep {
     /// What the step does.
     pub content: String,
@@ -260,7 +258,8 @@ pub struct PlanStep {
 }
 
 /// Where a [`PlanStep`] stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum PlanStepStatus {
     /// Not started.
@@ -272,7 +271,8 @@ pub enum PlanStepStatus {
 }
 
 /// A sub-agent starting or stopping inside a session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SubagentActivity {
     /// The sub-agent's id.
     pub agent_id: String,
@@ -284,7 +284,8 @@ pub struct SubagentActivity {
 }
 
 /// Whether a sub-agent started or stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentState {
     /// The sub-agent started.
@@ -294,7 +295,8 @@ pub enum SubagentState {
 }
 
 /// Body of `session.ended`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SessionEnded {
     /// Why the session ended, as the agent names it (for example `logout` or `clear`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,7 +304,8 @@ pub struct SessionEnded {
 }
 
 /// Body of `turn.started`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct TurnStarted {
     /// The agent's id for this prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,7 +326,8 @@ pub struct TurnStarted {
 }
 
 /// Body of `tool.started`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ToolStarted {
     /// The agent's id for this tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +340,8 @@ pub struct ToolStarted {
 }
 
 /// Body of `tool.finished`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ToolFinished {
     /// The agent's id for this tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,7 +353,8 @@ pub struct ToolFinished {
 }
 
 /// How a tool call ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOutcome {
     /// `PostToolUse`.
@@ -358,7 +364,8 @@ pub enum ToolOutcome {
 }
 
 /// Body of `attention.requested`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct AttentionRequested {
     /// The tool call this attention belongs to, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -368,7 +375,8 @@ pub struct AttentionRequested {
 }
 
 /// What a session is waiting for, tagged by `type`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AttentionRequest {
     /// The agent wants permission to run a tool (`PermissionRequest`, `Notification`
@@ -390,17 +398,20 @@ pub enum AttentionRequest {
         origin: QuestionOrigin,
         /// The question, in full.
         question: String,
-        /// Every option offered, with its description, in full.
+        /// Every option offered, with its description, in full. Always sent, possibly empty;
+        /// optional on input only, where a missing list reads as empty.
         #[serde(default)]
         options: Vec<AttentionOption>,
-        /// Whether more than one option may be chosen.
+        /// Whether more than one option may be chosen. Always sent; optional on input only, where
+        /// a missing value reads as `false`.
         #[serde(default)]
         multi_select: bool,
     },
 }
 
 /// Where a question came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionOrigin {
     /// The agent's question tool (`AskUserQuestion`), asked mid-turn.
@@ -413,7 +424,8 @@ pub enum QuestionOrigin {
 }
 
 /// One option offered with a question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct AttentionOption {
     /// The option's label, as shown on a quick-reply button.
     pub label: String,
@@ -423,7 +435,8 @@ pub struct AttentionOption {
 }
 
 /// Body of `attention.resolved`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct AttentionResolved {
     /// The tool call whose attention was settled, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,7 +444,8 @@ pub struct AttentionResolved {
 }
 
 /// Body of `turn.finished`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct TurnFinished {
     /// The start of the agent's last message (`last_assistant_message`), cut by the producer to
     /// [`crate::limits::LAST_MESSAGE_PREVIEW_CHARS`]. The full message is in the transcript.
@@ -440,7 +454,8 @@ pub struct TurnFinished {
 }
 
 /// Body of `turn.failed`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct TurnFailed {
     /// The error, as the agent reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -13,6 +13,7 @@
     ".pnpm",
     "apps/desktop/src/bindings.ts",
     "packages/schema-ts/src/index.ts",
-    "schema"
+    "packages/schema-ts/tests/samples.ts",
+    "schema/batch.schema.json"
   ]
 }

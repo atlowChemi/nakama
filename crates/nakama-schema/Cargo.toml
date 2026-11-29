@@ -14,10 +14,17 @@ workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 schemars = "1.2.3"
-# Same pins as the desktop app, so both generators agree (tauri-specta 2.0.0-rc.29 pairs with these).
-specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+# Only for the TypeScript generator (`pnpm codegen`) and the app's Tauri bindings, so producers such
+# as the hook helper do not build it. Same pin as the desktop app, which tauri-specta rc.29 pairs with.
+specta = { version = "=2.0.0-rc.28", features = ["derive"], optional = true }
 jsonschema = { version = "0.63.2", default-features = false }
 
+[features]
+# Derives `specta::Type` on the wire types, for TypeScript generation.
+specta = ["dep:specta"]
+
 [dev-dependencies]
+# The crate's own tests run with `specta`, for the codegen test.
+nakama-schema = { path = ".", features = ["specta"] }
 specta-serde = "=0.0.15"
 specta-typescript = "=0.0.15"

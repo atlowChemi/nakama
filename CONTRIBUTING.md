@@ -88,6 +88,8 @@ own.
 - `schema/batch.schema.json`: the JSON Schema for the wire contract (schemars, `nakama-schema`).
 - `packages/schema-ts/src/index.ts`: its TypeScript types, imported as `@nakama/schema-ts`
   (specta).
+- `packages/schema-ts/tests/samples.ts`: real serde output for every event kind, which `pnpm check`
+  type-checks against those types.
 - `apps/desktop/src/bindings.ts`: the app's typed Tauri commands and events (tauri-specta).
 
 `pnpm test` fails when any of them is stale, and CI also regenerates them and fails on a diff.

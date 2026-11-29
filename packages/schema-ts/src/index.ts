@@ -27,9 +27,15 @@ message?: string | null } |
 origin: QuestionOrigin; 
 /**  The question, in full. */
 question: string; 
-/**  Every option offered, with its description, in full. */
+/**
+ *  Every option offered, with its description, in full. Always sent, possibly empty;
+ *  optional on input only, where a missing list reads as empty.
+ */
 options?: AttentionOption[]; 
-/**  Whether more than one option may be chosen. */
+/**
+ *  Whether more than one option may be chosen. Always sent; optional on input only, where
+ *  a missing value reads as `false`.
+ */
 multi_select?: boolean };
 
 /**  Body of `attention.requested`. */

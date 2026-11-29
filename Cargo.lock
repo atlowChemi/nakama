@@ -2135,6 +2135,7 @@ name = "nakama-schema"
 version = "0.0.0"
 dependencies = [
  "jsonschema",
+ "nakama-schema",
  "schemars 1.2.3",
  "serde",
  "serde_json",

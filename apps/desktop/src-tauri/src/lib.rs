@@ -43,7 +43,14 @@ mod tests {
     #[test]
     fn committed_bindings_are_up_to_date() {
         let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join(BINDINGS_PATH);
-        if std::env::var_os("NAKAMA_UPDATE_BINDINGS").is_some() {
+        // Only `NAKAMA_UPDATE_BINDINGS=1` writes, and never in CI, where the file is checked.
+        let update = std::env::var_os("NAKAMA_UPDATE_BINDINGS").is_some_and(|value| value == "1");
+        assert!(
+            !update || std::env::var_os("CI").is_none(),
+            "NAKAMA_UPDATE_BINDINGS=1 is set in CI: it would rewrite the bindings instead of \
+             checking them"
+        );
+        if update {
             specta_builder()
                 .export(Typescript::default(), &committed)
                 .expect("failed to write the bindings");

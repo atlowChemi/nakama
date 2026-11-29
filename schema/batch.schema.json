@@ -62,12 +62,12 @@
           "properties": {
             "multi_select": {
               "default": false,
-              "description": "Whether more than one option may be chosen.",
+              "description": "Whether more than one option may be chosen. Always sent; optional on input only, where\na missing value reads as `false`.",
               "type": "boolean"
             },
             "options": {
               "default": [],
-              "description": "Every option offered, with its description, in full.",
+              "description": "Every option offered, with its description, in full. Always sent, possibly empty;\noptional on input only, where a missing list reads as empty.",
               "items": {
                 "$ref": "#/$defs/AttentionOption"
               },

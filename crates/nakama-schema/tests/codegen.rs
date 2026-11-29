@@ -1,16 +1,25 @@
 //! The generated files stay in step with the Rust types (PRD 02 FR-7, FR-8; AC-4 and AC-5).
 //!
 //! Each test builds one generated file from the types and compares it with the committed copy.
-//! With `NAKAMA_UPDATE_CODEGEN` set it writes the file instead; `pnpm codegen` runs it that way.
+//! With `NAKAMA_UPDATE_CODEGEN=1` it writes the file instead; `pnpm codegen` runs it that way.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 
-use nakama_schema::{Batch, batch_schema, plain_code};
+use nakama_schema::{
+    AttentionRequest, AttentionRequested, Batch, EventBody, ReportingTool, SCHEMA_VERSION,
+    SessionEnded, SessionEvent, SessionKey, Source, Timestamp, TurnStarted, batch_schema,
+    plain_code,
+};
 use specta::Types;
 use specta_typescript::Typescript;
 
 /// Where the TypeScript types live, relative to the repository root.
 const TYPESCRIPT_PATH: &str = "packages/schema-ts/src/index.ts";
+
+/// Where the sample batches live, relative to the repository root.
+const SAMPLES_PATH: &str = "packages/schema-ts/tests/samples.ts";
 
 /// Where the JSON Schema lives, relative to the repository root.
 const JSON_SCHEMA_PATH: &str = "schema/batch.schema.json";
@@ -37,17 +46,97 @@ fn json_schema() -> String {
     schema
 }
 
+/// Real serde output as a TypeScript module: one batch per event kind, each with every envelope
+/// field set, plus a batch of minimal envelopes covering the other tools and the permission request.
+/// `pnpm check` type-checks it against the generated types, so a generator change that no longer
+/// fits what Rust sends fails there.
+fn samples() -> String {
+    let mut batches: Vec<Batch> = common::bodies()
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| common::event(&format!("event-{index}"), body).into())
+        .collect();
+    let minimal = |id: &str, tool: ReportingTool, body: EventBody| SessionEvent {
+        schema_version: SCHEMA_VERSION,
+        id: id.to_owned(),
+        timestamp: Timestamp::from_micros(1_795_000_000_654_321),
+        session: SessionKey {
+            source: Source::OpenCode,
+            id: "session-2".to_owned(),
+        },
+        tool,
+        pid: None,
+        cwd: None,
+        parent_session: None,
+        inbox_socket: None,
+        body,
+    };
+    batches.push(Batch::new(vec![
+        minimal(
+            "event-10",
+            ReportingTool::ClaudeCodeBackgroundJob,
+            EventBody::AttentionRequested(AttentionRequested {
+                tool_use_id: None,
+                request: AttentionRequest::Permission {
+                    tool_name: Some("Bash".to_owned()),
+                    summary: Some("cargo clean".to_owned()),
+                    message: Some("The agent needs your permission to use Bash".to_owned()),
+                },
+            }),
+        )
+        .into(),
+        minimal(
+            "event-11",
+            ReportingTool::OtherAgent {
+                name: "example-agent".to_owned(),
+            },
+            EventBody::SessionEnded(SessionEnded::default()),
+        )
+        .into(),
+        minimal(
+            "event-12",
+            ReportingTool::Unknown { process_name: None },
+            EventBody::TurnStarted(TurnStarted::default()),
+        )
+        .into(),
+    ]));
+    let json = serde_json::to_string_pretty(&batches).expect("the samples serialize");
+    format!(
+        "{HEADER}\n\
+         // Real serde output from the Rust samples; `pnpm check` type-checks it against the types.\n\
+         \n\
+         import type {{ Batch }} from '../src/index.ts';\n\
+         \n\
+         export const samples = {json} satisfies readonly Batch[];\n"
+    )
+}
+
+/// Whether `pnpm codegen` asked for the files to be written: `NAKAMA_UPDATE_CODEGEN=1`, and no
+/// other value.
+///
+/// Panics when that is set in CI, where the committed files are checked, never rewritten. CI's own
+/// drift check runs `pnpm codegen` with `CI` unset.
+fn update_requested() -> bool {
+    let update = std::env::var_os("NAKAMA_UPDATE_CODEGEN").is_some_and(|value| value == "1");
+    assert!(
+        !update || std::env::var_os("CI").is_none(),
+        "NAKAMA_UPDATE_CODEGEN=1 is set in CI: it would rewrite the generated files instead of \
+         checking them"
+    );
+    update
+}
+
 fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(relative)
 }
 
-/// Writes `fresh` to `relative` under `NAKAMA_UPDATE_CODEGEN`, else fails if the committed file
+/// Writes `fresh` to `relative` under `NAKAMA_UPDATE_CODEGEN=1`, else fails if the committed file
 /// differs from it.
 fn check_or_write(relative: &str, fresh: &str) {
     let path = repo_path(relative);
-    if std::env::var_os("NAKAMA_UPDATE_CODEGEN").is_some() {
+    if update_requested() {
         std::fs::create_dir_all(path.parent().expect("the path has a parent"))
             .expect("creates the output directory");
         std::fs::write(&path, fresh).expect("writes the generated file");
@@ -63,6 +152,11 @@ fn check_or_write(relative: &str, fresh: &str) {
 #[test]
 fn committed_typescript_is_up_to_date() {
     check_or_write(TYPESCRIPT_PATH, &typescript());
+}
+
+#[test]
+fn committed_samples_are_up_to_date() {
+    check_or_write(SAMPLES_PATH, &samples());
 }
 
 #[test]
