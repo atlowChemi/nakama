@@ -1,0 +1,21 @@
+{
+  "body": {
+    "kind": "tool.started",
+    "summary": "/work/project/src/parser.rs",
+    "tool_name": "MultiEdit",
+    "tool_use_id": "toolu_0005"
+  },
+  "cwd": "/work/project",
+  "id": "00000000000000000000000000000001",
+  "inbox_socket": "/tmp/cc-socks/4242.sock",
+  "pid": 4242,
+  "schema_version": 1,
+  "session": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "source": "claude-code"
+  },
+  "timestamp_us": 1764400000000000,
+  "tool": {
+    "kind": "claude_code"
+  }
+}

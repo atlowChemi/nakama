@@ -49,7 +49,10 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   Claude Code version, whether `Elicitation`, `ElicitationResult`, `PostToolBatch`, `PostCompact`,
   `PreCompact`, `SubagentStart`, `SubagentStop` and `SessionEnd` fire and with which fields, and which
   fields tie a `PermissionRequest` to its `PreToolUse` (prior art: agent id, agent type, tool name
-  and input).
+  and input). Also check an assumption HKH-2 made: `SessionStart` with `source: "compact"` can fire
+  mid-turn (auto-compaction), so HKH-2 maps it to `session.updated` (facts only) rather than
+  `session.started`, which would end the turn. Record when it fires, and whether a `Stop` or
+  `PostCompact` follows.
 - **Touches:** `docs/probes/HKH-P1-permission-events.md`
 - **Tests:** Recorded sanitized payloads become fixtures for HKH-3.
 - **Done when:** The write-up answers the probe question and proposes the dedup key (spec question
@@ -109,7 +112,9 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   where possible; other CLIs that import `~/.claude/settings.json` hooks (Devin, Cursor, Grok and
   others, by environment markers), under their own name; unknown importers by process name. Trust the
   inbox socket path only when it belongs to the hook's own session; forward without variables an
-  environment scrub removed.
+  environment scrub removed. Until this lands (M1), HKH-2 labels a hook run with `CLAUDE_JOB_DIR`
+  set as a background job, with no `parent_session`, and labels every other run as Claude Code,
+  including other tools that import the hooks.
 - **Touches:** `crates/nakama-helper/src/hook/guards*`
 - **Tests:** Fixture environments for each case: background job labelled and tied to its dispatcher,
   each known importer labelled, an unknown importer labelled by process name, inherited socket path

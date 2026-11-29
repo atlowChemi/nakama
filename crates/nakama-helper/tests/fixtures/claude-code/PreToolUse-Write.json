@@ -1,0 +1,13 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/work/project/src/generated.rs",
+    "content": "// PRIVATE-content line 1\nfn private() {}\n// PRIVATE-content line 3\n"
+  },
+  "tool_use_id": "toolu_0004"
+}

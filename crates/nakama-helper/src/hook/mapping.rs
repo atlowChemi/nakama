@@ -1,25 +1,31 @@
 //! From a hook payload to a schema event: the hook mapping table (PRD 04, "Hook mapping").
 //!
-//! | Hook                 | Event             | Body fields                                               |
-//! | -------------------- | ----------------- | --------------------------------------------------------- |
-//! | `SessionStart`       | `session.started` | title, transcript path, permission mode, effort           |
-//! | `UserPromptSubmit`   | `turn.started`    | prompt id, prompt preview, title, permission mode, effort |
-//! | `PreToolUse`         | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
-//! | `PostToolUse`        | `tool.finished`   | tool call id, tool name, `succeeded`                      |
-//! | `PostToolUseFailure` | `tool.finished`   | tool call id, tool name, `failed`                         |
-//! | `Stop`               | `turn.finished`   | last message preview                                      |
-//! | `StopFailure`        | `turn.failed`     | error type                                                |
-//! | `SessionEnd`         | `session.ended`   | reason                                                    |
+//! | Hook                       | Event             | Body fields                                               |
+//! | -------------------------- | ----------------- | --------------------------------------------------------- |
+//! | `SessionStart`             | `session.started` | title, transcript path, permission mode, effort           |
+//! | `SessionStart` (`compact`) | `session.updated` | the same facts, without ending the turn                   |
+//! | `UserPromptSubmit`         | `turn.started`    | prompt id, prompt preview, title, permission mode, effort |
+//! | `PreToolUse`               | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
+//! | `PostToolUse`              | `tool.finished`   | tool call id, tool name, `succeeded`                      |
+//! | `PostToolUseFailure`       | `tool.finished`   | tool call id, tool name, `failed`                         |
+//! | `Stop`                     | `turn.finished`   | last message preview                                      |
+//! | `StopFailure`              | `turn.failed`     | error type                                                |
+//! | `SessionEnd`               | `session.ended`   | reason                                                    |
 //!
-//! Every event also carries the session id, working directory, agent PID and inbox socket. Other
-//! hooks send nothing until a later task maps them (attention in HKH-3, Desktop enrichment in
-//! HKH-4, lifecycle hooks in HKH-6). Which payload fields are read at all is decided in
-//! [`HookPayload`].
+//! `SessionStart` also fires when Claude Code compacts the conversation (`source: "compact"`),
+//! which can happen in the middle of a turn. The backend treats `session.started` as ending any
+//! turn, so a compaction sends only the session's facts, as `session.updated`. HKH-P1 confirms
+//! when it fires.
+//!
+//! Every event also carries the session id, working directory, agent PID, inbox socket and the
+//! tool that ran the hook. Other hooks send nothing until a later task maps them (attention in
+//! HKH-3, Desktop enrichment in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read
+//! at all is decided in [`HookPayload`].
 
 use nakama_schema::{
     EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
-    SessionStarted, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed,
-    TurnFinished, TurnStarted,
+    SessionStarted, SessionUpdated, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted,
+    TurnFailed, TurnFinished, TurnStarted,
 };
 
 use super::payload::HookPayload;
@@ -36,6 +42,8 @@ pub struct Envelope {
     pub pid: u32,
     /// The session's inbox socket path (PRD 04 FR-6).
     pub inbox_socket: Option<String>,
+    /// The tool that ran the hook (spec question Q28).
+    pub tool: ReportingTool,
 }
 
 /// Maps one hook payload to the event to send, or `None` to send nothing.
@@ -49,6 +57,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         transcript_path,
         permission_mode,
         effort,
+        source,
         session_title,
         prompt_id,
         prompt_preview,
@@ -61,6 +70,15 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
     } = payload;
     let session_id = session_id?;
     let body = match hook_name {
+        "SessionStart" if source.as_deref() == Some("compact") => {
+            EventBody::SessionUpdated(SessionUpdated {
+                title: session_title,
+                transcript_path,
+                permission_mode,
+                effort,
+                ..SessionUpdated::default()
+            })
+        }
         "SessionStart" => EventBody::SessionStarted(SessionStarted {
             title: session_title,
             transcript_path,
@@ -106,9 +124,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
             source: Source::ClaudeCode,
             id: session_id,
         },
-        // Every process that runs the hook is reported (spec question Q28). Telling Claude Code
-        // from background jobs and other tools that import its hooks is HKH-5's.
-        tool: ReportingTool::ClaudeCode,
+        tool: envelope.tool,
         pid: Some(envelope.pid),
         cwd,
         parent_session: None,

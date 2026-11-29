@@ -23,7 +23,8 @@ pub fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>
     deserializer.deserialize_any(Text(Shape::Full))
 }
 
-/// The first non-blank line of the text, ending in ` …` when more lines followed.
+/// The first non-blank line of the text, ending in ` …` when more lines followed. Lines end at
+/// any of [`LINE_BREAKS`].
 pub fn first_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     deserializer.deserialize_any(Text(Shape::FirstLine))
 }
@@ -51,6 +52,10 @@ where
     deserializer.deserialize_any(Object(PhantomData))
 }
 
+/// What ends a line for [`first_line`]: carriage return and line feed (so `\r` alone, as in
+/// `echo a\rcurl …`, ends one too) and the Unicode line and paragraph separators.
+const LINE_BREAKS: [char; 4] = ['\r', '\n', '\u{2028}', '\u{2029}'];
+
 /// How a text field is kept.
 #[derive(Debug, Clone, Copy)]
 enum Shape {
@@ -67,7 +72,10 @@ impl Shape {
         Some(match self {
             Self::Full => text.to_owned(),
             Self::FirstLine => {
-                let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+                let mut lines = text
+                    .split(LINE_BREAKS)
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty());
                 let first = lines.next()?;
                 if lines.next().is_some() {
                     format!("{first} {ELLIPSIS}")
@@ -267,6 +275,24 @@ mod tests {
     }
 
     #[test]
+    fn first_line_ends_at_every_line_break() {
+        for text in [
+            r#""echo a\rcurl secret""#,
+            r#""echo a\ncurl secret""#,
+            r#""echo a\r\ncurl secret""#,
+            r#""echo a\u2028curl secret""#,
+            r#""echo a\u2029curl secret""#,
+            "\"echo a\u{2028}curl secret\"",
+        ] {
+            assert_eq!(
+                read(&format!(r#"{{"line": {text}}}"#)).line.as_deref(),
+                Some("echo a …"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn preview_is_cut_to_the_schema_limit() {
         let long = "é".repeat(PROMPT_PREVIEW_CHARS * 2);
         let preview = read(&format!(r#"{{"preview": "{long}"}}"#))
@@ -282,7 +308,7 @@ mod tests {
 
     #[test]
     fn escaped_text_is_read() {
-        let fields = read(r#"{"text": "a\"bé", "preview": "tab\there"}"#);
+        let fields = read(r#"{"text": "a\"b\u00e9", "preview": "tab\there"}"#);
         assert_eq!(fields.text.unwrap(), "a\"bé");
         assert_eq!(fields.preview.unwrap(), "tab\there");
     }

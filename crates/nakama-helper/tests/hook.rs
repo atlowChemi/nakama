@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nakama_schema::framing::BatchReader;
-use nakama_schema::{EventBody, Message, SessionEvent, Source};
+use nakama_schema::{EventBody, Message, ReportingTool, SessionEvent, Source};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_nakama");
 const PAYLOAD: &str = r#"{"session_id":"session-1","cwd":"/work","hook_event_name":"Stop"}"#;
@@ -478,6 +478,56 @@ fn every_mapped_hook_is_silent_and_sends_its_event() {
             "{fixture}"
         );
         assert_eq!(single_event(&bytes).body.kind(), kind, "{fixture}");
+        std::fs::remove_file(&socket).unwrap();
+    }
+}
+
+#[test]
+fn payload_over_sixteen_mib_still_sends_its_event() {
+    // The payload is parsed as it streams, with no size cap: a `Write` of a large file carries
+    // its content twice, and its event must still arrive, small.
+    warm_up();
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    // Just over 16 MiB in all; the debug build `cargo test` runs is several times slower than
+    // release here, and must still finish well inside the watchdog.
+    let content = "PRIVATE-content\n".repeat(8 * 1024 * 1024 / 17 + 1024);
+    let payload = format!(
+        r#"{{"session_id":"session-1","cwd":"/work","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{{"file_path":"/work/big.txt","content":{content:?}}},"tool_response":{{"type":"create","filePath":"/work/big.txt","content":{content:?}}},"tool_use_id":"toolu_1"}}"#
+    );
+    assert!(payload.len() > 16 * 1024 * 1024);
+    let received = reading_listener(&socket);
+    let (output, elapsed) = run(
+        helper(&["hook", "PostToolUse"], &dir.0, Some(&socket)),
+        payload.as_bytes(),
+    );
+    assert_silent_success(&output);
+    println!("{} MiB payload: {elapsed:?}", payload.len() / 1024 / 1024);
+
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(bytes.len() < 4096, "{} bytes", bytes.len());
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+    assert_eq!(single_event(&bytes).body.kind(), "tool.finished");
+}
+
+#[test]
+fn background_jobs_are_labelled() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    for (job_dir, expected) in [
+        (Some("/tmp/job-1"), ReportingTool::ClaudeCodeBackgroundJob),
+        (Some(""), ReportingTool::ClaudeCode),
+        (None, ReportingTool::ClaudeCode),
+    ] {
+        let received = reading_listener(&socket);
+        let mut command = helper(&["hook", "Stop"], &dir.0, Some(&socket));
+        if let Some(job_dir) = job_dir {
+            command.env("CLAUDE_JOB_DIR", job_dir);
+        }
+        let (output, _) = run(command, PAYLOAD.as_bytes());
+        assert_silent_success(&output);
+        let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(event.tool, expected, "{job_dir:?}");
         std::fs::remove_file(&socket).unwrap();
     }
 }

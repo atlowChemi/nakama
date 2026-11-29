@@ -31,6 +31,10 @@ pub struct HookPayload {
     /// The reasoning effort, where Claude Code sends it as text.
     #[serde(deserialize_with = "lenient::text")]
     pub effort: Option<String>,
+    /// `SessionStart`: why the session started (`startup`, `resume`, `clear` or `compact`). Read
+    /// to tell a compaction from a new session; not forwarded.
+    #[serde(deserialize_with = "lenient::text")]
+    pub source: Option<String>,
     /// The session's title, where set (`UserPromptSubmit`).
     #[serde(deserialize_with = "lenient::text")]
     pub session_title: Option<String>,

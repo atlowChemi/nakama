@@ -50,7 +50,9 @@ const ENVELOPE_FIELDS: [&str; 10] = [
 
 fn body_fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "session.started" => &["title", "transcript_path", "permission_mode", "effort"],
+        "session.started" | "session.updated" => {
+            &["title", "transcript_path", "permission_mode", "effort"]
+        }
         "turn.started" => &[
             "prompt_id",
             "prompt_preview",
@@ -96,11 +98,16 @@ fn envelope() -> Envelope {
         timestamp: Timestamp::from_micros(1_764_400_000_000_000),
         pid: 4242,
         inbox_socket: Some("/tmp/cc-socks/4242.sock".into()),
+        tool: ReportingTool::ClaudeCode,
     }
 }
 
 fn map(hook_name: &str, payload: &[u8]) -> Option<SessionEvent> {
-    to_event(hook_name, parse_payload(payload).unwrap(), envelope())
+    to_event(
+        hook_name,
+        parse_payload(&mut payload.to_vec()).unwrap(),
+        envelope(),
+    )
 }
 
 fn map_json(hook_name: &str, payload: &Value) -> Option<SessionEvent> {
@@ -351,4 +358,111 @@ fn carries_the_envelope() {
     );
     assert_eq!(event.schema_version, SCHEMA_VERSION);
     assert_eq!(event.parent_session, None);
+}
+
+#[test]
+fn session_start_by_source() {
+    // A compaction can fire `SessionStart` mid-turn; `session.started` would end the turn.
+    for (source, kind) in [
+        (Some("startup"), "session.started"),
+        (Some("resume"), "session.started"),
+        (Some("clear"), "session.started"),
+        (None, "session.started"),
+        (Some("compact"), "session.updated"),
+    ] {
+        let mut payload = json!({
+            "session_id": "s",
+            "transcript_path": "/t.jsonl",
+            "permission_mode": "plan",
+            "effort": "high",
+            "session_title": "Title",
+            "model": "PRIVATE-model",
+        });
+        if let Some(source) = source {
+            payload["source"] = json!(source);
+        }
+        let event = map_json("SessionStart", &payload).unwrap();
+        assert_eq!(event.body.kind(), kind, "{source:?}");
+        assert_only_allowlisted(&event, kind);
+        let body = serde_json::to_value(&event.body).unwrap();
+        for (field, value) in [
+            ("title", "Title"),
+            ("transcript_path", "/t.jsonl"),
+            ("permission_mode", "plan"),
+            ("effort", "high"),
+        ] {
+            assert_eq!(body[field], value, "{source:?} {field}");
+        }
+    }
+}
+
+#[test]
+fn a_lone_surrogate_costs_only_that_character() {
+    // `JSON.stringify` writes `\ud83d` alone when it slices text inside an emoji.
+    let payload = br#"{"session_id": "s", "last_assistant_message": "ok \ud83d",
+        "tool_response": {"stdout": "\udc00 PRIVATE"}, "error": "\ud83d"}"#;
+    let event = map("Stop", payload).unwrap();
+    let EventBody::TurnFinished(body) = &event.body else {
+        panic!("{event:?}");
+    };
+    assert_eq!(body.last_message_preview.as_deref(), Some("ok \u{fffd}"));
+
+    let payload = br#"{"session_id": "s", "tool_name": "Bash",
+        "tool_input": {"command": "echo \ud83d\ude00 \ud83d"}}"#;
+    let EventBody::ToolStarted(body) = map("PreToolUse", payload).unwrap().body else {
+        panic!("PreToolUse");
+    };
+    assert_eq!(body.summary.as_deref(), Some("echo \u{1f600} \u{fffd}"));
+}
+
+#[test]
+fn large_tool_input_is_stripped() {
+    // AC-2 on the input side: a file's content or a multi-edit's strings never leave.
+    let content = format!("{PRIVATE}-content\n").repeat(70_000);
+    for (tool_name, input) in [
+        (
+            "Write",
+            json!({"file_path": "/work/big.txt", "content": content}),
+        ),
+        (
+            "MultiEdit",
+            json!({"file_path": "/work/big.txt", "edits": [
+                {"old_string": content, "new_string": content, "replace_all": false},
+            ]}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/work/big.txt", "old_string": content, "new_string": content}),
+        ),
+    ] {
+        let payload = json!({
+            "session_id": "s",
+            "tool_name": tool_name,
+            "tool_use_id": "toolu_1",
+            "tool_input": input,
+        });
+        for hook in ["PreToolUse", "PostToolUse"] {
+            let event = map_json(hook, &payload).unwrap();
+            let line = encode_batch(&Batch::from(event.clone())).unwrap();
+            assert!(
+                line.len() < 4096,
+                "{tool_name} {hook}: {} bytes",
+                line.len()
+            );
+            assert_only_allowlisted(&event, tool_name);
+        }
+        let EventBody::ToolStarted(body) = map_json("PreToolUse", &payload).unwrap().body else {
+            panic!("{tool_name}");
+        };
+        assert_eq!(body.summary.as_deref(), Some("/work/big.txt"));
+    }
+}
+
+#[test]
+fn carries_the_reporting_tool() {
+    let mut envelope = envelope();
+    envelope.tool = ReportingTool::ClaudeCodeBackgroundJob;
+    let payload = parse_payload(&mut br#"{"session_id": "s"}"#.to_vec()).unwrap();
+    let event = to_event("Stop", payload, envelope).unwrap();
+    assert_eq!(event.tool, ReportingTool::ClaudeCodeBackgroundJob);
 }
