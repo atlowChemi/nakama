@@ -65,7 +65,7 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
 | Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
-| Type check     | `pnpm check`      | `vue-tsc` over the whole app, `.vue` and `.ts`             |
+| Type check     | `pnpm check`      | tsrs over the whole app, `.vue` and `.ts`                  |
 | Test           | `pnpm test`       | `cargo test`, and one `vitest run` over every package      |
 | Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
 | Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
@@ -82,14 +82,21 @@ time, and unchanged results come from pnpm's cache. Run a single task with `pnpm
 package's whole program, so a type error in `src/index.ts` or `tests/samples.ts` fails it too). A new package joins automatically;
 give it a Vite or Vitest config with a `test.name`. Run one project with `pnpm exec vitest run --project desktop`.
 
-Type checking is part of linting. oxlint runs with `typeAware` and `typeCheck` on, backed by
-[tsrs](https://github.com/oxc-project/tsrs) (a Rust port of the TypeScript 7 checker), so a type
-error in a `.ts` file fails `pnpm lint`, and the type-aware rules (such as
-`typescript/no-floating-promises`) see real types. In `.vue` files oxlint lints the `<script>` block
-without type information: its other rules run, but the type check and the type-aware rules do not,
-so a floating promise there passes. Keep async logic in `.ts` composables. `pnpm check` runs
-`vue-tsc` over the whole app, which type-checks templates and props. Write tsconfigs to TypeScript
-7's rules: no `baseUrl` or other option TypeScript 6 deprecated. Every project's tsconfig extends
+Every type check runs on [tsrs](https://github.com/oxc-project/tsrs) (a Rust port of the
+TypeScript 7 checker); there is no `tsc` or `vue-tsc`. oxlint runs with `typeAware` and `typeCheck`
+on, so a type error in a `.ts` file fails `pnpm lint`, and the type-aware rules (such as
+`typescript/no-floating-promises`) see real types. `pnpm check` runs `tsrs --noEmit` over the whole
+app. It reads `.vue` files through Vue's TypeScript 7.1 content mapper (`@vue/content-mapper`, set in
+`apps/desktop/tsconfig.app.json`), so templates, props and `<script setup>` are type-checked, with
+errors at the `.vue` source; templates are strict, so an unknown component or prop fails. A `.ts`
+file that imports a component sees its real props in `pnpm lint` too. Content mappers are external
+code that tsrs runs only when asked: `pnpm check` passes `--runExternalCode`, and `pnpm lint` sets
+`TSRS_LINT_RUN_EXTERNAL_CODE=1` for oxlint. Run oxlint or tsrs by hand without them and tsrs rejects
+the tsconfig. In `.vue` files oxlint lints the `<script>` block without type information: its other
+rules run, but the type-aware rules do not, so a floating promise there passes. Keep async logic in
+`.ts` composables. The app's `typescript` dependency is tsrs under an npm alias, because the mapper
+loads TypeScript 7.1's parser API by that name; bump it with the root `tsrs`. Write tsconfigs to
+TypeScript 7's rules: no `baseUrl` or other option TypeScript 6 deprecated. Every project's tsconfig extends
 the root `tsconfig.base.json`, which holds the shared target and strictness flags; change them there.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs

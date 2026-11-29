@@ -21,25 +21,43 @@ Vue 3 with TypeScript, using single-file components and the Composition API.
   ticking times and status changes do not re-render whole screens.
 - **Plain CSS fits naturally.** Component styles go in `<style scoped>` blocks using the design
   tokens as CSS custom properties; no CSS-in-JS or utility framework.
-- **Type checking** (FND-5) is split by file type:
+- **Type checking** runs on tsrs, the Oxc project's Rust port of the TypeScript 7.1 checker, for
+  every file type (FND-5, FND-6). There is no `tsc`, no `vue-tsc` and no TypeScript package.
+  - `.vue` files reach tsrs through Vue's official TypeScript 7.1 content mapper,
+    `@vue/content-mapper`, declared in `apps/desktop/tsconfig.app.json` (`contentMappers`). The
+    mapper turns each component into TypeScript, so templates, props and `<script setup>` are
+    checked, and errors point at the `.vue` source. Content mappers are external code, so tsrs runs
+    them only when asked: `--runExternalCode` on the CLI, `TSRS_LINT_RUN_EXTERNAL_CODE=1` for
+    oxlint. Without it, tsrs rejects the tsconfig and the run fails, so checking cannot be skipped
+    silently.
+  - The mapper parses scripts through TypeScript 7.1's `typescript/ast` and `typescript/sync`
+    modules, resolved from the app's folder. tsrs ships the same modules, so the app's `typescript`
+    dependency is tsrs under an npm alias (`npm:tsrs@…`, the same version as the root `tsrs`).
+    Swapping it for the real `typescript` 7.1 package would also work.
+  - Templates are strict: Vue language tools 4 always check unknown components and unknown props.
+    `data-*` attributes stay allowed through the mapper's `dataAttributes` option.
   - `.ts` files are type-checked by oxlint itself (`options.typeAware` and `options.typeCheck` in
-    `.oxlintrc.json`), on tsrs, the Oxc project's Rust port of the TypeScript 7.1 checker. Type
-    errors fail `pnpm lint` like any other lint error, and the type-aware rules (for example
-    `no-floating-promises` and `no-misused-promises`) run on the same types. Every tsconfig follows
-    TypeScript 7's rules (no `baseUrl` and no other option TypeScript 6 deprecated). There is no
-    separate `tsc --noEmit`.
-  - tsrs does not type-check `.vue` files, and the type-aware rules do not run on their `<script>`
-    blocks. So `vue-tsc --build` in the `check` script still type-checks the whole app, `.vue`
-    templates and props as well as `.ts`. That is the only reason the app keeps the `typescript`
-    package (6.x, a peer of `vue-tsc`). It stays until Vue's TypeScript 7 support is stable.
-  - In the meantime a `*.vue` module declaration (`src/vue-shim.d.ts`) lets tsrs accept `.vue`
-    imports from `.ts` files. It would also hide an import of a missing `.vue` file, so `check`
-    runs `vue-tsc` on `tsconfig.check.json`, which is the app's config without the shim. The shim
-    goes once tsrs type-checks Vue files for oxlint through TypeScript 7.1 content mappers
-    ([oxc-project/tsrs#876](https://github.com/oxc-project/tsrs/issues/876)).
+    `.oxlintrc.json`). Type errors fail `pnpm lint` like any other lint error, and the type-aware
+    rules (for example `no-floating-promises` and `no-misused-promises`) run on the same types.
+    A `.ts` file that imports a component sees its real props, so a wrong prop in a `mount()` call
+    fails `pnpm lint`. oxlint reports type errors only in the files it lints, which are not `.vue`
+    files.
+  - `pnpm check` runs `tsrs --noEmit` over the app (`tsconfig.app.json`, with the mapper) and over
+    the build and test config (`tsconfig.node.json`), so it reports type errors in `.vue` and `.ts`
+    files alike.
+  - Every tsconfig follows TypeScript 7's rules (no `baseUrl` and no other option TypeScript 6
+    deprecated).
   - The schema-ts type tests run on tsrs too, as Vitest's `typecheck.checker`. They check the
     package's whole program, so a type error in `src/index.ts` or `tests/samples.ts` fails them as
     well.
+  - The Vue compiler (`@vue/compiler-sfc`, in Vite and Vitest) resolves the types that
+    `defineProps<…>()` and `defineEmits<…>()` import through TypeScript 6's JavaScript API, which
+    neither tsrs nor TypeScript 7 has. `vite.config.ts` gives it Node's file system, so types from
+    relative imports resolve. A type from a package that the compiler must expand (the whole props
+    type, or one intersected into it) fails the build with `ts.findConfigFile is not a function`;
+    declare such a props type in the app instead. A package type used as one prop's type is fine.
+  - `@vue/content-mapper` is an alpha (4.0.0-alpha). If an upgrade misreports a template, pin the
+    previous version; a false positive fails `pnpm check`, it never passes an error.
 - **Lint and format coverage** (measured in FND-1 with oxlint 1.95.0 and oxfmt 0.80.0):
   - oxfmt formats the whole single-file component: `<script>`, `<template>` and `<style>`.
   - oxlint lints only the `<script>` block. Its Vue plugin has 13 rules, all about script-level APIs
@@ -47,11 +65,12 @@ Vue 3 with TypeScript, using single-file components and the Composition API.
     `:key` passes.
   - oxlint lints the `<script>` block without type information (FND-5): its ordinary rules run
     there, but the type-aware rules do not, so for example a floating promise in `<script setup>`
-    passes `pnpm lint`.
+    passes `pnpm lint`. The content mapper does not change this: tsrs type-checks the block in
+    `pnpm check`, but lint rules never run on mapped files (FND-6).
   - Consequences: keep logic, and all async logic, in plain `.ts` composables, which are fully
     linted with types; keep templates thin;
-    rely on `vue-tsc` (FND-3, FND-5) to type-check templates; and review template conventions in code
-    review. Adding ESLint with `eslint-plugin-vue` only for templates is possible later, but would
+    rely on `pnpm check` (tsrs with Vue's content mapper, FND-6) to type-check templates; and review
+    template conventions in code review. Adding ESLint with `eslint-plugin-vue` only for templates is possible later, but would
     add a second linter against the oxlint convention, so it needs its own decision.
 - **Testing** uses Vitest with Vue Test Utils for components, and the same axe checks as every
   screen (PRD 06).

@@ -15,7 +15,12 @@
 - Never hand-edit generated files (JSON Schema, TypeScript types): change the Rust types in
   `nakama-schema` and run `pnpm codegen`.
 - Keep logic, and all async logic, in `.ts` composables, not in a `.vue` `<script>` block: oxlint
-  lints `<script>` blocks without type information, so the type check and the promise rules
-  (`no-floating-promises`, `no-misused-promises`) never see them.
+  lints `<script>` blocks without type information, so the promise rules (`no-floating-promises`,
+  `no-misused-promises`) never see them. `pnpm check` type-checks `.vue` files with tsrs through
+  `@vue/content-mapper`.
+- `apps/desktop`'s `typescript` dependency is an alias of tsrs (`npm:tsrs@…`) for the Vue content
+  mapper. Keep its version equal to the root `tsrs`. Without TypeScript 6, the Vue compiler resolves
+  types that `defineProps<…>()` or `defineEmits<…>()` expand only from relative imports: declare the
+  props type in the app (its properties may use package types).
 - Plain CSS with tokens only. No Tailwind, no CSS-in-JS, no fonts or scripts loaded from the network.
 - Fixtures from real sessions must be stripped of prompts, paths, repo names and other private data.

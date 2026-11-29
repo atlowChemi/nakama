@@ -9,6 +9,13 @@ includeWorkspaceRoot: true
 cargo:
   enabled: true
 
+# apps/desktop's `typescript` is tsrs under an npm alias (see ADR 0001): `@vue/content-mapper` parses
+# scripts through `typescript/ast` and `typescript/sync`, which tsrs provides. `@vue/tsconfig` only
+# ships tsconfig JSON; its `typescript >= 5.8` peer range does not match a prerelease version.
+peerDependencyRules:
+  allowedVersions:
+    '@vue/tsconfig>typescript': '7.1.0-beta.tsrs5'
+
 # Each task is a root script; packages have no scripts of these names, so their copies are
 # skipped. `outputs: []` makes a task cacheable (it produces no files). The root task's cache key
 # covers files under `apps/` and `packages/` too, so editing a package's test re-runs `test:js`

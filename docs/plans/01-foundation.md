@@ -115,3 +115,28 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
   fails `pnpm lint`; both are checked once and reverted, and recorded in the PR.
 - **Done when:** `pnpm verify` and CI pass with no `tsc --noEmit` step, and type errors in `.ts`
   files are reported by `pnpm lint`.
+
+### FND-6 · Vue type checking on tsrs through content mappers
+
+- **Issue:** [#160](https://github.com/atlowChemi/nakama/issues/160)
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-5
+- **Build:** Type-check `.vue` files with tsrs through TypeScript 7.1 content mappers, using Vue's
+  official `@vue/content-mapper` (exact-pinned), and drop `vue-tsc`, `apps/desktop/src/vue-shim.d.ts`,
+  `apps/desktop/tsconfig.check.json` and the `typescript` package. tsrs supports mappers since
+  oxc-project/tsrs#883: `tsrs --noEmit --runExternalCode` for the CLI, and
+  `TSRS_LINT_RUN_EXTERNAL_CODE=1` for oxlint's type-aware run. `check` becomes a tsrs run over the
+  app; `.ts` files that import components get real component types in lint too. First prove
+  `@vue/content-mapper` works with tsrs (the fix was tested with the third-party `vize` mapper); if
+  it does not, stop and report with options.
+- **Touches:** `apps/desktop/tsconfig*.json`, `apps/desktop/src/vue-shim.d.ts` (deleted),
+  `apps/desktop/package.json`, `package.json`, `.oxlintrc.json` (if needed), `pnpm-workspace.yaml`,
+  `.github/workflows/ci.yml` (if the env var must be set there), `docs/adr/0001-ui-framework.md`,
+  `CONTRIBUTING.md`, `AGENTS.md`, `docs/plans/01-foundation.md`
+- **Tests:** Each probe fails `pnpm verify` before revert: a wrong prop type passed in a template, an
+  unknown component in a template, a typo in a template expression, a type error in
+  `<script setup>`, an import of a missing `.vue` file from a `.ts` file, and a wrong prop in
+  `mount()` in a `.ts` test.
+- **Done when:** `pnpm verify` and CI pass with no `vue-tsc`, no shim and no `typescript`
+  dependency, and every probe above fails as expected.
