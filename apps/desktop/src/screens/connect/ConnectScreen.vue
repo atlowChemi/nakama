@@ -6,27 +6,32 @@ import DiffView from './DiffView.vue';
 import FileList from './FileList.vue';
 import { countsLabel, findingText, GUARANTEES, totalText } from './review';
 import { useFileSelection } from './selection';
-import { useReview } from './useReview';
+import { reviewScope, useReview } from './useReview';
 
 const emit = defineEmits<{
   /** The user left without connecting. */
   cancel: [];
   /** Connect wrote the files. */
   connected: [status: ConnectionStatus];
+  /** A confirm started (true) or settled (false); the screen cannot close meanwhile. */
+  busy: [confirming: boolean];
 }>();
 
 const { review, loading, confirming, error, changed, retry, submit, cancel } = useReview(
   'connect',
-  { onApplied: (status) => emit('connected', status) },
+  {
+    onApplied: (status) => emit('connected', status),
+    onConfirming: (busy) => emit('busy', busy),
+  },
 );
 const { selected, file, select } = useFileSelection(review);
 
 const heading = useTemplateRef<HTMLElement>('heading');
 onMounted(() => heading.value?.focus());
 
+/** Leaves without connecting; does nothing while a confirm runs, so its outcome is shown. */
 function leave(): void {
-  cancel();
-  emit('cancel');
+  if (cancel()) emit('cancel');
 }
 </script>
 
@@ -37,7 +42,11 @@ function leave(): void {
         <h1 ref="heading" tabindex="-1">Connect {{ review?.integration ?? 'Claude Code' }}</h1>
         <p class="connect-sub">Nothing is written until you confirm.</p>
       </div>
-      <p v-if="review && review.files.length > 0" class="connect-total tabular" data-test="total">
+      <p
+        v-if="review && reviewScope(review) === 'files'"
+        class="connect-total tabular"
+        data-test="total"
+      >
         <span aria-hidden="true">{{ totalText(review) }}</span>
         <span class="visually-hidden">
           {{ review.files.length }} {{ review.files.length === 1 ? 'file' : 'files' }},
@@ -46,7 +55,15 @@ function leave(): void {
       </p>
     </header>
 
-    <p v-if="loading" class="connect-status" role="status">Reading your Claude Code settings…</p>
+    <!-- Always present, so screen readers hear what appears in it. -->
+    <div role="status" class="connect-live" data-test="live">
+      <p v-if="loading" class="connect-status">Reading your Claude Code settings…</p>
+      <p v-else-if="confirming" class="visually-hidden">Connecting…</p>
+      <p v-if="changed" class="connect-notice" data-test="changed">
+        A file changed since this preview, so nothing was written. These are the changes as the
+        files are now.
+      </p>
+    </div>
 
     <div v-if="error" class="connect-error" role="alert" data-test="error">
       <p>{{ error.message }}</p>
@@ -54,11 +71,6 @@ function leave(): void {
         Try again
       </button>
     </div>
-
-    <p v-if="changed" class="connect-notice" role="status" data-test="changed">
-      A file changed since this preview, so nothing was written. These are the changes as the files
-      are now.
-    </p>
 
     <template v-if="review && !loading">
       <p v-if="!review.installed" class="connect-notice" data-test="not-installed">
@@ -71,8 +83,12 @@ function leave(): void {
         </li>
       </ul>
 
-      <p v-if="review.files.length === 0" class="connect-notice" data-test="nothing">
+      <p v-if="reviewScope(review) === 'nothing'" class="connect-notice" data-test="nothing">
         Claude Code is already connected. There is nothing to change.
+      </p>
+      <p v-else-if="reviewScope(review) === 'markers'" class="connect-notice" data-test="markers">
+        Nakama’s hooks are already in your Claude Code settings, but Nakama has no record of them.
+        Connecting records them, so Disconnect can remove them later. No file changes.
       </p>
       <div v-else class="connect-body">
         <FileList :files="review.files" :selected @select="select" />
@@ -85,15 +101,23 @@ function leave(): void {
         <li v-for="guarantee in GUARANTEES" :key="guarantee">{{ guarantee }}</li>
       </ul>
       <div class="connect-actions">
-        <button type="button" class="btn" data-test="cancel" @click="leave">
-          {{ review && review.files.length === 0 ? 'Close' : 'Cancel' }}
+        <!-- aria-disabled, not disabled, while confirming: focus stays on the button. -->
+        <button
+          type="button"
+          class="btn"
+          data-test="cancel"
+          :aria-disabled="confirming"
+          @click="leave"
+        >
+          {{ review && reviewScope(review) === 'nothing' ? 'Close' : 'Cancel' }}
         </button>
         <button
-          v-if="!review || review.files.length > 0"
+          v-if="!review || reviewScope(review) !== 'nothing'"
           type="button"
           class="btn btn-primary"
           data-test="connect"
-          :disabled="!review || loading || confirming"
+          :disabled="!review || loading"
+          :aria-disabled="confirming"
           @click="submit"
         >
           {{ confirming ? 'Connecting…' : 'Connect' }}
@@ -134,6 +158,10 @@ function leave(): void {
 .connect-total,
 .connect-status {
   color: var(--color-muted);
+}
+
+.connect-live:empty {
+  display: none;
 }
 
 .connect-total {

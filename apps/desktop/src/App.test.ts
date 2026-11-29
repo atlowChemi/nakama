@@ -3,17 +3,26 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import App from './App.vue';
-import { type ConnectionStatus, events } from './bindings';
+import { type ConfirmOutcome, type ConnectionStatus, events } from './bindings';
 import { CONNECTED_NOTICE } from './navigation';
 import { connectReview, disconnectReview, status } from './screens/connect/fixtures';
 import { axeViolations, rootElement } from './test-utils/axe';
 
 let wrapper: VueWrapper | null = null;
+let cancelled: unknown[] = [];
+let confirm: () => ConfirmOutcome | Promise<ConfirmOutcome> = () => ({
+  outcome: 'applied',
+  status: status('connected'),
+});
 
 function mockBackend(state: () => ConnectionStatus): void {
+  cancelled = [];
   mockIPC(
     (cmd, args) => {
       switch (cmd) {
+        case 'installer_cancel':
+          cancelled.push(args);
+          return null;
         case 'list_sessions':
           return [];
         case 'installer_status':
@@ -23,7 +32,7 @@ function mockBackend(state: () => ConnectionStatus): void {
             ? disconnectReview()
             : connectReview();
         case 'installer_confirm':
-          return { outcome: 'applied', status: status('connected') };
+          return confirm();
         default:
           return null;
       }
@@ -40,6 +49,7 @@ async function render(): Promise<VueWrapper> {
 
 describe('App', () => {
   afterEach(() => {
+    confirm = () => ({ outcome: 'applied', status: status('connected') });
     wrapper?.unmount();
     wrapper = null;
     clearMocks();
@@ -92,5 +102,54 @@ describe('App', () => {
     await events.connectionMenuPicked.emit({ action: 'connect' });
     await flushPromises();
     expect(view.find('main h1').text()).toBe('Connect Claude Code');
+  });
+
+  it('closes the Connect review, dropping its preview, before opening Disconnect', async () => {
+    mockBackend(() => status('not_connected'));
+    const view = await render();
+    await view.find('[data-test="connect-claude-code"]').trigger('click');
+    await flushPromises();
+    expect(view.find('main h1').text()).toBe('Connect Claude Code');
+
+    await events.connectionMenuPicked.emit({ action: 'disconnect' });
+    await flushPromises();
+    expect(view.find('main h1').text()).toBe('Home');
+    expect(cancelled).toEqual([{ id: 'connect-fixture' }]);
+    expect(document.querySelector('[data-test="disconnect-dialog"]')).not.toBeNull();
+  });
+
+  it('ignores the app menu while a confirm runs', async () => {
+    const pending = Promise.withResolvers<ConfirmOutcome>();
+    confirm = () => pending.promise;
+    mockBackend(() => status('not_connected'));
+    const view = await render();
+    await view.find('[data-test="connect-claude-code"]').trigger('click');
+    await flushPromises();
+    await view.find('[data-test="connect"]').trigger('click');
+    await flushPromises();
+
+    await events.connectionMenuPicked.emit({ action: 'disconnect' });
+    await flushPromises();
+    expect(document.querySelector('[data-test="disconnect-dialog"]')).toBeNull();
+    expect(view.find('main h1').text()).toBe('Connect Claude Code');
+    expect(cancelled).toEqual([]);
+
+    pending.resolve({ outcome: 'applied', status: status('connected') });
+    await flushPromises();
+    expect(view.find('main h1').text()).toBe('Home');
+  });
+
+  it('gives focus back to what opened the Disconnect confirmation', async () => {
+    mockBackend(() => status('not_connected'));
+    const view = await render();
+    const opener = view.find('[data-test="connect-claude-code"]').element;
+    if (!(opener instanceof HTMLButtonElement)) throw new Error('Connect is a button');
+    opener.focus();
+
+    await events.connectionMenuPicked.emit({ action: 'disconnect' });
+    await flushPromises();
+    await view.find('[data-test="disconnect-dialog"] [data-test="cancel"]').trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(opener);
   });
 });

@@ -1,4 +1,4 @@
-import type { ConnectionStatus, Review, ReviewFile } from '../../bindings';
+import type { ConnectionStatus, Review, ReviewFile, ReviewLine } from '../../bindings';
 import data from './fixtures/review.json';
 
 /**
@@ -25,6 +25,16 @@ function isReview(value: unknown): value is Review {
   );
 }
 
+/** A Connect line as Disconnect sees it: added lines removed, the numbers' sides swapped. */
+function invert(line: ReviewLine): ReviewLine {
+  return {
+    ...line,
+    kind: line.kind === 'added' ? 'removed' : line.kind,
+    old_line: line.new_line,
+    new_line: line.kind === 'added' ? null : line.old_line,
+  };
+}
+
 /** A Disconnect review: Nakama's hook lines out of settings.json, the guard script removed. */
 export function disconnectReview(): Review {
   const connect = connectReview();
@@ -36,16 +46,8 @@ export function disconnectReview(): Review {
     removed: file.added,
     rows: file.rows.map((row) =>
       row.type === 'folded'
-        ? row
-        : {
-            type: 'line',
-            line: {
-              ...row.line,
-              kind: row.line.kind === 'added' ? 'removed' : row.line.kind,
-              old_line: row.line.new_line,
-              new_line: row.line.kind === 'added' ? null : row.line.old_line,
-            },
-          },
+        ? { type: 'folded', lines: row.lines.map(invert) }
+        : { type: 'line', line: invert(row.line) },
     ),
   }));
   return {

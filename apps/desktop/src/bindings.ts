@@ -30,8 +30,11 @@ export const commands = {
 	 *  returns the new preview to show.
 	 */
 	installerConfirm: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ConfirmOutcome>("installer_confirm", { id }, options),
-	/**  Drops the preview `id`. */
-	installerCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("installer_cancel", { id }, options),
+	/**
+	 *  Drops the preview `id`. Runs off the main thread: it waits for a confirm in progress, which
+	 *  holds the preview while it writes.
+	 */
+	installerCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("installer_cancel", { id }, options),
 };
 
 /** Events */
@@ -248,6 +251,12 @@ export type Review = {
 	added: number,
 	removed: number,
 	findings: ReviewFinding[],
+	/**
+	 *  Whether confirming would write nothing at all. A plan with no file change can still update
+	 *  Nakama's install markers (its entries are in the files but unrecorded, or recorded but gone
+	 *  from the files); such a plan is not empty and must still be confirmed.
+	 */
+	empty: boolean,
 };
 
 /**  Which plan a review is for. */

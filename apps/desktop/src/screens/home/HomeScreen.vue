@@ -21,9 +21,12 @@ const emit = defineEmits<{ connect: []; dismissNotice: [] }>();
     <header class="home-header">
       <h1>Home</h1>
     </header>
-    <div v-if="notice" class="home-notice" role="status" data-test="home-notice">
-      <p>{{ notice }}</p>
-      <button type="button" class="btn" @click="emit('dismissNotice')">Dismiss</button>
+    <!-- Always present, so screen readers hear the notice when it appears. -->
+    <div role="status" class="home-live">
+      <div v-if="notice" class="home-notice" data-test="home-notice">
+        <p>{{ notice }}</p>
+        <button type="button" class="btn" @click="emit('dismissNotice')">Dismiss</button>
+      </div>
     </div>
     <ProjectsSection :connection @connect="emit('connect')" />
   </div>
@@ -36,6 +39,10 @@ const emit = defineEmits<{ connect: []; dismissNotice: [] }>();
   gap: 28px;
   min-width: 0;
   padding: 28px 32px 48px;
+}
+
+.home-live:empty {
+  display: none;
 }
 
 .home-notice {

@@ -29,7 +29,12 @@ function disconnected(status: ConnectionStatus): void {
     the app menu for now (temporary until SHL-2 and INS-7a).
   -->
   <main class="app-main" :inert="disconnecting">
-    <ConnectScreen v-if="view === 'connect'" @cancel="nav.home()" @connected="connected" />
+    <ConnectScreen
+      v-if="view === 'connect'"
+      @cancel="nav.home()"
+      @connected="connected"
+      @busy="nav.setBusy"
+    />
     <HomeScreen
       v-else
       :connection
@@ -42,6 +47,7 @@ function disconnected(status: ConnectionStatus): void {
     v-if="disconnecting"
     @cancel="nav.closeDisconnect"
     @disconnected="disconnected"
+    @busy="nav.setBusy"
   />
 </template>
 

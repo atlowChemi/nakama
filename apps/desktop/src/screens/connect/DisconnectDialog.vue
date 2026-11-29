@@ -2,27 +2,35 @@
 import { onMounted, useTemplateRef } from 'vue';
 
 import type { ConnectionStatus } from '../../bindings';
+import DiffView from './DiffView.vue';
 import { countsLabel, countsText, purposeText } from './review';
-import { useReview } from './useReview';
+import { useExpanded } from './selection';
+import { reviewScope, useReview } from './useReview';
 
 const emit = defineEmits<{
   /** The user kept Claude Code connected. */
   cancel: [];
   /** Disconnect wrote the files. */
   disconnected: [status: ConnectionStatus];
+  /** A confirm started (true) or settled (false); the dialog cannot close meanwhile. */
+  busy: [confirming: boolean];
 }>();
 
 const { review, loading, confirming, error, changed, retry, submit, cancel } = useReview(
   'disconnect',
-  { onApplied: (status) => emit('disconnected', status) },
+  {
+    onApplied: (status) => emit('disconnected', status),
+    onConfirming: (busy) => emit('busy', busy),
+  },
 );
+const { isOpen, toggle } = useExpanded();
 
 const keep = useTemplateRef<HTMLButtonElement>('keep');
 onMounted(() => keep.value?.focus());
 
+/** Closes without disconnecting; does nothing while a confirm runs, so its outcome is shown. */
 function leave(): void {
-  cancel();
-  emit('cancel');
+  if (cancel()) emit('cancel');
 }
 </script>
 
@@ -43,45 +51,83 @@ function leave(): void {
         settings stay as they are. Sessions stop reporting to Nakama from their next event.
       </p>
 
-      <p v-if="loading" class="dialog-text" role="status">Reading your Claude Code settings…</p>
+      <!-- Always present, so screen readers hear what appears in it. -->
+      <div role="status" class="dialog-live" data-test="live">
+        <p v-if="loading" class="dialog-text">Reading your Claude Code settings…</p>
+        <p v-else-if="confirming" class="visually-hidden">Disconnecting…</p>
+        <p v-if="changed" class="dialog-text" data-test="changed">
+          A file changed since this preview, so nothing was written. Check the changes again.
+        </p>
+      </div>
       <div v-if="error" class="dialog-error" role="alert" data-test="error">
         <p>{{ error.message }}</p>
         <button v-if="error.kind !== 'unavailable'" type="button" class="btn" @click="retry">
           Try again
         </button>
       </div>
-      <p v-if="changed" class="dialog-text" role="status" data-test="changed">
-        A file changed since this preview, so nothing was written. Check the list again.
-      </p>
 
       <template v-if="review && !loading">
-        <p v-if="review.files.length === 0" class="dialog-text" data-test="nothing">
+        <p v-if="reviewScope(review) === 'nothing'" class="dialog-text" data-test="nothing">
           Nothing of Nakama’s is installed. There is nothing to remove.
+        </p>
+        <p v-else-if="reviewScope(review) === 'markers'" class="dialog-text" data-test="markers">
+          Nakama’s hooks and guard script are already gone from your files. Disconnecting clears
+          Nakama’s record of them. No file changes.
         </p>
         <ul v-else class="dialog-files" aria-label="Files Disconnect changes">
           <li v-for="file in review.files" :key="file.path" data-test="disconnect-file">
-            <span class="mono dialog-path">{{ file.path }}</span>
-            <span class="dialog-meta">
-              {{ purposeText(file) }} ·
-              <span class="tabular" aria-hidden="true">{{
-                countsText(file.added, file.removed)
-              }}</span>
-              <span class="visually-hidden">{{ countsLabel(file.added, file.removed) }}</span>
-            </span>
+            <div class="dialog-file">
+              <span class="dialog-file-name">
+                <span class="mono dialog-path">{{ file.path }}</span>
+                <span class="dialog-meta">
+                  {{ purposeText(file) }} ·
+                  <span class="tabular" aria-hidden="true">{{
+                    countsText(file.added, file.removed)
+                  }}</span>
+                  <span class="visually-hidden">{{ countsLabel(file.added, file.removed) }}</span>
+                </span>
+              </span>
+              <button
+                type="button"
+                class="btn dialog-toggle"
+                :aria-expanded="isOpen(file.path)"
+                data-test="disconnect-diff-toggle"
+                @click="toggle(file.path)"
+              >
+                {{ isOpen(file.path) ? 'Hide changes' : 'Show changes' }}
+                <span class="visually-hidden">to {{ file.path }}</span>
+              </button>
+            </div>
+            <DiffView
+              v-if="isOpen(file.path)"
+              :key="`${review.id}:${file.path}`"
+              action="disconnect"
+              :file
+              :heading-level="3"
+            />
           </li>
         </ul>
       </template>
 
       <div class="dialog-actions">
-        <button ref="keep" type="button" class="btn" data-test="cancel" @click="leave">
-          {{ review && review.files.length === 0 ? 'Close' : 'Cancel' }}
+        <!-- aria-disabled, not disabled, while confirming: focus stays on the button. -->
+        <button
+          ref="keep"
+          type="button"
+          class="btn"
+          data-test="cancel"
+          :aria-disabled="confirming"
+          @click="leave"
+        >
+          {{ review && reviewScope(review) === 'nothing' ? 'Close' : 'Cancel' }}
         </button>
         <button
-          v-if="!review || review.files.length > 0"
+          v-if="!review || reviewScope(review) !== 'nothing'"
           type="button"
           class="btn btn-primary"
           data-test="disconnect"
-          :disabled="!review || loading || confirming"
+          :disabled="!review || loading"
+          :aria-disabled="confirming"
           @click="submit"
         >
           {{ confirming ? 'Disconnecting…' : 'Disconnect' }}
@@ -106,8 +152,10 @@ function leave(): void {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  width: min(480px, 100%);
+  width: min(760px, 100%);
+  max-height: calc(100vh - 32px);
   padding: 20px;
+  overflow: auto;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
@@ -116,6 +164,10 @@ function leave(): void {
 .dialog-text {
   color: var(--color-muted);
   font-size: var(--text-sm);
+}
+
+.dialog-live:empty {
+  display: none;
 }
 
 .dialog-error {
@@ -129,7 +181,7 @@ function leave(): void {
 .dialog-files {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -138,9 +190,24 @@ function leave(): void {
 .dialog-files li {
   display: flex;
   flex-direction: column;
-  padding: 8px 12px;
+  gap: 8px;
+}
+
+.dialog-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
   border-radius: var(--radius-sm);
   background: var(--color-surface-2);
+}
+
+.dialog-file-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .dialog-path {
@@ -151,6 +218,11 @@ function leave(): void {
 
 .dialog-meta {
   color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.dialog-toggle {
+  min-height: 30px;
   font-size: var(--text-xs);
 }
 

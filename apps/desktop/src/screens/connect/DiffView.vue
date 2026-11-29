@@ -1,12 +1,22 @@
 <script setup lang="ts">
+import { useId } from 'vue';
+
 import type { ReviewAction, ReviewFile } from '../../bindings';
 import { backupText, countsLabel, countsText, plural } from './review';
 import { useUnfold } from './selection';
 
-const props = defineProps<{
-  action: ReviewAction;
-  file: ReviewFile;
-}>();
+const props = withDefaults(
+  defineProps<{
+    action: ReviewAction;
+    file: ReviewFile;
+    /** The level of the heading naming the file: 2 on the review screen, 3 inside a dialog. */
+    headingLevel?: 2 | 3;
+  }>(),
+  { headingLevel: 2 },
+);
+
+// Several diffs can show at once (the Disconnect dialog): each heading needs its own id.
+const headingId = useId();
 
 const { items, toggle } = useUnfold(
   () => props.action,
@@ -15,9 +25,16 @@ const { items, toggle } = useUnfold(
 </script>
 
 <template>
-  <section class="diff" aria-labelledby="diff-path">
+  <section class="diff" :aria-labelledby="headingId">
     <header class="diff-header">
-      <h2 id="diff-path" class="diff-path mono" data-test="diff-path">{{ file.path }}</h2>
+      <component
+        :is="`h${headingLevel}`"
+        :id="headingId"
+        class="diff-path mono"
+        data-test="diff-path"
+      >
+        {{ file.path }}
+      </component>
       <p class="diff-backup" data-test="diff-backup">{{ backupText(file) }}</p>
     </header>
     <div class="diff-scroll">

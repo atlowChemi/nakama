@@ -19,8 +19,8 @@ let wrapper: VueWrapper | null = null;
 /** Mocks the installer commands; returns the arguments each was called with. */
 function mockInstaller(
   options: {
-    preview?: () => Review;
-    confirm?: () => ConfirmOutcome;
+    preview?: () => Review | Promise<Review>;
+    confirm?: () => ConfirmOutcome | Promise<ConfirmOutcome>;
     previewError?: InstallerError;
   } = {},
 ): Calls {
@@ -233,11 +233,75 @@ describe('ConnectScreen', () => {
   });
 
   it('says so when there is nothing to change', async () => {
-    mockInstaller({ preview: () => ({ ...connectReview(), files: [], added: 0, removed: 0 }) });
+    mockInstaller({
+      preview: () => ({ ...connectReview(), files: [], added: 0, removed: 0, empty: true }),
+    });
     const view = await render();
     expect(view.find('[data-test="nothing"]').exists()).toBe(true);
     expect(view.find('[data-test="connect"]').exists()).toBe(false);
     expect(view.find('[data-test="cancel"]').text()).toBe('Close');
+  });
+
+  it('offers Connect when only Nakama’s records change, not the files', async () => {
+    const calls = mockInstaller({
+      preview: () => ({ ...connectReview(), files: [], added: 0, removed: 0, empty: false }),
+    });
+    const view = await render();
+    expect(view.find('[data-test="markers"]').text()).toMatch(/No file changes\./u);
+    expect(view.find('[data-test="nothing"]').exists()).toBe(false);
+    await view.find('[data-test="connect"]').trigger('click');
+    await flushPromises();
+    expect(calls.confirm).toEqual([{ id: 'connect-fixture' }]);
+    expect(view.emitted('connected')).toHaveLength(1);
+  });
+
+  it('stays open, with focus kept, until a confirm in flight settles', async () => {
+    const pending = Promise.withResolvers<ConfirmOutcome>();
+    const calls = mockInstaller({
+      confirm: () => pending.promise,
+    });
+    const view = await render();
+    const connect = view.find('[data-test="connect"]');
+    if (!(connect.element instanceof HTMLButtonElement)) throw new Error('Connect is a button');
+    connect.element.focus();
+    await connect.trigger('click');
+    await flushPromises();
+    expect(view.emitted('busy')).toEqual([[true]]);
+    expect(connect.attributes('aria-disabled')).toBe('true');
+    expect(connect.attributes('disabled')).toBeUndefined();
+    expect(document.activeElement).toBe(connect.element);
+    expect(view.find('[data-test="live"]').text()).toBe('Connecting…');
+
+    await view.find('[data-test="cancel"]').trigger('click');
+    await view.find('.connect').trigger('keydown', { key: 'Escape' });
+    expect(view.emitted('cancel')).toBeUndefined();
+    expect(calls.cancel).toEqual([]);
+
+    pending.resolve({ outcome: 'applied', status: status('connected') });
+    await flushPromises();
+    expect(view.emitted('connected')).toEqual([[status('connected')]]);
+    expect(view.emitted('busy')).toEqual([[true], [false]]);
+  });
+
+  it('drops a preview that arrives after the screen closed', async () => {
+    const pending = Promise.withResolvers<Review>();
+    const calls = mockInstaller({
+      preview: () => pending.promise,
+    });
+    const view = mount(ConnectScreen, { attachTo: document.body });
+    await flushPromises();
+    view.unmount();
+    pending.resolve(connectReview());
+    await flushPromises();
+    expect(calls.cancel).toEqual([{ id: 'connect-fixture' }]);
+  });
+
+  it('keeps its live region in the page and changes only its text', async () => {
+    mockInstaller();
+    const view = await render();
+    const live = view.find('[data-test="live"]');
+    expect(live.attributes('role')).toBe('status');
+    expect(live.text()).toBe('');
   });
 
   it('passes axe in both themes, folded and unfolded', async () => {

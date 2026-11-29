@@ -48,3 +48,22 @@ export function useUnfold(action: () => ReviewAction, file: () => ReviewFile): U
     },
   };
 }
+
+export interface Expanded {
+  /** Whether the item `key` is open. */
+  readonly isOpen: (key: string) => boolean;
+  readonly toggle: (key: string) => void;
+}
+
+/** Which items of a list are open (the Disconnect dialog's per-file diffs); all start closed. */
+export function useExpanded(): Expanded {
+  const open = shallowRef<ReadonlySet<string>>(new Set());
+  return {
+    isOpen: (key) => open.value.has(key),
+    toggle: (key) => {
+      const next = new Set(open.value);
+      if (!next.delete(key)) next.add(key);
+      open.value = next;
+    },
+  };
+}

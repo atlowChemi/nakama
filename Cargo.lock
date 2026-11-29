@@ -2190,6 +2190,7 @@ dependencies = [
  "nakama-schema",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

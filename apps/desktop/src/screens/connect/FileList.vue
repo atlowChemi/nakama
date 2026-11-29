@@ -11,7 +11,7 @@ const emit = defineEmits<{ select: [index: number] }>();
 </script>
 
 <template>
-  <nav class="files" aria-labelledby="files-heading">
+  <section class="files" aria-labelledby="files-heading">
     <h2 id="files-heading" class="overline files-heading">Changed files</h2>
     <ul class="files-list">
       <li v-for="(file, index) in files" :key="file.path">
@@ -33,7 +33,7 @@ const emit = defineEmits<{ select: [index: number] }>();
         </button>
       </li>
     </ul>
-  </nav>
+  </section>
 </template>
 
 <style scoped>

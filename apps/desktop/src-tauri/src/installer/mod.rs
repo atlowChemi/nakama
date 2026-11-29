@@ -188,6 +188,10 @@ pub struct Review {
     pub added: u32,
     pub removed: u32,
     pub findings: Vec<ReviewFinding>,
+    /// Whether confirming would write nothing at all. A plan with no file change can still update
+    /// Nakama's install markers (its entries are in the files but unrecorded, or recorded but gone
+    /// from the files); such a plan is not empty and must still be confirmed.
+    pub empty: bool,
 }
 
 /// What a confirm did.
@@ -425,6 +429,24 @@ impl Installer {
         }
     }
 
+    /// The status to announce after a confirm that returned `result`: the new one after anything
+    /// that may have written, `None` when nothing was (a changed file, an expired preview).
+    ///
+    /// A write that failed halfway (the guard script written, `settings.json` not) still changed
+    /// the state, so a failure reads it again.
+    #[must_use]
+    pub fn status_after(
+        &self,
+        result: &Result<ConfirmOutcome, InstallerError>,
+    ) -> Option<ConnectionStatus> {
+        match result {
+            Ok(ConfirmOutcome::Applied { status }) => Some(status.clone()),
+            Ok(ConfirmOutcome::Changed { .. }) => None,
+            Err(error) if error.kind == InstallerErrorKind::Expired => None,
+            Err(_) => Some(self.status()),
+        }
+    }
+
     fn plan(&self, action: ReviewAction) -> Result<Plan, InstallerError> {
         self.integration()
             .plan(action.into())
@@ -552,6 +574,7 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
             .collect(),
         added: count(added),
         removed: count(removed),
+        empty: plan.is_empty(),
         findings: plan
             .findings
             .iter()
@@ -629,28 +652,38 @@ pub async fn installer_confirm<R: Runtime>(
     id: String,
 ) -> Result<ConfirmOutcome, InstallerError> {
     let installer = state.get()?;
-    let outcome = blocking(move || installer.confirm(&id)).await?;
-    if let ConfirmOutcome::Applied { status } = &outcome {
-        menu::update(&app, status.state);
-        let changed = ConnectionChanged {
-            status: status.clone(),
-        };
-        if let Err(error) = changed.emit(&app) {
-            tracing::warn!(%error, "could not send connection_changed to the webview");
-        }
+    let (result, status) = blocking(move || {
+        let result = installer.confirm(&id);
+        let status = installer.status_after(&result);
+        Ok((result, status))
+    })
+    .await?;
+    if let Some(status) = status {
+        announce(&app, status);
     }
-    Ok(outcome)
+    result
 }
 
-/// Drops the preview `id`.
+/// Updates the app menu and tells the webview, after an apply that may have changed the state.
+fn announce<R: Runtime>(app: &AppHandle<R>, status: ConnectionStatus) {
+    menu::update(app, status.state);
+    if let Err(error) = (ConnectionChanged { status }).emit(app) {
+        tracing::warn!(%error, "could not send connection_changed to the webview");
+    }
+}
+
+/// Drops the preview `id`. Runs off the main thread: it waits for a confirm in progress, which
+/// holds the preview while it writes.
 #[tauri::command]
 #[specta::specta]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Tauri hands commands owned arguments"
-)]
-pub fn installer_cancel(state: State<'_, InstallerState>, id: String) {
-    if let Ok(installer) = state.get() {
+pub async fn installer_cancel(
+    state: State<'_, InstallerState>,
+    id: String,
+) -> Result<(), InstallerError> {
+    let installer = state.get()?;
+    blocking(move || {
         installer.cancel(&id);
-    }
+        Ok(())
+    })
+    .await
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nakama_core::installer::Paths;
+use nakama_core::installer::{FileChange, Paths};
 use tempfile::TempDir;
 
 use super::{
@@ -111,14 +111,6 @@ fn side(file: &ReviewFile, skip: LineChange) -> Vec<String> {
         .collect()
 }
 
-fn lines(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8(bytes.to_vec())
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
 fn applied(outcome: ConfirmOutcome) -> ConnectionState {
     match outcome {
         ConfirmOutcome::Applied { status } => status.state,
@@ -128,60 +120,100 @@ fn applied(outcome: ConfirmOutcome) -> ConnectionState {
     }
 }
 
-/// Every file `review` lists holds exactly its previewed lines, each backup the file as it was,
-/// and no other file changed but the install markers.
+/// The file changes of the plan the installer keeps for confirm.
+fn kept_changes(installer: &Installer) -> Vec<FileChange> {
+    installer
+        .lock()
+        .as_ref()
+        .expect("a kept preview")
+        .plan
+        .changes
+        .clone()
+}
+
+/// After a confirm: every file the plan changes holds exactly the plan's bytes (line endings and a
+/// missing final newline included), each backup the file's bytes from before, the review showed
+/// exactly those files and lines, and no other file changed but the install markers.
 fn assert_wrote_exactly_the_preview(
     home: &Home,
-    name: &str,
-    original: &BTreeMap<PathBuf, Vec<u8>>,
+    step: &str,
+    before: &BTreeMap<PathBuf, Vec<u8>>,
     review: &Review,
+    changes: &[FileChange],
 ) {
-    let connected = home.files();
+    let after = home.files();
+    let listed: Vec<PathBuf> = review.files.iter().map(|f| home.path(&f.path)).collect();
+    let planned: Vec<PathBuf> = changes.iter().map(|c| c.path.clone()).collect();
+    assert_eq!(
+        listed, planned,
+        "{step}: the review lists the planned files"
+    );
     let mut expected: Vec<PathBuf> = Vec::new();
-    for file in &review.files {
-        let path = home.path(&file.path);
-        let before = original.get(&path).map(|b| lines(b)).unwrap_or_default();
-        let after = connected.get(&path).map(|b| lines(b)).unwrap_or_default();
+    for (file, change) in review.files.iter().zip(changes) {
+        let path = &change.path;
+        assert_eq!(
+            before.get(path).map(Vec::as_slice),
+            change.before.as_deref().map(str::as_bytes),
+            "{step}: {} was not what the plan read",
+            file.path
+        );
+        assert_eq!(
+            after.get(path).map(Vec::as_slice),
+            change.after.as_deref().map(str::as_bytes),
+            "{step}: {} is not byte for byte what the plan previewed",
+            file.path
+        );
+        let lines = |bytes: Option<&Vec<u8>>| -> Vec<String> {
+            bytes.map_or_else(Vec::new, |b| {
+                String::from_utf8(b.clone())
+                    .unwrap()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            })
+        };
         assert_eq!(
             side(file, LineChange::Added),
-            before,
-            "{name}: {}",
+            lines(before.get(path)),
+            "{step}: {}",
             file.path
         );
         assert_eq!(
             side(file, LineChange::Removed),
-            after,
-            "{name}: {}",
+            lines(after.get(path)),
+            "{step}: {}",
             file.path
         );
-        expected.push(path);
+        expected.push(path.clone());
         if let Some(backup) = &file.backup {
             assert_eq!(
-                connected.get(&home.path(backup)),
-                original.get(&home.path(&file.path))
+                after.get(&home.path(backup)).map(Vec::as_slice),
+                change.before.as_deref().map(str::as_bytes),
+                "{step}: the backup of {}",
+                file.path
             );
             expected.push(home.path(backup));
+        } else if change.after.is_none() {
+            // Nakama's own file, removed with its backup.
+            expected.push(nakama_core::installer::files::backup_path(path));
         }
     }
     let markers = home.markers();
-    let changed: Vec<&PathBuf> = connected
-        .keys()
-        .chain(original.keys())
-        .filter(|p| original.get(*p) != connected.get(*p))
-        .filter(|p| !p.starts_with(&markers))
-        .collect();
-    for path in &changed {
-        assert!(
-            expected.contains(path),
-            "{name}: {} changed but was not previewed",
-            path.display()
-        );
+    for path in after.keys().chain(before.keys()) {
+        if before.get(path) != after.get(path) && !path.starts_with(&markers) {
+            assert!(
+                expected.contains(path),
+                "{step}: {} changed but was not previewed",
+                path.display()
+            );
+        }
     }
 }
 
-/// PRD 05 AC-8, AC-9 and FR-1 for the hooks target: Connect writes exactly the files the preview
-/// showed, each with exactly the previewed lines, and touches nothing else but backups and
-/// markers; Disconnect then gives every original file back byte for byte.
+/// PRD 05 AC-1, AC-2, AC-9 and FR-1 for the hooks target: Connect writes exactly the files and bytes
+/// the preview showed, and touches nothing else but backups and markers; Disconnect does the same
+/// with its own preview and gives every original file back byte for byte. (AC-8, a session
+/// landing after Connect, is `crates/nakama-helper/tests/connect.rs`.)
 #[test]
 fn connect_writes_exactly_the_preview_and_disconnect_restores_every_byte() {
     for name in [
@@ -189,6 +221,8 @@ fn connect_writes_exactly_the_preview_and_disconnect_restores_every_byte() {
         "real-shape.json",
         "tabs-crlf.json",
         "empty-object.json",
+        "empty-object-no-final-newline.json",
+        "four-spaces.json",
         "compact.json",
         "",
     ] {
@@ -215,19 +249,34 @@ fn connect_writes_exactly_the_preview_and_disconnect_restores_every_byte() {
             review.files.iter().map(|f| f.added).sum::<u32>(),
             "{name}"
         );
+        let changes = kept_changes(&installer);
         assert_eq!(
             applied(installer.confirm(&review.id).unwrap()),
             ConnectionState::Connected
         );
-
-        assert_wrote_exactly_the_preview(&home, name, &original, &review);
+        assert_wrote_exactly_the_preview(
+            &home,
+            &format!("{name} connect"),
+            &original,
+            &review,
+            &changes,
+        );
         let markers = home.markers();
 
+        let connected = home.files();
         let review = installer.preview(ReviewAction::Disconnect).unwrap();
         assert!(review.files.iter().all(|f| f.removed > 0), "{name}");
+        let changes = kept_changes(&installer);
         assert_eq!(
             applied(installer.confirm(&review.id).unwrap()),
             ConnectionState::NotConnected
+        );
+        assert_wrote_exactly_the_preview(
+            &home,
+            &format!("{name} disconnect"),
+            &connected,
+            &review,
+            &changes,
         );
         let disconnected = home.files();
         for (path, bytes) in &original {
@@ -418,5 +467,131 @@ fn committed_review_fixture_is_up_to_date() {
     assert!(
         current == json,
         "src/screens/connect/fixtures/review.json is stale: run `pnpm codegen` and commit it"
+    );
+}
+
+/// Connects `home` with the `user-hooks.json` fixture and returns the installer.
+fn connected(home: &Home) -> Installer {
+    fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
+    let installer = home.installer();
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    assert_eq!(
+        applied(installer.confirm(&review.id).unwrap()),
+        ConnectionState::Connected
+    );
+    installer
+}
+
+/// Nakama's entries are in the files but its markers are gone: Connect changes no file, but its
+/// plan records the entries again, so it is not empty and can be confirmed.
+#[test]
+fn a_connect_that_only_records_markers_can_be_confirmed() {
+    let home = Home::new();
+    let installer = connected(&home);
+    fs::remove_dir_all(home.markers()).unwrap();
+    assert_eq!(installer.status().state, ConnectionState::NotConnected);
+    let files = home.files();
+
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    assert!(review.files.is_empty());
+    assert!(!review.empty, "a markers-only plan is not empty");
+    assert_eq!(
+        applied(installer.confirm(&review.id).unwrap()),
+        ConnectionState::Connected
+    );
+    let markers = home.markers();
+    let after = home.files();
+    assert!(
+        after
+            .keys()
+            .chain(files.keys())
+            .filter(|p| files.get(*p) != after.get(*p))
+            .all(|p| p.starts_with(&markers)),
+        "only markers were written"
+    );
+    assert!(installer.preview(ReviewAction::Connect).unwrap().empty);
+}
+
+/// Nakama's entries are gone from the files but still recorded: Disconnect changes no file, but
+/// its plan clears the markers, so it is not empty and can be confirmed.
+#[test]
+fn a_disconnect_that_only_clears_markers_can_be_confirmed() {
+    let home = Home::new();
+    let installer = connected(&home);
+    fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
+    fs::remove_file(home.home.join(".nakama/bin/nakama-hook")).unwrap();
+    assert_ne!(installer.status().state, ConnectionState::NotConnected);
+
+    let review = installer.preview(ReviewAction::Disconnect).unwrap();
+    assert!(review.files.is_empty(), "{:?}", review.files);
+    assert!(!review.empty, "a markers-only plan is not empty");
+    assert_eq!(
+        applied(installer.confirm(&review.id).unwrap()),
+        ConnectionState::NotConnected
+    );
+    assert!(installer.preview(ReviewAction::Disconnect).unwrap().empty);
+}
+
+/// A Connect whose write fails halfway (the guard script written, settings.json not) still
+/// changed the state: the status announced after it is read again, so the menu offers Disconnect
+/// and Home stops saying "Nothing connected".
+#[test]
+fn a_confirm_that_fails_halfway_announces_the_new_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
+    let installer = home.installer();
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    let claude = home.home.join(".claude");
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = installer.confirm(&review.id);
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(result.as_ref().unwrap_err().kind, InstallerErrorKind::Io);
+    assert!(
+        home.home.join(".nakama/bin/nakama-hook").exists(),
+        "the guard was written first"
+    );
+    let status = installer
+        .status_after(&result)
+        .expect("a failed write is announced");
+    assert_eq!(status.state, ConnectionState::NeedsRepair);
+    assert_eq!(
+        super::menu::item_for(status.state),
+        ReviewAction::Disconnect
+    );
+
+    let expired = installer.confirm(&review.id);
+    assert_eq!(
+        expired.as_ref().unwrap_err().kind,
+        InstallerErrorKind::Expired
+    );
+    assert_eq!(
+        installer.status_after(&expired),
+        None,
+        "an expired preview wrote nothing"
+    );
+}
+
+/// `installer_cancel` is async (it runs on the blocking pool, not the main thread) and drops the
+/// preview.
+#[test]
+fn the_cancel_command_drops_the_preview_off_the_main_thread() {
+    use tauri::Manager;
+
+    let home = Home::new();
+    let installer = std::sync::Arc::new(home.installer());
+    let app = tauri::test::mock_app();
+    app.manage(super::InstallerState(Some(std::sync::Arc::clone(
+        &installer,
+    ))));
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+
+    tauri::async_runtime::block_on(super::installer_cancel(app.state(), review.id.clone()))
+        .unwrap();
+    assert_eq!(
+        installer.confirm(&review.id).unwrap_err().kind,
+        InstallerErrorKind::Expired
     );
 }
