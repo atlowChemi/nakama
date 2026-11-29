@@ -1,0 +1,7 @@
+#!/bin/sh
+# oxlint with tsrs allowed to run content mappers (apps/desktop's `@vue/content-mapper`, ADR 0001).
+# Without TSRS_LINT_RUN_EXTERNAL_CODE=1, tsrs rejects every tsconfig that declares `contentMappers`
+# and the type-aware rules stop. `pnpm lint` runs this, and VS Code's oxc extension does too
+# (`oxc.path.oxlint` in .vscode/settings.json, which runs `scripts/oxlint --lsp`).
+export TSRS_LINT_RUN_EXTERNAL_CODE=1
+exec "$(dirname "$0")/../node_modules/.bin/oxlint" "$@"

@@ -6,14 +6,14 @@
   "type": "module",
   "scripts": {
     "lint": "pnpm pipeline lint --full",
-    "lint:js": "oxlint --no-error-on-unmatched-pattern",
+    "lint:js": "scripts/oxlint --no-error-on-unmatched-pattern",
     "lint:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings",
-    "lint:fix": "oxlint --fix && cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged",
+    "lint:fix": "scripts/oxlint --fix && cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged",
     "format": "pnpm pipeline format --full",
     "format:js": "oxfmt --check",
     "format:rust": "cargo fmt --all --check",
     "format:fix": "oxfmt && cargo fmt --all",
-    "check": "pnpm --filter @nakama/desktop exec vue-tsc --build tsconfig.check.json tsconfig.node.json",
+    "check": "tsrs -p apps/desktop/tsconfig.app.json --noEmit --runExternalCode && tsrs -p apps/desktop/tsconfig.node.json --noEmit",
     "codegen": "NAKAMA_UPDATE_CODEGEN=1 cargo test -p nakama-schema --test codegen --locked && pnpm --filter @nakama/desktop bindings",
     "test": "pnpm pipeline test --full",
     "test:js": "vitest run",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
-    "tsrs": "7.1.0-beta.tsrs5",
+    "tsrs": "catalog:",
     "vitest": "5.1.2"
   },
   "engines": {

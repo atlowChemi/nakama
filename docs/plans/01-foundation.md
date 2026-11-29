@@ -115,3 +115,34 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
   fails `pnpm lint`; both are checked once and reverted, and recorded in the PR.
 - **Done when:** `pnpm verify` and CI pass with no `tsc --noEmit` step, and type errors in `.ts`
   files are reported by `pnpm lint`.
+
+### FND-6 · Vue type checking on tsrs through content mappers
+
+- **Issue:** [#160](https://github.com/atlowChemi/nakama/issues/160)
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** FND-5
+- **Build:** Type-check `.vue` files with tsrs through TypeScript 7.1 content mappers, using Vue's
+  official `@vue/content-mapper` (exact-pinned), and drop `vue-tsc`, `apps/desktop/src/vue-shim.d.ts`,
+  `apps/desktop/tsconfig.check.json` and the TypeScript compiler (`typescript` 6). The mapper loads
+  TypeScript 7.1's parser API by the name `typescript`, so the app keeps that name as an npm alias
+  of tsrs, versioned with the root `tsrs` through the pnpm catalog. tsrs supports mappers since
+  oxc-project/tsrs#883: `tsrs --noEmit --runExternalCode` for the CLI, and
+  `TSRS_LINT_RUN_EXTERNAL_CODE=1` for oxlint's type-aware run, set by a `scripts/oxlint` wrapper that
+  `pnpm lint` and the VS Code oxc extension both run. `check` becomes a tsrs run over the
+  app; `.ts` files that import components get real component types in lint too. First prove
+  `@vue/content-mapper` works with tsrs (the fix was tested with the third-party `vize` mapper); if
+  it does not, stop and report with options.
+- **Touches:** `apps/desktop/tsconfig*.json`, `apps/desktop/src/vue-shim.d.ts` (deleted),
+  `apps/desktop/package.json`, `apps/desktop/vite.config.ts`, `package.json`, `pnpm-workspace.yaml`,
+  `scripts/oxlint`, `.vscode/settings.json`, `docs/adr/0001-ui-framework.md`, `CONTRIBUTING.md`,
+  `AGENTS.md`, `docs/prd/01-foundation.md`, `docs/plans/01-foundation.md`
+- **Tests:** Each probe fails `pnpm verify` before revert: a wrong prop type passed in a template, an
+  unknown component in a template, a typo in a template expression, a type error in
+  `<script setup>`, an import of a missing `.vue` file from a `.ts` file, and a wrong prop in
+  `mount()` in a `.ts` test. The editor's oxlint language server still reports type-aware rules
+  (for example `no-floating-promises`). A test fails when the `typescript` alias and the root `tsrs`
+  resolve to different versions.
+- **Done when:** `pnpm verify` and CI pass with no `vue-tsc`, no shim and no TypeScript compiler
+  (`apps/desktop`'s `typescript` is an npm alias of tsrs, which the mapper requires), and every probe
+  above fails as expected.

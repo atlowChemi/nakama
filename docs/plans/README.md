@@ -42,7 +42,7 @@ the hook config.
 prompt. The session appears under its project on Home as Working, turns Idle when the turn ends, and
 Ended when the session exits. Disconnect restores the settings file byte for byte.
 
-Tasks: FND-P1, FND-D1, FND-1, FND-2, FND-3, FND-4, FND-5, SCH-1, SCH-2, SCH-3, ING-1, ING-2, ING-3, ING-4,
+Tasks: FND-P1, FND-D1, FND-1, FND-2, FND-3, FND-4, FND-5, FND-6, SCH-1, SCH-2, SCH-3, ING-1, ING-2, ING-3, ING-4,
 HKH-1, HKH-2, INS-P1, INS-1, INS-2, INS-3, SHL-1, HOM-1.
 
 Deliberately not in M1: permissions and questions, liveness through kqueue (M1 relies on
@@ -61,6 +61,7 @@ flowchart LR
   FND2 --> SCH3
   FND3 --> SCH3
   SCH3 --> FND5["FND-5 tsrs type-aware lint"]
+  FND5 --> FND6["FND-6 Vue on tsrs"]
   SCH1 --> ING1["ING-1 reducer"]
   ING1 --> ING2["ING-2 SQLite"]
   ING2 --> ING3["ING-3 socket server"]

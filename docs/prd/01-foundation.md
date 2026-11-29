@@ -38,7 +38,8 @@ options below, with the maintainer's sign-off.
 - **FR-3 Scripts.** Root scripts: `dev`, `build`, `lint` (oxlint with type-aware rules and the
   TypeScript type check of `.ts` files on tsrs, clippy with `-D warnings`), `lint:fix`, `format`
   (oxfmt `--check`, `cargo fmt --check`), `format:fix`, `test` (Vitest, `cargo test --workspace`),
-  `codegen` (PRD 02), `check` (`vue-tsc` over the whole app, `.vue` and `.ts` files).
+  `codegen` (PRD 02), `check` (tsrs over the whole app, `.vue` files through Vue's content mapper
+  and `.ts` files).
 - **FR-4 Conventions.** oxlint and oxfmt configured with denied warnings; rustfmt and clippy
   configured at the workspace root; plain CSS only (no Tailwind, no CSS-in-JS).
 - **FR-5 CI.** GitHub Actions on macOS runners for every pull request: install, lint, format check,
@@ -56,8 +57,8 @@ options below, with the maintainer's sign-off.
   included.
 - **FR-9 UI framework.** Vue 3 with TypeScript, single-file components and scoped plain CSS
   ([ADR 0001](../adr/0001-ui-framework.md)). It consumes the generated TypeScript types and typed
-  Tauri commands; `.vue` files are type-checked with `vue-tsc` and covered by oxlint and oxfmt (FND-1
-  verifies the coverage).
+  Tauri commands; `.vue` files are type-checked by tsrs through `@vue/content-mapper` (FND-6) and
+  covered by oxlint and oxfmt (FND-1 verifies the coverage).
 - **FR-10 Platform.** macOS 15 Sequoia or later, Apple Silicon only (spec question Q20). The Tauri
   config, CI runners and CSS baseline (Safari 18-level WebKit) follow from this.
 
