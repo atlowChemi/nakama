@@ -126,7 +126,8 @@ command's original raw JSON literal (the install marker of PRD 05 FR-6).
   placeholders failed validation (`tui` and two `extraKnownMarketplaces.*.source.source`); Claude
   Code logged "Using raw settings … due to validation failure" and "Invalid setting skipped without
   dialog", and none of the hooks ran. With valid values (Run 6) the same entries ran under the same
-  fake home (spec question Q40).
+  fake home. Answered in Q40: Nakama marks an integration "not reporting" when a running Claude
+  Code sends no events.
 - **`settings.json` is not rewritten on start or exit** (Runs 2, 3, 4 and 6: byte-identical).
 - **It is rewritten by Claude Code's config migrations.** The fixtures' `migrationVersion` is a
   placeholder `0`, so Claude Code ran its startup migrations (Runs 5 and 7). With `autoUpdates:
@@ -156,7 +157,7 @@ command's original raw JSON literal (the install marker of PRD 05 FR-6).
   async `StopFailure` in Runs 2, 4a, 6 and 7 (35 ms after it started, in Run 2) and the async `Stop`
   in Run 4. The sync `SessionEnd` completed in every run, and the async `SessionStart` always ran to
   the end because the session was still running. A lost `Stop` leaves the session Working until its
-  next event (spec question Q34).
+  next event. Answered in Q34: `Stop`, `StopFailure` and `SessionEnd` are installed sync.
 - **Hook output:** for the silent hooks Claude Code logged "Hook output does not start with {,
   treating as plain text". `PermissionRequest` did not fire in these runs; through the guard, the
   stub printed `{}` for it in a manual check.
@@ -199,14 +200,15 @@ helper is missing.
 - **The status line** is Nakama's when its command's first word ends in
   `/.nakama/bin/nakama-statusline`. Disconnect puts back the original raw literal from the marker,
   and falls back to unquoting the second word if the marker is missing.
-- **The MCP entry** is the key `nakama` whose command ends in the guard path. The spec does not say
-  what happens when a server named `nakama` exists and is not Nakama's; the probe refuses to connect
-  and writes nothing (`nakama-name-taken.json`), which is a proposal (spec question Q39).
+- **The MCP entry** is the key `nakama` whose command ends in the guard path. When a server named
+  `nakama` exists and is not Nakama's, Connect refuses and writes nothing for the MCP target
+  (`nakama-name-taken.json`; answered in Q39).
 - **The marker** must hold more than "installed": the keys Nakama created, the original text of any
   empty container it filled, and the status line's raw original. Without them Disconnect cannot be
   byte-identical (above).
 - **The single sibling backup** works for `settings.json`. For `~/.claude.json` it is stale within
-  minutes, and restoring it would undo Claude Code's own saves (spec question Q36). Both the backup
+  minutes, and restoring it would undo Claude Code's own saves; per Q36 it is backed up but not
+  offered for restore. Both the backup
   and the atomic write must keep the file's mode (`0600` for `~/.claude.json`).
 
 ## Answer
@@ -225,26 +227,29 @@ migrations, in `JSON.stringify` form; Nakama's entries survive both, and Nakama'
 - **INS-1** (format-preserving JSON editing): build the span-guided splice: a JSON parser that
   records byte ranges; insert after the last child (or inside an empty container) using the file's
   indent unit and line ending; remove from the end of the previous sibling (or up to the next one);
-  restore an emptied container's interior from the marker. What to do with a file that is not strict
-  JSON (comments, trailing commas) is spec question Q37; the probe's parser refuses it. The corpus
-  is in
+  restore an emptied container's interior from the marker. Claude Code's files must be strict JSON
+  and Connect refuses one that is not; JSONC is accepted for OpenCode's config only (Q37). The
+  corpus is in
   [`crates/nakama-core/src/installer/json_edit/fixtures/`](../../crates/nakama-core/src/installer/json_edit/fixtures/)
   with a README of the expectations; the probe crate is a working reference.
 - **INS-2:** the marker records created keys, filled-container interiors and the status line's raw
   original; tags match per handler by path suffix; atomic writes and the backup keep the file mode;
   hook commands per Q35.
-- **INS-4 and INS-5:** Claude Code's validation can silently stop every hook (Q40).
+- **INS-4:** Claude Code's validation can silently stop every hook; the integration shows "not
+  reporting" when a running Claude Code sends no events (Q40).
 - **INS-8:** async per Q34; exec form per Q35.
 - **MCP-3:** take `~/.claude.json.lock` (mkdir convention) around read, plan and write; expect
   Claude Code to reorder top-level keys; Disconnect removes the `nakama` member structurally; a
   `nakama` name that is taken per Q39.
 - **PRD 05 AC-1** holds as written while Claude Code does not write the file between Connect and
   Disconnect. Both files can be rewritten by Claude Code in between, after which byte-identity with
-  the original is impossible; how AC-1 should read then is spec question Q38.
-- **New spec questions:** Q34 (async hooks cancelled at exit), Q35 (exec form or shell command
-  line), Q36 (backing up and restoring `~/.claude.json`), Q37 (files that are not strict JSON), Q38
-  (AC-1 when Claude Code rewrites a file), Q39 (an MCP server named `nakama` that is not Nakama's),
-  Q40 (an invalid setting stops every hook).
+  the original is impossible. Per Q38, Disconnect then yields the file as Claude Code last wrote
+  it with only Nakama's entries removed.
+- **Spec questions raised and answered (2026-11-29, each as proposed):** Q34 (async hooks
+  cancelled at exit), Q35 (exec form or shell command line), Q36 (backing up and restoring
+  `~/.claude.json`), Q37 (files that are not strict JSON), Q38 (AC-1 when Claude Code rewrites a
+  file), Q39 (an MCP server named `nakama` that is not Nakama's), Q40 (an invalid setting stops
+  every hook).
 - **Not tested:** the status line forwarder in an interactive session (print mode does not run the
   status line), a long interactive session saving `~/.claude.json` while Nakama writes it (the lock
   and re-base were read from the binary, and saves were observed through `claude mcp` and the

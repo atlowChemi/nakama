@@ -288,129 +288,6 @@ All answered.
 - **Proposal:** Option 2.
 - **Blocks:** No task. The helper keeps 150 ms until this is answered.
 
-### Q34 · Async hooks are cancelled when the session ends
-
-- **Spec:** "Hooks that never return a decision are installed as `async` where Claude Code supports
-  it" (PRD 05, FR-11a).
-- **Issue:** INS-P1 measured Claude Code 2.1.322 in print mode: every time an async hook fired at
-  the end of a session, it was cancelled as the process exited, before it could deliver. That was
-  `StopFailure` in four runs (35 ms after it started, in one) and `Stop` in the one logged-in run.
-  The sync `SessionEnd` hook completed in every run. The hooks that fire last (`Stop`,
-  `StopFailure`, `SessionEnd`) are the ones most likely to be cut off, and losing them leaves a
-  session Working or never Ended. They do not sit before a model request, so async buys them
-  little.
-- **Options:**
-  1. Async for every non-decision hook, as written. Accept that the last event of a print-mode or
-     exiting session may be lost.
-  2. Async for every non-decision hook except `Stop`, `StopFailure` and `SessionEnd`, which stay
-     sync (the helper is bounded at 400 ms, and these run after the turn).
-  3. Sync for every hook; async only where a hook holds a model request (`UserPromptSubmit`).
-- **Proposal:** Option 2.
-- **Blocks:** INS-8.
-
-### Q35 · Hook commands: exec form or a shell command line
-
-- **Spec:** Hooks run the guard script, which `exec`s the helper (PRD 05, FR-5).
-- **Issue:** Claude Code 2.1.322 runs a hook's `command` through the user's `$SHELL` (`zsh -c`
-  here) unless the entry has `args`, in which case it starts `command` directly with those
-  arguments and no shell. INS-P1 measured both: the helper's parent is Claude Code either way. A
-  shell command line also reads the user's shell startup file (`~/.zshenv`) on every hook, which
-  costs time, and anything it prints goes to stdout, which for `SessionStart` and
-  `UserPromptSubmit` is added to Claude's context and for `PermissionRequest` breaks the `{}`
-  answer. Which Claude Code version introduced `args` is not known yet.
-- **Options:**
-  1. Shell form always: `'<home>/.nakama/bin/nakama-hook' Stop`. Works on every version.
-  2. Exec form (`"command": "<home>/.nakama/bin/nakama-hook", "args": ["Stop"]`) on versions that
-     support `args`, shell form on older ones, chosen by the version-aware plan (INS-8).
-  3. Exec form always; versions without `args` are not supported.
-- **Proposal:** Option 2.
-- **Blocks:** INS-2, INS-8.
-
-### Q36 · Backing up and restoring `~/.claude.json`
-
-- **Spec:** Before every write the file is copied to a single sibling backup, which "can be
-  restored from Settings" (PRD 05, FR-3).
-- **Issue:** Claude Code rewrites `~/.claude.json` many times a day (counters, project state,
-  caches, account data), keeps its own timestamped backups (`backups/.claude.json.backup.<ms>` in
-  its config directory), and the file is mode `0600` because it holds account data. A Nakama backup
-  of it is stale within minutes, and restoring it rolls back everything Claude Code saved since, not
-  just Nakama's entry.
-- **Options:**
-  1. Back up and offer restore as for every other file, with a warning that Claude Code's own
-     changes since the backup are lost.
-  2. Back it up (mode `0600`) before every write, but do not offer it for restore in Settings;
-     Disconnect removes the `nakama` entry structurally. Restore stays possible by hand.
-  3. Do not back it up; rely on Claude Code's own backups.
-- **Proposal:** Option 2.
-- **Blocks:** INS-2, INS-7c, MCP-3.
-
-### Q37 · Config files that are not strict JSON
-
-- **Spec:** "Every other byte of the file is preserved (formatting, key order, comments where the
-  format allows them)" (PRD 05, FR-2).
-- **Issue:** Claude Code's `settings.json` and `~/.claude.json` are JSON, and INS-P1 found no
-  comments or trailing commas in the owner's files. Claude Code rewrites both in
-  `JSON.stringify` form at times, which would drop comments anyway. The span-guided splice INS-P1
-  recommends is simplest with a strict JSON parser, and the probe's parser refuses anything else.
-  The spec does not say whether a file with comments or trailing commas should be edited or
-  refused.
-- **Options:**
-  1. Refuse: Connect shows that the file is not plain JSON and writes nothing.
-  2. Accept JSONC: the parser skips comments and trailing commas, and the splice keeps them, as
-     FR-2 allows. Costs a slightly larger parser and corpus.
-  3. Accept JSONC for OpenCode's config (where it is common) and refuse for Claude Code's files.
-- **Proposal:** Option 3; Claude Code's own writes would remove comments anyway.
-- **Blocks:** INS-1.
-
-### Q38 · AC-1 when Claude Code rewrites a file
-
-- **Spec:** "Connect then disconnect yields files byte-identical to the originals" (PRD 05, AC-1).
-- **Issue:** INS-P1 saw Claude Code rewrite `~/.claude.json` on many saves (reordering its top-level
-  keys) and `settings.json` during its startup migrations (as `JSON.stringify` plus a final
-  newline, dropping values it considers invalid). If either happens between Connect and Disconnect,
-  the original bytes are gone and no editor can bring them back.
-- **Options:**
-  1. AC-1 as written, tested only with no write by Claude Code in between; say nothing about the
-     other case.
-  2. AC-1 as written, plus: after a write by Claude Code, Disconnect yields the file as Claude Code
-     last wrote it with only Nakama's entries removed (a container Nakama filled may keep its
-     original two-line empty form).
-  3. Restore the backup when the file has not changed since Connect, otherwise remove structurally.
-- **Proposal:** Option 2.
-- **Blocks:** INS-1, MCP-3.
-
-### Q39 · An MCP server named `nakama` that is not Nakama's
-
-- **Spec:** "The MCP server entry is named `nakama`" (PRD 05, FR-4).
-- **Issue:** The user may already have a server named `nakama` (an older install from a different
-  path is still Nakama's and is repaired; this is a server Nakama did not write). Nothing says what
-  Connect does then. Replacing it would break the user's server; Disconnect would later remove it.
-- **Options:**
-  1. Refuse: Connect shows that the name is taken and writes nothing for the MCP target (the hooks
-     target still connects).
-  2. Use another name (`nakama-app`) when `nakama` is taken, recorded in the marker.
-  3. Ask in the review screen whether to replace it.
-- **Proposal:** Option 1.
-- **Blocks:** MCP-3.
-
-### Q40 · An invalid setting stops every hook
-
-- **Spec:** Nakama reports managed settings that block hooks (PRD 05, FR-7) and checks its entries
-  on launch (FR-6).
-- **Issue:** In INS-P1, a `settings.json` with two invalid values elsewhere in the file (`tui`, and
-  a marketplace `source`) made Claude Code 2.1.322 log "Using raw settings … due to validation
-  failure", and none of the hooks ran, Nakama's included. Nakama's entries were present and correct,
-  so its verify step would call the integration healthy while no session reports. Which invalid
-  values have this effect was not explored.
-- **Options:**
-  1. Document it only.
-  2. Health check: a Claude Code process that is running but has sent no event for a while marks
-     the integration "not reporting", with a hint to check `/doctor` for settings errors.
-  3. Validate `settings.json` against Claude Code's settings schema before Connect and on launch,
-     and report invalid values.
-- **Proposal:** Option 2; the schema is Claude Code's and changes with its versions.
-- **Blocks:** INS-4.
-
 ## Answered
 
 ### Q2 · Socket framing and the return channel
@@ -568,3 +445,145 @@ All answered.
     event.
   - FR-6 now reads: a rebuild equals the stored state for every session whose events are all kept.
   - Ended sessions are still deleted 7 days after ending.
+
+### Q34 · Async hooks are cancelled when the session ends
+
+- **Spec:** "Hooks that never return a decision are installed as `async` where Claude Code supports
+  it" (PRD 05, FR-11a).
+- **Issue:** INS-P1 measured Claude Code 2.1.322 in print mode: every time an async hook fired at
+  the end of a session, it was cancelled as the process exited, before it could deliver. That was
+  `StopFailure` in four runs (35 ms after it started, in one) and `Stop` in the one logged-in run.
+  The sync `SessionEnd` hook completed in every run. The hooks that fire last (`Stop`,
+  `StopFailure`, `SessionEnd`) are the ones most likely to be cut off, and losing them leaves a
+  session Working or never Ended. They do not sit before a model request, so async buys them
+  little.
+- **Options:**
+  1. Async for every non-decision hook, as written. Accept that the last event of a print-mode or
+     exiting session may be lost.
+  2. Async for every non-decision hook except `Stop`, `StopFailure` and `SessionEnd`, which stay
+     sync (the helper is bounded at 400 ms, and these run after the turn).
+  3. Sync for every hook; async only where a hook holds a model request (`UserPromptSubmit`).
+- **Proposal:** Option 2.
+- **Affects:** INS-8.
+- **Answer (2026-11-29):** Option 2, as proposed. `Stop`, `StopFailure` and `SessionEnd` are
+  installed sync; every other non-decision hook is `async`.
+
+### Q35 · Hook commands: exec form or a shell command line
+
+- **Spec:** Hooks run the guard script, which `exec`s the helper (PRD 05, FR-5).
+- **Issue:** Claude Code 2.1.322 runs a hook's `command` through the user's `$SHELL` (`zsh -c`
+  here) unless the entry has `args`, in which case it starts `command` directly with those
+  arguments and no shell. INS-P1 measured both: the helper's parent is Claude Code either way. A
+  shell command line also reads the user's shell startup file (`~/.zshenv`) on every hook, which
+  costs time, and anything it prints goes to stdout, which for `SessionStart` and
+  `UserPromptSubmit` is added to Claude's context and for `PermissionRequest` breaks the `{}`
+  answer. Which Claude Code version introduced `args` is not known yet.
+- **Options:**
+  1. Shell form always: `'<home>/.nakama/bin/nakama-hook' Stop`. Works on every version.
+  2. Exec form (`"command": "<home>/.nakama/bin/nakama-hook", "args": ["Stop"]`) on versions that
+     support `args`, shell form on older ones, chosen by the version-aware plan (INS-8).
+  3. Exec form always; versions without `args` are not supported.
+- **Proposal:** Option 2.
+- **Affects:** INS-2, INS-8.
+- **Answer (2026-11-29):** Option 2, as proposed. Hook entries use exec form (`command` plus `args`)
+  on versions that support `args`, and a shell command line on older ones, chosen by the
+  version-aware plan.
+
+### Q36 · Backing up and restoring `~/.claude.json`
+
+- **Spec:** Before every write the file is copied to a single sibling backup, which "can be
+  restored from Settings" (PRD 05, FR-3).
+- **Issue:** Claude Code rewrites `~/.claude.json` many times a day (counters, project state,
+  caches, account data), keeps its own timestamped backups (`backups/.claude.json.backup.<ms>` in
+  its config directory), and the file is mode `0600` because it holds account data. A Nakama backup
+  of it is stale within minutes, and restoring it rolls back everything Claude Code saved since, not
+  just Nakama's entry.
+- **Options:**
+  1. Back up and offer restore as for every other file, with a warning that Claude Code's own
+     changes since the backup are lost.
+  2. Back it up (mode `0600`) before every write, but do not offer it for restore in Settings;
+     Disconnect removes the `nakama` entry structurally. Restore stays possible by hand.
+  3. Do not back it up; rely on Claude Code's own backups.
+- **Proposal:** Option 2.
+- **Affects:** INS-2, INS-7c, MCP-3.
+- **Answer (2026-11-29):** Option 2, as proposed. `~/.claude.json` is backed up (mode `0600`) before
+  every write but not offered for restore in Settings; Disconnect removes the `nakama` entry
+  structurally.
+
+### Q37 · Config files that are not strict JSON
+
+- **Spec:** "Every other byte of the file is preserved (formatting, key order, comments where the
+  format allows them)" (PRD 05, FR-2).
+- **Issue:** Claude Code's `settings.json` and `~/.claude.json` are JSON, and INS-P1 found no
+  comments or trailing commas in the owner's files. Claude Code rewrites both in
+  `JSON.stringify` form at times, which would drop comments anyway. The span-guided splice INS-P1
+  recommends is simplest with a strict JSON parser, and the probe's parser refuses anything else.
+  The spec does not say whether a file with comments or trailing commas should be edited or
+  refused.
+- **Options:**
+  1. Refuse: Connect shows that the file is not plain JSON and writes nothing.
+  2. Accept JSONC: the parser skips comments and trailing commas, and the splice keeps them, as
+     FR-2 allows. Costs a slightly larger parser and corpus.
+  3. Accept JSONC for OpenCode's config (where it is common) and refuse for Claude Code's files.
+- **Proposal:** Option 3; Claude Code's own writes would remove comments anyway.
+- **Affects:** INS-1.
+- **Answer (2026-11-29):** Option 3, as proposed. JSONC is accepted for OpenCode's config only;
+  Claude Code's files must be strict JSON, and Connect refuses one that is not.
+
+### Q38 · AC-1 when Claude Code rewrites a file
+
+- **Spec:** "Connect then disconnect yields files byte-identical to the originals" (PRD 05, AC-1).
+- **Issue:** INS-P1 saw Claude Code rewrite `~/.claude.json` on many saves (reordering its top-level
+  keys) and `settings.json` during its startup migrations (as `JSON.stringify` plus a final
+  newline, dropping values it considers invalid). If either happens between Connect and Disconnect,
+  the original bytes are gone and no editor can bring them back.
+- **Options:**
+  1. AC-1 as written, tested only with no write by Claude Code in between; say nothing about the
+     other case.
+  2. AC-1 as written, plus: after a write by Claude Code, Disconnect yields the file as Claude Code
+     last wrote it with only Nakama's entries removed (a container Nakama filled may keep its
+     original two-line empty form).
+  3. Restore the backup when the file has not changed since Connect, otherwise remove structurally.
+- **Proposal:** Option 2.
+- **Affects:** INS-1, MCP-3.
+- **Answer (2026-11-29):** Option 2, as proposed. AC-1 holds as written with no Claude Code write in
+  between; after one, Disconnect yields the file as Claude Code last wrote it with only Nakama's
+  entries removed.
+
+### Q39 · An MCP server named `nakama` that is not Nakama's
+
+- **Spec:** "The MCP server entry is named `nakama`" (PRD 05, FR-4).
+- **Issue:** The user may already have a server named `nakama` (an older install from a different
+  path is still Nakama's and is repaired; this is a server Nakama did not write). Nothing says what
+  Connect does then. Replacing it would break the user's server; Disconnect would later remove it.
+- **Options:**
+  1. Refuse: Connect shows that the name is taken and writes nothing for the MCP target (the hooks
+     target still connects).
+  2. Use another name (`nakama-app`) when `nakama` is taken, recorded in the marker.
+  3. Ask in the review screen whether to replace it.
+- **Proposal:** Option 1.
+- **Affects:** MCP-3.
+- **Answer (2026-11-29):** Option 1, as proposed. If a server named `nakama` exists and is not
+  Nakama's, Connect shows that the name is taken and writes nothing for the MCP target; the hooks
+  target still connects.
+
+### Q40 · An invalid setting stops every hook
+
+- **Spec:** Nakama reports managed settings that block hooks (PRD 05, FR-7) and checks its entries
+  on launch (FR-6).
+- **Issue:** In INS-P1, a `settings.json` with two invalid values elsewhere in the file (`tui`, and
+  a marketplace `source`) made Claude Code 2.1.322 log "Using raw settings … due to validation
+  failure", and none of the hooks ran, Nakama's included. Nakama's entries were present and correct,
+  so its verify step would call the integration healthy while no session reports. Which invalid
+  values have this effect was not explored.
+- **Options:**
+  1. Document it only.
+  2. Health check: a Claude Code process that is running but has sent no event for a while marks
+     the integration "not reporting", with a hint to check `/doctor` for settings errors.
+  3. Validate `settings.json` against Claude Code's settings schema before Connect and on launch,
+     and report invalid values.
+- **Proposal:** Option 2; the schema is Claude Code's and changes with its versions.
+- **Affects:** INS-4.
+- **Answer (2026-11-29):** Option 2, as proposed. A running Claude Code process that sends no event
+  for a while marks the integration "not reporting", with a hint to check `/doctor` for settings
+  errors.
