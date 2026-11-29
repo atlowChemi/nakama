@@ -613,6 +613,30 @@ describe('groupProjects nesting', () => {
     expect(card?.sessions).toHaveLength(5);
   });
 
+  it('counts the rows a hidden ended row had left out itself', () => {
+    const sessions = [
+      ended('e1', 100),
+      ended('e2', 90),
+      ended('e3', 80),
+      ended('hidden', 70),
+      // `hidden` shows three of its eight ended children and counts five; all nine are hidden.
+      ...Array.from({ length: 8 }, (_, index) =>
+        ended(`hidden-child-${index}`, 60 - index, 'hidden'),
+      ),
+      // A grandchild level: `e4` hides one of its children's own children too.
+      ended('e4', 50),
+      ended('e4-child', 40, 'e4'),
+      ...Array.from({ length: 4 }, (_, index) =>
+        ended(`e4-grandchild-${index}`, 30 - index, 'e4-child'),
+      ),
+    ];
+    const [card] = groupProjects(sessions);
+    expect(card?.rows.map(shape)).toEqual(['e1', 'e2', 'e3']);
+    // hidden: 1 + 8; e4: 1 + 1 + 4.
+    expect(card?.hiddenEnded).toBe(15);
+    expect(card?.sessions.length + (card?.hiddenEnded ?? 0)).toBe(sessions.length);
+  });
+
   it('never loses a session whose parents form a cycle, nor nests one under itself', () => {
     const sessions = [
       summary('x', { parent: key('y'), status_since: 2 }),

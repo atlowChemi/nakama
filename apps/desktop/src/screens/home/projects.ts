@@ -319,9 +319,15 @@ function compareTrees(a: SessionNode, b: SessionNode): number {
   return compareSessions(leadOf(a), leadOf(b)) || compareKeys(a.session.key, b.session.key);
 }
 
+/** The ended sessions a tree's rows already leave out, at every depth. */
+function hiddenWithin(node: SessionNode): number {
+  return node.children.reduce((sum, child) => sum + hiddenWithin(child), node.hiddenEnded);
+}
+
 /**
  * Keeps every tree with a session that has not ended and the {@link MAX_ENDED_ROWS} first trees
- * whose sessions have all ended; counts the sessions of the trees left out.
+ * whose sessions have all ended; counts every session of the trees left out, including those
+ * their own rows had already left out.
  */
 function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden: number } {
   const shown: SessionNode[] = [];
@@ -332,7 +338,7 @@ function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden
     if (sessions.every((session) => session.status === 'ended')) {
       endedTrees += 1;
       if (endedTrees > MAX_ENDED_ROWS) {
-        hidden += sessions.length;
+        hidden += sessions.length + hiddenWithin(tree);
         continue;
       }
     }
