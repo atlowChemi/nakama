@@ -8,12 +8,16 @@
 //!   ([`framing`]).
 //! - [`SessionEvent`] is the envelope every session event carries, with its [`EventBody`] nested
 //!   under `body` and tagged by `kind`.
-//! - [`limits`] holds the size limits the generated JSON Schema will enforce.
+//! - [`batch_schema`] is the JSON Schema generated from these types, and [`validate_batch`] checks
+//!   raw bytes against it before deserializing.
+//! - [`limits`] holds the preview lengths and the line cap; nothing else is size-limited.
 
 mod batch;
 mod event;
 pub mod framing;
 pub mod limits;
+mod schema;
+mod validate;
 
 pub use batch::{Batch, Message};
 pub use event::{
@@ -22,9 +26,26 @@ pub use event::{
     SessionKey, SessionStarted, SessionUpdated, Source, SubagentActivity, SubagentState, Timestamp,
     ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished, TurnStarted,
 };
+pub use schema::batch_schema;
+pub use validate::{MAX_DISPLAYED_VIOLATIONS, ValidationError, Violation, validate_batch};
 
 /// The schema version producers write into every [`SessionEvent`].
 ///
 /// An integer that increases on every incompatible change. The backend accepts this version and
 /// the previous one (PRD 02 FR-10).
 pub const SCHEMA_VERSION: u32 = 1;
+
+/// The oldest schema version the backend accepts: the one before [`SCHEMA_VERSION`] (PRD 02
+/// FR-10). Version 0 never existed, so while the current version is 1 this is 1 too.
+pub const OLDEST_SUPPORTED_SCHEMA_VERSION: u32 = if SCHEMA_VERSION > 1 {
+    SCHEMA_VERSION - 1
+} else {
+    1
+};
+
+/// Whether the backend accepts events written with schema `version`: the current one or the one
+/// before it.
+#[must_use]
+pub const fn is_supported_schema_version(version: u32) -> bool {
+    version >= OLDEST_SUPPORTED_SCHEMA_VERSION && version <= SCHEMA_VERSION
+}

@@ -39,6 +39,8 @@ defines how messages are framed on the Unix socket.
   display.
 - **FR-6 Validation.** A function validates raw bytes against the generated JSON Schema with the
   `jsonschema` crate and only then deserializes with serde. Errors name the failing path and rule.
+  Unknown properties are allowed, so newer producers can add optional fields; unknown tags are
+  rejected.
 - **FR-7 Generation.** `pnpm codegen` writes: JSON Schema files (schemars), TypeScript types (specta)
   into a workspace package, and typed Tauri commands and events (tauri-specta) into the app. Output
   is committed.
