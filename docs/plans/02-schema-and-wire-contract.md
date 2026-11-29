@@ -43,7 +43,8 @@ Milestone: [02 Schema and wire contract](https://github.com/atlowChemi/nakama/mi
 - **Build:** specta export of schema types to `packages/schema-ts`, tauri-specta export of app
   commands and events, JSON Schema files written to `schema/`, a `pnpm codegen` script that writes
   them all, and a CI step that regenerates and fails on a diff.
-- **Touches:** `crates/nakama-schema/**`, `packages/schema-ts/**`, `schema/**`, `apps/desktop/src/generated/**`, CI
+- **Touches:** `crates/nakama-schema/**`, `packages/schema-ts/**`, `schema/**`,
+  `apps/desktop/src/bindings.ts` (where FND-3 put the tauri-specta output), CI
 - **Tests:** A TypeScript type test that a session event has both envelope fields and the nested
   `body` union; the drift check fails on a PR that changes a Rust field without regenerating.
 - **Done when:** PRD 02 AC-4 and AC-5 pass.

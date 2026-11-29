@@ -1,0 +1,845 @@
+{
+  "$defs": {
+    "AttentionOption": {
+      "description": "One option offered with a question.",
+      "properties": {
+        "description": {
+          "description": "A longer description, if the agent gave one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The option's label, as shown on a quick-reply button.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "AttentionRequest": {
+      "description": "What a session is waiting for, tagged by `type`.",
+      "oneOf": [
+        {
+          "description": "The agent wants permission to run a tool (`PermissionRequest`, `Notification`\n`permission_prompt`).",
+          "properties": {
+            "message": {
+              "description": "The agent's own message about the prompt, in full.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "description": "A one-line summary of the call, in full.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_name": {
+              "description": "The tool asking for permission.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "permission",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The agent asked the user a question.",
+          "properties": {
+            "multi_select": {
+              "default": false,
+              "description": "Whether more than one option may be chosen. Always sent; optional on input only, where\na missing value reads as `false`.",
+              "type": "boolean"
+            },
+            "options": {
+              "default": [],
+              "description": "Every option offered, with its description, in full. Always sent, possibly empty;\noptional on input only, where a missing list reads as empty.",
+              "items": {
+                "$ref": "#/$defs/AttentionOption"
+              },
+              "type": "array"
+            },
+            "origin": {
+              "$ref": "#/$defs/QuestionOrigin",
+              "description": "Where the question came from."
+            },
+            "question": {
+              "description": "The question, in full.",
+              "type": "string"
+            },
+            "type": {
+              "const": "question",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "origin",
+            "question"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AttentionRequested": {
+      "description": "Body of `attention.requested`.",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/AttentionRequest",
+          "description": "What the session is waiting for."
+        },
+        "tool_use_id": {
+          "description": "The tool call this attention belongs to, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "type": "object"
+    },
+    "AttentionResolved": {
+      "description": "Body of `attention.resolved`.",
+      "properties": {
+        "tool_use_id": {
+          "description": "The tool call whose attention was settled, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EventBody": {
+      "description": "What happened in a session, tagged by `kind` and nested under the envelope's `body`.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SessionStarted",
+          "description": "The session started or resumed (`SessionStart`).",
+          "properties": {
+            "kind": {
+              "const": "session.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionUpdated",
+          "description": "Session-level facts changed: title, plan, sub-agents, mode.",
+          "properties": {
+            "kind": {
+              "const": "session.updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionEnded",
+          "description": "The session ended (`SessionEnd`).",
+          "properties": {
+            "kind": {
+              "const": "session.ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnStarted",
+          "description": "The user submitted a prompt (`UserPromptSubmit`).",
+          "properties": {
+            "kind": {
+              "const": "turn.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ToolStarted",
+          "description": "The agent is about to run a tool (`PreToolUse`).",
+          "properties": {
+            "kind": {
+              "const": "tool.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ToolFinished",
+          "description": "A tool call finished (`PostToolUse`, `PostToolUseFailure`).",
+          "properties": {
+            "kind": {
+              "const": "tool.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AttentionRequested",
+          "description": "The session is blocked on the user: a permission or a question.",
+          "properties": {
+            "kind": {
+              "const": "attention.requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AttentionResolved",
+          "description": "A permission or question was settled.",
+          "properties": {
+            "kind": {
+              "const": "attention.resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnFinished",
+          "description": "The turn ended (`Stop`, or a manual compaction).",
+          "properties": {
+            "kind": {
+              "const": "turn.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnFailed",
+          "description": "The turn ended with an error (`StopFailure`).",
+          "properties": {
+            "kind": {
+              "const": "turn.failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Message": {
+      "description": "One message in a `Batch`, tagged by `type`.\n\nUsage snapshots (PRD 10) and panel operations (PRD 12) join as further variants.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SessionEvent",
+          "description": "Something happened in an agent session.",
+          "properties": {
+            "type": {
+              "const": "session_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Plan": {
+      "description": "An agent's plan: its steps in order, each with a status.",
+      "properties": {
+        "steps": {
+          "description": "The steps, in order.",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "type": "object"
+    },
+    "PlanStep": {
+      "description": "One step of a `Plan`.",
+      "properties": {
+        "content": {
+          "description": "What the step does.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PlanStepStatus",
+          "description": "Where the step stands."
+        }
+      },
+      "required": [
+        "content",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PlanStepStatus": {
+      "description": "Where a `PlanStep` stands.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not started.",
+          "type": "string"
+        },
+        {
+          "const": "in_progress",
+          "description": "Being worked on.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Done.",
+          "type": "string"
+        }
+      ]
+    },
+    "QuestionOrigin": {
+      "description": "Where a question came from.",
+      "oneOf": [
+        {
+          "const": "ask_user_question",
+          "description": "The agent's question tool (`AskUserQuestion`), asked mid-turn.",
+          "type": "string"
+        },
+        {
+          "const": "end_of_turn",
+          "description": "A question that ends the turn, such as Claude Desktop's (PRD 04 FR-8): the following\n`turn.finished` leaves the session waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "mcp_elicitation",
+          "description": "An MCP server's dialog (`Elicitation`).",
+          "type": "string"
+        }
+      ]
+    },
+    "ReportingTool": {
+      "description": "The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).\n\nEvery process that runs the hook is reported; this says what it was.",
+      "oneOf": [
+        {
+          "description": "Claude Code itself.",
+          "properties": {
+            "kind": {
+              "const": "claude_code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Claude Code background job or daemon worker (`CLAUDE_JOB_DIR` set). Its dispatching\nsession, when known, is the event's `parent_session`.",
+          "properties": {
+            "kind": {
+              "const": "claude_code_background_job",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Another agent, recognized by its environment markers and reported under its own name\n(for example a CLI that imports Claude Code's hooks, or OpenCode).",
+          "properties": {
+            "kind": {
+              "const": "other_agent",
+              "type": "string"
+            },
+            "name": {
+              "description": "The agent's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A process that ran the hook but was not recognized. Never reported as Claude Code.",
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "process_name": {
+              "description": "The process name, when it could be read.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionEnded": {
+      "description": "Body of `session.ended`.",
+      "properties": {
+        "reason": {
+          "description": "Why the session ended, as the agent names it (for example `logout` or `clear`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionEvent": {
+      "description": "One thing that happened in an agent session.\n\nThe envelope fields identify the session and order the event; the `EventBody` is nested under\n`body` and tagged by `kind`.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/EventBody",
+          "description": "What happened."
+        },
+        "cwd": {
+          "description": "The session's working directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Producer-generated id, unique per event; the backend drops an id it has already stored.",
+          "type": "string"
+        },
+        "inbox_socket": {
+          "description": "Path of the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), for replies.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that started this one, such as the dispatcher of a background job."
+        },
+        "pid": {
+          "description": "PID of the agent process, used for liveness.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "description": "Schema version the producer wrote this event with (`SCHEMA_VERSION`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionKey",
+          "description": "The session this event belongs to."
+        },
+        "timestamp_us": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the producer saw the event, in microseconds since the Unix epoch."
+        },
+        "tool": {
+          "$ref": "#/$defs/ReportingTool",
+          "description": "The tool whose hook produced the event (spec question Q28)."
+        }
+      },
+      "required": [
+        "schema_version",
+        "id",
+        "timestamp_us",
+        "session",
+        "tool",
+        "body"
+      ],
+      "type": "object"
+    },
+    "SessionKey": {
+      "description": "Identifies a session: the source and the source's own session id (`claude-code:<session_id>`).",
+      "properties": {
+        "id": {
+          "description": "The session id the source assigned.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "The integration the session reports through."
+        }
+      },
+      "required": [
+        "source",
+        "id"
+      ],
+      "type": "object"
+    },
+    "SessionStarted": {
+      "description": "Body of `session.started`.",
+      "properties": {
+        "effort": {
+          "description": "The agent's reasoning effort, as the agent names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission_mode": {
+          "description": "The agent's permission mode, as the agent names it (for example `default` or `plan`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The session's title, if one is set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "description": "Path of the session's transcript file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionUpdated": {
+      "description": "Body of `session.updated`. Only the facts that changed are present.",
+      "properties": {
+        "effort": {
+          "description": "The agent's reasoning effort.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission_mode": {
+          "description": "The agent's permission mode.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Plan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent's current plan, replacing any earlier one (PRD 04 FR-9)."
+        },
+        "subagent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentActivity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A sub-agent started or stopped (`SubagentStart`, `SubagentStop`)."
+        },
+        "title": {
+          "description": "The session's new title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "description": "Path of the session's transcript file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Source": {
+      "description": "The integration a session reports through.",
+      "oneOf": [
+        {
+          "const": "claude-code",
+          "description": "Claude Code hooks, in the CLI, IDEs or Claude Desktop, and any tool that imports them.",
+          "type": "string"
+        },
+        {
+          "const": "opencode",
+          "description": "The OpenCode plugin (PRD 11).",
+          "type": "string"
+        }
+      ]
+    },
+    "SubagentActivity": {
+      "description": "A sub-agent starting or stopping inside a session.",
+      "properties": {
+        "agent_id": {
+          "description": "The sub-agent's id.",
+          "type": "string"
+        },
+        "agent_type": {
+          "description": "The sub-agent's type, as the agent names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SubagentState",
+          "description": "Whether it started or stopped."
+        }
+      },
+      "required": [
+        "agent_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SubagentState": {
+      "description": "Whether a sub-agent started or stopped.",
+      "oneOf": [
+        {
+          "const": "started",
+          "description": "The sub-agent started.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "The sub-agent stopped.",
+          "type": "string"
+        }
+      ]
+    },
+    "Timestamp": {
+      "description": "A point in time with microsecond precision: microseconds since the Unix epoch.\n\nMicroseconds order events that fire within the same millisecond (spec question Q3); ties are\nbroken by kind in the reducer.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ToolFinished": {
+      "description": "Body of `tool.finished`.",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/ToolOutcome",
+          "description": "Whether the call succeeded. Tool output is never forwarded."
+        },
+        "tool_name": {
+          "description": "The tool's name.",
+          "type": "string"
+        },
+        "tool_use_id": {
+          "description": "The agent's id for this tool call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tool_name",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "ToolOutcome": {
+      "description": "How a tool call ended.",
+      "oneOf": [
+        {
+          "const": "succeeded",
+          "description": "`PostToolUse`.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "`PostToolUseFailure`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolStarted": {
+      "description": "Body of `tool.started`.",
+      "properties": {
+        "summary": {
+          "description": "A one-line summary of the call (the first line of a command, a file path), in full.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "description": "The tool's name, such as `Bash`.",
+          "type": "string"
+        },
+        "tool_use_id": {
+          "description": "The agent's id for this tool call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tool_name"
+      ],
+      "type": "object"
+    },
+    "TurnFailed": {
+      "description": "Body of `turn.failed`.",
+      "properties": {
+        "error": {
+          "description": "The error, as the agent reported it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TurnFinished": {
+      "description": "Body of `turn.finished`.",
+      "properties": {
+        "last_message_preview": {
+          "description": "The start of the agent's last message (`last_assistant_message`), cut by the producer to\n`LAST_MESSAGE_PREVIEW_CHARS`. The full message is in the transcript.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TurnStarted": {
+      "description": "Body of `turn.started`.",
+      "properties": {
+        "effort": {
+          "description": "The agent's reasoning effort.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission_mode": {
+          "description": "The agent's permission mode.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_id": {
+          "description": "The agent's id for this prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_preview": {
+          "description": "The start of the prompt, cut by the producer to\n`PROMPT_PREVIEW_CHARS`. The full prompt is in the transcript.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The session's title (`session_title`), if set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One or more messages a producer sends together, framed as one line (`framing`).\n\nThere is no cap on the number of messages; only the framed line as a whole is capped, for\nmemory protection (`MAX_LINE_BYTES`).",
+  "properties": {
+    "messages": {
+      "description": "The messages, in the order the producer saw them.",
+      "items": {
+        "$ref": "#/$defs/Message"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "messages"
+  ],
+  "title": "Batch",
+  "type": "object"
+}

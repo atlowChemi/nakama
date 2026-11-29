@@ -11,6 +11,9 @@
     "dist",
     "coverage",
     ".pnpm",
-    "apps/desktop/src/bindings.ts"
+    "apps/desktop/src/bindings.ts",
+    "packages/schema-ts/src/index.ts",
+    "packages/schema-ts/tests/samples.ts",
+    "schema/batch.schema.json"
   ]
 }

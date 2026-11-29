@@ -27,6 +27,9 @@ pub use event::{
     ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished, TurnStarted,
 };
 pub use schema::batch_schema;
+/// Rewrites rustdoc links as plain code. For the code generators only; not part of the contract.
+#[doc(hidden)]
+pub use schema::plain_code;
 pub use validate::{MAX_DISPLAYED_VIOLATIONS, ValidationError, Violation, validate_batch};
 
 /// The schema version producers write into every [`SessionEvent`].

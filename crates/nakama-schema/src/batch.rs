@@ -10,6 +10,7 @@ use crate::event::SessionEvent;
 /// There is no cap on the number of messages; only the framed line as a whole is capped, for
 /// memory protection ([`crate::limits::MAX_LINE_BYTES`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Batch {
     /// The messages, in the order the producer saw them.
     pub messages: Vec<Message>,
@@ -39,6 +40,7 @@ impl From<SessionEvent> for Batch {
 ///
 /// Usage snapshots (PRD 10) and panel operations (PRD 12) join as further variants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
     /// Something happened in an agent session.

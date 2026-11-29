@@ -1,0 +1,14 @@
+{
+  "name": "@nakama/schema-ts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TypeScript types for Nakama's wire contract, generated from crates/nakama-schema by `pnpm codegen`.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

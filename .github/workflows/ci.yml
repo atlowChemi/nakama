@@ -49,7 +49,21 @@ jobs:
       - name: Verify
         run: pnpm verify
 
-      # Added later: the codegen drift check (SCH-3).
+      # The codegen drift check (PRD 02 FR-8): regenerate every generated file (JSON Schema, the
+      # schema's TypeScript types, the app's Tauri bindings) and fail if any differs from the
+      # committed copy. Runs even when Verify failed, so a run reports both. The generators refuse
+      # to write while `CI` is set (so a stray variable cannot make Verify rewrite and pass); this
+      # step is the one place that writes on purpose, so it unsets `CI` for `pnpm codegen`.
+      - name: Check generated files are up to date
+        if: ${{ !cancelled() }}
+        run: |
+          env -u CI pnpm codegen
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git diff
+            echo "::error::Generated files are stale: run 'pnpm codegen' and commit the result"
+            exit 1
+          fi
 
   tauri-build:
     name: Tauri build
