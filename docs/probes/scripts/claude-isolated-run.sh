@@ -24,9 +24,17 @@ shell_async=${SHELL_ASYNC_EVENT:-SessionStart} exec_async=${EXEC_ASYNC_EVENT:-St
 
 [ $# -eq 3 ] || { sed -n '2,16p' "$0"; exit 2; }
 settings_src=$1 claude_json_src=$2 work=$3
-case "$(cd "$(dirname "$settings_src")" && pwd)/" in "$HOME/.claude/") echo "refusing: that is the real config dir" >&2; exit 2 ;; esac
-[ "$claude_json_src" != "$HOME/.claude.json" ] || { echo "refusing: that is the real ~/.claude.json" >&2; exit 2; }
 [ -d "$work" ] && [ -z "$(ls -A "$work")" ] || { echo "WORKDIR must be an existing empty directory" >&2; exit 2; }
+# Compare resolved paths, so a symlink or a ./ path cannot reach the real files.
+real_dir=$(realpath "$HOME/.claude" 2>/dev/null || echo "$HOME/.claude")
+real_json=$(realpath "$HOME/.claude.json" 2>/dev/null || echo "$HOME/.claude.json")
+for path in "$settings_src" "$claude_json_src" "$work"; do
+  resolved=$(realpath "$path") || { echo "cannot resolve $path" >&2; exit 2; }
+  case "$resolved/" in
+    "$real_dir/"*) echo "refusing: $path is inside the real ~/.claude" >&2; exit 2 ;;
+  esac
+  [ "$resolved" != "$real_json" ] || { echo "refusing: $path is the real ~/.claude.json" >&2; exit 2; }
+done
 
 here=$(cd "$(dirname "$0")" && pwd)
 probe="$here/json-edit-probe/target/release/json-edit-probe"
@@ -104,7 +112,10 @@ cp "$iso/.claude.json" "$work/claude.before-run.json"
 [ -z "${DRY_RUN:-}" ] || { echo "dry run: copies prepared in $work"; exit 0; }
 
 cd "$work/cwd"
-env -i HOME="$HOME" USER="$USER" SHELL="${SHELL:-/bin/zsh}" TERM=dumb \
+# HOME is the fake home, so neither Claude Code nor its hook shells can reach the real one (or read
+# the real ~/.zshenv); CLAUDE_CONFIG_DIR is not the only safeguard. PATH still finds the real
+# `claude` through its absolute install directory.
+env -i HOME="$home" USER="$USER" SHELL="${SHELL:-/bin/zsh}" TERM=dumb \
   PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin" \
   ${CLAUDE_CODE_OAUTH_TOKEN:+CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN"} \
   CLAUDE_CONFIG_DIR="$iso" DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \

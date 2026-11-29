@@ -3,8 +3,11 @@
 Config files for the format-preserving JSON editor (INS-1). Every byte matters: the formatter,
 editorconfig and Git's line-ending conversion are switched off for this folder. Files from the
 owner's machine (`real-shape.json`) are sanitized structural shapes: key names and nesting, layout
-and key order, with values and user-data keys replaced by placeholders. See
-[INS-P1](../../../../../../docs/probes/INS-P1-config-merge.md).
+and key order, with values and user-data keys replaced by placeholders (strings `"<string>"`,
+numbers `0`, booleans `false`). See [INS-P1](../../../../../../docs/probes/INS-P1-config-merge.md).
+
+These files are for the editor, not for Claude Code: the placeholders are not valid settings, and
+Claude Code run against them skips its hooks and runs its config migrations (INS-P1, Run 5).
 
 Unless a file is listed under "Special cases", the expectation is: Connect then Disconnect gives
 back the original bytes, and Connect twice equals Connect once.

@@ -32,12 +32,12 @@
     "command": "<string>"
   },
   "enabledPlugins": {
-    "<enabledPlugins-0>": true,
-    "<enabledPlugins-1>": true,
-    "<enabledPlugins-2>": true,
-    "<enabledPlugins-3>": true,
-    "<enabledPlugins-4>": true,
-    "<enabledPlugins-5>": true
+    "<enabledPlugins-0>": false,
+    "<enabledPlugins-1>": false,
+    "<enabledPlugins-2>": false,
+    "<enabledPlugins-3>": false,
+    "<enabledPlugins-4>": false,
+    "<enabledPlugins-5>": false
   },
   "extraKnownMarketplaces": {
     "<extraKnownMarketplaces-0>": {

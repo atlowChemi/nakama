@@ -15,6 +15,7 @@ and replaces values and private keys with placeholders of the same kind.
 Takes the path as an argument and reads nothing else; there is no default file.
 """
 
+import ast
 import json
 import re
 import sys
@@ -220,7 +221,7 @@ def main() -> int:
     if "--skeleton" in args:
         out = args[args.index("--skeleton") + 1]
         t = traits(raw)
-        indent = 2 if t["first_indent"] == repr("  ") else (eval(t["first_indent"]) if t["first_indent"] else None)
+        indent = 2 if t["first_indent"] == repr("  ") else (ast.literal_eval(t["first_indent"]) if t["first_indent"] else None)
         max_entries = int(args[args.index("--max-entries") + 1]) if "--max-entries" in args else None
         text = json.dumps(skeleton(data, max_entries=max_entries, non_ascii=t["raw_non_ascii"]), indent=indent, ensure_ascii=not t["raw_non_ascii"])
         if t["trailing_newline"]:

@@ -1,7 +1,7 @@
 {
   "statusLine": {
     "type": "command",
-    "command": "printf '→ %s' \"$(basename \\\"$PWD\\\")\" \/ été café — ok"
+    "command": "printf '\u2192 %s' \"\u0024(basename \\\"$PWD\\\")\" \/ \u00e9t\u00e9 café — ok"
   },
-  "outputStyle": "réponse — ‘curly’"
+  "outputStyle": "réponse — \u2018curly\u2019"
 }

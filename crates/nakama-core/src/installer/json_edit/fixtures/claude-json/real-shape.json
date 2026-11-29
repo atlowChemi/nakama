@@ -2,7 +2,7 @@
   "numStartups": 0,
   "installMethod": "<string>",
   "autoUpdates": false,
-  "hasSeenTasksHint": true,
+  "hasSeenTasksHint": false,
   "tipsHistory": {
     "<key-0>": 0,
     "<key-1>": 0
@@ -10,26 +10,26 @@
   "promptQueueUseCount": 0,
   "btwUseCount": 0,
   "cachedFeatureFlags": {
-    "<key-0>": true,
+    "<key-0>": false,
     "<key-1>": "<string>"
   },
   "cachedGrowthBookFeatures": {
-    "<key-0>": true,
+    "<key-0>": false,
     "<key-1>": "<string>"
   },
-  "unpinOpus47LaunchEffort": true,
-  "unpinOpus48LaunchEffort": true,
-  "unpinFable5LaunchEffort": true,
+  "unpinOpus47LaunchEffort": false,
+  "unpinOpus48LaunchEffort": false,
+  "unpinFable5LaunchEffort": false,
   "firstStartTime": "<string>",
-  "opusProMigrationComplete": true,
-  "sonnet1m45MigrationComplete": true,
+  "opusProMigrationComplete": false,
+  "sonnet1m45MigrationComplete": false,
   "userID": "<string>",
   "changelogLastFetched": 0,
-  "autoUpdatesProtectedForNative": true,
-  "officialMarketplaceAutoInstallAttempted": true,
-  "officialMarketplaceAutoInstalled": true,
+  "autoUpdatesProtectedForNative": false,
+  "officialMarketplaceAutoInstallAttempted": false,
+  "officialMarketplaceAutoInstalled": false,
   "claudeCodeFirstTokenDate": "<string>",
-  "shiftEnterKeyBindingInstalled": true,
+  "shiftEnterKeyBindingInstalled": false,
   "projects": {
     "<project-0>": {
       "allowedTools": [],
@@ -37,7 +37,7 @@
       "mcpServers": {},
       "enabledMcpjsonServers": [],
       "disabledMcpjsonServers": [],
-      "hasTrustDialogAccepted": true,
+      "hasTrustDialogAccepted": false,
       "hasClaudeMdExternalIncludesApproved": false,
       "hasClaudeMdExternalIncludesWarningShown": false,
       "exampleFiles": [
@@ -72,7 +72,7 @@
         "<key-0>": 0,
         "<key-1>": 0
       },
-      "lastGracefulShutdown": true,
+      "lastGracefulShutdown": false,
       "lastHintSessionId": "<string>",
       "lastSessionFirstPrompt": "<string>",
       "lastSessionModified": 0,
@@ -88,7 +88,7 @@
       "mcpServers": {},
       "enabledMcpjsonServers": [],
       "disabledMcpjsonServers": [],
-      "hasTrustDialogAccepted": true,
+      "hasTrustDialogAccepted": false,
       "hasClaudeMdExternalIncludesApproved": false,
       "hasClaudeMdExternalIncludesWarningShown": false,
       "exampleFiles": [
@@ -119,7 +119,7 @@
         "<key-0>": 0,
         "<key-1>": 0
       },
-      "lastGracefulShutdown": true,
+      "lastGracefulShutdown": false,
       "disabledMcpServers": [],
       "lastHintSessionId": "<string>",
       "lastSessionFirstPrompt": "<string>",
@@ -129,7 +129,7 @@
         "<string>"
       ],
       "lastVersionBase": "<string>",
-      "hasUnseenTeamArtifacts": true,
+      "hasUnseenTeamArtifacts": false,
       "lastStartTime": 0,
       "lastFpsAverage": 0,
       "lastFpsLow1Pct": 0,
@@ -139,7 +139,7 @@
       }
     }
   },
-  "hasCompletedOnboarding": true,
+  "hasCompletedOnboarding": false,
   "lastOnboardingVersion": "<string>",
   "githubRepoPaths": {
     "<key-0>": [
@@ -151,9 +151,9 @@
       "<string>"
     ]
   },
-  "effortCalloutV2Dismissed": true,
+  "effortCalloutV2Dismissed": false,
   "lastReleaseNotesSeen": "<string>",
-  "penguinModeOrgEnabled": true,
+  "penguinModeOrgEnabled": false,
   "cachedExtraUsageDisabledReason": null,
   "lastPlanModeUse": 0,
   "showSpinnerTree": false,
@@ -181,15 +181,15 @@
     "<key-0>": 0
   },
   "migrationVersion": 0,
-  "hasUsedBackslashReturn": true,
-  "hasResetAutoModeOptInForDefaultOffer": true,
+  "hasUsedBackslashReturn": false,
+  "hasResetAutoModeOptInForDefaultOffer": false,
   "autoPermissionsNotificationCount": 0,
   "claudeAiMcpEverConnected": [
     "<string>",
     "<string>"
   ],
-  "hasUsedRemoteControl": true,
-  "remoteDialogSeen": true,
+  "hasUsedRemoteControl": false,
+  "remoteDialogSeen": false,
   "closedIssuesLastChecked": 0,
   "pushNotifUpsellSeenCount": 0,
   "cachedExperimentFeatures": [
@@ -200,7 +200,7 @@
   "agentLastUsed": {
     "<key-0>": 0
   },
-  "hasUsedAgentsFleet": true,
+  "hasUsedAgentsFleet": false,
   "ideHintShownCount": 0,
   "cachedGrowthBookFeaturesAt": 0,
   "fleetViewGroupMode": "<string>",
@@ -239,8 +239,8 @@
     }
   },
   "fullscreenUpsellSeenCount": 0,
-  "hasOpenedAgentsView": true,
-  "hasSeenAutoDefaultNotice": true,
+  "hasOpenedAgentsView": false,
+  "hasSeenAutoDefaultNotice": false,
   "lastClawdEntranceVersion": "<string>",
   "mcpNeedsAuthNoticed": [
     "<string>",
@@ -265,18 +265,18 @@
     "<key-0>": {
       "<key-0>": {
         "<key-0>": {
-          "<key-0>": true,
-          "<key-1>": true
+          "<key-0>": false,
+          "<key-1>": false
         },
-        "<key-1>": true
+        "<key-1>": false
       },
       "<key-1>": 0
     },
     "<key-1>": {
       "<key-0>": {
         "<key-0>": {
-          "<key-0>": true,
-          "<key-1>": true
+          "<key-0>": false,
+          "<key-1>": false
         },
         "<key-1>": "<string>"
       },
@@ -309,7 +309,7 @@
   },
   "metricsStatusCacheByPrincipal": {
     "<key-0>": {
-      "<key-0>": true,
+      "<key-0>": false,
       "<key-1>": 0
     }
   },
@@ -327,7 +327,7 @@
   "remoteControlSurfacesSeen": [
     "<string>"
   ],
-  "fable51OrgPickMoveDone": true,
+  "fable51OrgPickMoveDone": false,
   "mcpServers": {
     "<server-0>": {
       "type": "stdio",

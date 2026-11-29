@@ -19,3 +19,6 @@ playwright-report/
 
 # macOS
 .DS_Store
+
+# pnpm writes a managed Cargo config into nested Cargo projects
+docs/probes/scripts/*/.cargo/
