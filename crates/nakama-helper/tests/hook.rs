@@ -552,6 +552,30 @@ fn background_jobs_are_labelled() {
     }
 }
 
+#[test]
+fn the_project_folder_is_read_from_claude_project_dir() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    for (project_dir, expected) in [
+        (Some("/work/project"), Some("/work/project")),
+        (Some(""), None),
+        (None, None),
+    ] {
+        let received = reading_listener(&socket);
+        let mut command = delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket)));
+        if let Some(project_dir) = project_dir {
+            command.env("CLAUDE_PROJECT_DIR", project_dir);
+        }
+        let (output, _) = run(command, PAYLOAD.as_bytes());
+        assert_silent_success(&output);
+        let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(event.project_dir.as_deref(), expected, "{project_dir:?}");
+        // The payload's `cwd` is still forwarded as it is.
+        assert_eq!(event.cwd.as_deref(), Some("/work"));
+        std::fs::remove_file(&socket).unwrap();
+    }
+}
+
 /// Writes the guard script Nakama installs (INS-2) into `dir`, pointing at `helper`.
 fn installed_guard(dir: &Path, helper: &Path) -> PathBuf {
     let guard = dir.join("nakama-hook");

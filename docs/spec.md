@@ -63,15 +63,15 @@ Nakama v1 is a signed macOS app, delivered as a `.dmg`, for Claude Code first, w
 
 Everything in Nakama is built from seven concepts.
 
-| Concept        | Definition                                                                                                                                                                                                          |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Session        | One agent conversation, identified by its source and the source's own id (`claude-code:<session_id>`). Belongs to a project (its working directory) and was launched by an app (Desktop, a terminal, another tool). |
-| Session status | **Working** (mid-turn), **Needs you** (blocked mid-turn on a permission or a question), **Idle** (turn finished, nothing blocked), **Ended** (closed, or its process is gone).                                      |
-| Attention      | Why a session needs you: a permission (a tool call to approve) or a question (the agent asked something, with optional answer options).                                                                             |
-| Workstream     | A unit of work you are carrying: a Linear ticket, a GitHub milestone, or an inferred project. Has phases, repos, and linked sessions.                                                                               |
-| Phase          | A step of a workstream: Planned, In progress, In review, Needs you, Merged or Done. Links to pull requests and sessions.                                                                                            |
-| Panel          | A live table, key-value list, progress bar, log or markdown block that an agent draws in Nakama through MCP tools.                                                                                                  |
-| Usage window   | A subscription limit measured over a duration (5 hours, a week), with percent used and reset time. Labelled by duration, never by slot.                                                                             |
+| Concept        | Definition                                                                                                                                                                                                                                                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session        | One agent conversation, identified by its source and the source's own id (`claude-code:<session_id>`). Belongs to a project (the folder it was started in, which does not follow `cd`; a linked git worktree belongs to its repository's main worktree) and was launched by an app (Desktop, a terminal, another tool). |
+| Session status | **Working** (mid-turn), **Needs you** (blocked mid-turn on a permission or a question), **Idle** (turn finished, nothing blocked), **Ended** (closed, or its process is gone).                                                                                                                                          |
+| Attention      | Why a session needs you: a permission (a tool call to approve) or a question (the agent asked something, with optional answer options).                                                                                                                                                                                 |
+| Workstream     | A unit of work you are carrying: a Linear ticket, a GitHub milestone, or an inferred project. Has phases, repos, and linked sessions.                                                                                                                                                                                   |
+| Phase          | A step of a workstream: Planned, In progress, In review, Needs you, Merged or Done. Links to pull requests and sessions.                                                                                                                                                                                                |
+| Panel          | A live table, key-value list, progress bar, log or markdown block that an agent draws in Nakama through MCP tools.                                                                                                                                                                                                      |
+| Usage window   | A subscription limit measured over a duration (5 hours, a week), with percent used and reset time. Labelled by duration, never by slot.                                                                                                                                                                                 |
 
 Two rules cut across all of them:
 
@@ -95,7 +95,7 @@ Nakama lives in the menu bar and opens a window with five screens; the design ca
 1. **Summary counts:** Needs you (with the longest wait), Working, Idle, and the current usage windows.
 2. **Needs you cards,** oldest first. Each shows project, launching app, wait time and the ask, and is answerable in place: Allow or Deny for permissions, the agent's own options for questions. A link opens the conversation.
 3. **Summary strip:** one compact card per active workstream, with a phase track, counts per phase status, and the next step.
-4. **Projects:** sessions grouped by working directory, each row with status, title, current tool or last event, launching app and time in status.
+4. **Projects:** sessions grouped by project folder (where the session started, not its current working directory; all worktrees of one repository share a card, and rows in a linked worktree show its branch), each row with status, title, current tool or last event, launching app and time in status.
 5. **Agent panels:** the live panels agents keep, each labelled with the session that drew it and when.
 
 ### Summary: what am I in the middle of?
@@ -369,7 +369,7 @@ One Rust crate, `nakama-schema`, defines every type that crosses a process bound
 ### Wire format
 
 - Producers send **batches** of messages; each message is a session event, a usage snapshot or a panel operation.
-- Every session event carries a schema version, a producer-generated id (for deduplication), a timestamp, the session key (source and session id), and optionally the agent PID, working directory, parent session and the inbox socket path, plus a nested `body` tagged by `kind`.
+- Every session event carries a schema version, a producer-generated id (for deduplication), a timestamp, the session key (source and session id), and optionally the agent PID, working directory, project folder, parent session and the inbox socket path, plus a nested `body` tagged by `kind`.
 - Event kinds: `session.started`, `session.updated`, `session.ended`, `turn.started`, `tool.started`, `tool.finished`, `attention.requested` (permission or question, with options), `attention.resolved`, `turn.finished`, `turn.failed`.
 - Usage snapshots carry the provider, where the numbers came from, when they were observed, and windows labelled by duration.
 - Panel operations: upsert, rows upsert, rows remove, log append, remove.

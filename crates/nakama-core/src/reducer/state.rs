@@ -9,7 +9,7 @@ use nakama_schema::{
 use serde::{Deserialize, Serialize};
 
 use super::is_end_of_turn;
-use super::order::{Fact, OrderKey};
+use super::order::{Fact, OrderKey, StartFact};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,15 +88,20 @@ pub struct Subagent {
 }
 
 /// Facts about a session that events carry. Each keeps the value from the newest event that
-/// carried it.
+/// carried it, except the [`StartFact`]s, which stay where the session started.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionFacts {
     /// The tool whose hooks report the session (spec question Q28).
     pub tool: Fact<ReportingTool>,
     /// PID of the agent process.
     pub pid: Fact<u32>,
-    /// The working directory.
+    /// The working directory, as of the newest event: it follows the shell's `cd`.
     pub cwd: Fact<String>,
+    /// The project folder the session was started in (`CLAUDE_PROJECT_DIR`). Never follows `cd`.
+    pub project_dir: StartFact<String>,
+    /// The working directory where the session started: Home's grouping key when no producer
+    /// sent a project folder (older helpers, other agents). Never follows `cd`.
+    pub start_cwd: StartFact<String>,
     /// The session that started this one.
     pub parent_session: Fact<SessionKey>,
     /// Path of the session's inbox socket.
@@ -134,6 +139,11 @@ impl SessionFacts {
         self.tool.set(event.tool.clone(), at);
         self.pid.set_some(event.pid.as_ref(), at);
         self.cwd.set_some(event.cwd.as_ref(), at);
+        let starts_session = matches!(event.body, EventBody::SessionStarted(_));
+        self.project_dir
+            .set_some(event.project_dir.as_ref(), at, starts_session);
+        self.start_cwd
+            .set_some(event.cwd.as_ref(), at, starts_session);
         self.parent_session
             .set_some(event.parent_session.as_ref(), at);
         self.inbox_socket.set_some(event.inbox_socket.as_ref(), at);
@@ -511,6 +521,13 @@ impl SessionState {
     #[must_use]
     pub const fn last_event_kind(&self) -> EventKind {
         self.last_event.1
+    }
+
+    /// The newest event's order key (timestamp, then hook precedence): of two states of one
+    /// session, the one with the greater key has seen the newer event.
+    #[must_use]
+    pub const fn last_event_key(&self) -> OrderKey {
+        self.last_event.0
     }
 
     /// Facts the events carried.

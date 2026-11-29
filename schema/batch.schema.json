@@ -456,7 +456,7 @@
           "description": "What happened."
         },
         "cwd": {
-          "description": "The session's working directory.",
+          "description": "The session's working directory: the agent's current directory when the event fired, which\nfollows the shell (`cd`) during the session.",
           "type": [
             "string",
             "null"
@@ -490,6 +490,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "project_dir": {
+          "description": "The session's project folder: the directory the agent was started in, which does not\nfollow `cd` (`CLAUDE_PROJECT_DIR` for Claude Code). Home groups sessions by it. Optional:\nolder producers and agents without one leave it out.",
+          "type": [
+            "string",
             "null"
           ]
         },

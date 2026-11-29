@@ -35,7 +35,9 @@ pub struct HookPayload {
     /// to tell a compaction from a new session; not forwarded.
     #[serde(deserialize_with = "lenient::text")]
     pub source: Option<String>,
-    /// The session's title, where set (`UserPromptSubmit`).
+    /// `SessionStart` and `UserPromptSubmit`: the session's custom title (`--name`, `/rename`, a
+    /// hook's `sessionTitle`). Claude Code leaves it out for a session nobody named, even when it
+    /// shows a generated title, so most sessions never send one.
     #[serde(deserialize_with = "lenient::text")]
     pub session_title: Option<String>,
     /// `UserPromptSubmit`: the prompt's id.

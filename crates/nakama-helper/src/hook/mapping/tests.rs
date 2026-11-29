@@ -35,7 +35,7 @@ const PRIVATE: &str = "PRIVATE";
 
 /// The fields an event may carry (PRD 04 AC-7), as paths from the event's root. Body fields are
 /// listed per kind.
-const ENVELOPE_FIELDS: [&str; 10] = [
+const ENVELOPE_FIELDS: [&str; 11] = [
     "schema_version",
     "id",
     "timestamp_us",
@@ -44,6 +44,7 @@ const ENVELOPE_FIELDS: [&str; 10] = [
     "tool.kind",
     "pid",
     "cwd",
+    "project_dir",
     "inbox_socket",
     "body.kind",
 ];
@@ -97,6 +98,7 @@ fn envelope() -> Envelope {
         id: "00000000000000000000000000000001".into(),
         timestamp: Timestamp::from_micros(1_764_400_000_000_000),
         pid: 4242,
+        project_dir: Some("/work/project".into()),
         inbox_socket: Some("/tmp/cc-socks/4242.sock".into()),
         tool: ReportingTool::ClaudeCode,
     }
@@ -345,12 +347,51 @@ fn needs_a_session_id() {
 }
 
 #[test]
+fn the_project_folder_comes_from_the_environment_and_cwd_from_the_payload() {
+    // After `cd apps/desktop`, Claude Code's payload `cwd` follows the shell while
+    // `CLAUDE_PROJECT_DIR` stays at the folder the session was started in.
+    let payload = json!({"session_id": "abc", "cwd": "/work/project/apps/desktop"});
+    for hook in MAPPED_HOOKS {
+        let mut payload = payload.clone();
+        payload["tool_name"] = json!("Bash");
+        let event = map_json(hook, &payload).unwrap();
+        assert_eq!(
+            event.cwd.as_deref(),
+            Some("/work/project/apps/desktop"),
+            "{hook}"
+        );
+        assert_eq!(
+            event.project_dir.as_deref(),
+            Some("/work/project"),
+            "{hook}"
+        );
+    }
+
+    // A payload field of that name is not read: only the environment says where the project is.
+    let without = to_event(
+        "Stop",
+        parse_payload(
+            &mut br#"{"session_id": "abc", "cwd": "/work", "project_dir": "/PRIVATE"}"#.to_vec(),
+        )
+        .unwrap(),
+        Envelope {
+            project_dir: None,
+            ..envelope()
+        },
+    )
+    .unwrap();
+    assert_eq!(without.project_dir, None);
+    assert_eq!(without.cwd.as_deref(), Some("/work"));
+}
+
+#[test]
 fn carries_the_envelope() {
     let event = map_json("Stop", &json!({"session_id": "abc", "cwd": "/work"})).unwrap();
     assert_eq!(event.session.id, "abc");
     assert_eq!(event.session.source, Source::ClaudeCode);
     assert_eq!(event.tool, ReportingTool::ClaudeCode);
     assert_eq!(event.cwd.as_deref(), Some("/work"));
+    assert_eq!(event.project_dir.as_deref(), Some("/work/project"));
     assert_eq!(event.pid, Some(4242));
     assert_eq!(
         event.inbox_socket.as_deref(),

@@ -7,6 +7,7 @@
   "id": "00000000000000000000000000000001",
   "inbox_socket": "/tmp/cc-socks/4242.sock",
   "pid": 4242,
+  "project_dir": "/work/project",
   "schema_version": 1,
   "session": {
     "id": "00000000-0000-4000-8000-000000000001",

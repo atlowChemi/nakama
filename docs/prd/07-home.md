@@ -31,12 +31,28 @@ workstreams and agent panels.
 - **FR-4 Summary strip.** One compact card per active workstream (phase track, counts per phase
   status, next step, amber when it waits on you), with an "Open summary" link. Provided by PRD 14;
   hidden until then.
-- **FR-5 Projects.** Sessions grouped by working directory (project name and path) with a status
-  summary per project. Each row: status pill, title, meta (launching app and current tool or last
-  event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
+- **FR-5 Projects.** Sessions grouped by project folder (project name and path) with a status
+  summary per project. The project folder is where the session was started (Claude Code's
+  `CLAUDE_PROJECT_DIR`), else the working directory it started in; never its current working
+  directory, which follows `cd`, so a session stays in one card for its whole life. A project
+  folder that is a linked git worktree (a sibling such as `~/repos/app-feature`, or a Claude Code
+  worktree under `<repo>/.claude/worktrees/<name>`) belongs to its repository's main worktree, so
+  one repository is one card; its rows show the worktree's branch (or name, when detached). The
+  backend resolves this from the folder's `.git` file without running `git`, on a few threads of
+  its own so a slow disk never delays ingest, Home or other folders, and sends the session again
+  once it knows.
+  Folders are compared with symlinks resolved, so one repository reached through two paths is
+  one card. Submodules, bare repositories and malformed files fall back to the folder itself; a
+  folder that cannot be read right now, or does not exist yet (a volume not mounted), is tried
+  again later. Cards are ordered by name, then
+  path, and status never moves them. Each row: status pill, title, meta
+  (launching app and current tool or last event, such as "Terminal · Edit · src/state.rs"), and
+  time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the
   Idle card shows how many are unread ("3 idle · 2 unread"). Rows show the tool when it is not
   Claude Code (PRD 03, FR-18a and FR-18b).
+- **FR-5b Pinned projects.** A project card can be pinned. Pinned projects come first, in the order
+  they were pinned, then the rest alphabetically. Pins persist across restarts.
 - **FR-6 Agent panels.** Live panels, each labelled "drawn by <session> · <age>". Provided by
   PRD 12; hidden until then.
 - **FR-7 Empty states.** Nothing connected (points to onboarding), no sessions yet, nothing needs

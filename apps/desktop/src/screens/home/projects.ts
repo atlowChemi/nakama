@@ -8,7 +8,7 @@ import type {
 } from '../../bindings';
 
 /**
- * The Projects section's model (PRD 07 FR-5): sessions grouped by working directory, each project
+ * The Projects section's model (PRD 07 FR-5): sessions grouped by project folder, each project
  * with a status summary. Pure functions, so the screen's components only render.
  *
  * Every string here that comes from a session (title, path, tool name, summary, end reason) is
@@ -47,8 +47,8 @@ const EVENT_PHRASE: Readonly<Record<EventKind, string>> = {
   'turn.failed': 'turn failed',
 };
 
-/** The name of the group for sessions that reported no working directory. */
-export const NO_DIRECTORY_NAME = 'No working directory';
+/** The name of the group for sessions that reported no project folder. */
+export const NO_DIRECTORY_NAME = 'No project folder';
 
 const UNTITLED = 'Untitled session';
 
@@ -66,7 +66,7 @@ export function hiddenEndedText(count: number): string {
 export type StatusCounts = Readonly<Record<SessionStatus, number>>;
 
 export interface Project {
-  /** Identifies the project across updates: its working directory, or '' for none. */
+  /** Identifies the project across updates: its {@link projectKey}, or '' for none. */
   readonly id: string;
   /** The directory's last segment, such as `nakama`. */
   readonly name: string;
@@ -88,17 +88,71 @@ function trimSlashes(path: string): string {
   return trimmed === '' && path.startsWith('/') ? '/' : trimmed;
 }
 
+/** The first of `folders` that is not blank, without trailing slashes. */
+function firstFolder(folders: readonly (string | null | undefined)[]): string | null {
+  for (const folder of folders) {
+    if (folder?.trim()) return trimSlashes(folder);
+  }
+  return null;
+}
+
+/**
+ * The folder a session was started in: its project folder, else the working directory it started
+ * in (older helpers and agents that report no project folder). Never the latest working
+ * directory, which follows the shell's `cd`. Blank reads as none.
+ */
+export function projectFolder(session: SessionSummary): string | null {
+  return firstFolder([session.project_dir, session.start_cwd]);
+}
+
+/**
+ * What a session is grouped by: the key the backend resolved for its project folder (its
+ * repository's main worktree when it is a linked git worktree, with symlinks resolved), else,
+ * until the backend has looked, the folder itself. A session that changes folder stays in its
+ * card, and all worktrees of a repository share one.
+ */
+export function projectKey(session: SessionSummary): string | null {
+  return firstFolder([session.project?.key, projectFolder(session)]);
+}
+
+/** The folder shown for a session's project: as written, not with symlinks resolved. */
+export function projectPath(session: SessionSummary): string | null {
+  return firstFolder([session.project?.path, projectFolder(session)]);
+}
+
+/**
+ * The path a card shows when its sessions name the same folder in different ways (through a
+ * symlink, or as git names a worktree's main worktree): the shortest as displayed, then the first
+ * alphabetically, so it does not change with the order sessions arrive in.
+ */
+function cardPath(members: readonly SessionSummary[], home: string | null): string | null {
+  let best: { path: string; shown: string } | null = null;
+  for (const member of members) {
+    const path = projectPath(member);
+    if (path === null) continue;
+    const shown = displayPath(path, home);
+    if (
+      best === null ||
+      shown.length < best.shown.length ||
+      (shown.length === best.shown.length && shown < best.shown)
+    ) {
+      best = { path, shown };
+    }
+  }
+  return best?.path ?? null;
+}
+
 /** A directory's last segment, which names the project. */
-export function projectName(cwd: string | null): string {
-  if (cwd === null || cwd.trim() === '') return NO_DIRECTORY_NAME;
-  const path = trimSlashes(cwd);
+export function projectName(folder: string | null): string {
+  if (folder === null || folder.trim() === '') return NO_DIRECTORY_NAME;
+  const path = trimSlashes(folder);
   if (path === '/') return '/';
   return path.slice(path.lastIndexOf('/') + 1) || path;
 }
 
 /** A directory as shown: inside the home directory it starts with `~`, as on the boards. */
-export function displayPath(cwd: string, home: string | null): string {
-  const path = trimSlashes(cwd);
+export function displayPath(folder: string, home: string | null): string {
+  const path = trimSlashes(folder);
   if (home === null || home === '') return path;
   const root = trimSlashes(home);
   if (root === '/') return path;
@@ -160,8 +214,7 @@ export interface GroupOptions {
 }
 
 /**
- * Groups sessions into projects by working directory (`cwd`). Sessions without a directory form
- * one group. Rows in a project are ordered by {@link compareSessions}, projects by
+ * Groups sessions into projects by {@link projectKey}. Sessions without one form one group. Rows in a project are ordered by {@link compareSessions}, projects by
  * {@link compareProjects}.
  *
  * Ended sessions pile up (every `/clear` ends one), so a card shows only its
@@ -174,14 +227,14 @@ export function groupProjects(
 ): Project[] {
   const groups = new Map<string, SessionSummary[]>();
   for (const session of sessions) {
-    const cwd = session.cwd?.trim() ? trimSlashes(session.cwd) : '';
-    const group = groups.get(cwd);
+    const key = projectKey(session) ?? '';
+    const group = groups.get(key);
     if (group) group.push(session);
-    else groups.set(cwd, [session]);
+    else groups.set(key, [session]);
   }
 
   const projects: Project[] = [];
-  for (const [cwd, members] of groups) {
+  for (const [key, members] of groups) {
     const sorted = members.toSorted(compareSessions);
     const counts = countStatuses(sorted);
     if (counts.ended === sorted.length) {
@@ -191,10 +244,11 @@ export function groupProjects(
     }
     const live = sorted.length - counts.ended;
     const shown = sorted.slice(0, live + MAX_ENDED_ROWS);
+    const path = key === '' ? null : cardPath(sorted, home);
     projects.push({
-      id: cwd,
-      name: projectName(cwd === '' ? null : cwd),
-      path: cwd === '' ? null : displayPath(cwd, home),
+      id: key,
+      name: projectName(path),
+      path: path === null ? null : displayPath(path, home),
       sessions: shown,
       hiddenEnded: sorted.length - shown.length,
       counts,
@@ -205,7 +259,34 @@ export function groupProjects(
   return projects.toSorted(compareProjects);
 }
 
-/** The row's title: the agent's title, else the start of the last prompt. */
+/** What tells a row's worktree apart within its repository's card. */
+export interface WorktreeLabel {
+  /** Shown on the row: the branch, else the worktree folder's name (a detached `HEAD`). */
+  readonly text: string;
+  /** Said by screen readers, and shown on hover: the worktree's name and branch. */
+  readonly description: string;
+}
+
+/**
+ * The label of a session in a linked worktree, or null for one in the main worktree or a plain
+ * folder. Git checks a branch out in one worktree at a time, so the branch tells them apart.
+ */
+export function worktreeLabel(session: SessionSummary): WorktreeLabel | null {
+  const worktree = session.project?.worktree;
+  if (!worktree) return null;
+  const branch = worktree.branch?.trim();
+  const name = worktree.name.trim();
+  // A blank branch counts as none.
+  if (branch) return { text: branch, description: `Worktree ${name}, branch ${branch}` };
+  return { text: name, description: `Worktree ${name}` };
+}
+
+/**
+ * The row's title: the agent's title, else the start of the latest prompt, else "Untitled
+ * session". Claude Code sends a title (`session_title`) only for a session someone named
+ * (`--name`, `/rename`), never the title it generates, so most rows show their latest prompt. A
+ * session first seen mid-turn (connected while it ran) has neither until its next prompt.
+ */
 export function sessionTitle(session: SessionSummary): string {
   // A blank title or prompt counts as none.
   const title = session.title?.trim();

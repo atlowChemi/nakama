@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use tauri::test::mock_app;
 use tempfile::TempDir;
 use tokio::time::Instant;
 
-use super::coalesce::{self, INTERVAL};
+use super::coalesce::{self, Change, INTERVAL};
 use super::*;
 use crate::ingest;
 
@@ -69,7 +69,13 @@ fn scripted(index: usize) -> SessionEvent {
         session: key(session),
         tool: ReportingTool::ClaudeCode,
         pid: Some(4242),
-        cwd: Some(format!("/work/project-{}", session % 3)),
+        // After its first event, each session runs `cd apps/desktop`.
+        cwd: Some(if index < SESSIONS {
+            format!("/work/project-{}", session % 3)
+        } else {
+            format!("/work/project-{}/apps/desktop", session % 3)
+        }),
+        project_dir: Some(format!("/work/project-{}", session % 3)),
         parent_session: None,
         inbox_socket: None,
         body,
@@ -124,6 +130,12 @@ fn coalesce_in_virtual_time(
     changes: Vec<Vec<SessionState>>,
     gap: Duration,
 ) -> Vec<(Duration, SessionsChanged)> {
+    coalesce_messages(changes.into_iter().map(Change::Committed).collect(), gap)
+}
+
+/// [`coalesce_in_virtual_time`] with any messages; sessions are indexed under their project
+/// folder, as in the app.
+fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, SessionsChanged)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
@@ -133,9 +145,15 @@ fn coalesce_in_virtual_time(
         let start = Instant::now();
         let (sender, receiver) = mpsc::unbounded_channel();
         let (emitted, events) = std_mpsc::channel();
-        let task = tokio::spawn(coalesce::run(receiver, INTERVAL, move |changed| {
-            emitted.send((start.elapsed(), changed)).unwrap();
-        }));
+        let task = tokio::spawn(coalesce::run(
+            receiver,
+            INTERVAL,
+            |state: &SessionState| SessionSummary::from(state),
+            |state: &SessionState| project_folder(state.facts()).map(PathBuf::from),
+            move |changed| {
+                emitted.send((start.elapsed(), changed)).unwrap();
+            },
+        ));
         for changed in changes {
             sender.send(changed).unwrap();
             if !gap.is_zero() {
@@ -225,7 +243,9 @@ fn summaries_carry_the_reducer_state() {
 
     // s0 saw: prompt, tool call, permission.
     assert_eq!(s0.status, SessionStatus::NeedsYou);
-    assert_eq!(s0.cwd.as_deref(), Some("/work/project-0"));
+    assert_eq!(s0.cwd.as_deref(), Some("/work/project-0/apps/desktop"));
+    assert_eq!(s0.project_dir.as_deref(), Some("/work/project-0"));
+    assert_eq!(s0.start_cwd.as_deref(), Some("/work/project-0"));
     assert_eq!(s0.tool, Some(ReportingTool::ClaudeCode));
     assert_eq!(s0.last_prompt_preview.as_deref(), Some("prompt 0"));
     let attention = s0.attention.as_ref().unwrap();
@@ -290,7 +310,7 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 16, "{fields:?}");
+    assert_eq!(fields.len(), 19, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
@@ -320,7 +340,7 @@ fn the_commands_read_sessions_from_the_store() {
         .collect();
 
     let app = mock_app();
-    app.manage(SessionReader::open(&path));
+    app.manage(SessionReader::open(&path, Arc::default()));
 
     let listed = async_runtime::block_on(list_sessions(app.state())).unwrap();
     assert_eq!(listed, expected);
@@ -345,7 +365,7 @@ fn the_commands_read_sessions_from_the_store() {
 fn the_commands_see_new_commits_while_the_writer_holds_its_connection() {
     let dir = TempDir::new().unwrap();
     let path = stored(dir.path(), &script(SESSIONS));
-    let reader = SessionReader::open(&path);
+    let reader = SessionReader::open(&path, Arc::default());
     let mut writer = Store::open(&path).unwrap();
 
     let before = async_runtime::block_on(reader.get(key(0)))
@@ -408,7 +428,8 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
     let (emitted, received) = std_mpsc::channel();
     let running = ingest::start(
         server,
-        changes(move |changed| {
+        // No worktree resolution here: these events name made-up folders.
+        changes(&SessionReader::unavailable(), move |changed| {
             let _ = emitted.send((std::time::Instant::now(), changed));
         }),
     );
@@ -449,7 +470,424 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
     }
 
     // The commands read the same state from the database.
-    let reader = SessionReader::open(&config.database_path);
+    let reader = SessionReader::open(&config.database_path, Arc::default());
     let listed = async_runtime::block_on(reader.list()).unwrap();
     assert_eq!(by_key(listed), finals);
+}
+
+/// The `session.started` of session 0 in `project` (or, from an older helper, with only its
+/// `cwd`).
+fn start_event(project: Option<&Path>, cwd: &Path) -> SessionEvent {
+    SessionEvent {
+        schema_version: SCHEMA_VERSION,
+        id: "e-start".to_owned(),
+        timestamp: Timestamp::from_micros(1_000),
+        session: key(0),
+        tool: ReportingTool::ClaudeCode,
+        pid: None,
+        cwd: Some(cwd.display().to_string()),
+        project_dir: project.map(|project| project.display().to_string()),
+        parent_session: None,
+        inbox_socket: None,
+        body: EventBody::SessionStarted(SessionStarted::default()),
+    }
+}
+
+fn started_in(project: Option<&Path>, cwd: &Path) -> SessionState {
+    nakama_core::reducer::reduce(None, &start_event(project, cwd))
+}
+
+/// Writes a linked worktree of `<root>/repos/app` at `<root>/repos/app-feature` on `branch`, as
+/// `git worktree add` lays it out; returns (main, worktree, its HEAD file).
+fn linked_worktree(root: &Path, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let main = root.join("repos/app");
+    let folder = root.join("repos/app-feature");
+    let git_dir = main.join(".git/worktrees/app-feature");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+    std::fs::write(
+        folder.join(".git"),
+        format!("gitdir: {}\n", git_dir.display()),
+    )
+    .unwrap();
+    (main, folder, git_dir.join("HEAD"))
+}
+
+/// Worktrees with a running resolver, and the folders it reports as changed.
+fn resolving() -> (Arc<Worktrees>, std_mpsc::Receiver<PathBuf>) {
+    let worktrees = Arc::new(Worktrees::start());
+    let (sender, receiver) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
+    (worktrees, receiver)
+}
+
+const RESOLVE_WAIT: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_session_in_a_linked_worktree_carries_its_main_worktree_once_resolved() {
+    let dir = TempDir::new().unwrap();
+    let (main, folder, _) = linked_worktree(dir.path(), "feature");
+    let (worktrees, resolved) = resolving();
+
+    // The session ran `cd src`: the worktree comes from the project folder, not the cwd. The
+    // first lookup does not wait for the disk.
+    let state = started_in(Some(&folder), &folder.join("src"));
+    assert_eq!(SessionSummary::resolved(&state, &worktrees).project, None);
+    assert_eq!(resolved.recv_timeout(RESOLVE_WAIT).unwrap(), folder);
+    let project = SessionSummary::resolved(&state, &worktrees)
+        .project
+        .unwrap();
+    assert_eq!(project.path, main.display().to_string());
+    assert_eq!(
+        project.worktree,
+        Some(Worktree {
+            name: "app-feature".to_owned(),
+            branch: Some("feature".to_owned()),
+        })
+    );
+
+    // The main worktree shares its key; so does an older helper's session, placed by its cwd.
+    let in_main = started_in(Some(&main), &main);
+    SessionSummary::resolved(&in_main, &worktrees);
+    resolved.recv_timeout(RESOLVE_WAIT).unwrap();
+    let main_project = SessionSummary::resolved(&in_main, &worktrees)
+        .project
+        .unwrap();
+    assert_eq!(main_project.key, project.key);
+    assert_eq!(main_project.worktree, None);
+    let older = SessionSummary::resolved(&started_in(None, &folder), &worktrees).project;
+    assert_eq!(older.map(|older| older.key), Some(project.key));
+}
+
+/// A resolver held at a gate until the test opens it, so a test can tell "before the folder was
+/// resolved" from "after" without racing the resolver threads. Each test has its own gate.
+macro_rules! gated_resolver {
+    ($name:ident, $gate:ident) => {
+        static $gate: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+        fn $name(
+            folder: &Path,
+        ) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+            while !*$gate.lock().unwrap() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            nakama_core::worktree::resolve_folder(folder)
+        }
+    };
+}
+
+/// Replaces `path` whole, as git does (write elsewhere, then rename), so a reader never sees it
+/// half written.
+fn replace(path: &Path, text: &str) {
+    let staged = path.with_extension("lock");
+    std::fs::write(&staged, text).unwrap();
+    std::fs::rename(&staged, path).unwrap();
+}
+
+#[test]
+fn list_never_waits_and_rereads_branches() {
+    gated_resolver!(resolve, GATE);
+    let dir = TempDir::new().unwrap();
+    let (_, folder, head) = linked_worktree(dir.path(), "one");
+    let path = stored(dir.path(), &[start_event(Some(&folder), &folder)]);
+    let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
+    let (sender, resolved) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
+    let reader = SessionReader::open(&path, worktrees);
+    let branch = |reader: &SessionReader| {
+        async_runtime::block_on(reader.list()).unwrap()[0]
+            .project
+            .as_ref()
+            .and_then(|project| project.worktree.as_ref())
+            .and_then(|worktree| worktree.branch.clone())
+    };
+
+    // The resolver is held: listing returns at once, without the folder.
+    let started = std::time::Instant::now();
+    assert_eq!(branch(&reader), None);
+    assert!(
+        started.elapsed() < RESOLVE_WAIT,
+        "list waited for the resolver"
+    );
+    *GATE.lock().unwrap() = true;
+    resolved.recv_timeout(RESOLVE_WAIT).unwrap();
+    assert_eq!(branch(&reader).as_deref(), Some("one"));
+
+    // `git switch` in an idle worktree: listing queues a re-read, and the next list shows it.
+    replace(&head, "ref: refs/heads/two\n");
+    branch(&reader);
+    resolved.recv_timeout(RESOLVE_WAIT).unwrap();
+    assert_eq!(branch(&reader).as_deref(), Some("two"));
+}
+
+#[test]
+fn a_resolved_folder_sends_its_sessions_again() {
+    gated_resolver!(resolve, GATE);
+    let dir = TempDir::new().unwrap();
+    let (main, folder, _) = linked_worktree(dir.path(), "feature");
+    let event = start_event(Some(&folder), &folder);
+    let path = stored(dir.path(), std::slice::from_ref(&event));
+    let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
+    let reader = SessionReader::open(&path, worktrees);
+    let (emitted, received) = std_mpsc::channel();
+    let mut on_change = changes(&reader, move |changed| {
+        let _ = emitted.send(changed);
+    });
+
+    // What the store thread does after a commit: hand over the changed state, at once.
+    on_change(vec![nakama_core::reducer::reduce(None, &event)]);
+    let first = received.recv_timeout(RESOLVE_WAIT).expect("sent at once");
+    assert_eq!(
+        first.sessions[0].project, None,
+        "sent before the folder resolved"
+    );
+
+    *GATE.lock().unwrap() = true;
+    let again = received.recv_timeout(RESOLVE_WAIT).expect("sent again");
+    assert_eq!(again.sessions.len(), 1);
+    let project = again.sessions[0].project.clone().unwrap();
+    assert_eq!(project.path, main.display().to_string());
+}
+
+#[test]
+fn a_session_only_listed_is_sent_again_when_its_folder_resolves() {
+    gated_resolver!(resolve, GATE);
+    let dir = TempDir::new().unwrap();
+    let (main, folder, _) = linked_worktree(dir.path(), "feature");
+    let path = stored(dir.path(), &[start_event(Some(&folder), &folder)]);
+    let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
+    let reader = SessionReader::open(&path, worktrees);
+    let (emitted, received) = std_mpsc::channel();
+    let _on_change = changes(&reader, move |changed| {
+        let _ = emitted.send(changed);
+    });
+
+    // An idle session: nothing is committed, the UI only lists it.
+    let listed = async_runtime::block_on(reader.list()).unwrap();
+    assert_eq!(listed[0].project, None);
+    *GATE.lock().unwrap() = true;
+    let again = received.recv_timeout(RESOLVE_WAIT).expect("sent again");
+    assert_eq!(again.sessions[0].key, key(0));
+    assert_eq!(
+        again.sessions[0]
+            .project
+            .as_ref()
+            .map(|project| project.path.clone()),
+        Some(main.display().to_string())
+    );
+}
+
+/// Session 0's state after its first event, and after its first `count` events.
+fn session_zero(count: usize) -> (SessionState, SessionState) {
+    let events: Vec<_> = (0..count * SESSIONS).map(scripted).collect();
+    let (changes, _) = commit_each(&events);
+    let of_zero =
+        |change: &Vec<SessionState>| change.iter().find(|state| *state.key() == key(0)).cloned();
+    let older = changes.iter().find_map(of_zero).unwrap();
+    let newer = changes.iter().rev().find_map(of_zero).unwrap();
+    assert!(newer.last_event_key() > older.last_event_key());
+    (older, newer)
+}
+
+#[test]
+fn an_older_state_never_replaces_a_newer_one() {
+    let (older, newer) = session_zero(3);
+    let newest = |events: &[(Duration, SessionsChanged)]| {
+        apply_all(events.iter().map(|(_, event)| event))
+            .remove(&key(0))
+            .unwrap()
+    };
+    let newer_summary = SessionSummary::from(&newer);
+
+    // Newer then older within one interval, after another session's event opened it.
+    let (opener, _) = commit_each(&[scripted(1)]);
+    let opener = opener.into_iter().flatten().next().unwrap();
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![opener]),
+            Change::Committed(vec![newer.clone()]),
+            Change::Committed(vec![older.clone()]),
+        ],
+        Duration::ZERO,
+    );
+    assert_eq!(newest(&emitted), newer_summary);
+
+    // A state read for a command before a newer commit, arriving after it, then the folder
+    // resolving: what is sent again is the newer state.
+    let folder = PathBuf::from(project_folder(newer.facts()).unwrap());
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![newer]),
+            Change::Seen(vec![older]),
+            Change::Resolved(folder),
+        ],
+        Duration::from_millis(1),
+    );
+    assert_eq!(emitted.len(), 2, "the commit, then the resend");
+    assert_eq!(newest(&emitted), newer_summary);
+}
+
+#[test]
+fn a_resolved_folder_resends_only_its_sessions() {
+    let events: Vec<_> = (0..SESSIONS).map(scripted).collect();
+    let (changes, _) = commit_each(&events);
+    let states: Vec<SessionState> = changes.into_iter().flatten().collect();
+    // Sessions 0, 3 and 6 are in `/work/project-0`; one of them was only listed.
+    let (committed, listed): (Vec<_>, Vec<_>) =
+        states.into_iter().partition(|state| *state.key() != key(6));
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(committed),
+            Change::Seen(listed),
+            Change::Resolved(PathBuf::from("/work/project-0")),
+            Change::Resolved(PathBuf::from("/work/nowhere")),
+        ],
+        Duration::from_millis(1),
+    );
+    let mut resent: Vec<_> = emitted[1]
+        .1
+        .sessions
+        .iter()
+        .map(|summary| summary.key.id.clone())
+        .collect();
+    resent.sort();
+    assert_eq!(resent, ["s0", "s3", "s6"]);
+    assert_eq!(emitted.len(), 2);
+}
+
+/// The resolver starts on a folder only once it is queued. If the states a command read are
+/// already reported by then, the change events index those sessions before the folder's answer can
+/// arrive, and send them again when it does. This resolver records, as it starts on each folder,
+/// whether that report was on the channel.
+macro_rules! checking_resolver {
+    ($name:ident, $seen:ident, $reported:ident, $calls:ident) => {
+        static $seen: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Change>>> =
+            std::sync::Mutex::new(None);
+        static $reported: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static $calls: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+        fn $name(
+            folder: &Path,
+        ) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+            if let Some(receiver) = $seen.lock().unwrap().as_mut() {
+                while let Ok(change) = receiver.try_recv() {
+                    if matches!(change, Change::Seen(_)) {
+                        $reported.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+            let reported = $reported.load(std::sync::atomic::Ordering::SeqCst);
+            $calls.lock().unwrap().push(reported);
+            nakama_core::worktree::resolve_folder(folder)
+        }
+    };
+}
+
+/// Sessions 0..count, each started in its own folder under `root`.
+fn in_own_folders(root: &Path, count: usize) -> Vec<SessionEvent> {
+    (0..count)
+        .map(|index| {
+            let folder = root.join(format!("repos/app-{index}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut event = start_event(Some(&folder), &folder);
+            event.session = key(index);
+            event.id = format!("e-start-{index}");
+            event
+        })
+        .collect()
+}
+
+/// A reader on `path` whose command reads are reported to a channel the test holds.
+fn reporting_reader(
+    path: &Path,
+    resolver: nakama_core::worktree::Resolver,
+) -> (
+    SessionReader,
+    mpsc::UnboundedSender<Change>,
+    mpsc::UnboundedReceiver<Change>,
+) {
+    let reader = SessionReader::open(
+        path,
+        Arc::new(Worktrees::start_with(resolver, Duration::from_secs(60))),
+    );
+    let (sender, receiver) = mpsc::unbounded_channel();
+    reader.seen.set(sender.downgrade()).unwrap();
+    (reader, sender, receiver)
+}
+
+fn wait_for_calls(calls: &std::sync::Mutex<Vec<bool>>, count: usize) -> Vec<bool> {
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    loop {
+        let seen = calls.lock().unwrap().clone();
+        if seen.len() >= count {
+            return seen;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the resolver never ran"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn list_reports_its_sessions_before_queueing_their_folders() {
+    checking_resolver!(resolve, SEEN, REPORTED, CALLS);
+    const COUNT: usize = 50;
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &in_own_folders(dir.path(), COUNT));
+    let (reader, _sender, receiver) = reporting_reader(&path, resolve);
+    *SEEN.lock().unwrap() = Some(receiver);
+
+    async_runtime::block_on(reader.list()).unwrap();
+    let calls = wait_for_calls(&CALLS, COUNT);
+    assert!(calls.iter().all(|reported| *reported), "{calls:?}");
+}
+
+#[test]
+fn get_reports_its_session_before_queueing_its_folder() {
+    checking_resolver!(resolve, SEEN, REPORTED, CALLS);
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &in_own_folders(dir.path(), 1));
+    let (reader, _sender, receiver) = reporting_reader(&path, resolve);
+    *SEEN.lock().unwrap() = Some(receiver);
+
+    async_runtime::block_on(reader.get(key(0))).unwrap();
+    assert_eq!(wait_for_calls(&CALLS, 1), [true]);
+}
+
+#[test]
+fn a_session_resumed_in_another_folder_is_resent_for_its_new_folder() {
+    // `claude --resume <id>` from another folder: the newer `session.started` moves the project
+    // folder (and the session out of the old folder's index).
+    let resumed = |folder: &str, micros: u64, state: Option<SessionState>| {
+        let mut event = start_event(Some(Path::new(folder)), Path::new(folder));
+        event.id = format!("e-{micros}");
+        event.timestamp = Timestamp::from_micros(micros);
+        nakama_core::reducer::reduce(state, &event)
+    };
+    let first = resumed("/work/a", 1_000, None);
+    let moved = resumed("/work/b", 2_000, Some(first.clone()));
+    assert_eq!(project_folder(moved.facts()), Some("/work/b"));
+
+    // Each message in an interval of its own: two commits, then the two folders resolving.
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![first]),
+            Change::Committed(vec![moved]),
+            Change::Resolved(PathBuf::from("/work/a")),
+            Change::Resolved(PathBuf::from("/work/b")),
+        ],
+        INTERVAL * 2,
+    );
+    let folders: Vec<_> = emitted
+        .iter()
+        .map(|(_, event)| event.sessions[0].project_dir.clone().unwrap())
+        .collect();
+    // The old folder resends nothing; the new one resends the session.
+    assert_eq!(folders, ["/work/a", "/work/b", "/work/b"]);
 }

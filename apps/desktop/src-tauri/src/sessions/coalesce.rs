@@ -2,12 +2,19 @@
 //!
 //! A burst of tool events changes the same few sessions many times a second. [`run`] sends the
 //! first change after a quiet spell at once, so a status change shows without delay, then at most
-//! one event per interval. Changes that arrive in between are merged, keeping the newest summary
-//! of each session, and go out together when the interval ends: the last change always arrives.
+//! one event per interval. Changes that arrive in between are merged and go out together when the
+//! interval ends: the last change always arrives.
+//!
+//! The task keeps the newest state of every session it has seen, and builds summaries only when
+//! an event goes out, so an event always carries each session's newest state and the newest
+//! answer about its project folder. A session is sent again when its folder's answer arrives
+//! ([`Change::Resolved`]), from that kept state, without reading the store; a folder → sessions
+//! index finds them.
 //!
 //! Time comes from [`tokio::time`], so tests run it in virtual time with a paused clock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nakama_core::reducer::SessionState;
@@ -20,63 +27,145 @@ use super::{SessionSummary, SessionsChanged};
 /// The shortest time between two events: at most five per second.
 pub const INTERVAL: Duration = Duration::from_millis(200);
 
+/// What the task is told.
+#[derive(Debug)]
+pub enum Change {
+    /// States the ingest server committed, in commit order. Sent to the UI.
+    Committed(Vec<SessionState>),
+    /// States read from the store for a command, which the UI already has. Kept only for sessions
+    /// the task has not seen yet (a committed state is never older than a read one it replaces),
+    /// so their sessions can be sent again when their folder resolves. Not sent.
+    Seen(Vec<SessionState>),
+    /// A project folder's answer arrived or changed: its sessions are sent again.
+    Resolved(PathBuf),
+}
+
 /// Emits the changes from `changes` through `emit`, at most one event per `interval`, until the
-/// sending side is dropped and everything it sent has been emitted.
+/// sending side is dropped and everything it sent has been emitted. Each session's summary is
+/// built through `summarize` when its event goes out; `folder` names the project folder a state's
+/// session is indexed under.
 pub async fn run(
-    mut changes: UnboundedReceiver<Vec<SessionState>>,
+    mut changes: UnboundedReceiver<Change>,
     interval: Duration,
+    summarize: impl Fn(&SessionState) -> SessionSummary,
+    folder: impl Fn(&SessionState) -> Option<PathBuf>,
     mut emit: impl FnMut(SessionsChanged),
 ) {
-    let mut pending = Pending::default();
+    let mut sessions = Sessions::default();
     // The earliest the next event may go out; `None` until the first one has.
     let mut next_emit: Option<Instant> = None;
-    while let Some(changed) = changes.recv().await {
-        pending.extend(&changed);
+    while let Some(change) = changes.recv().await {
+        sessions.apply(change, &folder);
+        if sessions.pending.is_empty() {
+            continue;
+        }
         if let Some(at) = next_emit {
             // Returns at once when the interval has already passed.
             tokio::time::sleep_until(at).await;
         }
         // Take everything that arrived meanwhile, so the event carries the newest state.
-        while let Ok(changed) = changes.try_recv() {
-            pending.extend(&changed);
+        while let Ok(change) = changes.try_recv() {
+            sessions.apply(change, &folder);
         }
-        if pending.is_empty() {
-            continue;
-        }
-        emit(pending.take());
+        emit(sessions.take(&summarize));
         next_emit = Some(Instant::now() + interval);
     }
 }
 
-/// The sessions changed since the last event: the newest summary of each, in the order the
-/// sessions first changed.
+/// The newest state of every session seen, which sessions changed since the last event, and which
+/// sessions are in each project folder.
+///
+/// Sessions are never forgotten: nothing deletes sessions yet. TODO(ING-6): when retention deletes
+/// a session from the store, remove it here too (and from the index), so a later
+/// [`Change::Resolved`] cannot send a deleted session back to the UI.
 #[derive(Debug, Default)]
-struct Pending {
-    sessions: Vec<SessionSummary>,
-    index: HashMap<SessionKey, usize>,
+struct Sessions {
+    states: HashMap<SessionKey, SessionState>,
+    by_folder: HashMap<PathBuf, HashSet<SessionKey>>,
+    folder_of: HashMap<SessionKey, PathBuf>,
+    /// Sessions to send, in the order they first changed since the last event.
+    pending: Vec<SessionKey>,
+    queued: HashSet<SessionKey>,
 }
 
-impl Pending {
-    fn extend(&mut self, changed: &[SessionState]) {
-        for state in changed {
-            let summary = SessionSummary::from(state);
-            if let Some(&at) = self.index.get(&summary.key) {
-                self.sessions[at] = summary;
-            } else {
-                self.index.insert(summary.key.clone(), self.sessions.len());
-                self.sessions.push(summary);
+impl Sessions {
+    fn apply(&mut self, change: Change, folder: impl Fn(&SessionState) -> Option<PathBuf>) {
+        match change {
+            Change::Committed(states) => {
+                for state in states {
+                    let key = state.key().clone();
+                    if self.keep(state, &folder, false) {
+                        self.mark(key);
+                    }
+                }
+            }
+            Change::Seen(states) => {
+                for state in states {
+                    self.keep(state, &folder, true);
+                }
+            }
+            Change::Resolved(resolved) => {
+                let keys: Vec<_> = self
+                    .by_folder
+                    .get(&resolved)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    self.mark(key);
+                }
             }
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.sessions.is_empty()
+    /// Keeps `state` unless the kept one is newer: by the reducer's order of its newest event,
+    /// and, for a state read for a command, unless one is kept at all. Whether it was kept.
+    fn keep(
+        &mut self,
+        state: SessionState,
+        folder: impl Fn(&SessionState) -> Option<PathBuf>,
+        only_if_new: bool,
+    ) -> bool {
+        let key = state.key().clone();
+        if let Some(kept) = self.states.get(&key)
+            && (only_if_new || kept.last_event_key() > state.last_event_key())
+        {
+            return false;
+        }
+        if let Some(old) = self.folder_of.remove(&key)
+            && let Some(keys) = self.by_folder.get_mut(&old)
+        {
+            keys.remove(&key);
+            if keys.is_empty() {
+                self.by_folder.remove(&old);
+            }
+        }
+        if let Some(path) = folder(&state) {
+            self.by_folder
+                .entry(path.clone())
+                .or_default()
+                .insert(key.clone());
+            self.folder_of.insert(key.clone(), path);
+        }
+        self.states.insert(key, state);
+        true
     }
 
-    fn take(&mut self) -> SessionsChanged {
-        self.index.clear();
+    fn mark(&mut self, key: SessionKey) {
+        if self.queued.insert(key.clone()) {
+            self.pending.push(key);
+        }
+    }
+
+    fn take(&mut self, summarize: impl Fn(&SessionState) -> SessionSummary) -> SessionsChanged {
+        self.queued.clear();
         SessionsChanged {
-            sessions: std::mem::take(&mut self.sessions),
+            sessions: std::mem::take(&mut self.pending)
+                .iter()
+                .filter_map(|key| self.states.get(key))
+                .map(summarize)
+                .collect(),
         }
     }
 }

@@ -22,14 +22,17 @@
 
 pub mod coalesce;
 
+use coalesce::Change;
+
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use nakama_core::reducer::{SessionState, Status};
+use nakama_core::reducer::{SessionFacts, SessionState, Status};
 use nakama_core::store::{Store, StoreError};
+use nakama_core::worktree::{Resolution, Worktrees};
 use nakama_schema::{AttentionRequest, EventKind, ReportingTool, SessionKey, Timestamp};
 use serde::Serialize;
 use specta::Type;
@@ -83,6 +86,30 @@ pub struct Attention {
     pub since: Timestamp,
 }
 
+/// Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
+/// `start_cwd`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ProjectLocation {
+    /// What Home groups sessions by: the repository's main worktree when the folder is a linked
+    /// git worktree, else the folder, with symlinks resolved so one repository reached through
+    /// two paths is one card.
+    pub key: String,
+    /// The same folder as written, for the card: the main worktree as git names it, or the
+    /// project folder as the agent reported it.
+    pub path: String,
+    /// Set when the project folder is a linked git worktree.
+    pub worktree: Option<Worktree>,
+}
+
+/// A linked git worktree, so its sessions can be told apart from the rest of the repository's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Worktree {
+    /// The worktree folder's own name, such as `app-feature`.
+    pub name: String,
+    /// The branch checked out in it, when `HEAD` names one.
+    pub branch: Option<String>,
+}
+
 /// The error marker a failed turn leaves on an Idle session (PRD 03 FR-11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct TurnError {
@@ -102,10 +129,23 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     /// When the status last changed.
     pub status_since: Timestamp,
-    /// The session's title, once the agent has reported one.
+    /// The session's title, once the agent has reported one. Claude Code reports only a custom
+    /// title (`--name`, `/rename`), so most sessions have none.
     pub title: Option<String>,
-    /// The working directory; sessions are grouped into projects by it.
+    /// The working directory as of the newest event. It follows the shell (`cd`), so it is not
+    /// what Home groups by.
     pub cwd: Option<String>,
+    /// The project folder the session was started in (`CLAUDE_PROJECT_DIR`), which never follows
+    /// `cd`. Home groups sessions into projects by it.
+    pub project_dir: Option<String>,
+    /// The working directory where the session started (the newest session start that reported
+    /// one, else the first event that did). Home groups by it when there is no `project_dir`:
+    /// older helpers and agents that report no project folder.
+    pub start_cwd: Option<String>,
+    /// Where Home puts the session: its project folder (`project_dir`, else `start_cwd`) as the
+    /// backend resolved it, under the main worktree when it is a linked git worktree. `null` until
+    /// the folder has been looked at; the session is sent again once it has.
+    pub project: Option<ProjectLocation>,
     /// The tool whose hooks report the session (Claude Code, a background job, another agent).
     pub tool: Option<ReportingTool>,
     /// The session that started this one, for a sub-session or background job.
@@ -141,6 +181,9 @@ impl From<&SessionState> for SessionSummary {
             status_since: state.status_since(),
             title: facts.title.get().cloned(),
             cwd: facts.cwd.get().cloned(),
+            project_dir: facts.project_dir.get().cloned(),
+            start_cwd: facts.start_cwd.get().cloned(),
+            project: None,
             tool: facts.tool.get().cloned(),
             parent_session: facts.parent_session.get().cloned(),
             running_tool: state.running_tool().map(|tool| RunningTool {
@@ -164,6 +207,54 @@ impl From<&SessionState> for SessionSummary {
             first_event_at: state.first_event_at(),
             last_event_at: state.last_event_at(),
             last_event_kind: state.last_event_kind(),
+        }
+    }
+}
+
+impl SessionSummary {
+    /// The summary of `state`, with where Home puts its project folder as far as `worktrees`
+    /// knows. Never waits on the disk: a folder not resolved yet has no `project`, and its
+    /// sessions are sent again once it is (see [`changes`]).
+    pub fn resolved(state: &SessionState, worktrees: &Worktrees) -> Self {
+        let mut summary = Self::from(state);
+        summary.project = project_folder(state.facts())
+            .and_then(|folder| worktrees.get(Path::new(folder)))
+            .map(ProjectLocation::from);
+        summary
+    }
+}
+
+impl From<Resolution> for ProjectLocation {
+    fn from(resolution: Resolution) -> Self {
+        Self {
+            key: resolution.key.to_string_lossy().into_owned(),
+            path: resolution.path.to_string_lossy().into_owned(),
+            worktree: resolution.worktree.map(|worktree| Worktree {
+                name: worktree.name,
+                branch: worktree.branch,
+            }),
+        }
+    }
+}
+
+/// The folder Home places a session by: `project_dir`, else `start_cwd`. Blank reads as none.
+fn project_folder(facts: &SessionFacts) -> Option<&str> {
+    [facts.project_dir.get(), facts.start_cwd.get()]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .find(|folder| !folder.trim().is_empty())
+}
+
+/// Queues each session's project folder for the resolver, which re-reads a worktree's branch or
+/// resolves a folder seen for the first time. Never waits.
+fn refresh_worktrees<'a>(
+    states: impl IntoIterator<Item = &'a SessionState>,
+    worktrees: &Worktrees,
+) {
+    for state in states {
+        if let Some(folder) = project_folder(state.facts()) {
+            worktrees.refresh(Path::new(folder));
         }
     }
 }
@@ -207,16 +298,24 @@ impl From<StoreError> for SessionsError {
 #[derive(Debug, Clone)]
 pub struct SessionReader {
     store: Option<Arc<Mutex<Store>>>,
+    worktrees: Arc<Worktrees>,
+    /// Where the states a command read are reported, once [`changes`] has started: so a session
+    /// that has not changed since the app started is still sent again when its folder resolves.
+    seen: Arc<OnceLock<mpsc::WeakUnboundedSender<Change>>>,
 }
 
 impl SessionReader {
     /// Opens a connection to the database at `path`, which the ingest server has already opened
     /// and brought up to date. When that fails, the reason is logged and every read returns
     /// [`SessionsError::Unavailable`].
-    pub fn open(path: &Path) -> Self {
+    ///
+    /// Summaries carry each project folder's worktree, cached in `worktrees`.
+    pub fn open(path: &Path, worktrees: Arc<Worktrees>) -> Self {
         match Store::open(path) {
             Ok(store) => Self {
                 store: Some(Arc::new(Mutex::new(store))),
+                worktrees,
+                seen: Arc::default(),
             },
             Err(error) => {
                 tracing::error!(%error, "the session database could not be opened for reading");
@@ -226,8 +325,12 @@ impl SessionReader {
     }
 
     /// A reader with no database, for when the ingest server could not start.
-    pub const fn unavailable() -> Self {
-        Self { store: None }
+    pub fn unavailable() -> Self {
+        Self {
+            store: None,
+            worktrees: Arc::default(),
+            seen: Arc::default(),
+        }
     }
 
     /// Runs `read` on Tauri's blocking pool, with the connection to itself.
@@ -250,16 +353,42 @@ impl SessionReader {
         .map_err(SessionsError::from)
     }
 
-    /// Every session, most recently active first.
+    /// Every session's state, most recently active first.
+    async fn states(&self) -> Result<Vec<SessionState>, SessionsError> {
+        self.read(Store::sessions).await
+    }
+
+    /// Every session, most recently active first. Summaries are built after the store's lock is
+    /// released, and each worktree's branch is queued for a re-read: a branch switched in an idle
+    /// worktree shows in a later `sessions_changed`.
     async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
-        self.read(|store| Ok(store.sessions()?.iter().map(SessionSummary::from).collect()))
-            .await
+        let states = self.states().await?;
+        // Reported before any folder is queued, so the change events index these sessions before
+        // a folder's answer can arrive, and send them again when it does.
+        self.report_seen(states.clone());
+        refresh_worktrees(&states, &self.worktrees);
+        Ok(states
+            .iter()
+            .map(|state| SessionSummary::resolved(state, &self.worktrees))
+            .collect())
     }
 
     /// One session, or `None` when there is no session with that key.
     async fn get(&self, key: SessionKey) -> Result<Option<SessionSummary>, SessionsError> {
-        self.read(move |store| Ok(store.session(&key)?.as_ref().map(SessionSummary::from)))
-            .await
+        let state = self.read(move |store| store.session(&key)).await?;
+        // Before queueing the folder: see `list`.
+        self.report_seen(state.iter().cloned().collect());
+        refresh_worktrees(&state, &self.worktrees);
+        Ok(state
+            .as_ref()
+            .map(|state| SessionSummary::resolved(state, &self.worktrees)))
+    }
+
+    /// Hands states a command read to the change events, if they have started.
+    fn report_seen(&self, states: Vec<SessionState>) {
+        if let Some(seen) = self.seen.get().and_then(mpsc::WeakUnboundedSender::upgrade) {
+            let _ = seen.send(Change::Seen(states));
+        }
     }
 }
 
@@ -289,13 +418,40 @@ pub async fn get_session(
 ///
 /// The callback only queues the changes, so the store thread never waits on the UI. The task ends
 /// once the callback is dropped (the server stopped), after emitting what was still queued.
+///
+/// Project folders are resolved on the reader's [`Worktrees`] threads, never on the store thread:
+/// the callback only queues each changed session's folder. When a folder's answer arrives or its
+/// worktree's branch changes, the sessions in it are sent again with the next event, from the
+/// newest states the task keeps (see [`coalesce`]); the store is not read.
 pub fn changes(
+    reader: &SessionReader,
     emit: impl FnMut(SessionsChanged) + Send + 'static,
 ) -> impl FnMut(Vec<SessionState>) + Send + 'static {
     let (sender, receiver) = mpsc::unbounded_channel();
-    async_runtime::spawn(coalesce::run(receiver, coalesce::INTERVAL, emit));
+    let worktrees = Arc::clone(&reader.worktrees);
+    let cache = Arc::clone(&worktrees);
+    let summarize = move |state: &SessionState| SessionSummary::resolved(state, &cache);
+    let folder = |state: &SessionState| project_folder(state.facts()).map(PathBuf::from);
+    async_runtime::spawn(coalesce::run(
+        receiver,
+        coalesce::INTERVAL,
+        summarize,
+        folder,
+        emit,
+    ));
+
+    // Weak, so the task still ends once the callback below is dropped.
+    let _ = reader.seen.set(sender.downgrade());
+    let resolved = sender.downgrade();
+    worktrees.on_change(move |folder| {
+        if let Some(resolved) = resolved.upgrade() {
+            let _ = resolved.send(Change::Resolved(folder.to_path_buf()));
+        }
+    });
+
     move |changed| {
+        refresh_worktrees(&changed, &worktrees);
         // Fails only once the task is gone, when nobody is listening any more.
-        let _ = sender.send(changed);
+        let _ = sender.send(Change::Committed(changed));
     }
 }

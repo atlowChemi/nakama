@@ -15,6 +15,16 @@ export function agoUs(seconds: number): number {
 
 export const HOME = '/Users/dev';
 
+/**
+ * A session's folders, all set to `dir`: its project folder, the working directory it started in
+ * and its current one. `null` sets none of them.
+ */
+export function folder(
+  dir: string | null,
+): Pick<SessionSummary, 'cwd' | 'project_dir' | 'start_cwd'> {
+  return { cwd: dir, project_dir: dir, start_cwd: dir };
+}
+
 /** An Idle Claude Code session in `/Users/dev/work/alpha`, changed as given. */
 export function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -22,7 +32,8 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     status: 'idle',
     status_since: agoUs(60),
     title: `Session ${id}`,
-    cwd: `${HOME}/work/alpha`,
+    ...folder(`${HOME}/work/alpha`),
+    project: null,
     tool: { kind: 'claude_code' },
     parent_session: null,
     running_tool: null,
@@ -40,9 +51,10 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
 
 /**
  * Three projects and a session without a directory, in every status:
- * - alpha: a permission wait (4m), a question wait (12m), two working sessions and an idle one;
+ * - alpha: a permission wait (4m), a question wait (12m), two working sessions (one ran `cd` into
+ *   a subfolder) and an idle one;
  * - beta (written with a trailing slash once): one working, one ended;
- * - /srv/gamma, outside home: one idle;
+ * - /srv/gamma, outside home: one idle, from an older helper (no project folder, then `cd docs`);
  * - no directory: one idle.
  */
 export function fixture(): SessionSummary[] {
@@ -50,7 +62,7 @@ export function fixture(): SessionSummary[] {
   const beta = `${HOME}/work/beta`;
   return [
     summary('a-perm', {
-      cwd: alpha,
+      ...folder(alpha),
       status: 'needs_you',
       status_since: agoUs(240),
       title: 'Hook helper',
@@ -61,7 +73,7 @@ export function fixture(): SessionSummary[] {
       last_event_kind: 'attention.requested',
     }),
     summary('a-question', {
-      cwd: alpha,
+      ...folder(alpha),
       status: 'needs_you',
       status_since: agoUs(720),
       title: 'Stream review',
@@ -72,7 +84,7 @@ export function fixture(): SessionSummary[] {
       last_event_kind: 'attention.requested',
     }),
     summary('a-work-new', {
-      cwd: alpha,
+      ...folder(alpha),
       status: 'working',
       status_since: agoUs(15),
       title: 'Schema tests',
@@ -80,23 +92,24 @@ export function fixture(): SessionSummary[] {
       last_event_kind: 'tool.started',
     }),
     summary('a-work-old', {
-      cwd: alpha,
+      ...folder(alpha),
+      cwd: `${alpha}/crates/core`,
       status: 'working',
       status_since: agoUs(120),
       title: 'Restore fixes',
       running_tool: { tool_name: 'Bash', summary: 'pnpm test', since: agoUs(40) },
       last_event_kind: 'tool.started',
     }),
-    summary('a-idle', { cwd: alpha, status_since: agoUs(1500), title: 'Vault backup PR' }),
+    summary('a-idle', { ...folder(alpha), status_since: agoUs(1500), title: 'Vault backup PR' }),
     summary('b-work', {
-      cwd: beta,
+      ...folder(beta),
       status: 'working',
       status_since: agoUs(30),
       title: 'Socket server',
       last_event_kind: 'turn.started',
     }),
     summary('b-ended', {
-      cwd: `${beta}/`,
+      ...folder(`${beta}/`),
       status: 'ended',
       status_since: agoUs(7200),
       title: null,
@@ -104,7 +117,13 @@ export function fixture(): SessionSummary[] {
       end_reason: 'logout',
       last_event_kind: 'session.ended',
     }),
-    summary('g-idle', { cwd: '/srv/gamma', status_since: agoUs(10800), title: 'Portfolio' }),
-    summary('n-idle', { cwd: null, status_since: agoUs(300), title: 'Scratch' }),
+    summary('g-idle', {
+      ...folder('/srv/gamma'),
+      project_dir: null,
+      cwd: '/srv/gamma/docs',
+      status_since: agoUs(10800),
+      title: 'Portfolio',
+    }),
+    summary('n-idle', { ...folder(null), status_since: agoUs(300), title: 'Scratch' }),
   ];
 }

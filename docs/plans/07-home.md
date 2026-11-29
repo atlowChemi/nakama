@@ -9,7 +9,8 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-4, SHL-1
-- **Build:** The Home screen's Projects section: sessions grouped by working directory, each project
+- **Build:** The Home screen's Projects section: sessions grouped by project folder (linked git
+  worktrees under their main worktree, rows labelled with the worktree's branch), each project
   with name, path and status summary, each row with status pill, title, meta (the current tool, or
   the last event's kind when none runs, and the end reason on an Ended row) and time in status,
   updating live from `sessions_changed`. The launcher in the meta line arrives with ING-7 and the
@@ -68,3 +69,20 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Tests:** Fixtures with unread and non-Claude sessions render as designed; ordering; the Idle card
   count.
 - **Done when:** PRD 07 FR-5a is met.
+
+### HOM-6 · Pinned projects
+
+- **Issue:** [#170](https://github.com/atlowChemi/nakama/issues/170)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HOM-1
+- **Build:** Pin and unpin a project card on Home. Pinned projects come first, in the order they were
+  pinned; the rest follow alphabetically (name, then path, as `compareProjects` sorts them today).
+  A pin is keyed by the project folder, persists in the session database, and keeps an ended-only
+  project on Home past the ended-project TTL. Status never moves a card (PRD 07 FR-8).
+- **Touches:** `apps/desktop/src/screens/home/**`, `apps/desktop/src-tauri/src/**`,
+  `crates/nakama-core/src/store/**`
+- **Tests:** Pinned first in pin order, the rest alphabetical; unpinning returns a card to its
+  alphabetical place; pins survive a store reopen; a pinned ended-only project stays past the TTL;
+  the pin control is keyboard-reachable and labelled.
+- **Done when:** PRD 07 FR-5b is met.

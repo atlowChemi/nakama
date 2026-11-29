@@ -213,6 +213,26 @@ export type InstallerErrorKind =
 /**  Whether a diff line is unchanged, added or removed. */
 export type LineChange = "unchanged" | "added" | "removed";
 
+/**
+ *  Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
+ *  `start_cwd`).
+ */
+export type ProjectLocation = {
+	/**
+	 *  What Home groups sessions by: the repository's main worktree when the folder is a linked
+	 *  git worktree, else the folder, with symlinks resolved so one repository reached through
+	 *  two paths is one card.
+	 */
+	key: string,
+	/**
+	 *  The same folder as written, for the card: the main worktree as git names it, or the
+	 *  project folder as the agent reported it.
+	 */
+	path: string,
+	/**  Set when the project folder is a linked git worktree. */
+	worktree: Worktree | null,
+};
+
 /**  Where a question came from. */
 export type QuestionOrigin = 
 /**  The agent's question tool (`AskUserQuestion`), asked mid-turn. */
@@ -361,10 +381,33 @@ export type SessionSummary = {
 	status: SessionStatus,
 	/**  When the status last changed. */
 	status_since: Timestamp,
-	/**  The session's title, once the agent has reported one. */
+	/**
+	 *  The session's title, once the agent has reported one. Claude Code reports only a custom
+	 *  title (`--name`, `/rename`), so most sessions have none.
+	 */
 	title: string | null,
-	/**  The working directory; sessions are grouped into projects by it. */
+	/**
+	 *  The working directory as of the newest event. It follows the shell (`cd`), so it is not
+	 *  what Home groups by.
+	 */
 	cwd: string | null,
+	/**
+	 *  The project folder the session was started in (`CLAUDE_PROJECT_DIR`), which never follows
+	 *  `cd`. Home groups sessions into projects by it.
+	 */
+	project_dir: string | null,
+	/**
+	 *  The working directory where the session started (the newest session start that reported
+	 *  one, else the first event that did). Home groups by it when there is no `project_dir`:
+	 *  older helpers and agents that report no project folder.
+	 */
+	start_cwd: string | null,
+	/**
+	 *  Where Home puts the session: its project folder (`project_dir`, else `start_cwd`) as the
+	 *  backend resolved it, under the main worktree when it is a linked git worktree. `null` until
+	 *  the folder has been looked at; the session is sent again once it has.
+	 */
+	project: ProjectLocation | null,
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
 	tool: ReportingTool | null,
 	/**  The session that started this one, for a sub-session or background job. */
@@ -441,6 +484,14 @@ export type TurnError = {
 	message: string | null,
 	/**  When the turn failed, in microseconds since 1970. */
 	at: Timestamp,
+};
+
+/**  A linked git worktree, so its sessions can be told apart from the rest of the repository's. */
+export type Worktree = {
+	/**  The worktree folder's own name, such as `app-feature`. */
+	name: string,
+	/**  The branch checked out in it, when `HEAD` names one. */
+	branch: string | null,
 };
 
 /* Tauri Specta runtime */

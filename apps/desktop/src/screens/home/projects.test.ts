@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SessionStatus, SessionSummary } from '../../bindings';
-import { fixture, HOME, summary } from './fixtures';
+import { fixture, folder, HOME, summary } from './fixtures';
 import {
   displayPath,
   emptyState,
@@ -10,12 +10,16 @@ import {
   hiddenEndedText,
   MAX_ENDED_ROWS,
   NO_DIRECTORY_NAME,
+  projectFolder,
+  projectKey,
+  projectPath,
   projectName,
   sessionHref,
   sessionMeta,
   sessionsErrorText,
   sessionTitle,
   summarize,
+  worktreeLabel,
 } from './projects';
 
 const ids = (sessions: readonly { key: { id: string } }[]): string[] =>
@@ -23,10 +27,10 @@ const ids = (sessions: readonly { key: { id: string } }[]): string[] =>
 
 /** A session in `/w/one` or `/w/two`, for the card-order test. */
 const one = (status: SessionStatus, since: number): SessionSummary =>
-  summary('one', { cwd: '/w/one', status, status_since: since });
+  summary('one', { ...folder('/w/one'), status, status_since: since });
 const two = (status: SessionStatus, since: number): SessionSummary =>
   summary('two', {
-    cwd: '/w/two',
+    ...folder('/w/two'),
     status,
     status_since: since,
     attention:
@@ -67,9 +71,129 @@ describe('groupProjects', () => {
     expect(alpha?.counts).toEqual({ needs_you: 2, working: 2, idle: 1, ended: 0 });
   });
 
+  it('keeps a session that changes folder in its card, whatever order cards are in', () => {
+    // A session in ~/repos/app runs `cd apps/desktop`, then goes somewhere else entirely.
+    const app = `${HOME}/repos/app`;
+    const others = [
+      summary('a', folder(`${HOME}/repos/api`)),
+      summary('z', folder(`${HOME}/repos/zeta`)),
+    ];
+    const at = (cwd: string) =>
+      groupProjects([...others, summary('s', { ...folder(app), cwd, status: 'working' })], {
+        home: HOME,
+      }).map(({ name, path, sessions }) => ({ name, path, sessions: ids(sessions) }));
+
+    const before = at(app);
+    expect(before).toEqual([
+      { name: 'api', path: '~/repos/api', sessions: ['a'] },
+      { name: 'app', path: '~/repos/app', sessions: ['s'] },
+      { name: 'zeta', path: '~/repos/zeta', sessions: ['z'] },
+    ]);
+    // No "desktop" card appears, and the cards keep their alphabetical order.
+    expect(at(`${app}/apps/desktop`)).toEqual(before);
+    expect(at('/somewhere/else')).toEqual(before);
+  });
+
+  it('groups by the project folder, else the folder the session started in, never the current one', () => {
+    expect(
+      projectFolder(summary('p', { project_dir: '/w/app/', start_cwd: '/w/app/src', cwd: '/w/x' })),
+    ).toBe('/w/app');
+    // An older helper or another agent: no project folder.
+    expect(
+      projectFolder(summary('s', { project_dir: null, start_cwd: '/w/app', cwd: '/w/app/src' })),
+    ).toBe('/w/app');
+    expect(
+      projectFolder(summary('b', { project_dir: ' ', start_cwd: '/w/app', cwd: '/w/x' })),
+    ).toBe('/w/app');
+    expect(
+      projectFolder(summary('n', { project_dir: null, start_cwd: null, cwd: '/w/x' })),
+    ).toBeNull();
+
+    const projects = groupProjects(
+      [
+        summary('new', { project_dir: '/w/app', start_cwd: '/w/app', cwd: '/w/app/apps/desktop' }),
+        summary('old', { project_dir: null, start_cwd: '/w/app', cwd: '/w/app/docs' }),
+        summary('none', { project_dir: null, start_cwd: null, cwd: '/w/app/docs' }),
+      ],
+      { home: HOME },
+    );
+    expect(projects.map(({ id, sessions }) => ({ id, sessions: ids(sessions) }))).toEqual([
+      { id: '/w/app', sessions: ['new', 'old'] },
+      { id: '', sessions: ['none'] },
+    ]);
+  });
+
+  it("groups a repository's worktrees in one card, still alphabetical by repository", () => {
+    // `~/repos` is a symlink to `/Volumes/data/repos`: the backend's key resolves it, and git
+    // names the sibling worktree's main worktree by its physical path.
+    const app = `${HOME}/repos/app`;
+    const key = '/Volumes/data/repos/app';
+    const inWorktree = (id: string, dir: string, branch: string | null): SessionSummary =>
+      summary(id, {
+        ...folder(dir),
+        project: {
+          key,
+          path: key,
+          worktree: { name: dir.slice(dir.lastIndexOf('/') + 1), branch },
+        },
+      });
+    const projects = groupProjects(
+      [
+        summary('zeta', folder(`${HOME}/repos/zeta`)),
+        inWorktree('sibling', `${HOME}/repos/app-feature`, 'feature'),
+        inWorktree('claude', `${app}/.claude/worktrees/x`, null),
+        summary('main', {
+          ...folder(app),
+          project: { key, path: app, worktree: null },
+          status_since: 1,
+        }),
+        summary('alpha', folder(`${HOME}/repos/alpha`)),
+      ],
+      { home: HOME },
+    );
+    expect(
+      projects.map(({ name, path, sessions }) => ({ name, path, sessions: ids(sessions) })),
+    ).toEqual([
+      { name: 'alpha', path: '~/repos/alpha', sessions: ['alpha'] },
+      { name: 'app', path: '~/repos/app', sessions: ['claude', 'sibling', 'main'] },
+      { name: 'zeta', path: '~/repos/zeta', sessions: ['zeta'] },
+    ]);
+  });
+
+  it('groups by the folder until the backend resolves it, then by its key', () => {
+    const app = `${HOME}/repos/app`;
+    const unresolved = summary('new', folder(`${HOME}/repos/app-feature`));
+    expect(projectKey(unresolved)).toBe(`${HOME}/repos/app-feature`);
+    expect(projectPath(unresolved)).toBe(`${HOME}/repos/app-feature`);
+    const resolved = {
+      ...unresolved,
+      project: { key: app, path: app, worktree: { name: 'app-feature', branch: 'feature' } },
+    };
+    expect(projectKey(resolved)).toBe(app);
+    expect(projectPath(resolved)).toBe(app);
+    expect(projectFolder(resolved)).toBe(`${HOME}/repos/app-feature`);
+    // Whatever order sessions come in, the card shows the shortest path.
+    const physical = summary('p', {
+      ...folder('/Volumes/data/repos/app'),
+      project: { key: '/Volumes/data/repos/app', path: '/Volumes/data/repos/app', worktree: null },
+    });
+    const viaLink = summary('l', {
+      ...folder(app),
+      project: { key: '/Volumes/data/repos/app', path: app, worktree: null },
+    });
+    for (const sessions of [
+      [physical, viaLink],
+      [viaLink, physical],
+    ]) {
+      expect(
+        groupProjects(sessions, { home: HOME }).map(({ name, path }) => ({ name, path })),
+      ).toEqual([{ name: 'app', path: '~/repos/app' }]);
+    }
+  });
+
   it('keeps two directories with the same name apart', () => {
     const projects = groupProjects(
-      [summary('b', { cwd: `${HOME}/b/api` }), summary('a', { cwd: `${HOME}/a/api` })],
+      [summary('b', folder(`${HOME}/b/api`)), summary('a', folder(`${HOME}/a/api`))],
       { home: HOME },
     );
     expect(projects.map(({ name, path }) => ({ name, path }))).toEqual([
@@ -119,10 +243,10 @@ describe('groupProjects', () => {
 
   it('orders cards by name, ignoring case, with the no-directory group last', () => {
     const projects = groupProjects([
-      summary('n', { cwd: null }),
-      summary('z', { cwd: '/w/zeta' }),
-      summary('b', { cwd: '/w/Beta' }),
-      summary('a', { cwd: '/w/alpha' }),
+      summary('n', folder(null)),
+      summary('z', folder('/w/zeta')),
+      summary('b', folder('/w/Beta')),
+      summary('a', folder('/w/alpha')),
     ]);
     expect(projects.map((project) => project.name)).toEqual([
       'alpha',
@@ -153,18 +277,18 @@ describe('groupProjects', () => {
     const nowUs = 10 * ENDED_PROJECT_TTL_US;
     const sessions = [
       summary('stale', {
-        cwd: '/w/stale',
+        ...folder('/w/stale'),
         status: 'ended',
         status_since: nowUs - ENDED_PROJECT_TTL_US - 1,
       }),
-      summary('stale-older', { cwd: '/w/stale', status: 'ended', status_since: 1 }),
+      summary('stale-older', { ...folder('/w/stale'), status: 'ended', status_since: 1 }),
       summary('recent', {
-        cwd: '/w/recent',
+        ...folder('/w/recent'),
         status: 'ended',
         status_since: nowUs - ENDED_PROJECT_TTL_US,
       }),
-      summary('stale-ended', { cwd: '/w/mixed', status: 'ended', status_since: 1 }),
-      summary('old-idle', { cwd: '/w/mixed', status: 'idle', status_since: 2 }),
+      summary('stale-ended', { ...folder('/w/mixed'), status: 'ended', status_since: 1 }),
+      summary('old-idle', { ...folder('/w/mixed'), status: 'idle', status_since: 2 }),
     ];
 
     expect(groupProjects(sessions, { nowUs }).map((project) => project.name)).toEqual([
@@ -267,6 +391,24 @@ describe('sessionMeta', () => {
   });
 });
 
+const inAppWorktree = (worktree: { name: string; branch: string | null } | null) =>
+  summary('s', { project: { key: '/w/app', path: '/w/app', worktree } });
+
+describe('worktreeLabel', () => {
+  it('names the branch, else the worktree, and nothing outside a linked worktree', () => {
+    expect(worktreeLabel(inAppWorktree({ name: 'app-feature', branch: 'feature/login' }))).toEqual({
+      text: 'feature/login',
+      description: 'Worktree app-feature, branch feature/login',
+    });
+    expect(worktreeLabel(inAppWorktree({ name: 'x', branch: null }))).toEqual({
+      text: 'x',
+      description: 'Worktree x',
+    });
+    expect(worktreeLabel(inAppWorktree(null))).toBeNull();
+    expect(worktreeLabel(summary('u', { project: null }))).toBeNull();
+  });
+});
+
 describe('sessionTitle', () => {
   it("uses the agent's title, then the last prompt, then a placeholder", () => {
     expect(sessionTitle(summary('t', { title: 'Fix login' }))).toBe('Fix login');
@@ -274,6 +416,23 @@ describe('sessionTitle', () => {
       'Run it',
     );
     expect(sessionTitle(summary('u', { title: null }))).toBe('Untitled session');
+    expect(
+      sessionTitle(
+        summary('w', { title: null, last_prompt_preview: '  ', last_message_preview: 'Done.' }),
+      ),
+    ).toBe('Untitled session');
+  });
+
+  it('follows the latest prompt of a session nobody named', () => {
+    // Claude Code sends `session_title` only for a named session, so an unnamed one is titled by
+    // its latest prompt, turn after turn.
+    const first = summary('u', { title: null, last_prompt_preview: 'Add the schema field' });
+    expect(sessionTitle(first)).toBe('Add the schema field');
+    expect(sessionTitle({ ...first, last_prompt_preview: 'Now fix the tests' })).toBe(
+      'Now fix the tests',
+    );
+    // Naming it (`/rename`) wins over any prompt.
+    expect(sessionTitle({ ...first, title: 'Project folder fix' })).toBe('Project folder fix');
   });
 });
 

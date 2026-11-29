@@ -57,12 +57,19 @@ fn every_kind_round_trips_with_only_required_fields() {
         let mut event = common::event(&format!("event-{index}"), body);
         event.pid = None;
         event.cwd = None;
+        event.project_dir = None;
         event.parent_session = None;
         event.inbox_socket = None;
         round_trip(&event);
 
         let value = serde_json::to_value(&event).expect("serializes");
-        for absent in ["pid", "cwd", "parent_session", "inbox_socket"] {
+        for absent in [
+            "pid",
+            "cwd",
+            "project_dir",
+            "parent_session",
+            "inbox_socket",
+        ] {
             assert!(value.get(absent).is_none(), "{absent} should be omitted");
         }
     }
@@ -121,6 +128,7 @@ fn body_is_nested_under_body_not_flattened() {
         "tool",
         "pid",
         "cwd",
+        "project_dir",
         "parent_session",
         "inbox_socket",
         "body",
@@ -154,7 +162,8 @@ fn envelope_wire_shape() {
             "session": { "source": "claude-code", "id": "session-1" },
             "tool": { "kind": "claude_code" },
             "pid": 4242,
-            "cwd": "/tmp/project",
+            "cwd": "/tmp/project/src",
+            "project_dir": "/tmp/project",
             "parent_session": { "source": "claude-code", "id": "session-0" },
             "inbox_socket": "/tmp/inbox.sock",
             "body": { "kind": "session.started" }
