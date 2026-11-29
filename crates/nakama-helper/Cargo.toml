@@ -16,5 +16,9 @@ nakama-schema = { path = "../nakama-schema" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
+[dev-dependencies]
+# The guard script the installer writes, run in front of the real helper (INS-2).
+nakama-core = { path = "../nakama-core" }
+
 [lints]
 workspace = true

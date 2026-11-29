@@ -1,0 +1,395 @@
+//! Claude Code's hooks target: one hook group per event of PRD 04's table in
+//! `~/.claude/settings.json`, each running the guard script.
+//!
+//! An entry, in exec form (Claude Code 2.1.139 and later, or an unknown version; spec question
+//! Q35), appended to the event's array:
+//!
+//! ```json
+//! { "hooks": [{ "type": "command", "command": "/Users/me/.nakama/bin/nakama-hook", "args": ["Stop"] }] }
+//! ```
+//!
+//! and as a shell command line on older versions:
+//!
+//! ```json
+//! { "hooks": [{ "type": "command", "command": "'/Users/me/.nakama/bin/nakama-hook' SessionStart", "async": true }] }
+//! ```
+//!
+//! `Stop`, `StopFailure` and `SessionEnd` run sync, so Claude Code does not cancel them as the
+//! session exits (Q34), and `PermissionRequest` runs sync because Claude Code reads its answer;
+//! every other hook is `async`, off the critical path (PRD 05 FR-11a).
+//!
+//! Nakama's handlers are found per handler, by the guard's path suffix (INS-P1): a group whose
+//! every handler is Nakama's is Nakama's group; a Nakama handler the user moved into a group of
+//! their own is left there by Connect and taken out alone by Disconnect.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::installer::error::InstallError;
+use crate::installer::files;
+use crate::installer::guard::sh_quote;
+use crate::installer::json_edit::{Container, Dialect, Document, EditMarker, JsonPath};
+use crate::installer::marker::{FileMarker, TargetMarker};
+use crate::installer::paths::{GUARD_TAIL, Paths};
+use crate::installer::target::{
+    Action, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan,
+};
+
+/// The hook events Nakama installs: every hook in PRD 04's mapping table. The additional hooks
+/// there (`Elicitation`, `PostToolBatch`, …) wait for HKH-P1 to confirm them, and INS-8 adds them
+/// per version.
+pub const EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+];
+
+/// What a new `settings.json` starts from. Disconnect removes a file Nakama created once it is
+/// back to exactly this.
+const NEW_FILE: &str = "{}\n";
+
+/// The mode of a `settings.json` Nakama creates. An existing file keeps its own.
+const NEW_FILE_MODE: u32 = 0o644;
+
+/// A Claude Code version, as `claude --version` prints it (`2.1.322 (Claude Code)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct ClaudeCodeVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl ClaudeCodeVersion {
+    #[must_use]
+    pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    /// Reads the version from `claude --version` output; `None` if there is none.
+    #[must_use]
+    pub fn parse(output: &str) -> Option<Self> {
+        let word = output.split_whitespace().next()?;
+        let mut parts = word.split('.').map(str::parse::<u32>);
+        let version = Self::new(
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+        );
+        parts.next().is_none().then_some(version)
+    }
+}
+
+/// The first Claude Code version with a hook's `args` (exec form): its changelog for 2.1.139 adds
+/// "hook `args: string[]` field (exec form) that spawns the command directly without a shell".
+pub const EXEC_FORM_SINCE: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 139);
+
+/// How a hook entry runs the guard (Q35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HookForm {
+    /// `command` is the guard and `args` the event: Claude Code starts it without a shell.
+    Exec,
+    /// `command` is a shell command line, run through the user's `$SHELL`.
+    Shell,
+}
+
+/// The hook form for a Claude Code version: exec form from [`EXEC_FORM_SINCE`], and when the
+/// version is unknown; a shell command line before it. INS-8 builds the full version-aware plan on
+/// this.
+#[must_use]
+pub fn hook_form(version: Option<ClaudeCodeVersion>) -> HookForm {
+    match version {
+        Some(version) if version < EXEC_FORM_SINCE => HookForm::Shell,
+        _ => HookForm::Exec,
+    }
+}
+
+/// Whether `event`'s entry is `async` (Q34): not for decision hooks, and not for the hooks that
+/// fire as a session ends.
+#[must_use]
+pub fn runs_async(event: &str) -> bool {
+    !matches!(
+        event,
+        "PermissionRequest" | "Stop" | "StopFailure" | "SessionEnd"
+    )
+}
+
+#[derive(Debug, Serialize)]
+struct Handler {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    args: Option<Vec<String>>,
+    #[serde(rename = "async", skip_serializing_if = "std::ops::Not::not")]
+    run_async: bool,
+}
+
+/// Nakama's hook group for one event.
+#[derive(Debug, Serialize)]
+pub struct Group {
+    hooks: Vec<Handler>,
+}
+
+/// Nakama's group for `event`, running the guard at `guard` in `form`.
+#[must_use]
+pub fn group(guard: &Path, event: &str, form: HookForm) -> Group {
+    let guard = guard.to_string_lossy();
+    let (command, args) = match form {
+        HookForm::Exec => (guard.into_owned(), Some(vec![event.to_owned()])),
+        HookForm::Shell => (format!("{} {event}", sh_quote(&guard)), None),
+    };
+    Group {
+        hooks: vec![Handler {
+            kind: "command",
+            command,
+            args,
+            run_async: runs_async(event),
+        }],
+    }
+}
+
+/// A shell command line's first word, unquoted, and the rest.
+fn first_word(cmd: &str) -> (String, &str) {
+    let mut word = String::new();
+    let mut in_single = false;
+    let mut chars = cmd.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\'' => in_single = !in_single,
+            '\\' if !in_single => {
+                if let Some((_, next)) = chars.next() {
+                    word.push(next);
+                }
+            }
+            ' ' | '\t' if !in_single => return (word, cmd[i..].trim_start()),
+            _ => word.push(c),
+        }
+    }
+    (word, "")
+}
+
+/// Whether a hook handler is Nakama's: its program (exec form: `command`; shell form: the command
+/// line's first word) ends in the guard's path suffix.
+#[must_use]
+pub fn is_nakama_handler(handler: &Value) -> bool {
+    let Some(cmd) = handler.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    if handler.get("args").is_some() {
+        cmd.ends_with(GUARD_TAIL)
+    } else {
+        first_word(cmd).0.ends_with(GUARD_TAIL)
+    }
+}
+
+/// Whether a hook group is Nakama's: it has handlers, and all of them are Nakama's.
+#[must_use]
+pub fn is_nakama_group(group: &Value) -> bool {
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hs| !hs.is_empty() && hs.iter().all(is_nakama_handler))
+}
+
+fn has_nakama_handler(group: &Value) -> bool {
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hs| hs.iter().any(is_nakama_handler))
+}
+
+/// Claude Code's hooks in its user `settings.json`.
+#[derive(Debug, Clone)]
+pub struct ClaudeHooksTarget {
+    config_dir: PathBuf,
+    settings: PathBuf,
+    guard: PathBuf,
+    form: HookForm,
+}
+
+impl ClaudeHooksTarget {
+    pub const ID: TargetId = TargetId("claude-code-hooks");
+
+    /// The target for `paths`, with the hook form for `version` ([`hook_form`]).
+    #[must_use]
+    pub fn new(paths: &Paths, version: Option<ClaudeCodeVersion>) -> Self {
+        Self {
+            config_dir: paths.claude_config_dir.clone(),
+            settings: paths.claude_settings(),
+            guard: paths.guard(),
+            form: hook_form(version),
+        }
+    }
+
+    fn parse(&self, text: &str) -> Result<Document, InstallError> {
+        Document::parse(text, Dialect::Json).map_err(|e| InstallError::parse(&self.settings, e))
+    }
+
+    /// Adds or updates Nakama's group for every event; `restore` also adds the groups the user
+    /// removed (Connect), otherwise those are reported (Repair).
+    fn connect(
+        &self,
+        doc: &mut Document,
+        edits: &mut EditMarker,
+        entries: &[String],
+        restore: bool,
+        findings: &mut Vec<Finding>,
+    ) -> Result<(), InstallError> {
+        let edit = || InstallError::edit(&self.settings);
+        let hooks = JsonPath::keys(["hooks"]);
+        for &event in EVENTS {
+            let array = hooks.key(event);
+            let groups = match doc.value(&array).map_err(edit())? {
+                Some(Value::Array(groups)) => groups,
+                _ => Vec::new(),
+            };
+            let group = group(&self.guard, event, self.form);
+            let want = serde_json::to_value(&group).expect("a hook group serializes");
+            if let Some(i) = groups.iter().position(is_nakama_group) {
+                if groups[i] != want {
+                    doc.replace(&array.index(i), &group).map_err(edit())?;
+                }
+            } else if groups.iter().any(has_nakama_handler) {
+                findings.push(Finding::InUserGroup {
+                    target: Self::ID,
+                    entry: event.to_owned(),
+                });
+            } else if restore {
+                let root = JsonPath::root();
+                doc.ensure(&root, "hooks", Container::Object, edits)
+                    .and_then(|hooks| doc.ensure(&hooks, event, Container::Array, edits))
+                    .and_then(|array| doc.append(&array, &group, edits))
+                    .map_err(edit())?;
+            } else if entries.iter().any(|e| e == event) {
+                findings.push(Finding::RemovedByUser {
+                    target: Self::ID,
+                    entry: event.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes every Nakama group and handler, on any event, then the keys Nakama created.
+    fn disconnect(&self, doc: &mut Document, edits: &EditMarker) -> Result<(), InstallError> {
+        let edit = || InstallError::edit(&self.settings);
+        let hooks = JsonPath::keys(["hooks"]);
+        if let Some(Value::Object(events)) = doc.value(&hooks).map_err(edit())? {
+            for event in events.keys() {
+                let array = hooks.key(event);
+                doc.remove_elements_where(&array, is_nakama_group, edits)
+                    .map_err(edit())?;
+                if let Some(Value::Array(groups)) = doc.value(&array).map_err(edit())? {
+                    for index in 0..groups.len() {
+                        let handlers = array.index(index).key("hooks");
+                        doc.remove_elements_where(&handlers, is_nakama_handler, edits)
+                            .map_err(edit())?;
+                    }
+                }
+            }
+        }
+        doc.prune_created(edits).map_err(edit())
+    }
+}
+
+impl Target for ClaudeHooksTarget {
+    fn id(&self) -> TargetId {
+        Self::ID
+    }
+
+    fn detect(&self) -> Detection {
+        Detection {
+            installed: self.config_dir.is_dir(),
+        }
+    }
+
+    fn plan(&self, action: Action, marker: &TargetMarker) -> Result<TargetPlan, InstallError> {
+        let snapshot = files::read(&self.settings)?;
+        let before = match &snapshot.bytes {
+            Some(bytes) => {
+                Some(
+                    String::from_utf8(bytes.clone()).map_err(|_| InstallError::NotUtf8 {
+                        path: self.settings.clone(),
+                    })?,
+                )
+            }
+            None => None,
+        };
+        let mut file = marker.file(&self.settings);
+        let mut entries: Vec<String> = marker.entries.iter().cloned().collect();
+        let mut findings = Vec::new();
+        let after = match (action, before.as_deref()) {
+            (Action::Disconnect | Action::Repair, None) => {
+                if action == Action::Repair {
+                    findings.extend(entries.iter().map(|entry| Finding::RemovedByUser {
+                        target: Self::ID,
+                        entry: entry.clone(),
+                    }));
+                } else {
+                    entries.clear();
+                    file = FileMarker::default();
+                }
+                None
+            }
+            (Action::Disconnect, Some(text)) => {
+                let mut doc = self.parse(text)?;
+                self.disconnect(&mut doc, &file.edits)?;
+                let text = doc.into_string();
+                let created = file.created;
+                entries.clear();
+                file = FileMarker::default();
+                (!created || text != NEW_FILE).then_some(text)
+            }
+            (Action::Connect | Action::Repair, text) => {
+                let mut doc = self.parse(text.unwrap_or(NEW_FILE))?;
+                let restore = action == Action::Connect;
+                self.connect(&mut doc, &mut file.edits, &entries, restore, &mut findings)?;
+                if restore {
+                    file.created |= text.is_none();
+                    entries = EVENTS.iter().map(|&e| e.to_owned()).collect();
+                }
+                Some(doc.into_string())
+            }
+        };
+        let mode = if snapshot.bytes.is_some() {
+            snapshot.mode
+        } else {
+            NEW_FILE_MODE
+        };
+        let mut new_marker = TargetMarker {
+            entries: entries.into_iter().collect(),
+            ..TargetMarker::default()
+        };
+        if !file.is_empty() {
+            new_marker.files.insert(self.settings.clone(), file);
+        }
+        let change = FileChange::new(
+            Self::ID,
+            self.settings.clone(),
+            Purpose::Hooks,
+            snapshot,
+            before,
+            after,
+            mode,
+        );
+        Ok(TargetPlan {
+            changes: change.into_iter().collect(),
+            marker: new_marker,
+            findings,
+        })
+    }
+}
