@@ -421,7 +421,8 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
     let (emitted, received) = std_mpsc::channel();
     let running = ingest::start(
         server,
-        changes(Arc::default(), move |changed| {
+        // No worktree resolution here: these events name made-up folders.
+        changes(&SessionReader::unavailable(), move |changed| {
             let _ = emitted.send((std::time::Instant::now(), changed));
         }),
     );
@@ -467,9 +468,10 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
     assert_eq!(by_key(listed), finals);
 }
 
-/// A session started in `project` (or, from an older helper, with only its `cwd`).
-fn started_in(project: Option<&Path>, cwd: &Path) -> SessionState {
-    let event = SessionEvent {
+/// The `session.started` of session 0 in `project` (or, from an older helper, with only its
+/// `cwd`).
+fn start_event(project: Option<&Path>, cwd: &Path) -> SessionEvent {
+    SessionEvent {
         schema_version: SCHEMA_VERSION,
         id: "e-start".to_owned(),
         timestamp: Timestamp::from_micros(1_000),
@@ -481,8 +483,11 @@ fn started_in(project: Option<&Path>, cwd: &Path) -> SessionState {
         parent_session: None,
         inbox_socket: None,
         body: EventBody::SessionStarted(SessionStarted::default()),
-    };
-    nakama_core::reducer::reduce(None, &event)
+    }
+}
+
+fn started_in(project: Option<&Path>, cwd: &Path) -> SessionState {
+    nakama_core::reducer::reduce(None, &start_event(project, cwd))
 }
 
 /// Writes a linked worktree of `<root>/repos/app` at `<root>/repos/app-feature` on `branch`, as
@@ -503,55 +508,116 @@ fn linked_worktree(root: &Path, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
     (main, folder, git_dir.join("HEAD"))
 }
 
+/// Worktrees with a running resolver, and the folders it reports as changed.
+fn resolving() -> (Arc<Worktrees>, std_mpsc::Receiver<PathBuf>) {
+    let worktrees = Arc::new(Worktrees::start());
+    let (sender, receiver) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
+    (worktrees, receiver)
+}
+
+const RESOLVE_WAIT: Duration = Duration::from_secs(10);
+
 #[test]
-fn a_session_in_a_linked_worktree_carries_its_main_worktree() {
+fn a_session_in_a_linked_worktree_carries_its_main_worktree_once_resolved() {
     let dir = TempDir::new().unwrap();
     let (main, folder, _) = linked_worktree(dir.path(), "feature");
-    let worktrees = Worktrees::default();
+    let (worktrees, resolved) = resolving();
 
-    // The session ran `cd src`: the worktree comes from the project folder, not the cwd.
-    let summary =
-        SessionSummary::resolved(&started_in(Some(&folder), &folder.join("src")), &worktrees);
+    // The session ran `cd src`: the worktree comes from the project folder, not the cwd. The
+    // first lookup does not wait for the disk.
+    let state = started_in(Some(&folder), &folder.join("src"));
+    assert_eq!(SessionSummary::resolved(&state, &worktrees).project, None);
+    assert_eq!(resolved.recv_timeout(RESOLVE_WAIT).unwrap(), folder);
+    let project = SessionSummary::resolved(&state, &worktrees)
+        .project
+        .unwrap();
+    assert_eq!(project.path, main.display().to_string());
     assert_eq!(
-        summary.worktree,
+        project.worktree,
         Some(Worktree {
-            main: main.display().to_string(),
             name: "app-feature".to_owned(),
             branch: Some("feature".to_owned()),
         })
     );
-    assert_eq!(summary.project_dir, Some(folder.display().to_string()));
 
-    // An older helper: no project folder, so the folder the session started in.
-    let older = SessionSummary::resolved(&started_in(None, &folder), &worktrees);
-    assert_eq!(
-        older.worktree.map(|worktree| worktree.main),
-        Some(main.display().to_string())
-    );
-
-    // The main worktree and a plain folder are their own project.
-    for plain in [main.clone(), dir.path().join("notes")] {
-        std::fs::create_dir_all(&plain).unwrap();
-        let summary = SessionSummary::resolved(&started_in(Some(&plain), &plain), &worktrees);
-        assert_eq!(summary.worktree, None, "{}", plain.display());
-    }
+    // The main worktree shares its key; so does an older helper's session, placed by its cwd.
+    let in_main = started_in(Some(&main), &main);
+    SessionSummary::resolved(&in_main, &worktrees);
+    resolved.recv_timeout(RESOLVE_WAIT).unwrap();
+    let main_project = SessionSummary::resolved(&in_main, &worktrees)
+        .project
+        .unwrap();
+    assert_eq!(main_project.key, project.key);
+    assert_eq!(main_project.worktree, None);
+    let older = SessionSummary::resolved(&started_in(None, &folder), &worktrees).project;
+    assert_eq!(older.map(|older| older.key), Some(project.key));
 }
 
 #[test]
-fn change_events_reread_the_worktrees_branch() {
+fn list_never_waits_and_rereads_branches() {
     let dir = TempDir::new().unwrap();
     let (_, folder, head) = linked_worktree(dir.path(), "one");
-    let worktrees = Arc::new(Worktrees::default());
-    let state = started_in(Some(&folder), &folder);
-    let branch = |worktrees: &Worktrees| {
-        SessionSummary::resolved(&state, worktrees)
-            .worktree
-            .and_then(|worktree| worktree.branch)
+    let path = stored(dir.path(), &[start_event(Some(&folder), &folder)]);
+    let (worktrees, resolved) = resolving();
+    let reader = SessionReader::open(&path, worktrees);
+    let branch = |reader: &SessionReader| {
+        async_runtime::block_on(reader.list()).unwrap()[0]
+            .project
+            .as_ref()
+            .and_then(|project| project.worktree.as_ref())
+            .and_then(|worktree| worktree.branch.clone())
     };
-    assert_eq!(branch(&worktrees).as_deref(), Some("one"));
 
+    assert_eq!(
+        branch(&reader),
+        None,
+        "listed before the folder is resolved"
+    );
+    resolved.recv_timeout(RESOLVE_WAIT).unwrap();
+    assert_eq!(branch(&reader).as_deref(), Some("one"));
+
+    // `git switch` in an idle worktree: listing queues a re-read, and the next list shows it.
     std::fs::write(&head, "ref: refs/heads/two\n").unwrap();
-    assert_eq!(branch(&worktrees).as_deref(), Some("one"), "cached");
-    refresh_worktrees(std::slice::from_ref(&state), &worktrees);
-    assert_eq!(branch(&worktrees).as_deref(), Some("two"));
+    branch(&reader);
+    resolved.recv_timeout(RESOLVE_WAIT).unwrap();
+    assert_eq!(branch(&reader).as_deref(), Some("two"));
+}
+
+#[test]
+fn a_resolved_folder_sends_its_sessions_again() {
+    let dir = TempDir::new().unwrap();
+    let (main, folder, _) = linked_worktree(dir.path(), "feature");
+    let event = start_event(Some(&folder), &folder);
+    let path = stored(dir.path(), std::slice::from_ref(&event));
+    let reader = SessionReader::open(&path, Arc::new(Worktrees::start()));
+    let (emitted, received) = std_mpsc::channel();
+    let mut on_change = changes(&reader, move |changed| {
+        let _ = emitted.send(changed);
+    });
+
+    // What the store thread does after a commit: hand over the changed state, at once.
+    let started = std::time::Instant::now();
+    on_change(vec![nakama_core::reducer::reduce(None, &event)]);
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "the store thread waited"
+    );
+
+    let mut projects = Vec::new();
+    while projects.last().is_none_or(Option::is_none) {
+        let changed = received
+            .recv_timeout(RESOLVE_WAIT)
+            .expect("never sent again");
+        projects.extend(changed.sessions.into_iter().map(|summary| summary.project));
+    }
+    assert_eq!(
+        projects.first(),
+        Some(&None),
+        "first sent before the folder was resolved"
+    );
+    let project = projects.last().cloned().flatten().unwrap();
+    assert_eq!(project.path, main.display().to_string());
 }

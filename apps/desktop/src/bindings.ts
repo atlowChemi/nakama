@@ -106,6 +106,26 @@ export type EventKind =
 /**  `turn.failed`. */
 "turn.failed";
 
+/**
+ *  Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
+ *  `start_cwd`).
+ */
+export type ProjectLocation = {
+	/**
+	 *  What Home groups sessions by: the repository's main worktree when the folder is a linked
+	 *  git worktree, else the folder, with symlinks resolved so one repository reached through
+	 *  two paths is one card.
+	 */
+	key: string,
+	/**
+	 *  The same folder as written, for the card: the main worktree as git names it, or the
+	 *  project folder as the agent reported it.
+	 */
+	path: string,
+	/**  Set when the project folder is a linked git worktree. */
+	worktree: Worktree | null,
+};
+
 /**  Where a question came from. */
 export type QuestionOrigin = 
 /**  The agent's question tool (`AskUserQuestion`), asked mid-turn. */
@@ -208,11 +228,11 @@ export type SessionSummary = {
 	 */
 	start_cwd: string | null,
 	/**
-	 *  Set when the project folder (`project_dir`, else `start_cwd`) is a linked git worktree,
-	 *  such as `<repo>/.claude/worktrees/<name>` or a sibling folder: Home groups the session
-	 *  under `worktree.main`. Resolved by the backend from the folder's `.git` file.
+	 *  Where Home puts the session: its project folder (`project_dir`, else `start_cwd`) as the
+	 *  backend resolved it, under the main worktree when it is a linked git worktree. `null` until
+	 *  the folder has been looked at; the session is sent again once it has.
 	 */
-	worktree: Worktree | null,
+	project: ProjectLocation | null,
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
 	tool: ReportingTool | null,
 	/**  The session that started this one, for a sub-session or background job. */
@@ -291,13 +311,8 @@ export type TurnError = {
 	at: Timestamp,
 };
 
-/**
- *  The git worktree a session's project folder is, when it is a linked worktree of another
- *  folder: Home groups the session under the main worktree and labels the row with the worktree.
- */
+/**  A linked git worktree, so its sessions can be told apart from the rest of the repository's. */
 export type Worktree = {
-	/**  The repository's main worktree, which names the project card. */
-	main: string,
 	/**  The worktree folder's own name, such as `app-feature`. */
 	name: string,
 	/**  The branch checked out in it, when `HEAD` names one. */

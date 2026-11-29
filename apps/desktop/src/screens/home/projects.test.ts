@@ -11,6 +11,8 @@ import {
   MAX_ENDED_ROWS,
   NO_DIRECTORY_NAME,
   projectFolder,
+  projectKey,
+  projectPath,
   projectName,
   sessionHref,
   sessionMeta,
@@ -122,18 +124,29 @@ describe('groupProjects', () => {
   });
 
   it("groups a repository's worktrees in one card, still alphabetical by repository", () => {
+    // `~/repos` is a symlink to `/Volumes/data/repos`: the backend's key resolves it, and git
+    // names the sibling worktree's main worktree by its physical path.
     const app = `${HOME}/repos/app`;
+    const key = '/Volumes/data/repos/app';
     const inWorktree = (id: string, dir: string, branch: string | null): SessionSummary =>
       summary(id, {
         ...folder(dir),
-        worktree: { main: app, name: dir.slice(dir.lastIndexOf('/') + 1), branch },
+        project: {
+          key,
+          path: key,
+          worktree: { name: dir.slice(dir.lastIndexOf('/') + 1), branch },
+        },
       });
     const projects = groupProjects(
       [
         summary('zeta', folder(`${HOME}/repos/zeta`)),
         inWorktree('sibling', `${HOME}/repos/app-feature`, 'feature'),
         inWorktree('claude', `${app}/.claude/worktrees/x`, null),
-        summary('main', { ...folder(app), status_since: 1 }),
+        summary('main', {
+          ...folder(app),
+          project: { key, path: app, worktree: null },
+          status_since: 1,
+        }),
         summary('alpha', folder(`${HOME}/repos/alpha`)),
       ],
       { home: HOME },
@@ -145,6 +158,37 @@ describe('groupProjects', () => {
       { name: 'app', path: '~/repos/app', sessions: ['claude', 'sibling', 'main'] },
       { name: 'zeta', path: '~/repos/zeta', sessions: ['zeta'] },
     ]);
+  });
+
+  it('groups by the folder until the backend resolves it, then by its key', () => {
+    const app = `${HOME}/repos/app`;
+    const unresolved = summary('new', folder(`${HOME}/repos/app-feature`));
+    expect(projectKey(unresolved)).toBe(`${HOME}/repos/app-feature`);
+    expect(projectPath(unresolved)).toBe(`${HOME}/repos/app-feature`);
+    const resolved = {
+      ...unresolved,
+      project: { key: app, path: app, worktree: { name: 'app-feature', branch: 'feature' } },
+    };
+    expect(projectKey(resolved)).toBe(app);
+    expect(projectPath(resolved)).toBe(app);
+    expect(projectFolder(resolved)).toBe(`${HOME}/repos/app-feature`);
+    // Whatever order sessions come in, the card shows the shortest path.
+    const physical = summary('p', {
+      ...folder('/Volumes/data/repos/app'),
+      project: { key: '/Volumes/data/repos/app', path: '/Volumes/data/repos/app', worktree: null },
+    });
+    const viaLink = summary('l', {
+      ...folder(app),
+      project: { key: '/Volumes/data/repos/app', path: app, worktree: null },
+    });
+    for (const sessions of [
+      [physical, viaLink],
+      [viaLink, physical],
+    ]) {
+      expect(
+        groupProjects(sessions, { home: HOME }).map(({ name, path }) => ({ name, path })),
+      ).toEqual([{ name: 'app', path: '~/repos/app' }]);
+    }
   });
 
   it('keeps two directories with the same name apart', () => {
@@ -347,19 +391,21 @@ describe('sessionMeta', () => {
   });
 });
 
+const inAppWorktree = (worktree: { name: string; branch: string | null } | null) =>
+  summary('s', { project: { key: '/w/app', path: '/w/app', worktree } });
+
 describe('worktreeLabel', () => {
   it('names the branch, else the worktree, and nothing outside a linked worktree', () => {
-    const main = '/w/app';
-    expect(
-      worktreeLabel(
-        summary('b', { worktree: { main, name: 'app-feature', branch: 'feature/login' } }),
-      ),
-    ).toEqual({ text: 'feature/login', description: 'Worktree app-feature, branch feature/login' });
-    expect(worktreeLabel(summary('d', { worktree: { main, name: 'x', branch: null } }))).toEqual({
+    expect(worktreeLabel(inAppWorktree({ name: 'app-feature', branch: 'feature/login' }))).toEqual({
+      text: 'feature/login',
+      description: 'Worktree app-feature, branch feature/login',
+    });
+    expect(worktreeLabel(inAppWorktree({ name: 'x', branch: null }))).toEqual({
       text: 'x',
       description: 'Worktree x',
     });
-    expect(worktreeLabel(summary('m', { worktree: null }))).toBeNull();
+    expect(worktreeLabel(inAppWorktree(null))).toBeNull();
+    expect(worktreeLabel(summary('u', { project: null }))).toBeNull();
   });
 });
 

@@ -38,9 +38,12 @@ workstreams and agent panels.
   folder that is a linked git worktree (a sibling such as `~/repos/app-feature`, or a Claude Code
   worktree under `<repo>/.claude/worktrees/<name>`) belongs to its repository's main worktree, so
   one repository is one card; its rows show the worktree's branch (or name, when detached). The
-  backend resolves this from the folder's `.git` file without running `git`, once per folder;
-  submodules, bare repositories and unreadable files fall back to the folder itself. Cards are
-  ordered by name, then path, and status never moves them. Each row: status pill, title, meta
+  backend resolves this from the folder's `.git` file without running `git`, on a thread of its
+  own so a slow disk never delays ingest or Home, and sends the session again once it knows.
+  Folders are compared with symlinks resolved, so one repository reached through two paths is
+  one card. Submodules, bare repositories and malformed files fall back to the folder itself; a
+  folder that cannot be read right now is tried again later. Cards are ordered by name, then
+  path, and status never moves them. Each row: status pill, title, meta
   (launching app and current tool or last event, such as "Terminal · Edit · src/state.rs"), and
   time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the

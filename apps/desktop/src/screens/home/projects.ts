@@ -66,7 +66,7 @@ export function hiddenEndedText(count: number): string {
 export type StatusCounts = Readonly<Record<SessionStatus, number>>;
 
 export interface Project {
-  /** Identifies the project across updates: its folder ({@link projectFolder}), or '' for none. */
+  /** Identifies the project across updates: its {@link projectKey}, or '' for none. */
   readonly id: string;
   /** The directory's last segment, such as `nakama`. */
   readonly name: string;
@@ -88,18 +88,58 @@ function trimSlashes(path: string): string {
   return trimmed === '' && path.startsWith('/') ? '/' : trimmed;
 }
 
-/**
- * The folder a session belongs to on Home: its repository's main worktree when its project folder
- * is a linked git worktree (resolved by the backend), else the project folder it was started in,
- * else the working directory it started in (older helpers and agents that report no project
- * folder). Never the latest working directory, which follows the shell's `cd`: a session that
- * changes folder stays in its card. Blank reads as none.
- */
-export function projectFolder(session: SessionSummary): string | null {
-  for (const folder of [session.worktree?.main, session.project_dir, session.start_cwd]) {
+/** The first of `folders` that is not blank, without trailing slashes. */
+function firstFolder(folders: readonly (string | null | undefined)[]): string | null {
+  for (const folder of folders) {
     if (folder?.trim()) return trimSlashes(folder);
   }
   return null;
+}
+
+/**
+ * The folder a session was started in: its project folder, else the working directory it started
+ * in (older helpers and agents that report no project folder). Never the latest working
+ * directory, which follows the shell's `cd`. Blank reads as none.
+ */
+export function projectFolder(session: SessionSummary): string | null {
+  return firstFolder([session.project_dir, session.start_cwd]);
+}
+
+/**
+ * What a session is grouped by: the key the backend resolved for its project folder (its
+ * repository's main worktree when it is a linked git worktree, with symlinks resolved), else,
+ * until the backend has looked, the folder itself. A session that changes folder stays in its
+ * card, and all worktrees of a repository share one.
+ */
+export function projectKey(session: SessionSummary): string | null {
+  return firstFolder([session.project?.key, projectFolder(session)]);
+}
+
+/** The folder shown for a session's project: as written, not with symlinks resolved. */
+export function projectPath(session: SessionSummary): string | null {
+  return firstFolder([session.project?.path, projectFolder(session)]);
+}
+
+/**
+ * The path a card shows when its sessions name the same folder in different ways (through a
+ * symlink, or as git names a worktree's main worktree): the shortest as displayed, then the first
+ * alphabetically, so it does not change with the order sessions arrive in.
+ */
+function cardPath(members: readonly SessionSummary[], home: string | null): string | null {
+  let best: { path: string; shown: string } | null = null;
+  for (const member of members) {
+    const path = projectPath(member);
+    if (path === null) continue;
+    const shown = displayPath(path, home);
+    if (
+      best === null ||
+      shown.length < best.shown.length ||
+      (shown.length === best.shown.length && shown < best.shown)
+    ) {
+      best = { path, shown };
+    }
+  }
+  return best?.path ?? null;
 }
 
 /** A directory's last segment, which names the project. */
@@ -174,7 +214,7 @@ export interface GroupOptions {
 }
 
 /**
- * Groups sessions into projects by {@link projectFolder}. Sessions without one form one group. Rows in a project are ordered by {@link compareSessions}, projects by
+ * Groups sessions into projects by {@link projectKey}. Sessions without one form one group. Rows in a project are ordered by {@link compareSessions}, projects by
  * {@link compareProjects}.
  *
  * Ended sessions pile up (every `/clear` ends one), so a card shows only its
@@ -187,14 +227,14 @@ export function groupProjects(
 ): Project[] {
   const groups = new Map<string, SessionSummary[]>();
   for (const session of sessions) {
-    const folder = projectFolder(session) ?? '';
-    const group = groups.get(folder);
+    const key = projectKey(session) ?? '';
+    const group = groups.get(key);
     if (group) group.push(session);
-    else groups.set(folder, [session]);
+    else groups.set(key, [session]);
   }
 
   const projects: Project[] = [];
-  for (const [folder, members] of groups) {
+  for (const [key, members] of groups) {
     const sorted = members.toSorted(compareSessions);
     const counts = countStatuses(sorted);
     if (counts.ended === sorted.length) {
@@ -204,10 +244,11 @@ export function groupProjects(
     }
     const live = sorted.length - counts.ended;
     const shown = sorted.slice(0, live + MAX_ENDED_ROWS);
+    const path = key === '' ? null : cardPath(sorted, home);
     projects.push({
-      id: folder,
-      name: projectName(folder === '' ? null : folder),
-      path: folder === '' ? null : displayPath(folder, home),
+      id: key,
+      name: projectName(path),
+      path: path === null ? null : displayPath(path, home),
       sessions: shown,
       hiddenEnded: sorted.length - shown.length,
       counts,
@@ -231,7 +272,7 @@ export interface WorktreeLabel {
  * folder. Git checks a branch out in one worktree at a time, so the branch tells them apart.
  */
 export function worktreeLabel(session: SessionSummary): WorktreeLabel | null {
-  const worktree = session.worktree;
+  const worktree = session.project?.worktree;
   if (!worktree) return null;
   const branch = worktree.branch?.trim();
   const name = worktree.name.trim();

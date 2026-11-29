@@ -103,7 +103,8 @@ impl<T> Fact<T> {
     }
 
     /// Sets the value unless an older event, or one at the same key, already set one: the oldest
-    /// value wins, whatever order the events arrive in.
+    /// value wins whatever order the events arrive in, except between two events with the same
+    /// key (timestamp and precedence), where the first applied wins.
     pub(crate) fn set_first(&mut self, value: T, at: OrderKey) {
         if self.slot.as_ref().is_none_or(|(_, key)| at < *key) {
             self.slot = Some((value, at));

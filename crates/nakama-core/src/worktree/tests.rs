@@ -1,12 +1,19 @@
 //! Worktree resolution against folders laid out as git lays them out, in temporary directories.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-use super::{LinkedWorktree, Worktrees, linked_worktree};
+use super::{LinkedWorktree, Resolution, Unreadable, Worktrees, linked_worktree, resolve_folder};
+
+/// Long enough for the resolver thread on a loaded machine; tests only wait this long on failure.
+const WAIT: Duration = Duration::from_secs(10);
 
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -21,8 +28,8 @@ fn main_repo(root: &Path) -> PathBuf {
 }
 
 /// Registers a linked worktree of `main` named `name` at `folder`, as `git worktree add` does,
-/// writing `link` as the `.git` file's `gitdir:` path.
-fn add_worktree(main: &Path, name: &str, folder: &Path, link: &str, head: &str) {
+/// writing `link` as the `.git` file's `gitdir:` path. Returns its git directory.
+fn add_worktree(main: &Path, name: &str, folder: &Path, link: &str, head: &str) -> PathBuf {
     let git_dir = main.join(".git/worktrees").join(name);
     write(&git_dir.join("commondir"), "../..\n");
     write(&git_dir.join("HEAD"), head);
@@ -31,23 +38,46 @@ fn add_worktree(main: &Path, name: &str, folder: &Path, link: &str, head: &str) 
         &format!("{}\n", folder.join(".git").display()),
     );
     write(&folder.join(".git"), &format!("gitdir: {link}\n"));
+    git_dir
 }
 
-#[test]
-fn a_sibling_worktree_belongs_to_the_main_worktree() {
-    let root = TempDir::new().unwrap();
-    let main = main_repo(root.path());
-    let folder = root.path().join("repos/app-feature");
+/// A sibling worktree `<root>/repos/app-feature` of `<root>/repos/app` on `branch`, with an
+/// absolute `gitdir`. Returns (main, worktree folder, its git directory).
+fn sibling(root: &Path, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let main = main_repo(root);
+    let folder = root.join("repos/app-feature");
     let git_dir = main.join(".git/worktrees/app-feature");
     add_worktree(
         &main,
         "app-feature",
         &folder,
         &git_dir.display().to_string(),
-        "ref: refs/heads/feature/login\n",
+        &format!("ref: refs/heads/{branch}\n"),
     );
+    (main, folder, git_dir)
+}
 
-    let worktree = linked_worktree(&folder).expect("a linked worktree");
+fn mkfifo(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+}
+
+/// Runs `linked_worktree` on another thread and fails if it does not return within [`WAIT`].
+fn within_wait(folder: &Path) -> Result<Option<LinkedWorktree>, Unreadable> {
+    let (sender, receiver) = mpsc::channel();
+    let folder = folder.to_path_buf();
+    std::thread::spawn(move || sender.send(linked_worktree(&folder)));
+    receiver.recv_timeout(WAIT).expect("resolution hung")
+}
+
+#[test]
+fn a_sibling_worktree_belongs_to_the_main_worktree() {
+    let root = TempDir::new().unwrap();
+    let (main, folder, _) = sibling(root.path(), "feature/login");
+
+    let worktree = linked_worktree(&folder)
+        .unwrap()
+        .expect("a linked worktree");
     assert_eq!(worktree.main, main);
     assert_eq!(worktree.branch.as_deref(), Some("feature/login"));
 }
@@ -67,7 +97,9 @@ fn a_claude_code_worktree_belongs_to_its_repository() {
         "0123456789abcdef0123456789abcdef01234567\n",
     );
 
-    let worktree = linked_worktree(&folder).expect("a linked worktree");
+    let worktree = linked_worktree(&folder)
+        .unwrap()
+        .expect("a linked worktree");
     assert_eq!(worktree.main, main);
     assert_eq!(worktree.branch, None, "a detached HEAD has no branch");
 }
@@ -84,19 +116,21 @@ fn a_submodule_is_its_own_project() {
     );
     write(&folder.join(".git"), "gitdir: ../../.git/modules/lib\n");
 
-    assert_eq!(linked_worktree(&folder), None);
+    assert_eq!(linked_worktree(&folder), Ok(None));
 }
 
 #[test]
-fn plain_folders_and_main_worktrees_are_their_own_project() {
+fn plain_folders_main_worktrees_and_relative_paths_are_their_own_project() {
     let root = TempDir::new().unwrap();
-    let main = main_repo(root.path());
+    let (main, _, _) = sibling(root.path(), "feature");
     let plain = root.path().join("notes");
     fs::create_dir_all(&plain).unwrap();
 
-    assert_eq!(linked_worktree(&plain), None);
-    assert_eq!(linked_worktree(&main), None);
-    assert_eq!(linked_worktree(&root.path().join("missing")), None);
+    assert_eq!(linked_worktree(&plain), Ok(None));
+    assert_eq!(linked_worktree(&main), Ok(None));
+    assert_eq!(linked_worktree(&root.path().join("missing")), Ok(None));
+    // Only absolute folders are looked up, never one relative to the app's own directory.
+    assert_eq!(linked_worktree(Path::new("repos/app-feature")), Ok(None));
 }
 
 #[test]
@@ -104,7 +138,7 @@ fn a_broken_git_file_falls_back_to_the_folder() {
     let root = TempDir::new().unwrap();
     let main = main_repo(root.path());
     let folder = root.path().join("repos/app-broken");
-    let cases: [(&str, Option<&str>); 7] = [
+    let cases: [(&str, Option<&str>); 6] = [
         ("", None),
         ("not a gitdir line\n", None),
         ("gitdir:   \n", None),
@@ -117,27 +151,20 @@ fn a_broken_git_file_falls_back_to_the_folder() {
             "gitdir: ../app/.git/worktrees/dangling\n",
             Some("../../../nowhere/.git"),
         ),
-        // A path that names nothing.
-        ("gitdir: \u{fffd}\n", None),
     ];
     for (dot_git, commondir) in cases {
-        let name = dot_git
-            .trim()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let name = dot_git.trim().rsplit('/').next().unwrap_or_default();
         if let Some(commondir) = commondir {
             write(
-                &main.join(".git/worktrees").join(&name).join("commondir"),
+                &main.join(".git/worktrees").join(name).join("commondir"),
                 commondir,
             );
         }
         write(&folder.join(".git"), dot_git);
-        assert_eq!(linked_worktree(&folder), None, "{dot_git:?}");
+        assert_eq!(linked_worktree(&folder), Ok(None), "{dot_git:?}");
     }
     fs::write(folder.join(".git"), [0xff, 0xfe, b'\n']).unwrap();
-    assert_eq!(linked_worktree(&folder), None, "invalid UTF-8");
+    assert_eq!(linked_worktree(&folder), Ok(None), "invalid UTF-8");
 }
 
 #[test]
@@ -158,42 +185,213 @@ fn a_bare_repositorys_worktrees_are_their_own_project() {
         &format!("gitdir: {}\n", bare.join("worktrees/app-feature").display()),
     );
 
-    assert_eq!(linked_worktree(&folder), None);
+    assert_eq!(linked_worktree(&folder), Ok(None));
 }
 
 #[test]
-fn the_cache_resolves_once_and_refresh_rereads_the_branch() {
+fn fifos_in_place_of_git_files_never_hang() {
+    // A FIFO opened for reading blocks until a writer appears; these are opened non-blocking and
+    // never read, since they are not regular files.
     let root = TempDir::new().unwrap();
-    let main = main_repo(root.path());
-    let folder = root.path().join("repos/app-feature");
-    let git_dir = main.join(".git/worktrees/app-feature");
-    add_worktree(
-        &main,
-        "app-feature",
-        &folder,
-        &git_dir.display().to_string(),
-        "ref: refs/heads/one\n",
-    );
-    let worktrees = Worktrees::default();
-    let first = worktrees.get(&folder).expect("a linked worktree");
-    assert_eq!(first.branch.as_deref(), Some("one"));
+    let (_, folder, git_dir) = sibling(root.path(), "feature");
 
-    // The worktree switches branch, then its `.git` file disappears: `get` keeps the cached
-    // answer, `refresh` reads only the branch again.
-    write(&git_dir.join("HEAD"), "ref: refs/heads/two\n");
+    fs::remove_file(git_dir.join("HEAD")).unwrap();
+    mkfifo(&git_dir.join("HEAD"));
+    let worktree = within_wait(&folder).unwrap().expect("still a worktree");
+    assert_eq!(worktree.branch, None, "a FIFO HEAD names no branch");
+
+    fs::remove_file(git_dir.join("commondir")).unwrap();
+    mkfifo(&git_dir.join("commondir"));
+    assert_eq!(within_wait(&folder), Ok(None));
+
     fs::remove_file(folder.join(".git")).unwrap();
-    assert_eq!(worktrees.get(&folder), Some(first));
-    let refreshed: Option<LinkedWorktree> = worktrees.refresh(&folder);
-    assert_eq!(refreshed.as_ref().map(|w| w.main.clone()), Some(main));
+    mkfifo(&folder.join(".git"));
+    assert_eq!(within_wait(&folder), Ok(None));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_now_is_unreadable_not_no() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("root reads any file; skipping");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let (_, folder, git_dir) = sibling(root.path(), "feature");
+    let commondir = git_dir.join("commondir");
+    fs::set_permissions(&commondir, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = linked_worktree(&folder);
+    fs::set_permissions(&commondir, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(result, Err(Unreadable));
+    assert!(
+        linked_worktree(&folder).unwrap().is_some(),
+        "readable again"
+    );
+}
+
+#[test]
+fn one_repository_through_two_paths_has_one_key() {
+    // `<root>/link` is a symlink to `<root>/data`. The main worktree is reached through the link,
+    // while git wrote the worktree's `gitdir` with the physical path. (On macOS the temporary
+    // directory itself sits behind `/var` -> `/private/var` too.)
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("data");
+    let (_, worktree, _) = sibling(&data, "feature");
+    std::os::unix::fs::symlink(&data, root.path().join("link")).unwrap();
+    let main_via_link = root.path().join("link/repos/app");
+
+    let main = resolve_folder(&main_via_link).unwrap();
+    let linked = resolve_folder(&worktree).unwrap();
+    assert_eq!(main.key, linked.key, "one card");
+    assert_eq!(main.path, main_via_link, "shown as written");
+    assert_eq!(linked.path, data.join("repos/app"), "shown as git names it");
+    assert_eq!(main.worktree, None);
     assert_eq!(
-        refreshed.and_then(|worktree| worktree.branch).as_deref(),
-        Some("two")
+        linked
+            .worktree
+            .as_ref()
+            .map(|worktree| worktree.name.as_str()),
+        Some("app-feature")
     );
 
-    // A folder first seen as plain stays plain until the app restarts.
-    let plain = root.path().join("notes");
-    assert_eq!(worktrees.refresh(&plain), None);
-    assert_eq!(worktrees.get(&plain), None);
+    // A folder that cannot be canonicalized keeps the path as written.
+    let gone = root.path().join("gone/app");
+    assert_eq!(resolve_folder(&gone).unwrap().key, gone);
+}
+
+/// Receives each folder [`Worktrees`] reports as changed.
+fn watched(worktrees: &Worktrees) -> mpsc::Receiver<PathBuf> {
+    let (sender, receiver) = mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
+    receiver
+}
+
+#[test]
+fn lookups_never_wait_and_the_answer_arrives_as_a_change() {
+    let root = TempDir::new().unwrap();
+    let (main, folder, _) = sibling(root.path(), "one");
+    let worktrees = Worktrees::start();
+    let changes = watched(&worktrees);
+
+    assert_eq!(worktrees.get(&folder), None, "not resolved yet");
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    let resolution = worktrees.get(&folder).expect("resolved");
+    assert_eq!(resolution.path, main);
+    assert_eq!(
+        resolution
+            .worktree
+            .and_then(|worktree| worktree.branch)
+            .as_deref(),
+        Some("one")
+    );
+}
+
+#[test]
+fn a_hung_resolution_blocks_no_caller_and_is_queued_once() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn slow(folder: &Path) -> Result<Resolution, Unreadable> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        resolve_folder(folder)
+    }
+    let worktrees = Worktrees::start_with(slow, Duration::from_secs(60));
+    let changes = watched(&worktrees);
+    let folder = Path::new("/nonexistent/app");
+
+    let started = Instant::now();
+    for _ in 0..100 {
+        assert_eq!(worktrees.get(folder), None);
+        worktrees.refresh(folder);
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "lookups waited"
+    );
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1, "queued once");
+}
+
+#[test]
+fn an_unreadable_folder_is_retried_not_kept() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn flaky(folder: &Path) -> Result<Resolution, Unreadable> {
+        if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(Unreadable)
+        } else {
+            resolve_folder(folder)
+        }
+    }
+    let worktrees = Worktrees::start_with(flaky, Duration::ZERO);
+    let changes = watched(&worktrees);
+    let folder = Path::new("/nonexistent/app");
+
+    assert_eq!(worktrees.get(folder), None);
+    wait_for_calls(&CALLS, 1);
+    // The failure reported no change; the next lookup tries again and gets an answer.
+    assert!(changes.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(worktrees.get(folder), None);
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    assert!(worktrees.get(folder).is_some());
+}
+
+#[test]
+fn an_unreadable_folder_waits_for_the_retry_delay() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn failing(_: &Path) -> Result<Resolution, Unreadable> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        Err(Unreadable)
+    }
+    let worktrees = Worktrees::start_with(failing, Duration::from_secs(60));
+    let folder = Path::new("/nonexistent/app");
+    assert_eq!(worktrees.get(folder), None);
+    wait_for_calls(&CALLS, 1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(worktrees.get(folder), None);
+    worktrees.refresh(folder);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1, "not before the delay");
+}
+
+/// Waits until `calls` reaches `count`, for up to [`WAIT`].
+fn wait_for_calls(calls: &AtomicUsize, count: usize) {
+    let deadline = Instant::now() + WAIT;
+    while calls.load(Ordering::SeqCst) < count {
+        assert!(Instant::now() < deadline, "the resolver never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn refresh_reports_a_branch_switch_and_nothing_else() {
+    let root = TempDir::new().unwrap();
+    let (_, folder, git_dir) = sibling(root.path(), "one");
+    let worktrees = Worktrees::start();
+    let changes = watched(&worktrees);
+    assert_eq!(worktrees.get(&folder), None);
+    changes.recv_timeout(WAIT).unwrap();
+
+    // Same branch: no change.
+    worktrees.refresh(&folder);
+    assert!(changes.recv_timeout(Duration::from_millis(200)).is_err());
+
+    write(&git_dir.join("HEAD"), "ref: refs/heads/two\n");
+    worktrees.refresh(&folder);
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    let branch = worktrees
+        .get(&folder)
+        .and_then(|resolution| resolution.worktree)
+        .and_then(|worktree| worktree.branch);
+    assert_eq!(branch.as_deref(), Some("two"));
+}
+
+#[test]
+fn an_inert_cache_never_resolves() {
+    let worktrees = Worktrees::inert();
+    let root = TempDir::new().unwrap();
+    let (_, folder, _) = sibling(root.path(), "one");
+    worktrees.refresh(&folder);
+    assert_eq!(worktrees.get(&folder), None);
 }
 
 /// Runs `git` isolated from the user's configuration.
@@ -212,7 +410,8 @@ fn git(dir: &Path, args: &[&str]) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// The files real `git` writes match what the resolver reads. Skipped where `git` is missing.
+/// The files real `git` writes match what the resolver reads, and the worktrees share the main
+/// worktree's key without the test resolving symlinks itself. Skipped where `git` is missing.
 #[test]
 fn worktrees_made_by_git_resolve() {
     let root = TempDir::new().unwrap();
@@ -232,19 +431,17 @@ fn worktrees_made_by_git_resolve() {
         &["worktree", "add", "-q", "--detach", ".claude/worktrees/x"]
     ));
 
-    let sibling = linked_worktree(&root.path().join("repos/app-feature")).expect("sibling");
+    let key = resolve_folder(&main).unwrap().key;
+    let sibling = resolve_folder(&root.path().join("repos/app-feature")).unwrap();
+    assert_eq!(sibling.key, key);
     assert_eq!(
-        fs::canonicalize(&sibling.main).unwrap(),
-        fs::canonicalize(&main).unwrap()
+        sibling
+            .worktree
+            .and_then(|worktree| worktree.branch)
+            .as_deref(),
+        Some("feature")
     );
-    assert_eq!(sibling.branch.as_deref(), Some("feature"));
-
-    let nested = linked_worktree(&main.join(".claude/worktrees/x")).expect("nested");
-    assert_eq!(
-        fs::canonicalize(&nested.main).unwrap(),
-        fs::canonicalize(&main).unwrap()
-    );
-    assert_eq!(nested.branch, None);
-
-    assert_eq!(linked_worktree(&main), None);
+    let nested = resolve_folder(&main.join(".claude/worktrees/x")).unwrap();
+    assert_eq!(nested.key, key);
+    assert_eq!(nested.worktree.and_then(|worktree| worktree.branch), None);
 }

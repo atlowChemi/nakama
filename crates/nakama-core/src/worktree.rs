@@ -11,26 +11,41 @@
 //!
 //! Anything else is not a linked worktree, and the folder stands for itself: no `.git` (a plain
 //! folder), a `.git` directory (a main worktree), a `.git` file whose git directory has no
-//! `commondir` (a submodule, whose `.git` points into `.git/modules/`), a common directory not
-//! named `.git` (a bare repository), and any file that is missing, unreadable or malformed.
+//! `commondir` (a submodule, whose `.git` points into `.git/modules/`, or a repository made with
+//! `--separate-git-dir`), a common directory not named `.git` (a bare repository, or the worktrees
+//! of a `--separate-git-dir` repository, which therefore each keep their own card), and a missing
+//! or malformed file. These files are the user's own, and what they say only decides which card a
+//! session shows on and the label on its row: nothing in them is ever run.
 //!
-//! [`Worktrees`] caches the answer per folder, so each project folder is resolved once; only the
-//! branch is read again, on [`Worktrees::refresh`].
+//! Every file is opened non-blocking and read only if it is a regular file, so a FIFO cannot hang
+//! the read. A slow or stuck mount still can, so resolution never runs on a caller's thread:
+//! [`Worktrees`] resolves folders on a thread of its own and tells the app when an answer changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::Read;
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The longest a `.git`, `commondir` or `HEAD` file is read: each holds one short line.
 const MAX_FILE_BYTES: u64 = 4096;
 
+/// How long a folder that could not be read waits before it is tried again.
+pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// A read that failed for a reason that may pass (permissions, I/O errors, a volume not mounted
+/// yet): the answer is unknown, not "no", so it is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// A folder that is a linked worktree of another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedWorktree {
-    /// The repository's main worktree: the folder whose `.git` directory it shares.
+    /// The repository's main worktree, as the worktree's git files name it.
     pub main: PathBuf,
     /// The branch checked out in it, from its `HEAD`; `None` when `HEAD` is detached or unreadable.
     pub branch: Option<String>,
@@ -38,54 +53,159 @@ pub struct LinkedWorktree {
     git_dir: PathBuf,
 }
 
+/// Where Home puts a project folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// What sessions are grouped by: the main worktree, or the folder itself, with symlinks
+    /// resolved (`fs::canonicalize`; the path as written when that fails), so one repository
+    /// reached through two paths is one card.
+    pub key: PathBuf,
+    /// The same folder as written, to show: the main worktree as the worktree's git files name
+    /// it, or the folder as the agent reported it.
+    pub path: PathBuf,
+    /// Set when the folder is a linked worktree.
+    pub worktree: Option<Worktree>,
+}
+
+/// A linked worktree, to tell its sessions apart from the rest of the repository's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    /// The worktree folder's own name, such as `app-feature`.
+    pub name: String,
+    /// The branch checked out in it, when `HEAD` names one.
+    pub branch: Option<String>,
+    git_dir: PathBuf,
+}
+
 /// Whether `folder` is a linked git worktree, and of which main worktree (module documentation).
-/// Reads at most four small files and never runs `git`.
-#[must_use]
-pub fn linked_worktree(folder: &Path) -> Option<LinkedWorktree> {
-    let dot_git = folder.join(".git");
-    if !dot_git.metadata().ok()?.is_file() {
-        return None;
+/// Reads at most four small files and never runs `git`. `Ok(None)` is a definite "no"; a read that
+/// failed for a reason that may pass is [`Unreadable`].
+///
+/// # Errors
+///
+/// [`Unreadable`] when a file could not be read for a reason other than its absence.
+pub fn linked_worktree(folder: &Path) -> Result<Option<LinkedWorktree>, Unreadable> {
+    if !folder.is_absolute() {
+        return Ok(None);
     }
-    let git_dir = resolve(folder, read_line(&dot_git)?.strip_prefix("gitdir:")?.trim())?;
+    let Some(line) = read_line(&folder.join(".git"))? else {
+        return Ok(None);
+    };
+    let Some(git_dir) = line
+        .strip_prefix("gitdir:")
+        .and_then(|path| resolve(folder, path.trim()))
+    else {
+        return Ok(None);
+    };
     // A submodule's git directory has no `commondir`: it shares nothing.
-    let common = resolve(&git_dir, &read_line(&git_dir.join("commondir"))?)?;
+    let Some(common) =
+        read_line(&git_dir.join("commondir"))?.and_then(|common| resolve(&git_dir, &common))
+    else {
+        return Ok(None);
+    };
     // A bare repository's worktrees share `<repo>.git`, which has no main worktree.
-    if common.file_name() != Some(OsStr::new(".git")) || !common.is_dir() {
-        return None;
+    if common.file_name() != Some(OsStr::new(".git")) || !is_dir(&common)? {
+        return Ok(None);
     }
-    let main = common.parent()?.to_path_buf();
+    let Some(main) = common.parent().map(Path::to_path_buf) else {
+        return Ok(None);
+    };
     if main == normalize(folder) {
-        return None;
+        return Ok(None);
     }
-    let branch = branch(&git_dir);
-    Some(LinkedWorktree {
+    Ok(Some(LinkedWorktree {
         main,
-        branch,
+        branch: branch(&git_dir).unwrap_or(None),
         git_dir,
+    }))
+}
+
+/// Where Home puts `folder`: under its main worktree when it is a linked worktree, else on its own.
+///
+/// # Errors
+///
+/// [`Unreadable`] when [`linked_worktree`] could not tell.
+pub fn resolve_folder(folder: &Path) -> Result<Resolution, Unreadable> {
+    let linked = linked_worktree(folder)?;
+    let path = linked
+        .as_ref()
+        .map_or_else(|| folder.to_path_buf(), |linked| linked.main.clone());
+    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| normalize(&path));
+    let worktree = linked.map(|linked| Worktree {
+        name: folder
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+        branch: linked.branch,
+        git_dir: linked.git_dir,
+    });
+    Ok(Resolution {
+        key,
+        path,
+        worktree,
     })
 }
 
 /// The branch `HEAD` names in `git_dir` (`ref: refs/heads/<branch>`).
-fn branch(git_dir: &Path) -> Option<String> {
-    let head = read_line(&git_dir.join("HEAD"))?;
-    let branch = head
-        .strip_prefix("ref:")?
-        .trim()
-        .strip_prefix("refs/heads/")?;
-    (!branch.is_empty()).then(|| branch.to_owned())
+fn branch(git_dir: &Path) -> Result<Option<String>, Unreadable> {
+    Ok(read_line(&git_dir.join("HEAD"))?.and_then(|head| {
+        let branch = head
+            .strip_prefix("ref:")?
+            .trim()
+            .strip_prefix("refs/heads/")?;
+        (!branch.is_empty()).then(|| branch.to_owned())
+    }))
 }
 
-/// The first line of a small text file, trimmed; `None` when it is missing, unreadable, empty or
-/// not UTF-8.
-fn read_line(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    File::open(path)
-        .ok()?
-        .take(MAX_FILE_BYTES)
-        .read_to_string(&mut text)
-        .ok()?;
-    let line = text.lines().next()?.trim();
-    (!line.is_empty()).then(|| line.to_owned())
+/// Whether `path` is a directory: `false` when it is missing or something else.
+fn is_dir(path: &Path) -> Result<bool, Unreadable> {
+    match path.metadata() {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) => definitely_missing(&error)
+            .then_some(false)
+            .ok_or(Unreadable),
+    }
+}
+
+/// Whether a failed open or stat means the file is not there, for good, rather than unreadable
+/// for now.
+fn definitely_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The first line of a small regular file, trimmed. `Ok(None)` when it is missing, not a regular
+/// file (a directory, a FIFO), empty or not UTF-8.
+///
+/// The file is opened non-blocking, so opening a FIFO returns at once, and read only once
+/// `fstat` says it is a regular file.
+fn read_line(path: &Path) -> Result<Option<String>, Unreadable> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(non_blocking())
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if definitely_missing(&error) => return Ok(None),
+        Err(_) => return Err(Unreadable),
+    };
+    if !file.metadata().map_err(|_| Unreadable)?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Unreadable)?;
+    Ok(String::from_utf8(bytes).ok().and_then(|text| {
+        let line = text.lines().next()?.trim();
+        (!line.is_empty()).then(|| line.to_owned())
+    }))
+}
+
+/// `O_NONBLOCK`, as `OpenOptionsExt::custom_flags` takes it.
+fn non_blocking() -> i32 {
+    i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).expect("O_NONBLOCK fits in an i32")
 }
 
 /// `path` as written in a file under `base`: relative paths are relative to `base`. `None` when
@@ -102,8 +222,7 @@ fn resolve(base: &Path, path: &str) -> Option<PathBuf> {
     }))
 }
 
-/// Removes `.` and folds `..` without touching the disk, so paths compare as written (resolving
-/// symlinks would turn `/tmp` into `/private/tmp` on macOS).
+/// Removes `.` and folds `..` without touching the disk.
 fn normalize(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in path.components() {
@@ -120,44 +239,201 @@ fn normalize(path: &Path) -> PathBuf {
     normal
 }
 
-/// [`linked_worktree`] for each project folder, resolved the first time the folder is seen and
-/// cached. Shared between threads.
-#[derive(Debug, Default)]
+/// What is known about a folder.
+#[derive(Debug, Clone)]
+enum Entry {
+    /// A definite answer.
+    Known(Resolution),
+    /// The folder could not be read; tried again after the retry delay.
+    Unreadable(Instant),
+}
+
+/// Called with a folder whose answer changed.
+type Notify = Box<dyn Fn(&Path) + Send + Sync>;
+
+#[derive(Default)]
+struct State {
+    entries: HashMap<PathBuf, Entry>,
+    /// Folders waiting for the resolver thread, so each is queued once.
+    queued: HashSet<PathBuf>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    notify: OnceLock<Notify>,
+    retry_after: Duration,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // Every write is one insert or remove, so the state is consistent after any panic.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Resolves project folders ([`resolve_folder`]) on a thread of its own and keeps the answers.
+///
+/// Callers never wait on the disk: [`Self::get`] returns what is known and queues a folder it has
+/// not resolved yet, and [`Self::refresh`] queues a branch re-read. When an answer arrives or
+/// changes, the resolver thread calls the [`Self::on_change`] callback, so the app can send the
+/// affected sessions again. The resolver thread is the only writer, so an older answer can never
+/// replace a newer one. Definite answers are kept until the app restarts; a folder that could not
+/// be read is tried again after [`RETRY_AFTER`].
 pub struct Worktrees {
-    cache: Mutex<HashMap<PathBuf, Option<LinkedWorktree>>>,
+    shared: Arc<Shared>,
+    /// `None` for [`Self::inert`].
+    queue: Option<Sender<PathBuf>>,
+}
+
+impl std::fmt::Debug for Worktrees {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Worktrees")
+            .field("inert", &self.queue.is_none())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Worktrees {
+    /// [`Self::inert`].
+    fn default() -> Self {
+        Self::inert()
+    }
 }
 
 impl Worktrees {
-    /// The worktree `folder` is, resolving it if this is the first time it is seen.
-    pub fn get(&self, folder: &Path) -> Option<LinkedWorktree> {
-        if let Some(cached) = self.lock().get(folder) {
-            return cached.clone();
-        }
-        self.store(folder, linked_worktree(folder))
+    /// Starts the resolver thread.
+    #[must_use]
+    pub fn start() -> Self {
+        Self::start_with(resolve_folder, RETRY_AFTER)
     }
 
-    /// Like [`Self::get`], but reads the branch again for a folder already known to be a linked
-    /// worktree, since it can switch branches. Call it where blocking on a small read is fine.
-    pub fn refresh(&self, folder: &Path) -> Option<LinkedWorktree> {
-        let cached = self.lock().get(folder).cloned();
-        match cached {
-            None => self.store(folder, linked_worktree(folder)),
-            Some(None) => None,
-            Some(Some(mut worktree)) => {
-                worktree.branch = branch(&worktree.git_dir);
-                self.store(folder, Some(worktree))
+    /// Resolves nothing and never touches the disk: every folder stays unknown.
+    #[must_use]
+    pub fn inert() -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::default(),
+                notify: OnceLock::new(),
+                retry_after: RETRY_AFTER,
+            }),
+            queue: None,
+        }
+    }
+
+    /// [`Self::start`] with another resolver and retry delay, for tests.
+    fn start_with(
+        resolve: fn(&Path) -> Result<Resolution, Unreadable>,
+        retry_after: Duration,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            notify: OnceLock::new(),
+            retry_after,
+        });
+        let (sender, receiver) = mpsc::channel::<PathBuf>();
+        let worker = Arc::clone(&shared);
+        // Ends when the last sender, held by this value, is dropped.
+        std::thread::Builder::new()
+            .name("nakama-worktrees".to_owned())
+            .spawn(move || {
+                for folder in receiver {
+                    work(&worker, &folder, resolve);
+                }
+            })
+            .expect("spawn the worktree resolver thread");
+        Self {
+            shared,
+            queue: Some(sender),
+        }
+    }
+
+    /// Sets what to call, on the resolver thread, with a folder whose answer arrived or changed.
+    /// Only the first call has an effect.
+    pub fn on_change(&self, notify: impl Fn(&Path) + Send + Sync + 'static) {
+        let _ = self.shared.notify.set(Box::new(notify));
+    }
+
+    /// What is known about `folder`, without waiting. A folder not resolved yet (or due for a
+    /// retry) is queued, and `None` returned until its answer arrives.
+    #[must_use]
+    pub fn get(&self, folder: &Path) -> Option<Resolution> {
+        let due = {
+            let state = self.shared.lock();
+            match state.entries.get(folder) {
+                Some(Entry::Known(resolution)) => return Some(resolution.clone()),
+                Some(Entry::Unreadable(at)) => at.elapsed() >= self.shared.retry_after,
+                None => true,
             }
+        };
+        if due {
+            self.enqueue(folder);
+        }
+        None
+    }
+
+    /// Queues `folder` so its branch is read again (a worktree can switch branches), or so it is
+    /// resolved if it is not known yet. Never waits.
+    pub fn refresh(&self, folder: &Path) {
+        let wanted = match self.shared.lock().entries.get(folder) {
+            Some(Entry::Known(resolution)) => resolution.worktree.is_some(),
+            Some(Entry::Unreadable(at)) => at.elapsed() >= self.shared.retry_after,
+            None => true,
+        };
+        if wanted {
+            self.enqueue(folder);
         }
     }
 
-    fn store(&self, folder: &Path, worktree: Option<LinkedWorktree>) -> Option<LinkedWorktree> {
-        self.lock().insert(folder.to_path_buf(), worktree.clone());
-        worktree
+    fn enqueue(&self, folder: &Path) {
+        let Some(queue) = &self.queue else {
+            return;
+        };
+        if !self.shared.lock().queued.insert(folder.to_path_buf()) {
+            return;
+        }
+        if queue.send(folder.to_path_buf()).is_err() {
+            self.shared.lock().queued.remove(folder);
+        }
     }
+}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Option<LinkedWorktree>>> {
-        // The map is consistent after any panic: every write is one insert.
-        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+/// Handles one queued folder on the resolver thread: re-reads a known worktree's branch, or
+/// resolves an unknown folder, then stores the answer and reports a change.
+fn work(shared: &Shared, folder: &Path, resolve: fn(&Path) -> Result<Resolution, Unreadable>) {
+    let previous = {
+        let mut state = shared.lock();
+        state.queued.remove(folder);
+        state.entries.get(folder).cloned()
+    };
+    let next = match &previous {
+        Some(Entry::Known(resolution)) => {
+            let Some(worktree) = &resolution.worktree else {
+                return;
+            };
+            // A branch that cannot be read now keeps the one shown.
+            let Ok(branch) = branch(&worktree.git_dir) else {
+                return;
+            };
+            let mut updated = resolution.clone();
+            if let Some(worktree) = &mut updated.worktree {
+                worktree.branch = branch;
+            }
+            Entry::Known(updated)
+        }
+        Some(Entry::Unreadable(_)) | None => match resolve(folder) {
+            Ok(resolution) => Entry::Known(resolution),
+            Err(Unreadable) => Entry::Unreadable(Instant::now()),
+        },
+    };
+    let changed = match (&previous, &next) {
+        (Some(Entry::Known(old)), Entry::Known(new)) => old != new,
+        (_, Entry::Known(_)) => true,
+        (_, Entry::Unreadable(_)) => false,
+    };
+    shared.lock().entries.insert(folder.to_path_buf(), next);
+    if changed && let Some(notify) = shared.notify.get() {
+        notify(folder);
     }
 }
 

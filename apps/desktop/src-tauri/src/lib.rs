@@ -52,19 +52,17 @@ pub fn run() {
             builder.mount_events(app);
             if let (Some(server), Some(database_path)) = (server, database_path) {
                 // The server has opened the database and brought it up to date.
-                // Shared by the commands and the change events: each project folder's worktree is
-                // resolved once.
-                let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::default());
-                app.manage(sessions::SessionReader::open(
-                    &database_path,
-                    std::sync::Arc::clone(&worktrees),
-                ));
+                // Resolves project folders (git worktrees) on a thread of its own, for the commands
+                // and the change events alike.
+                let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::start());
+                let reader = sessions::SessionReader::open(&database_path, worktrees);
                 let handle = app.handle().clone();
-                let on_change = sessions::changes(worktrees, move |changed: sessions::SessionsChanged| {
+                let on_change = sessions::changes(&reader, move |changed: sessions::SessionsChanged| {
                     if let Err(error) = changed.emit(&handle) {
                         tracing::warn!(%error, "could not send sessions_changed to the webview");
                     }
                 });
+                app.manage(reader);
                 app.manage(ingest::start(server, on_change));
             } else {
                 app.manage(sessions::SessionReader::unavailable());

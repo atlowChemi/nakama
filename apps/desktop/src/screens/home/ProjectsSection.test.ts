@@ -172,11 +172,19 @@ describe('ProjectsSection', () => {
   it("labels rows in a repository's worktrees, in the repository's card", async () => {
     const app = `${HOME}/repos/app`;
     listed = [
-      summary('main', { ...folder(app), title: 'Main' }),
+      summary('main', {
+        ...folder(app),
+        title: 'Main',
+        project: { key: app, path: app, worktree: null },
+      }),
       summary('wt', {
         ...folder(`${HOME}/repos/app-feature`),
         title: 'Feature',
-        worktree: { main: app, name: 'app-feature', branch: 'feature/login' },
+        project: {
+          key: app,
+          path: app,
+          worktree: { name: 'app-feature', branch: 'feature/login' },
+        },
       }),
     ];
     mockBackend();
