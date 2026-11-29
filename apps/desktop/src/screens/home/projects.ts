@@ -77,6 +77,11 @@ export interface SessionNode {
   readonly parentTitle: string | null;
   /** The parent's title, when the parent is in another card: shown as "Started from …". */
   readonly startedFrom: string | null;
+  /**
+   * Ended sessions started from this one and left out beyond the {@link MAX_ENDED_ROWS} most
+   * recent ended nested rows (each with the ended sessions nested under it): "N more ended".
+   */
+  readonly hiddenEnded: number;
 }
 
 export interface Project {
@@ -94,8 +99,9 @@ export interface Project {
   /** Every row it shows, in display order: each row, then the rows nested under it. */
   readonly sessions: readonly SessionSummary[];
   /**
-   * Ended sessions left out beyond the {@link MAX_ENDED_ROWS} most recent ended rows (each with
-   * the ended sessions nested under it).
+   * Ended sessions left out beyond the {@link MAX_ENDED_ROWS} most recent ended top-level rows
+   * (each with the ended sessions nested under it). Nested rows count theirs per row
+   * ({@link SessionNode.hiddenEnded}).
    */
   readonly hiddenEnded: number;
   /** Counts of every session, shown or not. */
@@ -285,16 +291,18 @@ function nest(
     const id = keyId(session.key);
     placed.add(id);
     const title = sessionTitle(session);
-    const children = (childrenOf.get(id) ?? [])
-      .filter((child) => !placed.has(keyId(child.key)))
-      .toSorted(compareSessions)
-      .map((child) => build(child, title));
+    const built: SessionNode[] = [];
+    for (const child of (childrenOf.get(id) ?? []).toSorted(compareSessions)) {
+      if (!placed.has(keyId(child.key))) built.push(build(child, title));
+    }
+    const { shown, hidden } = capEnded(built.toSorted(compareTrees));
     const parent = parentTitle === null && session.parent ? all.get(keyId(session.parent)) : null;
     return {
       session,
-      children,
+      children: shown,
       parentTitle,
       startedFrom: parent && !inCard.has(keyId(parent.key)) ? sessionTitle(parent) : null,
+      hiddenEnded: hidden,
     };
   };
 
@@ -303,9 +311,34 @@ function nest(
   for (const member of members.toSorted(compareSessions)) {
     if (!placed.has(keyId(member.key))) trees.push(build(member, null));
   }
-  return trees.toSorted(
-    (a, b) => compareSessions(leadOf(a), leadOf(b)) || compareKeys(a.session.key, b.session.key),
-  );
+  return trees.toSorted(compareTrees);
+}
+
+/** Trees by their most urgent session, then by their top session's key. */
+function compareTrees(a: SessionNode, b: SessionNode): number {
+  return compareSessions(leadOf(a), leadOf(b)) || compareKeys(a.session.key, b.session.key);
+}
+
+/**
+ * Keeps every tree with a session that has not ended and the {@link MAX_ENDED_ROWS} first trees
+ * whose sessions have all ended; counts the sessions of the trees left out.
+ */
+function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden: number } {
+  const shown: SessionNode[] = [];
+  let endedTrees = 0;
+  let hidden = 0;
+  for (const tree of trees) {
+    const sessions = flatten(tree, []);
+    if (sessions.every((session) => session.status === 'ended')) {
+      endedTrees += 1;
+      if (endedTrees > MAX_ENDED_ROWS) {
+        hidden += sessions.length;
+        continue;
+      }
+    }
+    shown.push(tree);
+  }
+  return { shown, hidden };
 }
 
 /**
@@ -339,20 +372,7 @@ export function groupProjects(
       if (Number.isFinite(nowUs) && nowUs - lastEnded > ENDED_PROJECT_TTL_US) continue;
     }
     // A tree is ended when every session in it is; those beyond the most recent few are counted.
-    let endedTrees = 0;
-    let hiddenEnded = 0;
-    const rows: SessionNode[] = [];
-    for (const tree of nest(members, all)) {
-      const treeSessions = flatten(tree, []);
-      if (treeSessions.every((session) => session.status === 'ended')) {
-        endedTrees += 1;
-        if (endedTrees > MAX_ENDED_ROWS) {
-          hiddenEnded += treeSessions.length;
-          continue;
-        }
-      }
-      rows.push(tree);
-    }
+    const { shown: rows, hidden: hiddenEnded } = capEnded(nest(members, all));
     const path = key === '' ? null : cardPath(members, home);
     projects.push({
       id: key,

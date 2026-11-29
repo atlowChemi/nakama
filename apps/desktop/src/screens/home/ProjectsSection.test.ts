@@ -438,6 +438,27 @@ describe('ProjectsSection', () => {
       expect(titles).toContain('Untitled session');
     });
 
+    it('says how many ended sessions a row leaves out', async () => {
+      listed = [
+        ...linked(),
+        ...Array.from({ length: 5 }, (_, index) =>
+          summary(`ended-${index}`, {
+            ...folder(alpha),
+            status: 'ended',
+            status_since: agoUs(1000 + index),
+            parent: key('lead'),
+          }),
+        ),
+      ];
+      mockBackend();
+      const view = await render();
+      const [alphaCard] = view.findAll('[data-test="project"]');
+      expect(alphaCard?.find('[data-test="session-more"]').text()).toBe('2 more ended');
+      expect(alphaCard?.find('[data-test="session-children"]').findAll('li')).toHaveLength(4);
+      vi.useRealTimers();
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    });
+
     it('has no accessibility violations in either theme', async () => {
       listed = linked();
       mockBackend();

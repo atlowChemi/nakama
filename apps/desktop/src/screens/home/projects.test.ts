@@ -587,6 +587,32 @@ describe('groupProjects nesting', () => {
     expect(MAX_ENDED_ROWS).toBe(3);
   });
 
+  it('caps the ended rows nested under a live row and counts the rest on that row', () => {
+    const sessions = [
+      summary('lead', { status: 'idle', status_since: 1_000 }),
+      ...Array.from({ length: 40 }, (_, index) =>
+        ended(`child-${String(index).padStart(2, '0')}`, 100 + index, 'lead'),
+      ),
+      summary('working-child', {
+        status: 'working',
+        status_since: 50,
+        parent: key('lead'),
+      }),
+    ];
+    const [card] = groupProjects(sessions);
+    const lead = card?.rows[0];
+    expect(card?.rows).toHaveLength(1);
+    expect(lead?.children.map(shape)).toEqual([
+      'working-child',
+      'child-39',
+      'child-38',
+      'child-37',
+    ]);
+    expect(lead?.hiddenEnded).toBe(37);
+    expect(card?.hiddenEnded).toBe(0);
+    expect(card?.sessions).toHaveLength(5);
+  });
+
   it('never loses a session whose parents form a cycle, nor nests one under itself', () => {
     const sessions = [
       summary('x', { parent: key('y'), status_since: 2 }),

@@ -6,6 +6,7 @@ import RelativeTime from '../../components/time/RelativeTime.vue';
 import { sessionId } from '../../sessions/useSessions';
 import {
   childrenLabel,
+  hiddenEndedText,
   type SessionNode,
   sessionHref,
   sessionMeta,
@@ -60,6 +61,9 @@ const worktree = computed(() => worktreeLabel(session.value));
         :node="child"
       />
     </ul>
+    <p v-if="node.hiddenEnded > 0" class="row-more" data-test="session-more">
+      {{ hiddenEndedText(node.hiddenEnded) }}
+    </p>
   </li>
 </template>
 
@@ -124,6 +128,14 @@ const worktree = computed(() => worktreeLabel(session.value));
   padding: 0 0 0 6px;
   border-inline-start: 1px solid var(--color-border);
   list-style: none;
+}
+
+/* Lines up with the nested rows' titles: indent, guide, row padding, pill column and gap. */
+.row-more {
+  margin: 0 0 4px;
+  padding-inline-start: calc(20px + 7px + 10px + 104px + 10px);
+  color: var(--color-subtle);
+  font-size: var(--text-xs);
 }
 
 .row-meta,
