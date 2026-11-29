@@ -74,6 +74,10 @@ pub async fn run(
 
 /// The newest state of every session seen, which sessions changed since the last event, and which
 /// sessions are in each project folder.
+///
+/// Sessions are never forgotten: nothing deletes sessions yet. TODO(ING-6): when retention deletes
+/// a session from the store, remove it here too (and from the index), so a later
+/// [`Change::Resolved`] cannot send a deleted session back to the UI.
 #[derive(Debug, Default)]
 struct Sessions {
     states: HashMap<SessionKey, SessionState>,

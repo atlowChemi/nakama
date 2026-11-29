@@ -91,6 +91,10 @@ export function useSessions(): Sessions {
     for (const summary of changed) {
       const id = sessionId(summary.key);
       const shown = next.get(id);
+      // Equal times replace on purpose: the backend sends a session again with the same state when
+      // its project folder resolves, and events always carry the backend's newest state. (The
+      // order key would not tell more: a late fact changes a state without changing its newest
+      // event.)
       if (shown && summary.last_event_at < shown.last_event_at) continue;
       next.set(id, summary);
     }

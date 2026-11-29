@@ -363,24 +363,25 @@ impl SessionReader {
     /// worktree shows in a later `sessions_changed`.
     async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
         let states = self.states().await?;
+        // Reported before any folder is queued, so the change events index these sessions before
+        // a folder's answer can arrive, and send them again when it does.
+        self.report_seen(states.clone());
         refresh_worktrees(&states, &self.worktrees);
-        let summaries = states
+        Ok(states
             .iter()
             .map(|state| SessionSummary::resolved(state, &self.worktrees))
-            .collect();
-        self.report_seen(states);
-        Ok(summaries)
+            .collect())
     }
 
     /// One session, or `None` when there is no session with that key.
     async fn get(&self, key: SessionKey) -> Result<Option<SessionSummary>, SessionsError> {
         let state = self.read(move |store| store.session(&key)).await?;
+        // Before queueing the folder: see `list`.
+        self.report_seen(state.iter().cloned().collect());
         refresh_worktrees(&state, &self.worktrees);
-        let summary = state
+        Ok(state
             .as_ref()
-            .map(|state| SessionSummary::resolved(state, &self.worktrees));
-        self.report_seen(state.into_iter().collect());
-        Ok(summary)
+            .map(|state| SessionSummary::resolved(state, &self.worktrees)))
     }
 
     /// Hands states a command read to the change events, if they have started.

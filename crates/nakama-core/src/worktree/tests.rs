@@ -142,16 +142,15 @@ fn plain_folders_main_worktrees_and_relative_paths_are_their_own_project() {
     assert_eq!(linked_worktree(&root.path().join("missing")), Ok(None));
 }
 
+/// Set for [`relative_folder_probe`]: the relative path of a worktree from its working directory.
+const RELATIVE_PROBE: &str = "NAKAMA_TEST_RELATIVE_WORKTREE";
+
 #[test]
 fn a_relative_folder_is_never_looked_up_in_the_apps_own_directory() {
-    // A real worktree, reachable by a path relative to the test's working directory (the crate
-    // directory, where cargo runs tests): without the absolute-path check it would resolve.
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if std::env::current_dir().ok().as_deref() != Some(manifest) {
-        eprintln!("not run from the crate directory; skipping");
-        return;
-    }
-    let root = TempDir::new_in(manifest).unwrap();
+    // A real worktree in the system's temporary directory, reachable by a relative path from the
+    // working directory of a child run of this test binary: without the absolute-path check it
+    // would resolve there.
+    let root = TempDir::new().unwrap();
     let main = main_repo(root.path());
     let folder = root.path().join("repos/app-feature");
     add_worktree(
@@ -161,12 +160,41 @@ fn a_relative_folder_is_never_looked_up_in_the_apps_own_directory() {
         "../app/.git/worktrees/app-feature",
         "ref: refs/heads/feature\n",
     );
-    let relative = folder.strip_prefix(manifest).unwrap();
-    assert!(relative.is_relative() && relative.join(".git").is_file());
-
     assert!(
         linked_worktree(&folder).unwrap().is_some(),
         "absolute: a worktree"
+    );
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "worktree::tests::relative_folder_probe",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .current_dir(root.path())
+        .env(RELATIVE_PROBE, "repos/app-feature")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("1 passed"),
+        "the probe did not run: {stdout}"
+    );
+}
+
+/// Run by [`a_relative_folder_is_never_looked_up_in_the_apps_own_directory`] in a child process.
+#[test]
+#[ignore = "run in a child process by a_relative_folder_is_never_looked_up_in_the_apps_own_directory"]
+fn relative_folder_probe() {
+    let Ok(relative) = std::env::var(RELATIVE_PROBE) else {
+        return;
+    };
+    let relative = Path::new(&relative);
+    assert!(
+        relative.is_relative() && relative.join(".git").is_file(),
+        "the worktree is reachable from the working directory"
     );
     assert_eq!(linked_worktree(relative), Ok(None));
     let resolution = resolve_folder(relative).unwrap();
@@ -316,6 +344,13 @@ fn a_folder_whose_symlinks_cannot_be_resolved_now_is_unreadable() {
     );
 }
 
+/// A plain folder `<root>/<name>` that exists.
+fn existing(root: &Path, name: &str) -> PathBuf {
+    let folder = root.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 /// Receives each folder [`Worktrees`] reports as changed.
 fn watched(worktrees: &Worktrees) -> mpsc::Receiver<PathBuf> {
     let (sender, receiver) = mpsc::channel();
@@ -355,7 +390,9 @@ fn a_hung_resolution_blocks_no_caller_and_is_queued_once() {
     }
     let worktrees = Worktrees::start_with(slow, Duration::from_secs(60));
     let changes = watched(&worktrees);
-    let folder = Path::new("/nonexistent/app");
+    let root = TempDir::new().unwrap();
+    let folder = existing(root.path(), "app");
+    let folder = folder.as_path();
 
     let started = Instant::now();
     for _ in 0..100 {
@@ -382,7 +419,9 @@ fn an_unreadable_folder_is_retried_without_being_asked_again() {
     }
     let worktrees = Worktrees::start_with(flaky, Duration::from_millis(50));
     let changes = watched(&worktrees);
-    let folder = Path::new("/nonexistent/app");
+    let root = TempDir::new().unwrap();
+    let folder = existing(root.path(), "app");
+    let folder = folder.as_path();
 
     // One lookup only, as for an idle session listed once: the retry still happens.
     assert_eq!(worktrees.get(folder), None);
@@ -396,7 +435,7 @@ fn a_hung_folder_holds_one_thread_and_the_rest_resolve() {
     static HUNG_CALLS: AtomicUsize = AtomicUsize::new(0);
     static RELEASE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     fn hangs_on_one(folder: &Path) -> Result<Resolution, Unreadable> {
-        if folder == Path::new("/hung/app") {
+        if folder.ends_with("hung") {
             HUNG_CALLS.fetch_add(1, Ordering::SeqCst);
             while !*RELEASE.lock().unwrap() {
                 std::thread::sleep(Duration::from_millis(5));
@@ -406,7 +445,9 @@ fn a_hung_folder_holds_one_thread_and_the_rest_resolve() {
     }
     let worktrees = Worktrees::start_with(hangs_on_one, Duration::from_secs(60));
     let changes = watched(&worktrees);
-    let hung = Path::new("/hung/app");
+    let root = TempDir::new().unwrap();
+    let hung = existing(root.path(), "hung");
+    let hung = hung.as_path();
 
     assert_eq!(worktrees.get(hung), None);
     wait_for_calls(&HUNG_CALLS, 1);
@@ -416,7 +457,7 @@ fn a_hung_folder_holds_one_thread_and_the_rest_resolve() {
         worktrees.refresh(hung);
     }
     let mut expected: Vec<PathBuf> = (0..RESOLVER_THREADS * 3)
-        .map(|index| PathBuf::from(format!("/nonexistent/app-{index}")))
+        .map(|index| existing(root.path(), &format!("app-{index}")))
         .collect();
     for folder in &expected {
         assert_eq!(worktrees.get(folder), None);
@@ -445,7 +486,9 @@ fn an_unreadable_folder_waits_for_the_retry_delay() {
         Err(Unreadable)
     }
     let worktrees = Worktrees::start_with(failing, Duration::from_secs(60));
-    let folder = Path::new("/nonexistent/app");
+    let root = TempDir::new().unwrap();
+    let folder = existing(root.path(), "app");
+    let folder = folder.as_path();
     assert_eq!(worktrees.get(folder), None);
     wait_for_calls(&CALLS, 1);
     std::thread::sleep(Duration::from_millis(50));
@@ -453,6 +496,68 @@ fn an_unreadable_folder_waits_for_the_retry_delay() {
     worktrees.refresh(folder);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(CALLS.load(Ordering::SeqCst), 1, "not before the delay");
+}
+
+#[test]
+fn retries_come_due_while_the_queue_is_busy() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn fails_once(folder: &Path) -> Result<Resolution, Unreadable> {
+        if folder.ends_with("flaky") && CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(Unreadable);
+        }
+        resolve_folder(folder)
+    }
+    let worktrees = Worktrees::start_with(fails_once, Duration::from_millis(50));
+    let changes = watched(&worktrees);
+    let root = TempDir::new().unwrap();
+    let flaky = existing(root.path(), "flaky");
+    assert_eq!(worktrees.get(&flaky), None);
+
+    // A steady stream of new folders keeps every thread busy, never idle for a whole tick.
+    let deadline = Instant::now() + WAIT;
+    let mut index = 0;
+    loop {
+        assert!(Instant::now() < deadline, "the retry never came due");
+        let busy = existing(root.path(), &format!("busy-{index}"));
+        index += 1;
+        assert_eq!(worktrees.get(&busy), None);
+        if changes.try_iter().any(|folder| folder == flaky) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(worktrees.get(&flaky).is_some());
+}
+
+#[test]
+fn a_missing_folder_is_looked_at_again_later() {
+    // A folder on a volume not mounted yet: missing at first, then there, as a worktree.
+    let worktrees = Worktrees::start_with(resolve_folder, Duration::from_millis(20));
+    let changes = watched(&worktrees);
+    let root = TempDir::new().unwrap();
+    let folder = root.path().join("repos/app-feature");
+
+    assert_eq!(worktrees.get(&folder), None);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(worktrees.get(&folder), None, "not kept as a plain folder");
+    // The volume mounts: the whole tree appears at once (built aside, then renamed into place), so
+    // a retry never sees it half made.
+    let staged = root.path().join("staged");
+    let staged_main = main_repo(&staged);
+    add_worktree(
+        &staged_main,
+        "app-feature",
+        &staged.join("repos/app-feature"),
+        "../app/.git/worktrees/app-feature",
+        "ref: refs/heads/feature\n",
+    );
+    fs::rename(staged.join("repos"), root.path().join("repos")).unwrap();
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    assert!(
+        worktrees
+            .get(&folder)
+            .is_some_and(|resolution| resolution.worktree.is_some())
+    );
 }
 
 /// Waits until `calls` reaches `count`, for up to [`WAIT`].

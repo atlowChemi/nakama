@@ -37,6 +37,10 @@ const MAX_FILE_BYTES: u64 = 4096;
 /// How long a folder that could not be read waits before it is tried again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// How long a folder that does not exist waits before it is looked at again: it may be on a
+/// volume that is not mounted yet. Ten times [`RETRY_AFTER`].
+pub const MISSING_RETRY_AFTER: Duration = Duration::from_secs(300);
+
 /// A read that failed for a reason that may pass (permissions, I/O errors, a volume not mounted
 /// yet): the answer is unknown, not "no", so it is not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,8 +264,20 @@ fn normalize(path: &Path) -> PathBuf {
 enum Entry {
     /// A definite answer.
     Known(Resolution),
-    /// The folder could not be read; tried again after the retry delay.
-    Unreadable(Instant),
+    /// No answer yet, tried again from this instant: the folder could not be read
+    /// ([`RETRY_AFTER`]), or it does not exist, perhaps on a volume not mounted yet
+    /// ([`MISSING_RETRY_AFTER`]). Until then Home places the session by its folder as written.
+    Waiting(Instant),
+}
+
+impl Entry {
+    /// When the folder is due to be tried again, if it is waiting.
+    const fn due(&self) -> Option<Instant> {
+        match self {
+            Self::Known(_) => None,
+            Self::Waiting(due) => Some(*due),
+        }
+    }
 }
 
 /// Called with a folder whose answer changed.
@@ -280,6 +296,8 @@ struct State {
     /// Folders queued or being resolved, each at most once. `true` when it was asked for again
     /// while being resolved, so it is queued once more when that finishes.
     pending: HashMap<PathBuf, bool>,
+    /// The earliest instant a waiting folder is due, so busy threads still retry on time.
+    next_retry: Option<Instant>,
 }
 
 struct Shared {
@@ -308,8 +326,9 @@ impl Shared {
 /// - A folder is only ever written by the one thread working on it, so an older answer can never
 ///   replace a newer one.
 /// - Definite answers are kept until the app restarts. A folder that could not be read is tried
-///   again [`RETRY_AFTER`] later, by the resolver threads themselves, without waiting for a
-///   caller to ask.
+///   again [`RETRY_AFTER`] later, and one that does not exist (perhaps on a volume not mounted
+///   yet) [`MISSING_RETRY_AFTER`] later, by the resolver threads themselves, without waiting for
+///   a caller to ask.
 pub struct Worktrees {
     shared: Arc<Shared>,
     /// `None` for [`Self::inert`].
@@ -402,7 +421,7 @@ impl Worktrees {
             let state = self.shared.lock();
             match state.entries.get(folder) {
                 Some(Entry::Known(resolution)) => return Some(resolution.clone()),
-                Some(Entry::Unreadable(at)) => at.elapsed() >= self.shared.retry_after,
+                Some(Entry::Waiting(due)) => Instant::now() >= *due,
                 None => true,
             }
         };
@@ -417,7 +436,7 @@ impl Worktrees {
     pub fn refresh(&self, folder: &Path) {
         let wanted = match self.shared.lock().entries.get(folder) {
             Some(Entry::Known(resolution)) => resolution.worktree.is_some(),
-            Some(Entry::Unreadable(at)) => at.elapsed() >= self.shared.retry_after,
+            Some(Entry::Waiting(due)) => Instant::now() >= *due,
             None => true,
         };
         if wanted && let Some(queue) = &self.queue {
@@ -442,8 +461,13 @@ fn enqueue(shared: &Shared, queue: &Sender<PathBuf>, folder: &Path) {
     }
 }
 
-/// One resolver thread: takes folders off the shared queue, and when idle for `tick`, queues the
-/// unreadable folders whose retry came due. Ends once `alive`'s [`Worktrees`] is dropped.
+/// One resolver thread: takes folders off the shared queue, and after each one, or when the
+/// earliest retry comes due, queues the waiting folders whose retry came due, so a busy queue
+/// never holds retries back. Ends once `alive`'s [`Worktrees`] is dropped (checked at least every
+/// `tick`).
+///
+/// Every thread can be held by a folder on a dead mount (three such folders take the whole pool);
+/// later folders then wait until one answers. There is no per-mount limit.
 fn resolver_thread(
     shared: &Shared,
     receiver: &Mutex<mpsc::Receiver<PathBuf>>,
@@ -452,10 +476,13 @@ fn resolver_thread(
     alive: &std::sync::Weak<()>,
 ) {
     while alive.strong_count() > 0 {
+        let timeout = shared.lock().next_retry.map_or(tick, |due| {
+            due.saturating_duration_since(Instant::now()).min(tick)
+        });
         let next = receiver
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(tick);
+            .recv_timeout(timeout);
         match next {
             Ok(folder) => {
                 work(shared, &folder);
@@ -464,23 +491,34 @@ fn resolver_thread(
                     enqueue(shared, retry, &folder);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let due: Vec<PathBuf> = shared
-                    .lock()
-                    .entries
-                    .iter()
-                    .filter(|(_, entry)| {
-                        matches!(entry, Entry::Unreadable(at) if at.elapsed() >= shared.retry_after)
-                    })
-                    .map(|(folder, _)| folder.clone())
-                    .collect();
-                for folder in due {
-                    enqueue(shared, retry, &folder);
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        for folder in due_retries(shared) {
+            enqueue(shared, retry, &folder);
+        }
     }
+}
+
+/// The waiting folders whose retry came due, when the earliest one has; moves the next retry on
+/// to the earliest that has not.
+fn due_retries(shared: &Shared) -> Vec<PathBuf> {
+    let now = Instant::now();
+    let mut state = shared.lock();
+    if state.next_retry.is_none_or(|due| due > now) {
+        return Vec::new();
+    }
+    let mut due = Vec::new();
+    let mut next = None;
+    for (folder, entry) in &state.entries {
+        match entry.due() {
+            Some(at) if at <= now => due.push(folder.clone()),
+            Some(at) => next = Some(next.map_or(at, |next: Instant| next.min(at))),
+            None => {}
+        }
+    }
+    state.next_retry = next;
+    due
 }
 
 /// Handles one queued folder: re-reads a known worktree's branch, or resolves an unknown folder,
@@ -502,17 +540,30 @@ fn work(shared: &Shared, folder: &Path) {
             }
             Entry::Known(updated)
         }
-        Some(Entry::Unreadable(_)) | None => match (shared.resolve)(folder) {
+        Some(Entry::Waiting(_)) | None => match (shared.resolve)(folder) {
+            // A folder that does not exist may be on a volume not mounted yet: looked at again
+            // later rather than kept.
+            Ok(resolution)
+                if resolution.worktree.is_none() && matches!(folder.try_exists(), Ok(false)) =>
+            {
+                Entry::Waiting(Instant::now() + shared.retry_after * 10)
+            }
             Ok(resolution) => Entry::Known(resolution),
-            Err(Unreadable) => Entry::Unreadable(Instant::now()),
+            Err(Unreadable) => Entry::Waiting(Instant::now() + shared.retry_after),
         },
     };
     let changed = match (&previous, &next) {
         (Some(Entry::Known(old)), Entry::Known(new)) => old != new,
         (_, Entry::Known(_)) => true,
-        (_, Entry::Unreadable(_)) => false,
+        (_, Entry::Waiting(_)) => false,
     };
-    shared.lock().entries.insert(folder.to_path_buf(), next);
+    {
+        let mut state = shared.lock();
+        if let Some(due) = next.due() {
+            state.next_retry = Some(state.next_retry.map_or(due, |next| next.min(due)));
+        }
+        state.entries.insert(folder.to_path_buf(), next);
+    }
     if changed && let Some(notify) = shared.notify.get() {
         notify(folder);
     }

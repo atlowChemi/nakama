@@ -133,7 +133,8 @@ fn coalesce_in_virtual_time(
     coalesce_messages(changes.into_iter().map(Change::Committed).collect(), gap)
 }
 
-/// [`coalesce_in_virtual_time`] with any messages; sessions are indexed under their `cwd`.
+/// [`coalesce_in_virtual_time`] with any messages; sessions are indexed under their project
+/// folder, as in the app.
 fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, SessionsChanged)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -148,7 +149,7 @@ fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, Sess
             receiver,
             INTERVAL,
             |state: &SessionState| SessionSummary::from(state),
-            |state: &SessionState| state.facts().cwd.get().map(PathBuf::from),
+            |state: &SessionState| project_folder(state.facts()).map(PathBuf::from),
             move |changed| {
                 emitted.send((start.elapsed(), changed)).unwrap();
             },
@@ -718,7 +719,7 @@ fn an_older_state_never_replaces_a_newer_one() {
 
     // A state read for a command before a newer commit, arriving after it, then the folder
     // resolving: what is sent again is the newer state.
-    let folder = PathBuf::from(newer.facts().cwd.get().unwrap());
+    let folder = PathBuf::from(project_folder(newer.facts()).unwrap());
     let emitted = coalesce_messages(
         vec![
             Change::Committed(vec![newer]),
@@ -757,4 +758,136 @@ fn a_resolved_folder_resends_only_its_sessions() {
     resent.sort();
     assert_eq!(resent, ["s0", "s3", "s6"]);
     assert_eq!(emitted.len(), 2);
+}
+
+/// The resolver starts on a folder only once it is queued. If the states a command read are
+/// already reported by then, the change events index those sessions before the folder's answer can
+/// arrive, and send them again when it does. This resolver records, as it starts on each folder,
+/// whether that report was on the channel.
+macro_rules! checking_resolver {
+    ($name:ident, $seen:ident, $reported:ident, $calls:ident) => {
+        static $seen: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Change>>> =
+            std::sync::Mutex::new(None);
+        static $reported: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static $calls: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+        fn $name(
+            folder: &Path,
+        ) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+            if let Some(receiver) = $seen.lock().unwrap().as_mut() {
+                while let Ok(change) = receiver.try_recv() {
+                    if matches!(change, Change::Seen(_)) {
+                        $reported.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+            let reported = $reported.load(std::sync::atomic::Ordering::SeqCst);
+            $calls.lock().unwrap().push(reported);
+            nakama_core::worktree::resolve_folder(folder)
+        }
+    };
+}
+
+/// Sessions 0..count, each started in its own folder under `root`.
+fn in_own_folders(root: &Path, count: usize) -> Vec<SessionEvent> {
+    (0..count)
+        .map(|index| {
+            let folder = root.join(format!("repos/app-{index}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut event = start_event(Some(&folder), &folder);
+            event.session = key(index);
+            event.id = format!("e-start-{index}");
+            event
+        })
+        .collect()
+}
+
+/// A reader on `path` whose command reads are reported to a channel the test holds.
+fn reporting_reader(
+    path: &Path,
+    resolver: nakama_core::worktree::Resolver,
+) -> (
+    SessionReader,
+    mpsc::UnboundedSender<Change>,
+    mpsc::UnboundedReceiver<Change>,
+) {
+    let reader = SessionReader::open(
+        path,
+        Arc::new(Worktrees::start_with(resolver, Duration::from_secs(60))),
+    );
+    let (sender, receiver) = mpsc::unbounded_channel();
+    reader.seen.set(sender.downgrade()).unwrap();
+    (reader, sender, receiver)
+}
+
+fn wait_for_calls(calls: &std::sync::Mutex<Vec<bool>>, count: usize) -> Vec<bool> {
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    loop {
+        let seen = calls.lock().unwrap().clone();
+        if seen.len() >= count {
+            return seen;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the resolver never ran"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn list_reports_its_sessions_before_queueing_their_folders() {
+    checking_resolver!(resolve, SEEN, REPORTED, CALLS);
+    const COUNT: usize = 50;
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &in_own_folders(dir.path(), COUNT));
+    let (reader, _sender, receiver) = reporting_reader(&path, resolve);
+    *SEEN.lock().unwrap() = Some(receiver);
+
+    async_runtime::block_on(reader.list()).unwrap();
+    let calls = wait_for_calls(&CALLS, COUNT);
+    assert!(calls.iter().all(|reported| *reported), "{calls:?}");
+}
+
+#[test]
+fn get_reports_its_session_before_queueing_its_folder() {
+    checking_resolver!(resolve, SEEN, REPORTED, CALLS);
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &in_own_folders(dir.path(), 1));
+    let (reader, _sender, receiver) = reporting_reader(&path, resolve);
+    *SEEN.lock().unwrap() = Some(receiver);
+
+    async_runtime::block_on(reader.get(key(0))).unwrap();
+    assert_eq!(wait_for_calls(&CALLS, 1), [true]);
+}
+
+#[test]
+fn a_session_resumed_in_another_folder_is_resent_for_its_new_folder() {
+    // `claude --resume <id>` from another folder: the newer `session.started` moves the project
+    // folder (and the session out of the old folder's index).
+    let resumed = |folder: &str, micros: u64, state: Option<SessionState>| {
+        let mut event = start_event(Some(Path::new(folder)), Path::new(folder));
+        event.id = format!("e-{micros}");
+        event.timestamp = Timestamp::from_micros(micros);
+        nakama_core::reducer::reduce(state, &event)
+    };
+    let first = resumed("/work/a", 1_000, None);
+    let moved = resumed("/work/b", 2_000, Some(first.clone()));
+    assert_eq!(project_folder(moved.facts()), Some("/work/b"));
+
+    // Each message in an interval of its own: two commits, then the two folders resolving.
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![first]),
+            Change::Committed(vec![moved]),
+            Change::Resolved(PathBuf::from("/work/a")),
+            Change::Resolved(PathBuf::from("/work/b")),
+        ],
+        INTERVAL * 2,
+    );
+    let folders: Vec<_> = emitted
+        .iter()
+        .map(|(_, event)| event.sessions[0].project_dir.clone().unwrap())
+        .collect();
+    // The old folder resends nothing; the new one resends the session.
+    assert_eq!(folders, ["/work/a", "/work/b", "/work/b"]);
 }

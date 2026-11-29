@@ -43,7 +43,8 @@ workstreams and agent panels.
   once it knows.
   Folders are compared with symlinks resolved, so one repository reached through two paths is
   one card. Submodules, bare repositories and malformed files fall back to the folder itself; a
-  folder that cannot be read right now is tried again later. Cards are ordered by name, then
+  folder that cannot be read right now, or does not exist yet (a volume not mounted), is tried
+  again later. Cards are ordered by name, then
   path, and status never moves them. Each row: status pill, title, meta
   (launching app and current tool or last event, such as "Terminal · Edit · src/state.rs"), and
   time in status. Rows open the conversation.
