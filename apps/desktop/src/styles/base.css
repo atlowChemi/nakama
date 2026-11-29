@@ -62,8 +62,10 @@ a {
   text-underline-offset: 0.15em;
 }
 
+/* Hover thickens or adds the underline; it never fades the text, which would cost contrast. */
 a:hover {
-  opacity: 0.85;
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
 }
 
 code,
@@ -135,6 +137,10 @@ button:disabled {
   background: var(--color-btn-bg);
   color: var(--color-text);
   text-decoration: none;
+}
+
+.btn:hover {
+  text-decoration-line: none;
 }
 
 .btn-primary {

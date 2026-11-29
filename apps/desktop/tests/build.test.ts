@@ -17,6 +17,7 @@ const REMOTE_LOADS = [
   /@import\s+(?:url\()?\s*["']?(?:https?:)?\/\//i,
   /\bimport\s*\(\s*["'`](?:https?:)?\/\//i,
   /\bfrom\s*["'](?:https?:)?\/\//i,
+  /\bimport\s*["'](?:https?:)?\/\//i,
   /\bimportScripts\s*\(\s*["'`](?:https?:)?\/\//i,
 ];
 
@@ -64,6 +65,8 @@ describe('built app', () => {
 
     const css = files.filter((file) => file.endsWith('.css'));
     const content = (await readAll(css)).join('\n');
+    // The CSP (`default-src 'self'`) refuses fonts inlined as data: URIs.
+    expect(content).not.toMatch(/url\(\s*["']?data:(?:font|application\/(?:x-)?font)/i);
     for (const [, url] of content.matchAll(/url\(\s*["']?([^"')]+\.woff2)/g)) {
       expect(files, `${url} is in the build`).toContain(url!.replace(/^\//, ''));
     }

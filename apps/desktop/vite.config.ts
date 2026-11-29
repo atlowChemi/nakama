@@ -14,6 +14,8 @@ export default defineConfig({
   },
   build: {
     target: 'safari18',
+    // Never inline fonts as data: URIs: the app's CSP (`default-src 'self'`) refuses them.
+    assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
   },
   test: {
     environment: 'happy-dom',

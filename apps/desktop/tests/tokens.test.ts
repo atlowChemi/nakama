@@ -108,6 +108,8 @@ const PAIRS: Pair[] = [
     ),
   ),
   { text: 'primary-text', background: 'primary-bg', label: 'primary-bg' },
+  // Selected filter chips invert: page background as text on a text-colored chip.
+  { text: 'bg', background: 'text', label: 'text (selected chip)' },
 ];
 
 function color(theme: Theme, name: string): Rgba {
@@ -142,6 +144,12 @@ describe('design tokens', () => {
     for (const theme of ['light', 'dark'] as const) {
       expect([...tokens[theme].keys()].toSorted()).toEqual(expected.toSorted());
     }
+  });
+
+  it('keep subtle off the status tints, where it falls under 4.5:1', () => {
+    // Documents the rule in tokens.css: dark subtle on amber-bg over a surface card is 4.499:1.
+    const tint = over(color('dark', 'amber-bg'), color('dark', 'surface'));
+    expect(contrast(color('dark', 'subtle'), tint)).toBeLessThan(4.5);
   });
 
   it('computes WCAG contrast correctly', () => {

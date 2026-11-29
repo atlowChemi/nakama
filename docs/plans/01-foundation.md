@@ -88,7 +88,8 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Build:** Plain CSS custom properties for both themes from the design canvas (PRD 01, FR-7), the
   System, Light and Dark switch mechanism, base element styles, and bundled Inter and JetBrains Mono
   with their OFL licenses.
-- **Touches:** `apps/desktop/src/styles/**`, `apps/desktop/src/assets/fonts/**`
+- **Touches:** `apps/desktop/src/styles/**`, `apps/desktop/public/licenses/**` (the fonts' OFL
+  notices; the fonts themselves come from npm)
 - **Tests:** A contrast test over every text and background token pair (at least 4.5:1, both themes);
   a test that the built app references no remote font or script URL.
 - **Done when:** Tokens are used by the skeleton window and both tests pass in CI.

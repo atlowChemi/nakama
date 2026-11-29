@@ -234,6 +234,19 @@ All answered.
   the window is open so ⌘Tab and Mission Control work.
 - **Blocks:** SHL-3.
 
+### Q31 · Button and target size: 36 px (design) or 44 px (spec)
+
+- **Spec:** "Text contrast at least 4.5:1, targets at least 44 px" (visual language; PRD 06, FR-15).
+- **Design:** Buttons are 36 px tall (secondary and primary buttons, segmented controls), the Connect
+  button and the composer's Send are 40 px, and sidebar rows are 40 px. Only the sidebar toggle is
+  44 px.
+- **Issue:** Following the boards gives most targets under 44 px; following the spec makes buttons
+  visibly larger than designed. FND-4 ships `.btn` at the design's 36 px until this is answered.
+- **Proposal:** Keep the 36 px visible button and give every control a hit area of at least 44 px
+  (padding or a transparent `::before` that extends past the visible edge, without overlapping
+  neighbours). Rows and toggles that are 40 px grow to 44 px.
+- **Blocks:** SHL-1.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel
