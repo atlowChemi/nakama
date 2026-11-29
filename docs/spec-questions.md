@@ -260,6 +260,34 @@ All answered.
   neighbours). Rows and toggles that are 40 px grow to 44 px.
 - **Blocks:** SHL-1.
 
+### Q33 · Large payloads and the 150 ms stdin budget
+
+- **Spec:** The helper "exits 0 within a few hundred milliseconds in every case" (PRD 04, FR-3).
+  HKH-1 set the budgets: 150 ms to read and parse stdin, 100 ms each to connect and write, and a
+  400 ms watchdog. Q30 removed the payload size cap.
+- **Issue:** A `Write` of a large file carries its content twice (input and response), so its
+  `PostToolUse` payload can be many MiB. Measured with the release helper on a 16 MiB `Write`
+  payload, 50 runs each, on a 16-core Mac (2026-11-29):
+  - written through a pipe, as Claude Code does: 4 of 50 events lost with no added load (load
+    average about 40 from other processes), 5 of 50 lost under one busy loop per core (load average
+    about 97). Each lost run stopped at the 150 ms stdin budget.
+  - read from a file: every event arrived, both times, so parsing is not the bottleneck; moving
+    16 MiB through a pipe is.
+
+  A lost `tool.finished` leaves the session showing the tool as running, still Working, until its
+  next event.
+
+- **Options:**
+  1. Keep 150 ms for every hook. Only multi-MiB payloads are at risk, and the next event repairs
+     the session's status.
+  2. A larger stdin budget for `PostToolUse` and `PostToolUseFailure` only (for example 300 ms,
+     still inside the 400 ms watchdog). Every other hook keeps 150 ms. Costs a large write up to
+     150 ms more of the session's time, only when it is that large.
+  3. Raise every budget, the watchdog included (for example 300 ms stdin, 600 ms watchdog). Simple,
+     but stretches "a few hundred milliseconds" for every hook.
+- **Proposal:** Option 2.
+- **Blocks:** No task. The helper keeps 150 ms until this is answered.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel

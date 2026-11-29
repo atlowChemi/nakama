@@ -3,6 +3,11 @@
 //! Every run clears the environment and points `HOME` and `NAKAMA_SOCKET` at a temporary
 //! directory, so no test touches the user's real `~/.nakama` or `~/.claude`. `NAKAMA_SOCKET` is
 //! honoured only by debug builds, which is what `cargo test` builds.
+//!
+//! Tests that wait for an event run the helper through [`delivering`], which stretches its time
+//! budgets: the debug build on a loaded machine can miss the real ones and drop the event, which
+//! would fail the test for the machine's sake, not the helper's. Tests of the budgets themselves
+//! never stretch them.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -24,6 +29,8 @@ const PAYLOAD: &str = r#"{"session_id":"session-1","cwd":"/work","hook_event_nam
 const NO_SOCKET_BUDGET: Duration = Duration::from_millis(50);
 /// AC-3: with a socket that accepts but never reads.
 const STUCK_SOCKET_BUDGET: Duration = Duration::from_millis(500);
+/// Every time budget, in milliseconds, for tests that wait for an event ([`delivering`]).
+const DELIVERY_DEADLINE_MS: &str = "30000";
 
 /// Held while a helper runs. Helpers spawned concurrently from several test threads can inherit
 /// each other's stdout and stderr pipes on macOS, so `wait_with_output` would wait for an unrelated
@@ -76,6 +83,13 @@ fn helper(args: &[&str], home: &Path, socket: Option<&Path>) -> Command {
     if let Some(socket) = socket {
         command.env("NAKAMA_SOCKET", socket);
     }
+    command
+}
+
+/// `command` with every time budget stretched to [`DELIVERY_DEADLINE_MS`] (debug builds only), so
+/// a slow, loaded machine cannot make it drop the event the test waits for.
+fn delivering(mut command: Command) -> Command {
+    command.env("NAKAMA_HOOK_DEADLINE_MS", DELIVERY_DEADLINE_MS);
     command
 }
 
@@ -166,7 +180,10 @@ fn default_socket_path_receives_one_batch() {
     std::fs::create_dir(&nakama_dir).unwrap();
     let received = reading_listener(&nakama_dir.join("nakama.sock"));
     // No `NAKAMA_SOCKET`: the helper must find `$HOME/.nakama/nakama.sock` itself (Q6).
-    let (output, _) = run(helper(&["hook", "Stop"], &home.0, None), PAYLOAD.as_bytes());
+    let (output, _) = run(
+        delivering(helper(&["hook", "Stop"], &home.0, None)),
+        PAYLOAD.as_bytes(),
+    );
     assert_silent_success(&output);
 
     let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -302,7 +319,7 @@ fn reading_socket_receives_one_framed_batch() {
     let dir = TempDir::new();
     let socket = dir.socket();
     let received = reading_listener(&socket);
-    let mut command = helper(&["hook", "Stop"], &dir.0, Some(&socket));
+    let mut command = delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket)));
     command
         .env("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/inbox.sock")
         .env("CLAUDE_CODE_MESSAGING_TOKEN", "never-forwarded-token");
@@ -341,7 +358,7 @@ fn event_ids_differ_between_runs() {
     for _ in 0..2 {
         let received = reading_listener(&socket);
         let (output, _) = run(
-            helper(&["hook", "Stop"], &dir.0, Some(&socket)),
+            delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket))),
             PAYLOAD.as_bytes(),
         );
         assert_silent_success(&output);
@@ -391,7 +408,7 @@ fn pid_is_the_process_that_ran_the_guard() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (output, _) = run(command, PAYLOAD.as_bytes());
+    let (output, _) = run(delivering(command), PAYLOAD.as_bytes());
     assert_silent_success(&output);
 
     let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
@@ -410,7 +427,7 @@ fn large_tool_output_never_leaves() {
     assert!(payload.len() > 1024 * 1024);
     let received = reading_listener(&socket);
     let (run_output, _) = run(
-        helper(&["hook", "PostToolUse"], &dir.0, Some(&socket)),
+        delivering(helper(&["hook", "PostToolUse"], &dir.0, Some(&socket))),
         payload.as_bytes(),
     );
     assert_silent_success(&run_output);
@@ -470,7 +487,10 @@ fn every_mapped_hook_is_silent_and_sends_its_event() {
     ] {
         let payload = std::fs::read(fixtures.join(format!("{fixture}.json"))).unwrap();
         let received = reading_listener(&socket);
-        let (output, _) = run(helper(&["hook", hook], &dir.0, Some(&socket)), &payload);
+        let (output, _) = run(
+            delivering(helper(&["hook", hook], &dir.0, Some(&socket))),
+            &payload,
+        );
         assert_silent_success(&output);
         let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(
@@ -484,13 +504,13 @@ fn every_mapped_hook_is_silent_and_sends_its_event() {
 
 #[test]
 fn payload_over_sixteen_mib_still_sends_its_event() {
-    // The payload is parsed as it streams, with no size cap: a `Write` of a large file carries
-    // its content twice, and its event must still arrive, small.
-    warm_up();
+    // Stdin has no size cap: a `Write` of a large file carries its content twice, and its event
+    // must still arrive, small. The debug build `cargo test` runs is several times slower than
+    // release at reading and parsing this much, so the budgets are stretched ([`delivering`]);
+    // how long the release build takes is a product question (spec question Q33).
     let dir = TempDir::new();
     let socket = dir.socket();
-    // Just over 16 MiB in all; the debug build `cargo test` runs is several times slower than
-    // release here, and must still finish well inside the watchdog.
+    // Just over 16 MiB in all.
     let content = "PRIVATE-content\n".repeat(8 * 1024 * 1024 / 17 + 1024);
     let payload = format!(
         r#"{{"session_id":"session-1","cwd":"/work","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{{"file_path":"/work/big.txt","content":{content:?}}},"tool_response":{{"type":"create","filePath":"/work/big.txt","content":{content:?}}},"tool_use_id":"toolu_1"}}"#
@@ -498,7 +518,7 @@ fn payload_over_sixteen_mib_still_sends_its_event() {
     assert!(payload.len() > 16 * 1024 * 1024);
     let received = reading_listener(&socket);
     let (output, elapsed) = run(
-        helper(&["hook", "PostToolUse"], &dir.0, Some(&socket)),
+        delivering(helper(&["hook", "PostToolUse"], &dir.0, Some(&socket))),
         payload.as_bytes(),
     );
     assert_silent_success(&output);
@@ -520,7 +540,7 @@ fn background_jobs_are_labelled() {
         (None, ReportingTool::ClaudeCode),
     ] {
         let received = reading_listener(&socket);
-        let mut command = helper(&["hook", "Stop"], &dir.0, Some(&socket));
+        let mut command = delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket)));
         if let Some(job_dir) = job_dir {
             command.env("CLAUDE_JOB_DIR", job_dir);
         }

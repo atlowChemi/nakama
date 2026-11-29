@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use nakama_schema::{Batch, ReportingTool, Timestamp};
 
+use crate::deadline::budget;
 use crate::timeout::run_with_timeout;
 use crate::transport;
 
@@ -81,7 +82,7 @@ pub fn run(hook_name: &str) {
 ///
 /// `None` if stdin does not close in time or is not a JSON object.
 fn read_payload() -> Option<HookPayload> {
-    let mut bytes = run_with_timeout(STDIN_TIMEOUT, || {
+    let mut bytes = run_with_timeout(budget(STDIN_TIMEOUT), || {
         let mut bytes = Vec::new();
         io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
     })?
