@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    Nakama app icon, dark default, from the design canvas's Icon board (drawn there in a 100 by 100
+    box). Placed on Apple's macOS icon grid: an 824 px tile centred on a 1024 px canvas.
+    Regenerate the bundle icons with: pnpm tauri icon src-tauri/icons/nakama-icon.svg
+  -->
+  <g transform="translate(82.8333 82.8333) scale(8.583333)">
+    <rect x="2" y="2" width="96" height="96" rx="22" fill="#171A21" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="0.6"/>
+    <circle cx="50" cy="50" r="24" fill="none" stroke="#E9EBEF" stroke-opacity="0.22" stroke-width="1.2"/>
+    <path d="M50 50 50 26M50 50 72.8 42.6M50 50 64.1 69.4M50 50 35.9 69.4M50 50 27.2 42.6" fill="none" stroke="#E9EBEF" stroke-opacity="0.45" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="50" cy="26" r="6.4" fill="#E9EBEF"/>
+    <circle cx="72.8" cy="42.6" r="6.4" fill="#F5B44A"/>
+    <circle cx="64.1" cy="69.4" r="6.4" fill="#E9EBEF"/>
+    <circle cx="35.9" cy="69.4" r="6.4" fill="#E9EBEF"/>
+    <circle cx="27.2" cy="42.6" r="6.4" fill="#E9EBEF"/>
+    <circle cx="50" cy="50" r="8" fill="#E9EBEF"/>
+  </g>
+</svg>
