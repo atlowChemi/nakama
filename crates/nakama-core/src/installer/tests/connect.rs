@@ -48,20 +48,27 @@ fn the_plan_lists_the_guard_script_then_the_hooks() {
     let files: Vec<_> = plan
         .changes
         .iter()
-        .map(|c| (c.target, c.purpose, c.kind, c.backup.is_some()))
+        .map(|c| {
+            (
+                c.targets.clone(),
+                c.purposes.clone(),
+                c.kind,
+                c.backup.is_some(),
+            )
+        })
         .collect();
     assert_eq!(
         files,
         [
             (
-                GuardTarget::ID,
-                Purpose::GuardScript,
+                vec![GuardTarget::ID],
+                vec![Purpose::GuardScript],
                 ChangeKind::Create,
                 false
             ),
             (
-                ClaudeHooksTarget::ID,
-                Purpose::Hooks,
+                vec![ClaudeHooksTarget::ID],
+                vec![Purpose::Hooks],
                 ChangeKind::Modify,
                 true
             ),
@@ -224,7 +231,7 @@ fn handler(home: &Home, event: &str) -> Value {
 /// Q35: exec form from 2.1.139 and for an unknown version, a shell command line before it.
 #[test]
 fn the_hook_form_follows_the_version() {
-    assert_eq!(hook_form(None), HookForm::Exec);
+    assert_eq!(hook_form(None), HookForm::Shell);
     assert_eq!(hook_form(Some(EXEC_FORM_SINCE)), HookForm::Exec);
     assert_eq!(
         hook_form(Some(ClaudeCodeVersion::new(2, 1, 322))),
@@ -342,12 +349,15 @@ fn a_new_hook_form_replaces_the_entries_in_place() {
         Action::Connect,
     );
     let shell = home.read_settings();
-    let plan = run(&home.claude_code(), Action::Repair);
+    let upgraded = home.claude_code_at(ClaudeCodeVersion::new(2, 1, 322));
+    let plan = run(&upgraded, Action::Repair);
     assert_eq!(plan.changes.len(), 1);
     let diff = plan.changes[0].diff();
-    assert_eq!(diff.removed, EVENTS.len(), "one command line per event");
+    assert!(diff.removed >= EVENTS.len(), "a command line per event");
     assert_ne!(home.read_settings(), shell);
     assert_eq!(handler(&home, "Stop")["args"], json!(["Stop"]));
+    let guard = home.paths.guard().to_string_lossy().into_owned();
+    assert_eq!(handler(&home, "Stop")["command"], json!(guard));
     run(&home.claude_code(), Action::Disconnect);
     assert_eq!(home.read_settings(), fixture("user-hooks.json"));
 }
@@ -358,7 +368,11 @@ fn a_stale_nakama_entry_is_replaced_and_then_removed() {
     home.write_settings(&fixture("stale-nakama-path.json"));
     run(&home.claude_code(), Action::Connect);
     let guard = home.paths.guard().to_string_lossy().into_owned();
-    assert_eq!(handler(&home, "Stop")["command"], json!(guard));
+    // The stale entry is a shell command line; with the version unknown it keeps that form.
+    assert_eq!(
+        handler(&home, "Stop")["command"],
+        json!(format!("'{guard}' Stop"))
+    );
     let value: Value = serde_json::from_str(&home.read_settings()).unwrap();
     assert_eq!(
         value["hooks"]["Stop"].as_array().unwrap().len(),

@@ -114,30 +114,38 @@ pub(crate) fn read(path: &Path) -> Result<Snapshot, InstallError> {
 pub(crate) type BeforeCommit<'a> = &'a mut dyn FnMut(&Path) -> io::Result<()>;
 
 /// Replaces the file `before` was read from with `after` (bytes and mode), or removes it for
-/// `None`. If there was a file, it is copied to [`backup_path`] first.
+/// `None`. If there was a file, it is copied to [`backup_path`] first; with `backup` false (a file
+/// of Nakama's own being removed) the backup is removed instead.
 pub(crate) fn commit(
     path: &Path,
     before: &Snapshot,
     after: Option<(&[u8], u32)>,
+    backup: bool,
     hook: BeforeCommit<'_>,
 ) -> Result<(), InstallError> {
-    if let Some(bytes) = &before.bytes {
-        let backup = backup_path(path);
-        write_atomic(&backup, bytes, before.mode, &mut |_| Ok(()))
-            .map_err(InstallError::io(&backup))?;
+    let backup_file = backup_path(path);
+    match &before.bytes {
+        Some(bytes) if backup => write_atomic(&backup_file, bytes, before.mode, &mut |_| Ok(()))
+            .map_err(InstallError::io(&backup_file))?,
+        _ if !backup => remove_if_present(&backup_file)?,
+        _ => {}
     }
     let target = &before.resolved;
     let Some((bytes, mode)) = after else {
         hook(target).map_err(InstallError::io(path))?;
-        return match fs::remove_file(target) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(InstallError::io(path)(error)),
-            _ => Ok(()),
-        };
+        return remove_if_present(target);
     };
     if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
         create_dir(dir).map_err(InstallError::io(dir))?;
     }
     write_atomic(target, bytes, mode, hook).map_err(InstallError::io(path))
+}
+
+fn remove_if_present(path: &Path) -> Result<(), InstallError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(InstallError::io(path)(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Puts the backup of `path` back (PRD 05 FR-3, AC-3): the file then holds exactly the backup's

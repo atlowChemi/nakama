@@ -16,6 +16,7 @@ use super::error::InstallError;
 use super::files;
 use super::json_edit::EditMarker;
 use super::target::TargetId;
+use super::targets::claude_hooks::HookForm;
 
 /// Mode of a marker file: only the user may read it.
 const MARKER_MODE: u32 = 0o600;
@@ -25,6 +26,7 @@ const MARKER_MODE: u32 = 0o600;
 /// ```json
 /// {
 ///   "entries": ["PermissionRequest", "SessionStart", "Stop"],
+///   "hookForm": "exec",
 ///   "files": {
 ///     "/Users/me/.claude/settings.json": {
 ///       "edits": { "created": [["hooks", "StopFailure"]], "filled": [{ "path": ["hooks", "Stop"], "interior": "\n    " }] }
@@ -43,12 +45,16 @@ pub struct TargetMarker {
     /// Per file Nakama edited, by path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<PathBuf, FileMarker>,
+    /// The hooks target's form at its last Connect or repair with a known version (Q35). With an
+    /// unknown version, entries added later use it, so they match the installed ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_form: Option<HookForm>,
 }
 
 impl TargetMarker {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.files.is_empty()
+        self.entries.is_empty() && self.files.is_empty() && self.hook_form.is_none()
     }
 
     /// The marker for `path`, or an empty one.

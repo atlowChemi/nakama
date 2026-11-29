@@ -1,14 +1,14 @@
 //! Claude Code's hooks target: one hook group per event of PRD 04's table in
 //! `~/.claude/settings.json`, each running the guard script.
 //!
-//! An entry, in exec form (Claude Code 2.1.139 and later, or an unknown version; spec question
-//! Q35), appended to the event's array:
+//! An entry, in exec form (Claude Code 2.1.139 and later; spec question Q35), appended to the
+//! event's array:
 //!
 //! ```json
 //! { "hooks": [{ "type": "command", "command": "/Users/me/.nakama/bin/nakama-hook", "args": ["Stop"] }] }
 //! ```
 //!
-//! and as a shell command line on older versions:
+//! and as a shell command line on older versions, and when the version is unknown:
 //!
 //! ```json
 //! { "hooks": [{ "type": "command", "command": "'/Users/me/.nakama/bin/nakama-hook' SessionStart", "async": true }] }
@@ -21,20 +21,24 @@
 //! Nakama's handlers are found per handler, by the guard's path suffix (INS-P1): a group whose
 //! every handler is Nakama's is Nakama's group; a Nakama handler the user moved into a group of
 //! their own is left there by Connect and taken out alone by Disconnect.
+//!
+//! Connect and repair keep Nakama's entries current field by field: only `type`, `command`,
+//! `args` and `async` are Nakama's, so a `matcher` or `timeout` the user added stays. With an
+//! unknown version, an installed entry keeps its form (PRD 05 FR-11a); the form Connect used is
+//! recorded in the marker for entries added later.
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::installer::error::InstallError;
-use crate::installer::files;
 use crate::installer::guard::sh_quote;
-use crate::installer::json_edit::{Container, Dialect, Document, EditMarker, JsonPath};
+use crate::installer::json_edit::{Container, Dialect, Document, EditError, EditMarker, JsonPath};
 use crate::installer::marker::{FileMarker, TargetMarker};
 use crate::installer::paths::{GUARD_TAIL, Paths};
 use crate::installer::target::{
-    Action, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan,
+    Action, Detection, Finding, Purpose, Target, TargetId, TargetPlan, Workspace,
 };
 
 /// The hook events Nakama installs: every hook in PRD 04's mapping table. The additional hooks
@@ -97,7 +101,7 @@ impl ClaudeCodeVersion {
 pub const EXEC_FORM_SINCE: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 139);
 
 /// How a hook entry runs the guard (Q35).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HookForm {
     /// `command` is the guard and `args` the event: Claude Code starts it without a shell.
@@ -106,14 +110,30 @@ pub enum HookForm {
     Shell,
 }
 
-/// The hook form for a Claude Code version: exec form from [`EXEC_FORM_SINCE`], and when the
-/// version is unknown; a shell command line before it. INS-8 builds the full version-aware plan on
-/// this.
+/// The hook form for a Claude Code version: exec form from [`EXEC_FORM_SINCE`], a shell command
+/// line before it, and a shell command line when the version is unknown, since that works on every
+/// version. INS-8 builds the full version-aware plan on this.
+///
+/// With an unknown version the target also leaves entries already installed in their form (PRD 05
+/// FR-11a), and adds new ones in the form the marker recorded, if any.
 #[must_use]
 pub fn hook_form(version: Option<ClaudeCodeVersion>) -> HookForm {
     match version {
-        Some(version) if version < EXEC_FORM_SINCE => HookForm::Shell,
-        _ => HookForm::Exec,
+        Some(version) if version >= EXEC_FORM_SINCE => HookForm::Exec,
+        _ => HookForm::Shell,
+    }
+}
+
+/// The fields of a hook handler that are Nakama's. Anything else the user adds to Nakama's
+/// handler or group (a `timeout`, a `matcher`) is theirs and stays.
+const OWNED_FIELDS: [&str; 4] = ["type", "command", "args", "async"];
+
+/// The form an installed handler is in.
+fn form_of(handler: &Value) -> HookForm {
+    if handler.get("args").is_some() {
+        HookForm::Exec
+    } else {
+        HookForm::Shell
     }
 }
 
@@ -147,18 +167,22 @@ pub struct Group {
 /// Nakama's group for `event`, running the guard at `guard` in `form`.
 #[must_use]
 pub fn group(guard: &Path, event: &str, form: HookForm) -> Group {
+    Group {
+        hooks: vec![handler(guard, event, form)],
+    }
+}
+
+fn handler(guard: &Path, event: &str, form: HookForm) -> Handler {
     let guard = guard.to_string_lossy();
     let (command, args) = match form {
         HookForm::Exec => (guard.into_owned(), Some(vec![event.to_owned()])),
         HookForm::Shell => (format!("{} {event}", sh_quote(&guard)), None),
     };
-    Group {
-        hooks: vec![Handler {
-            kind: "command",
-            command,
-            args,
-            run_async: runs_async(event),
-        }],
+    Handler {
+        kind: "command",
+        command,
+        args,
+        run_async: runs_async(event),
     }
 }
 
@@ -212,27 +236,58 @@ fn has_nakama_handler(group: &Value) -> bool {
         .is_some_and(|hs| hs.iter().any(is_nakama_handler))
 }
 
+/// Makes the [`OWNED_FIELDS`] of the handler at `path` (now `current`) equal `want`'s, field by
+/// field, so the user's own fields on Nakama's handler stay as they are.
+fn update_owned_fields(
+    doc: &mut Document,
+    path: &JsonPath,
+    current: &Value,
+    want: &Value,
+    edits: &mut EditMarker,
+) -> Result<(), EditError> {
+    for key in OWNED_FIELDS {
+        match (current.get(key), want.get(key)) {
+            (a, b) if a == b => {}
+            (Some(_), Some(value)) => doc.replace(&path.key(key), value)?,
+            (None, Some(value)) => {
+                doc.insert_member(path, key, value, edits)?;
+            }
+            (Some(_), None) => {
+                doc.remove(&path.key(key), edits)?;
+            }
+            (None, None) => unreachable!("equal"),
+        }
+    }
+    Ok(())
+}
+
 /// Claude Code's hooks in its user `settings.json`.
 #[derive(Debug, Clone)]
 pub struct ClaudeHooksTarget {
     config_dir: PathBuf,
     settings: PathBuf,
     guard: PathBuf,
-    form: HookForm,
+    version: Option<ClaudeCodeVersion>,
 }
 
 impl ClaudeHooksTarget {
     pub const ID: TargetId = TargetId("claude-code-hooks");
 
-    /// The target for `paths`, with the hook form for `version` ([`hook_form`]).
+    /// The target for `paths` and the installed Claude Code `version`, `None` when it cannot be
+    /// read ([`hook_form`]).
     #[must_use]
     pub fn new(paths: &Paths, version: Option<ClaudeCodeVersion>) -> Self {
         Self {
             config_dir: paths.claude_config_dir.clone(),
             settings: paths.claude_settings(),
             guard: paths.guard(),
-            form: hook_form(version),
+            version,
         }
+    }
+
+    /// The form the version calls for; `None` when the version is unknown.
+    fn known_form(&self) -> Option<HookForm> {
+        self.version.map(|version| hook_form(Some(version)))
     }
 
     fn parse(&self, text: &str) -> Result<Document, InstallError> {
@@ -240,13 +295,15 @@ impl ClaudeHooksTarget {
     }
 
     /// Adds or updates Nakama's group for every event; `restore` also adds the groups the user
-    /// removed (Connect), otherwise those are reported (Repair).
+    /// removed (Connect), otherwise those are reported (Repair). New groups are written in
+    /// `new_form`.
     fn connect(
         &self,
         doc: &mut Document,
         edits: &mut EditMarker,
         entries: &[String],
         restore: bool,
+        new_form: HookForm,
         findings: &mut Vec<Finding>,
     ) -> Result<(), InstallError> {
         let edit = || InstallError::edit(&self.settings);
@@ -257,11 +314,15 @@ impl ClaudeHooksTarget {
                 Some(Value::Array(groups)) => groups,
                 _ => Vec::new(),
             };
-            let group = group(&self.guard, event, self.form);
-            let want = serde_json::to_value(&group).expect("a hook group serializes");
             if let Some(i) = groups.iter().position(is_nakama_group) {
-                if groups[i] != want {
-                    doc.replace(&array.index(i), &group).map_err(edit())?;
+                let handlers = groups[i]["hooks"].as_array().cloned().unwrap_or_default();
+                for (j, current) in handlers.iter().enumerate() {
+                    // With an unknown version an installed handler keeps its form (FR-11a).
+                    let form = self.known_form().unwrap_or_else(|| form_of(current));
+                    let want = serde_json::to_value(handler(&self.guard, event, form))
+                        .expect("a hook handler serializes");
+                    let path = array.index(i).key("hooks").index(j);
+                    update_owned_fields(doc, &path, current, &want, edits).map_err(edit())?;
                 }
             } else if groups.iter().any(has_nakama_handler) {
                 findings.push(Finding::InUserGroup {
@@ -269,6 +330,7 @@ impl ClaudeHooksTarget {
                     entry: event.to_owned(),
                 });
             } else if restore {
+                let group = group(&self.guard, event, new_form);
                 let root = JsonPath::root();
                 doc.ensure(&root, "hooks", Container::Object, edits)
                     .and_then(|hooks| doc.ensure(&hooks, event, Container::Array, edits))
@@ -317,20 +379,22 @@ impl Target for ClaudeHooksTarget {
         }
     }
 
-    fn plan(&self, action: Action, marker: &TargetMarker) -> Result<TargetPlan, InstallError> {
-        let snapshot = files::read(&self.settings)?;
-        let before = match &snapshot.bytes {
-            Some(bytes) => {
-                Some(
-                    String::from_utf8(bytes.clone()).map_err(|_| InstallError::NotUtf8 {
-                        path: self.settings.clone(),
-                    })?,
-                )
-            }
-            None => None,
-        };
+    fn plan(
+        &self,
+        action: Action,
+        marker: &TargetMarker,
+        files: &mut Workspace,
+    ) -> Result<TargetPlan, InstallError> {
+        let before = files.text(&self.settings)?.map(str::to_owned);
+        let mode = files.mode(&self.settings)?.unwrap_or(NEW_FILE_MODE);
         let mut file = marker.file(&self.settings);
         let mut entries: Vec<String> = marker.entries.iter().cloned().collect();
+        // The form for groups added now: the version's, else the one recorded at the last
+        // Connect, else the one that works everywhere.
+        let form = self
+            .known_form()
+            .or(marker.hook_form)
+            .unwrap_or_else(|| hook_form(None));
         let mut findings = Vec::new();
         let after = match (action, before.as_deref()) {
             (Action::Disconnect | Action::Repair, None) => {
@@ -357,7 +421,14 @@ impl Target for ClaudeHooksTarget {
             (Action::Connect | Action::Repair, text) => {
                 let mut doc = self.parse(text.unwrap_or(NEW_FILE))?;
                 let restore = action == Action::Connect;
-                self.connect(&mut doc, &mut file.edits, &entries, restore, &mut findings)?;
+                self.connect(
+                    &mut doc,
+                    &mut file.edits,
+                    &entries,
+                    restore,
+                    form,
+                    &mut findings,
+                )?;
                 if restore {
                     file.created |= text.is_none();
                     entries = EVENTS.iter().map(|&e| e.to_owned()).collect();
@@ -365,29 +436,23 @@ impl Target for ClaudeHooksTarget {
                 Some(doc.into_string())
             }
         };
-        let mode = if snapshot.bytes.is_some() {
-            snapshot.mode
+        let hook_form = if entries.is_empty() {
+            None
+        } else if action == Action::Repair && self.version.is_none() {
+            marker.hook_form
         } else {
-            NEW_FILE_MODE
+            Some(form)
         };
         let mut new_marker = TargetMarker {
             entries: entries.into_iter().collect(),
+            hook_form,
             ..TargetMarker::default()
         };
         if !file.is_empty() {
             new_marker.files.insert(self.settings.clone(), file);
         }
-        let change = FileChange::new(
-            Self::ID,
-            self.settings.clone(),
-            Purpose::Hooks,
-            snapshot,
-            before,
-            after,
-            mode,
-        );
+        files.write(&self.settings, Self::ID, Purpose::Hooks, after, mode)?;
         Ok(TargetPlan {
-            changes: change.into_iter().collect(),
             marker: new_marker,
             findings,
         })

@@ -124,7 +124,7 @@ fn repair_follows_a_moved_app() {
     );
     let plan = moved.repair().unwrap();
     assert_eq!(plan.changes.len(), 1);
-    assert_eq!(plan.changes[0].target, GuardTarget::ID);
+    assert_eq!(plan.changes[0].targets, [GuardTarget::ID]);
     assert_eq!(
         fs::read_to_string(home.paths.guard()).unwrap(),
         guard_script(&paths.helper)

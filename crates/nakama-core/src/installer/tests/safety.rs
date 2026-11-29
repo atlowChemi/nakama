@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use super::super::files::{self, backup_path, restore_backup, write_atomic};
-use super::super::{Action, ClaudeHooksTarget, GuardTarget, InstallError, Integration};
+use super::super::{Action, ChangeKind, ClaudeHooksTarget, GuardTarget, InstallError, Integration};
 use super::{Home, fixture, mode, run};
 
 /// AC-3: just before each file is renamed into place, its backup already holds the old bytes.
@@ -20,7 +20,6 @@ fn a_backup_exists_before_each_write() {
     let integration = home.claude_code();
     run(&integration, Action::Connect);
     let connected = home.read_settings();
-    let guard = fs::read_to_string(home.paths.guard()).unwrap();
 
     // Repair after the app moved rewrites the guard script; Disconnect rewrites the settings and
     // removes the guard script.
@@ -37,6 +36,13 @@ fn a_backup_exists_before_each_write() {
         integration
             .apply_with(&plan, &mut |_| {
                 let change = &plan.changes[seen.len()];
+                seen.push(change.path.clone());
+                // Removing the guard script, Nakama's own file, removes its backup too.
+                if change.kind == ChangeKind::Delete && change.path == home.paths.guard() {
+                    assert_eq!(change.backup, None);
+                    assert!(!backup_path(&change.path).exists());
+                    return Ok(());
+                }
                 let backup = change
                     .backup
                     .as_ref()
@@ -46,7 +52,6 @@ fn a_backup_exists_before_each_write() {
                     change.before.clone().unwrap()
                 );
                 assert_eq!(mode(backup), change.snapshot.mode);
-                seen.push(change.path.clone());
                 Ok(())
             })
             .unwrap();
@@ -57,9 +62,14 @@ fn a_backup_exists_before_each_write() {
         fs::read_to_string(backup_path(&home.settings())).unwrap(),
         connected
     );
-    assert_ne!(
-        fs::read_to_string(backup_path(&home.paths.guard())).unwrap(),
-        guard
+    // Nothing of the guard script is left, its backup included.
+    assert!(!home.paths.guard().exists());
+    assert!(!backup_path(&home.paths.guard()).exists());
+    assert!(
+        fs::read_dir(home.paths.guard().parent().unwrap())
+            .unwrap()
+            .next()
+            .is_none()
     );
     assert_eq!(home.read_settings(), original);
 }

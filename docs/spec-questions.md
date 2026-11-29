@@ -489,8 +489,9 @@ All answered.
   on versions that support `args`, and a shell command line on older ones, chosen by the
   version-aware plan.
 - **Follow-up (INS-2, 2026-11-29):** `args` first shipped in Claude Code 2.1.139 (its changelog:
-  "Added hook `args: string[]` field (exec form)"). INS-2 uses exec form from 2.1.139 and when the
-  version is unknown, a shell command line before it.
+  "Added hook `args: string[]` field (exec form)"). INS-2 uses exec form from 2.1.139 and a shell
+  command line before it. With the version unknown, a fresh Connect writes a shell command line
+  (it runs on every version), and entries already installed keep their form (PRD 05 FR-11a).
 
 ### Q36 · Backing up and restoring `~/.claude.json`
 

@@ -7,6 +7,7 @@
 mod connect;
 mod guard_script;
 mod repair;
+mod review;
 mod safety;
 
 use std::fs;

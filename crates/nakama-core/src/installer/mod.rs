@@ -37,10 +37,15 @@ pub use marker::{FileMarker, MarkerStore, TargetMarker};
 pub use paths::Paths;
 pub use target::{
     Action, ChangeKind, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan,
+    Workspace,
 };
 pub use targets::claude_hooks::{ClaudeCodeVersion, ClaudeHooksTarget, HookForm, hook_form};
 
 /// A plan for one integration: every file the action changes, in the order they are written.
+///
+/// It serializes for the review screen, but cannot be rebuilt from that: the snapshots the
+/// staleness check compares and the markers to store are not serialized. Keep the `Plan` in the
+/// backend between preview and confirm, and apply that same value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -171,32 +176,43 @@ impl Integration {
 
     /// The edits for `action`, from the files as they are now. Writes nothing.
     ///
+    /// The targets plan one after another into one [`Workspace`], so two targets that edit the
+    /// same file (the hooks and, later, the status line in `settings.json`) build one change and
+    /// one diff for it.
+    ///
     /// # Errors
     ///
     /// The first target's [`InstallError`]; a plan is all or nothing.
     pub fn plan(&self, action: Action) -> Result<Plan, InstallError> {
-        let mut plan = Plan {
-            action,
-            changes: Vec::new(),
-            findings: Vec::new(),
-            markers: Vec::new(),
-        };
-        let mut targets: Vec<&dyn Target> = self.targets.iter().map(AsRef::as_ref).collect();
-        if action == Action::Disconnect {
-            targets.reverse();
-        }
-        for target in targets {
+        let mut files = Workspace::default();
+        let mut findings = Vec::new();
+        let mut markers = Vec::new();
+        for target in self.ordered(action) {
             let old = self.markers.load(target.id())?;
-            let target_plan = target.plan(action, &old)?;
-            plan.changes.extend(target_plan.changes);
-            plan.findings.extend(target_plan.findings);
-            plan.markers.push(MarkerUpdate {
+            let target_plan = target.plan(action, &old, &mut files)?;
+            findings.extend(target_plan.findings);
+            markers.push(MarkerUpdate {
                 target: target.id(),
                 old,
                 new: target_plan.marker,
             });
         }
-        Ok(plan)
+        Ok(Plan {
+            action,
+            changes: files.into_changes(),
+            findings,
+            markers,
+        })
+    }
+
+    /// The targets in the order `action` plans and writes them: Connect writes the guard script
+    /// before the hooks that run it, Disconnect removes the hooks first.
+    fn ordered(&self, action: Action) -> Vec<&dyn Target> {
+        let mut targets: Vec<&dyn Target> = self.targets.iter().map(AsRef::as_ref).collect();
+        if action == Action::Disconnect {
+            targets.reverse();
+        }
+        targets
     }
 
     /// Writes `plan`: each file backed up and written atomically, each target's marker stored.
@@ -205,11 +221,11 @@ impl Integration {
     /// Claude Code wrote it), nothing is written and [`InstallError::Changed`] says to plan again
     /// and show the new preview (PRD 05 FR-1).
     ///
-    /// A Connect or repair stores a target's marker before writing its files, so a crash in
-    /// between still lets Disconnect undo the edits exactly; if a file write fails, the old marker
-    /// is put back. A Disconnect stores the marker after. Targets are written in order (the guard
-    /// script before the hooks that run it), so a failure halfway leaves the earlier targets
-    /// applied and the rest untouched, each file whole.
+    /// Files are written in the plan's order, each whole. A Connect or repair stores the targets'
+    /// markers before writing, so a crash in between still lets Disconnect undo the edits exactly;
+    /// a Disconnect stores them after. If a write fails, every target whose files were all written
+    /// keeps its new marker and every other target keeps its old one, so the markers match the
+    /// files on disk.
     ///
     /// # Errors
     ///
@@ -232,59 +248,81 @@ impl Integration {
                 });
             }
         }
+        let changed = || plan.markers.iter().filter(|m| m.old != m.new);
         let marker_first = plan.action != Action::Disconnect;
-        for update in &plan.markers {
-            if marker_first && update.old != update.new {
-                self.markers.save(update.target, &update.new)?;
-            }
-            for change in plan.changes.iter().filter(|c| c.target == update.target) {
-                let after = change.after.as_deref().map(|a| (a.as_bytes(), change.mode));
-                if let Err(error) = files::commit(&change.path, &change.snapshot, after, hook) {
-                    if marker_first {
-                        let _ = self.markers.save(update.target, &update.old);
-                    }
-                    return Err(error);
-                }
-            }
-            if !marker_first && update.old != update.new {
+        if marker_first {
+            for update in changed() {
                 self.markers.save(update.target, &update.new)?;
             }
         }
-        Ok(())
+        let mut failure = None;
+        let mut written = 0;
+        for change in &plan.changes {
+            let after = change.after.as_deref().map(|a| (a.as_bytes(), change.mode));
+            // No backup path on a removed file means Nakama's own file: remove its backup too.
+            let backup = change.backup.is_some() || change.before.is_none();
+            if let Err(error) = files::commit(&change.path, &change.snapshot, after, backup, hook) {
+                failure = Some(error);
+                break;
+            }
+            written += 1;
+        }
+        let done = |target: TargetId| {
+            plan.changes[written..]
+                .iter()
+                .all(|c| !c.targets.contains(&target))
+        };
+        for update in changed() {
+            match (marker_first, done(update.target)) {
+                // Best effort: the write error below is what the caller needs to see.
+                (true, false) => {
+                    let _ = self.markers.save(update.target, &update.old);
+                }
+                (false, true) => self.markers.save(update.target, &update.new)?,
+                _ => {}
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Checks every target against its marker: what a repair would change, and what the user
-    /// removed (PRD 05 FR-6). Writes nothing.
+    /// removed (PRD 05 FR-6). Writes nothing. A target whose files cannot be checked is reported
+    /// as an error; the others are still checked.
     #[must_use]
     pub fn verify(&self) -> Health {
-        let targets = self
-            .targets
-            .iter()
-            .map(|target| {
-                let (state, findings) = match self
-                    .markers
-                    .load(target.id())
-                    .and_then(|marker| Ok((target.plan(Action::Repair, &marker)?, marker)))
-                {
+        let mut files = Workspace::default();
+        let mut results = Vec::new();
+        for target in self.ordered(Action::Repair) {
+            let result = self.markers.load(target.id()).and_then(|marker| {
+                let plan = target.plan(Action::Repair, &marker, &mut files)?;
+                Ok((marker, plan.findings))
+            });
+            results.push((target.id(), result));
+        }
+        let changes = files.into_changes();
+        let targets = results
+            .into_iter()
+            .map(|(target, result)| {
+                let (state, findings) = match result {
                     Err(error) => (
                         TargetState::Error {
                             message: error.to_string(),
                         },
                         Vec::new(),
                     ),
-                    Ok((plan, marker)) => {
+                    Ok((marker, findings)) => {
                         let state = if marker.is_empty() {
                             TargetState::NotConnected
-                        } else if plan.changes.is_empty() {
-                            TargetState::Connected
-                        } else {
+                        } else if changes.iter().any(|c| c.targets.contains(&target)) {
                             TargetState::NeedsRepair
+                        } else {
+                            TargetState::Connected
                         };
-                        (state, plan.findings)
+                        (state, findings)
                     }
                 };
                 TargetHealth {
-                    target: target.id(),
+                    target,
                     state,
                     findings,
                 }

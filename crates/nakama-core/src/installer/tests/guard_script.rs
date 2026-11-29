@@ -111,6 +111,21 @@ fn a_helper_that_is_not_executable_counts_as_missing() {
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
 }
 
+/// A directory where the helper should be (`-x` is true for one) counts as missing too:
+/// `PermissionRequest` still gets its `{}` and nothing reaches stderr.
+#[test]
+fn a_directory_in_place_of_the_helper_counts_as_missing() {
+    let home = connected(EXEC_FORM);
+    fs::create_dir_all(&home.paths.helper).unwrap();
+    for (event, expected) in [("Stop", ""), ("PermissionRequest", "{}")] {
+        let (command, args) = command_for(&home, event);
+        let output = run_hook(&home, &command, &args);
+        assert_eq!(output.status.code(), Some(0), "{event}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{event}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{event}");
+    }
+}
+
 /// Q9 / PRD 04 FR-5: the guard `exec`s the helper with `hook <Event>`, so the process that ran the
 /// hook command is the helper's parent, in both forms. The stub records its parent PID, its own
 /// PID and its arguments.

@@ -101,8 +101,9 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   reliably (from HKH-P1); retire entries an older version rejects; change nothing installed for a
   known version when the version cannot be read; install hooks that never return a decision as
   `async` where supported. INS-2 already picks the hook form from the version
-  (`targets::claude_hooks::hook_form`: exec form from 2.1.139, the first version with `args`, and
-  when the version is unknown) and installs every non-decision hook except `Stop`, `StopFailure`
+  (`targets::claude_hooks::hook_form`: exec form from 2.1.139, the first version with `args`; a
+  shell command line before it and for a fresh Connect with the version unknown, while installed
+  entries keep their form then) and installs every non-decision hook except `Stop`, `StopFailure`
   and `SessionEnd` as `async` (Q34) on every version; this task reads the version and gates the
   rest.
 - **Touches:** `crates/nakama-core/src/installer/targets/claude_hooks*`

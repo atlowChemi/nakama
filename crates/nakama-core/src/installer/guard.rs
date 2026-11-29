@@ -9,9 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use super::error::InstallError;
-use super::files;
 use super::marker::{FileMarker, TargetMarker};
-use super::target::{Action, Detection, FileChange, Purpose, Target, TargetId, TargetPlan};
+use super::target::{Action, Detection, Purpose, Target, TargetId, TargetPlan, Workspace};
 
 /// The guard script's mode: executable, as Claude Code starts it directly in exec form.
 pub const GUARD_MODE: u32 = 0o755;
@@ -29,7 +28,7 @@ pub fn guard_script(helper: &Path) -> String {
          # It runs the helper in place of this shell, so the agent stays the helper's parent,\n\
          # and exits 0 quietly when the app is gone.\n\
          helper={helper}\n\
-         if [ -x \"$helper\" ]; then\n\
+         if [ -f \"$helper\" ] && [ -x \"$helper\" ]; then\n\
          \x20 exec \"$helper\" hook \"$@\"\n\
          fi\n\
          # Permission hooks may fail closed on empty output: answer \"no decision\".\n\
@@ -71,25 +70,19 @@ impl Target for GuardTarget {
         Detection { installed: true }
     }
 
-    fn plan(&self, action: Action, marker: &TargetMarker) -> Result<TargetPlan, InstallError> {
-        let snapshot = files::read(&self.path)?;
-        let before = match &snapshot.bytes {
-            Some(bytes) => {
-                Some(
-                    String::from_utf8(bytes.clone()).map_err(|_| InstallError::NotUtf8 {
-                        path: self.path.clone(),
-                    })?,
-                )
-            }
-            None => None,
-        };
+    fn plan(
+        &self,
+        action: Action,
+        marker: &TargetMarker,
+        files: &mut Workspace,
+    ) -> Result<TargetPlan, InstallError> {
+        let exists = files.text(&self.path)?.is_some();
         let installed = marker.entries.contains(ENTRY);
         // Repair keeps the guard as long as Nakama installed it: the hooks it serves would fail
         // without it.
         let (after, new_marker) = match action {
             Action::Repair if !installed => {
                 return Ok(TargetPlan {
-                    changes: Vec::new(),
                     marker: marker.clone(),
                     findings: Vec::new(),
                 });
@@ -97,7 +90,7 @@ impl Target for GuardTarget {
             Action::Connect | Action::Repair => {
                 let mut new_marker = TargetMarker::default();
                 new_marker.entries.insert(ENTRY.to_owned());
-                let created = before.is_none() || marker.file(&self.path).created;
+                let created = !exists || marker.file(&self.path).created;
                 new_marker.files.insert(
                     self.path.clone(),
                     FileMarker {
@@ -107,19 +100,20 @@ impl Target for GuardTarget {
                 );
                 (Some(guard_script(&self.helper)), new_marker)
             }
-            Action::Disconnect => (None, TargetMarker::default()),
+            Action::Disconnect => {
+                // Nakama's own file: nothing of it stays, its backup included.
+                files.discard_backup(&self.path)?;
+                (None, TargetMarker::default())
+            }
         };
-        let changes = FileChange::new(
+        files.write(
+            &self.path,
             Self::ID,
-            self.path.clone(),
             Purpose::GuardScript,
-            snapshot,
-            before,
             after,
             GUARD_MODE,
-        );
+        )?;
         Ok(TargetPlan {
-            changes: changes.into_iter().collect(),
             marker: new_marker,
             findings: Vec::new(),
         })
@@ -142,7 +136,7 @@ mod tests {
 # It runs the helper in place of this shell, so the agent stays the helper's parent,
 # and exits 0 quietly when the app is gone.
 helper='/Applications/Nakama.app/Contents/MacOS/nakama'
-if [ -x "$helper" ]; then
+if [ -f "$helper" ] && [ -x "$helper" ]; then
   exec "$helper" hook "$@"
 fi
 # Permission hooks may fail closed on empty output: answer "no decision".
