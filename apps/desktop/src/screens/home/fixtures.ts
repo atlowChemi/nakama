@@ -1,0 +1,110 @@
+import type { SessionSummary } from '../../bindings';
+
+/**
+ * Hand-written session summaries for the Home tests. Made up, not taken from real sessions: no
+ * real prompts, paths or repository names.
+ */
+
+/** The tests' "now": 2026-11-29 12:00:00 UTC, in epoch milliseconds. */
+export const NOW_MS = Date.UTC(2026, 10, 29, 12, 0, 0);
+
+/** An instant `seconds` before {@link NOW_MS}, in epoch microseconds as on the wire. */
+export function agoUs(seconds: number): number {
+  return (NOW_MS - seconds * 1000) * 1000;
+}
+
+export const HOME = '/Users/dev';
+
+/** An Idle Claude Code session in `/Users/dev/work/alpha`, changed as given. */
+export function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    key: { source: 'claude-code', id },
+    status: 'idle',
+    status_since: agoUs(60),
+    title: `Session ${id}`,
+    cwd: `${HOME}/work/alpha`,
+    tool: { kind: 'claude_code' },
+    parent_session: null,
+    running_tool: null,
+    attention: null,
+    error: null,
+    end_reason: null,
+    last_prompt_preview: null,
+    last_message_preview: null,
+    first_event_at: agoUs(3600),
+    last_event_at: agoUs(60),
+    last_event_kind: 'turn.finished',
+    ...overrides,
+  };
+}
+
+/**
+ * Three projects and a session without a directory, in every status:
+ * - alpha: a permission wait (4m), a question wait (12m), two working sessions and an idle one;
+ * - beta (written with a trailing slash once): one working, one ended;
+ * - /srv/gamma, outside home: one idle;
+ * - no directory: one idle.
+ */
+export function fixture(): SessionSummary[] {
+  const alpha = `${HOME}/work/alpha`;
+  const beta = `${HOME}/work/beta`;
+  return [
+    summary('a-perm', {
+      cwd: alpha,
+      status: 'needs_you',
+      status_since: agoUs(240),
+      title: 'Hook helper',
+      attention: {
+        request: { type: 'permission', tool_name: 'Bash', summary: 'cargo add serde' },
+        since: agoUs(240),
+      },
+      last_event_kind: 'attention.requested',
+    }),
+    summary('a-question', {
+      cwd: alpha,
+      status: 'needs_you',
+      status_since: agoUs(720),
+      title: 'Stream review',
+      attention: {
+        request: { type: 'question', origin: 'ask_user_question', question: 'Which name?' },
+        since: agoUs(720),
+      },
+      last_event_kind: 'attention.requested',
+    }),
+    summary('a-work-new', {
+      cwd: alpha,
+      status: 'working',
+      status_since: agoUs(15),
+      title: 'Schema tests',
+      running_tool: { tool_name: 'Edit', summary: 'src/state.rs', since: agoUs(15) },
+      last_event_kind: 'tool.started',
+    }),
+    summary('a-work-old', {
+      cwd: alpha,
+      status: 'working',
+      status_since: agoUs(120),
+      title: 'Restore fixes',
+      running_tool: { tool_name: 'Bash', summary: 'pnpm test', since: agoUs(40) },
+      last_event_kind: 'tool.started',
+    }),
+    summary('a-idle', { cwd: alpha, status_since: agoUs(1500), title: 'Vault backup PR' }),
+    summary('b-work', {
+      cwd: beta,
+      status: 'working',
+      status_since: agoUs(30),
+      title: 'Socket server',
+      last_event_kind: 'turn.started',
+    }),
+    summary('b-ended', {
+      cwd: `${beta}/`,
+      status: 'ended',
+      status_since: agoUs(7200),
+      title: null,
+      last_prompt_preview: 'Fix the flaky test',
+      end_reason: 'logout',
+      last_event_kind: 'session.ended',
+    }),
+    summary('g-idle', { cwd: '/srv/gamma', status_since: agoUs(10800), title: 'Portfolio' }),
+    summary('n-idle', { cwd: null, status_since: agoUs(300), title: 'Scratch' }),
+  ];
+}

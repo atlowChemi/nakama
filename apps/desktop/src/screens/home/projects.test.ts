@@ -1,0 +1,332 @@
+import { describe, expect, it } from 'vitest';
+
+import type { SessionStatus, SessionSummary } from '../../bindings';
+import { fixture, HOME, summary } from './fixtures';
+import {
+  displayPath,
+  emptyState,
+  ENDED_PROJECT_TTL_US,
+  groupProjects,
+  hiddenEndedText,
+  MAX_ENDED_ROWS,
+  NO_DIRECTORY_NAME,
+  projectName,
+  sessionHref,
+  sessionMeta,
+  sessionsErrorText,
+  sessionTitle,
+  summarize,
+} from './projects';
+
+const ids = (sessions: readonly { key: { id: string } }[]): string[] =>
+  sessions.map((session) => session.key.id);
+
+/** A session in `/w/one` or `/w/two`, for the card-order test. */
+const one = (status: SessionStatus, since: number): SessionSummary =>
+  summary('one', { cwd: '/w/one', status, status_since: since });
+const two = (status: SessionStatus, since: number): SessionSummary =>
+  summary('two', {
+    cwd: '/w/two',
+    status,
+    status_since: since,
+    attention:
+      status === 'needs_you' ? { request: { type: 'permission', tool_name: 'Bash' }, since } : null,
+  });
+
+describe('groupProjects', () => {
+  it('groups the fixture by working directory, with names, paths and summaries', () => {
+    const projects = groupProjects(fixture(), { home: HOME });
+
+    expect(
+      projects.map(({ name, path, summary: line, sessions }) => ({
+        name,
+        path,
+        summary: line,
+        sessions: ids(sessions),
+      })),
+    ).toEqual([
+      {
+        name: 'alpha',
+        path: '~/work/alpha',
+        summary: '2 needs you · 2 working · 1 idle',
+        sessions: ['a-question', 'a-perm', 'a-work-old', 'a-work-new', 'a-idle'],
+      },
+      {
+        name: 'beta',
+        path: '~/work/beta',
+        summary: '1 working · 1 ended',
+        sessions: ['b-work', 'b-ended'],
+      },
+      { name: 'gamma', path: '/srv/gamma', summary: '1 idle', sessions: ['g-idle'] },
+      { name: NO_DIRECTORY_NAME, path: null, summary: '1 idle', sessions: ['n-idle'] },
+    ]);
+  });
+
+  it('counts every status in each project', () => {
+    const [alpha] = groupProjects(fixture(), { home: HOME });
+    expect(alpha?.counts).toEqual({ needs_you: 2, working: 2, idle: 1, ended: 0 });
+  });
+
+  it('keeps two directories with the same name apart', () => {
+    const projects = groupProjects(
+      [summary('b', { cwd: `${HOME}/b/api` }), summary('a', { cwd: `${HOME}/a/api` })],
+      { home: HOME },
+    );
+    expect(projects.map(({ name, path }) => ({ name, path }))).toEqual([
+      { name: 'api', path: '~/a/api' },
+      { name: 'api', path: '~/b/api' },
+    ]);
+  });
+
+  it('orders idle and ended rows most recent first', () => {
+    const [project] = groupProjects([
+      summary('old', { status_since: 100 }),
+      summary('ended-new', { status: 'ended', status_since: 400 }),
+      summary('new', { status_since: 300 }),
+      summary('ended-old', { status: 'ended', status_since: 200 }),
+    ]);
+    expect(ids(project?.sessions ?? [])).toEqual(['new', 'old', 'ended-new', 'ended-old']);
+  });
+
+  it('breaks ties by key, so the order never depends on input order', () => {
+    const tied = [summary('b'), summary('a'), summary('c')];
+    expect(ids(groupProjects(tied)[0]?.sessions ?? [])).toEqual(['a', 'b', 'c']);
+    expect(ids(groupProjects(tied.toReversed())[0]?.sessions ?? [])).toEqual(['a', 'b', 'c']);
+  });
+
+  it('keeps the cards in place while their sessions change status', () => {
+    // Each step is the sessions after one status change.
+    const steps: SessionSummary[][] = [
+      [one('working', 100), two('working', 200)],
+      // working → idle → working
+      [one('idle', 300), two('working', 200)],
+      [one('working', 400), two('working', 200)],
+      // a needs-you round trip on the other card
+      [one('working', 400), two('needs_you', 500)],
+      [one('working', 400), two('working', 600)],
+      // and the other way round
+      [one('needs_you', 800), two('idle', 700)],
+      [one('working', 900), two('idle', 700)],
+    ];
+
+    for (const sessions of steps) {
+      expect(groupProjects(sessions.toReversed()).map((project) => project.id)).toEqual([
+        '/w/one',
+        '/w/two',
+      ]);
+    }
+  });
+
+  it('orders cards by name, ignoring case, with the no-directory group last', () => {
+    const projects = groupProjects([
+      summary('n', { cwd: null }),
+      summary('z', { cwd: '/w/zeta' }),
+      summary('b', { cwd: '/w/Beta' }),
+      summary('a', { cwd: '/w/alpha' }),
+    ]);
+    expect(projects.map((project) => project.name)).toEqual([
+      'alpha',
+      'Beta',
+      'zeta',
+      NO_DIRECTORY_NAME,
+    ]);
+  });
+
+  it(`shows the ${MAX_ENDED_ROWS} most recent Ended rows and counts the rest`, () => {
+    const ended = Array.from({ length: MAX_ENDED_ROWS + 2 }, (_, index) =>
+      summary(`e${index}`, { status: 'ended', status_since: 1000 + index }),
+    );
+    const [project] = groupProjects([summary('live', { status: 'working' }), ...ended]);
+
+    expect(ids(project?.sessions ?? [])).toEqual(['live', 'e4', 'e3', 'e2']);
+    expect(project?.hiddenEnded).toBe(2);
+    expect(project?.counts.ended).toBe(MAX_ENDED_ROWS + 2);
+    expect(project?.summary).toBe(`1 working · ${MAX_ENDED_ROWS + 2} ended`);
+    expect(hiddenEndedText(2)).toBe('2 more ended');
+
+    const [exact] = groupProjects(ended.slice(0, MAX_ENDED_ROWS));
+    expect(exact?.sessions).toHaveLength(MAX_ENDED_ROWS);
+    expect(exact?.hiddenEnded).toBe(0);
+  });
+
+  it('leaves out projects whose sessions all ended over a day ago', () => {
+    const nowUs = 10 * ENDED_PROJECT_TTL_US;
+    const sessions = [
+      summary('stale', {
+        cwd: '/w/stale',
+        status: 'ended',
+        status_since: nowUs - ENDED_PROJECT_TTL_US - 1,
+      }),
+      summary('stale-older', { cwd: '/w/stale', status: 'ended', status_since: 1 }),
+      summary('recent', {
+        cwd: '/w/recent',
+        status: 'ended',
+        status_since: nowUs - ENDED_PROJECT_TTL_US,
+      }),
+      summary('stale-ended', { cwd: '/w/mixed', status: 'ended', status_since: 1 }),
+      summary('old-idle', { cwd: '/w/mixed', status: 'idle', status_since: 2 }),
+    ];
+
+    expect(groupProjects(sessions, { nowUs }).map((project) => project.name)).toEqual([
+      'mixed',
+      'recent',
+    ]);
+    // Without a clock nothing is left out.
+    expect(groupProjects(sessions).map((project) => project.name)).toEqual([
+      'mixed',
+      'recent',
+      'stale',
+    ]);
+  });
+
+  it('shows full paths until the home directory is known', () => {
+    const projects = groupProjects(fixture());
+    expect(projects.map((project) => project.path)).toEqual([
+      `${HOME}/work/alpha`,
+      `${HOME}/work/beta`,
+      '/srv/gamma',
+      null,
+    ]);
+  });
+
+  it('is empty without sessions', () => {
+    expect(groupProjects([])).toEqual([]);
+  });
+});
+
+describe('projectName and displayPath', () => {
+  it('names a project after the last segment of its directory', () => {
+    expect(projectName('/Users/dev/work/alpha')).toBe('alpha');
+    expect(projectName('/Users/dev/work/alpha/')).toBe('alpha');
+    expect(projectName('/')).toBe('/');
+    expect(projectName(null)).toBe(NO_DIRECTORY_NAME);
+    expect(projectName('  ')).toBe(NO_DIRECTORY_NAME);
+  });
+
+  it('writes the home directory as ~, and only a whole segment of it', () => {
+    expect(displayPath('/Users/dev/work', '/Users/dev')).toBe('~/work');
+    expect(displayPath('/Users/dev', '/Users/dev/')).toBe('~');
+    expect(displayPath('/Users/developer/work', '/Users/dev')).toBe('/Users/developer/work');
+    expect(displayPath('/srv/gamma', '/Users/dev')).toBe('/srv/gamma');
+    expect(displayPath('/srv/gamma', '/')).toBe('/srv/gamma');
+  });
+});
+
+describe('summarize', () => {
+  it('lists the non-zero counts, most urgent first', () => {
+    expect(summarize({ needs_you: 1, working: 0, idle: 3, ended: 2 })).toBe(
+      '1 needs you · 3 idle · 2 ended',
+    );
+  });
+});
+
+describe('sessionMeta', () => {
+  const byId = new Map(fixture().map((session) => [session.key.id, session]));
+  const meta = (id: string): string => {
+    const session = byId.get(id);
+    if (!session) throw new Error(`no session ${id}`);
+    return sessionMeta(session);
+  };
+
+  it('says what a session waiting on you asks for', () => {
+    expect(meta('a-perm')).toBe('permission for Bash');
+    expect(meta('a-question')).toBe('asked a question');
+    expect(
+      sessionMeta(
+        summary('p', {
+          status: 'needs_you',
+          attention: { request: { type: 'permission' }, since: 1 },
+        }),
+      ),
+    ).toBe('asked for permission');
+  });
+
+  it('shows the running tool and its summary', () => {
+    expect(meta('a-work-old')).toBe('Bash · pnpm test');
+    expect(
+      sessionMeta(
+        summary('t', {
+          status: 'working',
+          running_tool: { tool_name: 'Read', summary: null, since: 1 },
+        }),
+      ),
+    ).toBe('Read');
+  });
+
+  it('falls back to the last event kind when no tool runs', () => {
+    expect(meta('a-idle')).toBe('finished turn');
+    expect(meta('b-work')).toBe('started a turn');
+    expect(sessionMeta(summary('f', { last_event_kind: 'turn.failed' }))).toBe('turn failed');
+  });
+
+  it('adds the end reason on an Ended row', () => {
+    expect(meta('b-ended')).toBe('ended · logout');
+    expect(sessionMeta(summary('e', { status: 'ended', last_event_kind: 'session.ended' }))).toBe(
+      'ended',
+    );
+  });
+});
+
+describe('sessionTitle', () => {
+  it("uses the agent's title, then the last prompt, then a placeholder", () => {
+    expect(sessionTitle(summary('t', { title: 'Fix login' }))).toBe('Fix login');
+    expect(sessionTitle(summary('p', { title: ' ', last_prompt_preview: 'Run it' }))).toBe(
+      'Run it',
+    );
+    expect(sessionTitle(summary('u', { title: null }))).toBe('Untitled session');
+  });
+});
+
+describe('sessionHref', () => {
+  it('encodes the key, so an id cannot change the link', () => {
+    expect(sessionHref({ source: 'claude-code', id: 'abc' })).toBe('#/agents/claude-code/abc');
+    expect(sessionHref({ source: 'claude-code', id: '../x?y#z' })).toBe(
+      '#/agents/claude-code/..%2Fx%3Fy%23z',
+    );
+  });
+});
+
+describe('emptyState', () => {
+  it('names no launcher, and does not promise sessions while the connection is unknown', () => {
+    expect(emptyState(false, 'unknown')).toEqual({
+      title: 'No sessions yet',
+      hint: 'Claude Code sessions, from the terminal or Claude Desktop, show up here under their project as soon as they start.',
+      note: 'They appear once Claude Code is connected to Nakama.',
+    });
+    expect(emptyState(false, 'connected').note).toBeNull();
+  });
+
+  it('says when every project has aged out', () => {
+    expect(emptyState(true, 'unknown')).toEqual({
+      title: 'No recent sessions',
+      hint: 'Projects leave Home a day after their last session ended. New Claude Code sessions show up here as soon as they start.',
+      note: null,
+    });
+  });
+
+  it('points at connecting when nothing is connected', () => {
+    for (const hasSessions of [false, true]) {
+      expect(emptyState(hasSessions, 'none').title).toBe('Nothing connected');
+    }
+  });
+
+  it('never assumes a terminal launch', () => {
+    for (const hasSessions of [false, true]) {
+      for (const connection of ['unknown', 'connected', 'none'] as const) {
+        const { title, hint, note } = emptyState(hasSessions, connection);
+        expect(`${title} ${hint} ${note ?? ''}`).not.toMatch(/\bin a terminal\b|`?claude`? in/);
+      }
+    }
+  });
+});
+
+describe('sessionsErrorText', () => {
+  it('words each failure', () => {
+    expect(sessionsErrorText({ kind: 'unavailable' })).toBe(
+      'Nakama could not open its session database.',
+    );
+    expect(sessionsErrorText({ kind: 'storage', message: 'disk I/O error' })).toBe(
+      'Sessions could not be read: disk I/O error',
+    );
+  });
+});

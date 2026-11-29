@@ -1,48 +1,17 @@
 <script setup lang="ts">
-import { useAppInfo } from './useAppInfo';
-
-const { info, error } = useAppInfo();
+import HomeScreen from './screens/home/HomeScreen.vue';
 </script>
 
 <template>
-  <main class="shell">
-    <section class="card" aria-labelledby="app-title">
-      <h1 id="app-title">Nakama</h1>
-      <p v-if="info" class="info" data-test="app-info">
-        {{ info.name }} <span class="version">{{ info.version }}</span>
-      </p>
-      <p v-else-if="error" class="error" role="alert">{{ error }}</p>
-    </section>
+  <!-- Home is the only screen until SHL-2 puts the window shell (sidebar, routes) around it. -->
+  <main class="app-main">
+    <HomeScreen />
   </main>
 </template>
 
 <style scoped>
-.shell {
-  display: grid;
+.app-main {
   min-height: 100vh;
-  place-items: center;
-  padding: 32px;
   background: var(--color-bg);
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 280px;
-  padding: 20px 24px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-}
-
-.info,
-.error {
-  color: var(--color-muted);
-}
-
-.version {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
 }
 </style>
