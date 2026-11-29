@@ -13,6 +13,7 @@
 //! watchdog ends the process at [`HARD_DEADLINE`] whatever is still running, and a panic exits 0
 //! instead of printing to stderr.
 
+mod deadline;
 mod hook;
 mod timeout;
 mod transport;
@@ -40,11 +41,12 @@ fn main() {
     process::exit(0);
 }
 
-/// Ends the process with exit code 0 once [`HARD_DEADLINE`] has passed.
+/// Ends the process with exit code 0 once [`HARD_DEADLINE`] has passed (stretched in debug builds
+/// by [`deadline::DEADLINE_ENV`]).
 fn start_watchdog() {
     // If the thread cannot start, the per-step timeouts still bound the run.
     let _ = thread::Builder::new().name("watchdog".into()).spawn(|| {
-        thread::sleep(HARD_DEADLINE);
+        thread::sleep(deadline::budget(HARD_DEADLINE));
         process::exit(0);
     });
 }

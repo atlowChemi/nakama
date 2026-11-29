@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use nakama_schema::Batch;
 use nakama_schema::framing::encode_batch;
 
+use crate::deadline::budget;
 use crate::timeout::run_with_timeout;
 
 /// Environment variable that overrides the socket path, in debug builds only.
@@ -52,13 +53,13 @@ pub fn socket_path() -> Option<PathBuf> {
 pub fn send_batch(path: PathBuf, batch: &Batch) -> io::Result<()> {
     let line = encode_batch(batch)?;
     let mut stream = connect(path)?;
-    write_all_by(&mut stream, &line, Instant::now() + WRITE_TIMEOUT)
+    write_all_by(&mut stream, &line, Instant::now() + budget(WRITE_TIMEOUT))
 }
 
 /// Connects within [`CONNECT_TIMEOUT`]. The standard library has no Unix-socket connect timeout,
 /// so the connect runs on its own thread.
 fn connect(path: PathBuf) -> io::Result<UnixStream> {
-    run_with_timeout(CONNECT_TIMEOUT, move || UnixStream::connect(path))
+    run_with_timeout(budget(CONNECT_TIMEOUT), move || UnixStream::connect(path))
         .ok_or(io::ErrorKind::TimedOut)?
 }
 
