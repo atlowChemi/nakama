@@ -378,6 +378,74 @@ describe('ProjectsSection', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
+  describe('sessions started from another one', () => {
+    const key = (id: string) => ({ source: 'claude-code' as const, id });
+    const alpha = `${HOME}/work/alpha`;
+
+    function linked(): SessionSummary[] {
+      return [
+        summary('lead', { ...folder(alpha), title: 'Fix login bug', status_since: agoUs(100) }),
+        summary('docs', {
+          ...folder(alpha),
+          title: 'Write the docs',
+          parent: key('lead'),
+          status: 'working',
+          status_since: agoUs(50),
+        }),
+        summary('elsewhere', {
+          ...folder(`${HOME}/work/beta`),
+          title: null,
+          last_prompt_preview: 'Bump the version',
+          parent: key('lead'),
+        }),
+        summary('plain', { ...folder(alpha), title: null, last_prompt_preview: null }),
+      ];
+    }
+
+    it('nests a child under its parent, labelled for screen readers', async () => {
+      listed = linked();
+      mockBackend();
+      const view = await render();
+      const [alphaCard] = view.findAll('[data-test="project"]');
+      const nested = alphaCard?.find('[data-test="session-children"]');
+      expect(nested?.attributes('aria-label')).toBe('Sessions started from Fix login bug');
+      const child = nested?.find('[data-test="session-row"]');
+      expect(child?.find('[data-test="session-title"]').text()).toBe('Write the docs');
+      expect(child?.find('[data-test="session-parent"]').text()).toBe(
+        'Started from Fix login bug.',
+      );
+      expect(child?.find('[data-test="session-parent"]').classes()).toContain('visually-hidden');
+      // The child's list sits inside its parent's list item.
+      expect(
+        nested?.element.parentElement?.querySelector('[data-test="session-title"]')?.textContent,
+      ).toBe('Fix login bug');
+      expect(alphaCard?.findAll('[data-test="session-started-from"]')).toHaveLength(0);
+    });
+
+    it('names the parent on a child in another card, and falls back to the prompt', async () => {
+      listed = linked();
+      mockBackend();
+      const view = await render();
+      const betaCard = view.findAll('[data-test="project"]')[1];
+      expect(betaCard?.find('[data-test="session-title"]').text()).toBe('Bump the version');
+      expect(betaCard?.find('[data-test="session-started-from"]').text()).toBe(
+        'Started from Fix login bug',
+      );
+      expect(betaCard?.find('[data-test="session-children"]').exists()).toBe(false);
+      const titles = view.findAll('[data-test="session-title"]').map((title) => title.text());
+      expect(titles).toContain('Untitled session');
+    });
+
+    it('has no accessibility violations in either theme', async () => {
+      listed = linked();
+      mockBackend();
+      const view = await render();
+      vi.useRealTimers();
+
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    });
+  });
+
   it('has no accessibility violations in the empty state', async () => {
     listed = [];
     mockBackend();

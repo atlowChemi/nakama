@@ -1,17 +1,26 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
-import type { SessionSummary } from '../../bindings';
 import StatusPill from '../../components/status/StatusPill.vue';
 import RelativeTime from '../../components/time/RelativeTime.vue';
-import { sessionHref, sessionMeta, sessionTitle, worktreeLabel } from './projects';
+import { sessionId } from '../../sessions/useSessions';
+import {
+  childrenLabel,
+  type SessionNode,
+  sessionHref,
+  sessionMeta,
+  sessionTitle,
+  startedFromText,
+  worktreeLabel,
+} from './projects';
 
-const props = defineProps<{ session: SessionSummary }>();
+const props = defineProps<{ node: SessionNode }>();
 
-const title = computed(() => sessionTitle(props.session));
-const meta = computed(() => sessionMeta(props.session));
-const href = computed(() => sessionHref(props.session.key));
-const worktree = computed(() => worktreeLabel(props.session));
+const session = computed(() => props.node.session);
+const title = computed(() => sessionTitle(session.value));
+const meta = computed(() => sessionMeta(session.value));
+const href = computed(() => sessionHref(session.value.key));
+const worktree = computed(() => worktreeLabel(session.value));
 </script>
 
 <template>
@@ -20,6 +29,12 @@ const worktree = computed(() => worktreeLabel(props.session));
       <StatusPill class="row-status" :status="session.status" />
       <span class="row-text">
         <span class="row-title" data-test="session-title">{{ title }}</span>
+        <span v-if="node.parentTitle" class="visually-hidden" data-test="session-parent"
+          >{{ startedFromText(node.parentTitle) }}.</span
+        >
+        <span v-if="node.startedFrom" class="row-origin" data-test="session-started-from">{{
+          startedFromText(node.startedFrom)
+        }}</span>
         <span class="row-meta">
           <span
             v-if="worktree"
@@ -33,6 +48,18 @@ const worktree = computed(() => worktreeLabel(props.session));
       </span>
       <RelativeTime class="row-time" :since-us="session.status_since" data-test="session-time" />
     </a>
+    <ul
+      v-if="node.children.length > 0"
+      class="row-children"
+      :aria-label="childrenLabel(title)"
+      data-test="session-children"
+    >
+      <SessionRow
+        v-for="child in node.children"
+        :key="sessionId(child.session.key)"
+        :node="child"
+      />
+    </ul>
   </li>
 </template>
 
@@ -80,6 +107,23 @@ const worktree = computed(() => worktreeLabel(props.session));
   border: 1px solid var(--color-border);
   border-radius: var(--radius-xs);
   font-size: var(--text-2xs);
+}
+
+/* The session that started this one, when it is in another project card. */
+.row-origin {
+  overflow: hidden;
+  color: var(--color-subtle);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Sessions this one started, indented under it with a guide line. */
+.row-children {
+  margin: 0 0 0 20px;
+  padding: 0 0 0 6px;
+  border-inline-start: 1px solid var(--color-border);
+  list-style: none;
 }
 
 .row-meta,
