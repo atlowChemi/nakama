@@ -43,7 +43,9 @@ so plainly when managed settings block it.
   updated. Repairs that change a file are listed in Settings. Repair never re-adds an entry the user
   removed on purpose: Nakama records what it installed (an install marker per target), so a missing
   entry with a marker present is treated as "removed by the user", shown in Settings, and only
-  restored by Connect.
+  restored by Connect. The marker is one JSON file per target in the support directory
+  (`installer/<target>.json`, mode 0600); it also holds what Disconnect needs to undo the edits
+  byte for byte (INS-P1).
 - **FR-7 Managed settings.** Nakama reads managed settings and reports `allowManagedHooksOnly` and
   `disableAllHooks` (and the user-level `disableAllHooks`) as a clear, blocking message on the
   integration, instead of connecting.

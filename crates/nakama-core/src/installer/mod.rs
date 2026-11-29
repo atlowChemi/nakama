@@ -1,6 +1,351 @@
 //! The installer (PRD 05): adds Nakama's entries to agents' config files and removes them again.
 //!
-//! [`json_edit`] edits a JSON file's text while keeping every other byte (INS-1). The integration
-//! targets, backups and the guard script build on it (INS-2).
+//! - [`json_edit`] edits a JSON file's text while keeping every other byte (INS-1).
+//! - A [`Target`] plans the edits for one file or entry kind: the [`GuardTarget`] writes the guard
+//!   script, the [`ClaudeHooksTarget`] Claude Code's hook entries.
+//! - An [`Integration`] groups the targets one Connect applies together (Claude Code: the guard
+//!   script, then the hooks) and does the rest for all of them: [`plan`](Integration::plan) (the
+//!   review screen's preview, [`FileChange::diff`] per file), [`apply`](Integration::apply),
+//!   [`verify`](Integration::verify), [`repair`](Integration::repair) and Disconnect (a plan for
+//!   [`Action::Disconnect`]).
+//!
+//! Every write backs the file up first and is atomic ([`files`]), and each target's
+//! [`TargetMarker`] is stored in the support directory ([`marker`]).
 
+pub mod diff;
+pub mod error;
+pub mod files;
+pub mod guard;
 pub mod json_edit;
+pub mod marker;
+pub mod paths;
+pub mod target;
+pub mod targets;
+
+#[cfg(test)]
+mod tests;
+
+use std::io;
+use std::path::Path;
+
+use serde::Serialize;
+
+pub use diff::{DiffLine, DiffRow, FileDiff, LineKind};
+pub use error::InstallError;
+pub use guard::{GuardTarget, guard_script};
+pub use marker::{FileMarker, MarkerStore, TargetMarker};
+pub use paths::Paths;
+pub use target::{
+    Action, ChangeKind, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan,
+    Workspace,
+};
+pub use targets::claude_hooks::{ClaudeCodeVersion, ClaudeHooksTarget, HookForm, hook_form};
+
+/// A plan for one integration: every file the action changes, in the order they are written.
+///
+/// It serializes for the review screen, but cannot be rebuilt from that: the snapshots the
+/// staleness check compares and the markers to store are not serialized. Keep the `Plan` in the
+/// backend between preview and confirm, and apply that same value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub action: Action,
+    pub changes: Vec<FileChange>,
+    pub findings: Vec<Finding>,
+    /// Each target's marker before and after, stored by [`Integration::apply`].
+    #[serde(skip)]
+    markers: Vec<MarkerUpdate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MarkerUpdate {
+    target: TargetId,
+    old: TargetMarker,
+    new: TargetMarker,
+}
+
+impl Plan {
+    /// Whether applying it would write nothing: no file changes and no marker to update.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.markers.iter().all(|m| m.old == m.new)
+    }
+
+    /// Added and removed lines over all files, for the review screen's header ("+15 −1").
+    #[must_use]
+    pub fn totals(&self) -> (usize, usize) {
+        self.changes
+            .iter()
+            .map(FileChange::diff)
+            .fold((0, 0), |(a, r), d| (a + d.added, r + d.removed))
+    }
+}
+
+/// An integration's state, from [`Integration::verify`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    pub targets: Vec<TargetHealth>,
+    /// Whether a running agent's sessions are reporting. INS-4 fills this in (spec question Q40):
+    /// a running Claude Code that sends no event for a while is "not reporting", which no file
+    /// check can see.
+    pub reporting: Reporting,
+}
+
+/// One target's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetHealth {
+    pub target: TargetId,
+    pub state: TargetState,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum TargetState {
+    /// Nothing is recorded as installed.
+    NotConnected,
+    /// Installed and up to date.
+    Connected,
+    /// Installed, but repair would change files (a moved app, a new hook form, a deleted guard).
+    NeedsRepair,
+    /// The files cannot be checked.
+    Error { message: String },
+}
+
+/// Whether sessions report (Q40, INS-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reporting {
+    /// Not checked: INS-4 adds the check.
+    NotChecked,
+}
+
+/// The targets one Connect applies together, and where their markers are stored.
+pub struct Integration {
+    pub name: &'static str,
+    targets: Vec<Box<dyn Target>>,
+    markers: MarkerStore,
+}
+
+impl std::fmt::Debug for Integration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ids: Vec<TargetId> = self.targets.iter().map(|t| t.id()).collect();
+        f.debug_struct("Integration")
+            .field("name", &self.name)
+            .field("targets", &ids)
+            .field("markers", &self.markers)
+            .finish()
+    }
+}
+
+impl Integration {
+    /// An integration of `targets`, in the order Connect writes them (Disconnect goes in reverse).
+    #[must_use]
+    pub fn new(name: &'static str, targets: Vec<Box<dyn Target>>, markers: MarkerStore) -> Self {
+        Self {
+            name,
+            targets,
+            markers,
+        }
+    }
+
+    /// Claude Code: the guard script, then the hooks in `settings.json` in the form for `version`
+    /// (exec form when it is unknown). The status line (PRD 10) and MCP (PRD 12) targets join it
+    /// later.
+    #[must_use]
+    pub fn claude_code(paths: &Paths, version: Option<ClaudeCodeVersion>) -> Self {
+        Self::new(
+            "Claude Code",
+            vec![
+                Box::new(GuardTarget::new(paths.guard(), paths.helper.clone())),
+                Box::new(ClaudeHooksTarget::new(paths, version)),
+            ],
+            MarkerStore::new(paths.markers_dir()),
+        )
+    }
+
+    /// Whether the tool is installed: every target that configures it says so.
+    #[must_use]
+    pub fn detect(&self) -> Detection {
+        Detection {
+            installed: self.targets.iter().all(|t| t.detect().installed),
+        }
+    }
+
+    /// The edits for `action`, from the files as they are now. Writes nothing.
+    ///
+    /// The targets plan one after another into one [`Workspace`], so two targets that edit the
+    /// same file (the hooks and, later, the status line in `settings.json`) build one change and
+    /// one diff for it.
+    ///
+    /// # Errors
+    ///
+    /// The first target's [`InstallError`]; a plan is all or nothing.
+    pub fn plan(&self, action: Action) -> Result<Plan, InstallError> {
+        let mut files = Workspace::default();
+        let mut findings = Vec::new();
+        let mut markers = Vec::new();
+        for target in self.ordered(action) {
+            let old = self.markers.load(target.id())?;
+            let target_plan = target.plan(action, &old, &mut files)?;
+            findings.extend(target_plan.findings);
+            markers.push(MarkerUpdate {
+                target: target.id(),
+                old,
+                new: target_plan.marker,
+            });
+        }
+        Ok(Plan {
+            action,
+            changes: files.into_changes(),
+            findings,
+            markers,
+        })
+    }
+
+    /// The targets in the order `action` plans and writes them: Connect writes the guard script
+    /// before the hooks that run it, Disconnect removes the hooks first.
+    fn ordered(&self, action: Action) -> Vec<&dyn Target> {
+        let mut targets: Vec<&dyn Target> = self.targets.iter().map(AsRef::as_ref).collect();
+        if action == Action::Disconnect {
+            targets.reverse();
+        }
+        targets
+    }
+
+    /// Writes `plan`: each file backed up and written atomically, each target's marker stored.
+    ///
+    /// First every file is checked against what the plan read: if one changed since (the user or
+    /// Claude Code wrote it), nothing is written and [`InstallError::Changed`] says to plan again
+    /// and show the new preview (PRD 05 FR-1).
+    ///
+    /// Files are written in the plan's order, each whole. A Connect or repair stores the targets'
+    /// markers before writing, so a crash in between still lets Disconnect undo the edits exactly;
+    /// a Disconnect stores them after. If a write fails, every target whose files were all written
+    /// keeps its new marker and every other target keeps its old one, so the markers match the
+    /// files on disk.
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError::Changed`], or the first read or write that failed.
+    pub fn apply(&self, plan: &Plan) -> Result<(), InstallError> {
+        self.apply_with(plan, &mut |_| Ok(()))
+    }
+
+    /// [`apply`](Self::apply), calling `hook` just before each file is renamed into place or
+    /// removed (tests inject failures there).
+    fn apply_with(
+        &self,
+        plan: &Plan,
+        hook: &mut dyn FnMut(&Path) -> io::Result<()>,
+    ) -> Result<(), InstallError> {
+        for change in &plan.changes {
+            if files::read(&change.path)? != change.snapshot {
+                return Err(InstallError::Changed {
+                    path: change.path.clone(),
+                });
+            }
+        }
+        let changed = || plan.markers.iter().filter(|m| m.old != m.new);
+        let marker_first = plan.action != Action::Disconnect;
+        if marker_first {
+            for update in changed() {
+                self.markers.save(update.target, &update.new)?;
+            }
+        }
+        let mut failure = None;
+        let mut written = 0;
+        for change in &plan.changes {
+            let after = change.after.as_deref().map(|a| (a.as_bytes(), change.mode));
+            // No backup path on a removed file means Nakama's own file: remove its backup too.
+            let backup = change.backup.is_some() || change.before.is_none();
+            if let Err(error) = files::commit(&change.path, &change.snapshot, after, backup, hook) {
+                failure = Some(error);
+                break;
+            }
+            written += 1;
+        }
+        let done = |target: TargetId| {
+            plan.changes[written..]
+                .iter()
+                .all(|c| !c.targets.contains(&target))
+        };
+        for update in changed() {
+            match (marker_first, done(update.target)) {
+                // Best effort: the write error below is what the caller needs to see.
+                (true, false) => {
+                    let _ = self.markers.save(update.target, &update.old);
+                }
+                (false, true) => self.markers.save(update.target, &update.new)?,
+                _ => {}
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Checks every target against its marker: what a repair would change, and what the user
+    /// removed (PRD 05 FR-6). Writes nothing. A target whose files cannot be checked is reported
+    /// as an error; the others are still checked.
+    #[must_use]
+    pub fn verify(&self) -> Health {
+        let mut files = Workspace::default();
+        let mut results = Vec::new();
+        for target in self.ordered(Action::Repair) {
+            let result = self.markers.load(target.id()).and_then(|marker| {
+                let plan = target.plan(Action::Repair, &marker, &mut files)?;
+                Ok((marker, plan.findings))
+            });
+            results.push((target.id(), result));
+        }
+        let changes = files.into_changes();
+        let targets = results
+            .into_iter()
+            .map(|(target, result)| {
+                let (state, findings) = match result {
+                    Err(error) => (
+                        TargetState::Error {
+                            message: error.to_string(),
+                        },
+                        Vec::new(),
+                    ),
+                    Ok((marker, findings)) => {
+                        let state = if marker.is_empty() {
+                            TargetState::NotConnected
+                        } else if changes.iter().any(|c| c.targets.contains(&target)) {
+                            TargetState::NeedsRepair
+                        } else {
+                            TargetState::Connected
+                        };
+                        (state, findings)
+                    }
+                };
+                TargetHealth {
+                    target,
+                    state,
+                    findings,
+                }
+            })
+            .collect();
+        Health {
+            targets,
+            reporting: Reporting::NotChecked,
+        }
+    }
+
+    /// Plans and applies a repair (PRD 05 FR-6): Nakama's entries brought up to date, with
+    /// backups, and entries the user removed left out. Returns the plan applied, whose changes are
+    /// the repairs Settings lists and whose findings are the removed entries.
+    ///
+    /// # Errors
+    ///
+    /// As [`plan`](Self::plan) and [`apply`](Self::apply).
+    pub fn repair(&self) -> Result<Plan, InstallError> {
+        let plan = self.plan(Action::Repair)?;
+        if !plan.is_empty() {
+            self.apply(&plan)?;
+        }
+        Ok(plan)
+    }
+}

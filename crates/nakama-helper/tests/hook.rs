@@ -551,3 +551,95 @@ fn background_jobs_are_labelled() {
         std::fs::remove_file(&socket).unwrap();
     }
 }
+
+/// Writes the guard script Nakama installs (INS-2) into `dir`, pointing at `helper`.
+fn installed_guard(dir: &Path, helper: &Path) -> PathBuf {
+    let guard = dir.join("nakama-hook");
+    std::fs::write(&guard, nakama_core::installer::guard_script(helper)).unwrap();
+    std::fs::set_permissions(
+        &guard,
+        std::fs::Permissions::from_mode(nakama_core::installer::guard::GUARD_MODE),
+    )
+    .unwrap();
+    guard
+}
+
+/// `sh -c '<guard>' <hook>`, as Claude Code runs a shell-form hook entry, with a clean environment.
+fn through_guard(guard: &Path, hook: &str, home: &Path, socket: &Path) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(format!("'{}' {hook}", guard.display()))
+        .env_clear()
+        .env("HOME", home)
+        .env("NAKAMA_SOCKET", socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn installed_guard_with_no_socket_exits_0_silently() {
+    // PRD 05 AC-5 with the real helper: the app is not running, so there is no socket.
+    let dir = TempDir::new();
+    let guard = installed_guard(&dir.0, Path::new(BINARY));
+    let socket = dir.socket();
+    for hook in ["SessionStart", "Stop", "Notification"] {
+        let (output, _) = run(
+            through_guard(&guard, hook, &dir.0, &socket),
+            PAYLOAD.as_bytes(),
+        );
+        assert_silent_success(&output);
+    }
+    let (output, _) = run(
+        through_guard(&guard, "PermissionRequest", &dir.0, &socket),
+        PAYLOAD.as_bytes(),
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"{}");
+    assert!(output.stderr.is_empty());
+    assert!(!socket.exists());
+}
+
+#[test]
+fn installed_guard_with_the_app_deleted_exits_0_silently() {
+    let dir = TempDir::new();
+    let guard = installed_guard(&dir.0, &dir.0.join("Nakama.app/Contents/MacOS/nakama"));
+    let (output, _) = run(
+        through_guard(&guard, "Stop", &dir.0, &dir.socket()),
+        PAYLOAD.as_bytes(),
+    );
+    assert_silent_success(&output);
+}
+
+#[test]
+fn installed_guard_keeps_the_agent_as_the_helpers_parent() {
+    // PRD 04 AC-5 with the guard Nakama writes, in both hook forms (spec question Q35).
+    for exec_form in [false, true] {
+        let dir = TempDir::new();
+        let socket = dir.socket();
+        let guard = installed_guard(&dir.0, Path::new(BINARY));
+        let received = reading_listener(&socket);
+        let mut command = through_guard(&guard, "Stop", &dir.0, &socket);
+        if exec_form {
+            command = Command::new(&guard);
+            command
+                .arg("Stop")
+                .env_clear()
+                .env("HOME", &dir.0)
+                .env("NAKAMA_SOCKET", &socket)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        }
+        let (output, _) = run(delivering(command), PAYLOAD.as_bytes());
+        assert_silent_success(&output);
+        let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(
+            event.pid,
+            Some(std::process::id()),
+            "exec form: {exec_form}"
+        );
+    }
+}
