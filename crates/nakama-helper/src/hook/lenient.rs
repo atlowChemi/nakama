@@ -43,13 +43,8 @@ pub fn message_preview<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(Text(Shape::Preview(LAST_MESSAGE_PREVIEW_CHARS)))
 }
 
-/// A host app's session title: the text cut to [`HOST_TITLE_CHARS`].
-pub fn host_title<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    deserializer.deserialize_any(Text(Shape::Preview(HOST_TITLE_CHARS)))
-}
-
-/// `text` shaped as [`host_title`] reads it: trimmed and cut to [`HOST_TITLE_CHARS`], `None` when
-/// blank. For a title that comes from the environment rather than the payload.
+/// A host app's session title: `text` trimmed and cut to [`HOST_TITLE_CHARS`], `None` when blank.
+/// For the environment's title and a started session's title.
 pub fn cap_host_title(text: &str) -> Option<String> {
     Shape::Preview(HOST_TITLE_CHARS).apply(text)
 }

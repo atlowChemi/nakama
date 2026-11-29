@@ -17,13 +17,15 @@
 //!   whose text is Desktop's own sentence for a started session, `Started session "<title>"
 //!   (session_id: local_<uuid>, name: <name>). …`: the id is the new session's
 //!   [`HOST_SESSION_ID_ENV`]. Only that id ([`SessionIds`], [`started_id`]) and the title are
-//!   read; the rest of the call (its prompt, its background, any other output) is skipped while
-//!   parsing and never held. A proposal (`Proposed "<title>" (task_id: …)`), an error result and
-//!   any other text name no session.
+//!   taken; the rest of the call (its prompt, its background, any other output) is skipped while
+//!   parsing and never held, except the sentence itself until the id is read from it. A proposal
+//!   (`Proposed "<title>" (task_id: …)`), an error result and any other text name no session.
 //!
 //! The title is echoed inside the sentence and is the caller's own text, so it can contain
-//! anything, `session_id: local_…` included. [`started_id`] therefore reads only the sentence's
-//! start and the last `" (session_id: ` in it, which follows the title.
+//! anything, `session_id: local_…` included, and so may the session's `name` after the id.
+//! [`started_id`] therefore reads the id only from the parenthesis right after the echoed title,
+//! found by matching the call's own `tool_input.title`; when the echo does not match it, only a
+//! sentence with a single `" (session_id: ` is read.
 
 use std::fmt;
 
@@ -68,41 +70,53 @@ pub fn host_title() -> Option<String> {
     super::non_empty_env(HOST_TITLE_ENV).and_then(|title| lenient::cap_host_title(&title))
 }
 
-/// The Desktop session ids found in a tool response, by [`started_id`].
+/// The started-session sentences found in a tool response, to read the id from with the call's
+/// title ([`SessionIds::single`], [`started_id`]).
 ///
 /// Read leniently from the response's string form or content-block form (`[{"type": "text",
 /// "text": "…"}]`, bare or under an object's `content`); every other value, and every other field,
-/// is skipped. An object whose `isError` or `is_error` is `true` names none. Holds at most
-/// [`SessionIds::MAX`] distinct ids, which is enough to tell one from several.
+/// is skipped. Only texts that begin like the sentence are kept, at most [`SessionIds::MAX`]; an
+/// object whose `isError` or `is_error` is `true` keeps none.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct SessionIds(Vec<String>);
+pub struct SessionIds {
+    sentences: Vec<String>,
+    /// More sentences than [`SessionIds::MAX`]: too many to be one start.
+    overflow: bool,
+}
 
 impl SessionIds {
-    /// More than one distinct id already makes the response ambiguous.
-    const MAX: usize = 2;
+    /// More sentences than this make the response ambiguous anyway.
+    const MAX: usize = 4;
 
-    /// The one id the response names, or `None` when it names none or several.
-    pub fn single(self) -> Option<String> {
-        let mut ids = self.0.into_iter();
+    /// The one session the response names, read with the call's `title`, or `None` when it names
+    /// none or several.
+    pub fn single(&self, title: Option<&str>) -> Option<String> {
+        if self.overflow {
+            return None;
+        }
+        let mut ids = self
+            .sentences
+            .iter()
+            .filter_map(|sentence| started_id(sentence, title));
         let id = ids.next()?;
-        ids.next().is_none().then_some(id)
+        ids.all(|other| other == id).then(|| id.to_owned())
     }
 
     fn add_from(&mut self, text: &str) {
-        if let Some(id) = started_id(text) {
-            self.add(id);
+        if !text.trim_start().starts_with(STARTED_PREFIX) {
+            return;
+        }
+        if self.sentences.len() < Self::MAX {
+            self.sentences.push(text.to_owned());
+        } else {
+            self.overflow = true;
         }
     }
 
-    fn merge(&mut self, other: &Self) {
-        for id in &other.0 {
-            self.add(id);
-        }
-    }
-
-    fn add(&mut self, id: &str) {
-        if self.0.len() < Self::MAX && !self.0.iter().any(|seen| seen == id) {
-            self.0.push(id.to_owned());
+    fn merge(&mut self, other: Self) {
+        self.overflow |= other.overflow;
+        for sentence in other.sentences {
+            self.add_from(&sentence);
         }
     }
 }
@@ -118,13 +132,28 @@ impl<'de> Deserialize<'de> for SessionIds {
 /// The new session's `local_<uuid>`, when `text` is Desktop's sentence for a started session:
 /// `Started session "<title>" (session_id: local_<uuid>, name: <name>). …`.
 ///
-/// Strict and anchored: the text must begin with `Started session "`, and the id is read only
-/// right after the last `" (session_id: ` (the title before it may contain `"`, `(` or a crafted
-/// `session_id:` of its own). The id must be `local_` and a UUID in its canonical 8-4-4-4-12 hex
-/// form, followed by `,` or `)`. Anything else, such as a proposal's `task_id`, is `None`.
-pub fn started_id(text: &str) -> Option<&str> {
+/// Strict and anchored: the text must begin with `Started session "`, and the id is read only from
+/// the parenthesis right after the echoed title. With the call's `title`, that is where the
+/// sentence continues `<title>" (session_id: `; the title and the name may both contain `"`, `(`
+/// or a crafted `session_id:`, which this never reads. When the echo does not match `title` (or
+/// there is none), the sentence must hold exactly one `" (session_id: `. The id must be `local_`
+/// and a UUID in its canonical 8-4-4-4-12 hex form, followed by `,` or `)`. Anything else, such as
+/// a proposal's `task_id`, is `None`.
+pub fn started_id<'a>(text: &'a str, title: Option<&str>) -> Option<&'a str> {
     let rest = text.trim_start().strip_prefix(STARTED_PREFIX)?;
-    let id_at = rest.rfind(ID_MARKER)? + ID_MARKER.len();
+    let after_title = title
+        .and_then(|title| rest.strip_prefix(title))
+        .and_then(|after| after.strip_prefix(ID_MARKER));
+    let id_at = if let Some(after) = after_title {
+        rest.len() - after.len()
+    } else {
+        let mut markers = rest.match_indices(ID_MARKER);
+        let (at, _) = markers.next()?;
+        if markers.next().is_some() {
+            return None;
+        }
+        at + ID_MARKER.len()
+    };
     let id = rest.get(id_at..id_at + ID_PREFIX.len() + UUID_LEN)?;
     let after = rest[id_at + id.len()..].chars().next()?;
     (matches!(after, ',' | ')') && id.strip_prefix(ID_PREFIX).is_some_and(is_uuid)).then_some(id)
@@ -203,7 +232,7 @@ impl<'de> Visitor<'de> for Response<'_> {
             }
         }
         if !is_error {
-            self.0.merge(&ids);
+            self.0.merge(ids);
         }
         Ok(())
     }
@@ -223,7 +252,7 @@ impl<'de> Visitor<'de> for Blocks<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         while let Some(block) = seq.next_element_seed(BlockSeed)? {
             if let Some(ids) = block {
-                self.0.merge(&ids);
+                self.0.merge(ids);
             }
         }
         Ok(())
@@ -398,7 +427,7 @@ mod tests {
     fn read(json: &str) -> Option<String> {
         serde_json::from_str::<SessionIds>(json)
             .expect("any JSON value reads")
-            .single()
+            .single(None)
     }
 
     /// Desktop's sentence for a started session, as it returns it to the calling model.
@@ -416,20 +445,30 @@ mod tests {
 
     #[test]
     fn reads_the_id_from_desktops_started_sentence() {
-        assert_eq!(started_id(&started("Fix login bug", ID)), Some(ID));
-        assert_eq!(
-            started_id(&format!("\n  {}", started("Fix login bug", ID))),
-            Some(ID)
-        );
+        for title in [Some("Fix login bug"), None, Some("another title")] {
+            assert_eq!(
+                started_id(&started("Fix login bug", ID), title),
+                Some(ID),
+                "{title:?}"
+            );
+            assert_eq!(
+                started_id(&format!("\n  {}", started("Fix login bug", ID)), title),
+                Some(ID)
+            );
+        }
         let hex = "local_abcdef01-2345-4789-abcd-ef0123456789";
-        assert_eq!(started_id(&started("x", hex)), Some(hex));
+        assert_eq!(started_id(&started("x", hex), Some("x")), Some(hex));
         let upper = hex.to_uppercase().replace("LOCAL", "local");
-        assert_eq!(started_id(&started("x", &upper)), Some(upper.as_str()));
+        assert_eq!(
+            started_id(&started("x", &upper), Some("x")),
+            Some(upper.as_str())
+        );
         // Without a name, the id is followed by the closing parenthesis.
         assert_eq!(
-            started_id(&format!(
-                "Started session \"Fix login bug\" (session_id: {ID})"
-            )),
+            started_id(
+                &format!("Started session \"Fix login bug\" (session_id: {ID})"),
+                Some("Fix login bug")
+            ),
             Some(ID)
         );
     }
@@ -444,10 +483,30 @@ mod tests {
             "quote \" and (paren".to_owned(),
             format!("Started session \"y\" (session_id: {OTHER}"),
         ] {
-            assert_eq!(started_id(&started(&title, ID)), Some(ID), "{title}");
+            assert_eq!(
+                started_id(&started(&title, ID), Some(&title)),
+                Some(ID),
+                "{title}"
+            );
+            // Without the call's title, a sentence with two markers is not read at all.
+            let sentence = started(&title, ID);
+            let unanchored = started_id(&sentence, None);
+            assert!(unanchored.is_none() || unanchored == Some(ID), "{title}");
             // A proposal with that title names no session at all.
-            assert_eq!(started_id(&proposed(&title)), None, "{title}");
+            assert_eq!(started_id(&proposed(&title), Some(&title)), None, "{title}");
         }
+    }
+
+    #[test]
+    fn a_crafted_name_cannot_supply_the_id() {
+        // The name follows the id inside the same parenthesis; it must never win.
+        let text = format!(
+            "Started session \"Fix login bug\" (session_id: {ID}, name: x\" (session_id: {OTHER})). \
+             It runs on its own."
+        );
+        assert_eq!(started_id(&text, Some("Fix login bug")), Some(ID));
+        assert_eq!(started_id(&text, None), None, "ambiguous without the title");
+        assert_eq!(started_id(&text, Some("Other title")), None);
     }
 
     #[test]
@@ -480,7 +539,8 @@ mod tests {
             format!("Note: {}", started("x", ID)),
             String::new(),
         ] {
-            assert_eq!(started_id(&text), None, "{text}");
+            assert_eq!(started_id(&text, Some("x")), None, "{text}");
+            assert_eq!(started_id(&text, None), None, "{text}");
         }
     }
 

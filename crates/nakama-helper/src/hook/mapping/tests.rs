@@ -694,3 +694,19 @@ fn a_crafted_title_never_links_another_session() {
     );
     assert_eq!(child.title.as_deref(), Some(title.as_str()));
 }
+
+#[test]
+fn a_crafted_name_never_links_another_session() {
+    let other = "local_00000000-0000-4000-8000-000000000003";
+    let text = format!(
+        "Started session \"Fix login bug\" (session_id: {CHILD}, name: x\" (session_id: {other})). \
+         It runs on its own."
+    );
+    let start = desktop::START_SESSION_TOOLS[0];
+    let event = map_json(
+        "PostToolUse",
+        &start_session_payload(start, &json!([{"type": "text", "text": text}])),
+    )
+    .unwrap();
+    assert_eq!(child_of(&event).unwrap().host_session_id, CHILD);
+}

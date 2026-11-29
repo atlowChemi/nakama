@@ -112,7 +112,8 @@ pub struct ToolInput {
     #[serde(deserialize_with = "lenient::first_line")]
     pub skill: Option<String>,
     /// Desktop's start tools ([`super::desktop::START_SESSION_TOOLS`]): the new session's title,
-    /// cut like a host title. Their prompt and background are never read.
-    #[serde(deserialize_with = "lenient::host_title")]
+    /// read in full to find where Desktop's response echoes it, and cut like a host title before
+    /// it is sent. Their prompt and background are never read.
+    #[serde(deserialize_with = "lenient::text")]
     pub title: Option<String>,
 }

@@ -34,7 +34,8 @@ use nakama_schema::{
     TurnFailed, TurnFinished, TurnStarted,
 };
 
-use super::desktop;
+use super::desktop::{self, SessionIds};
+use super::lenient;
 use super::payload::HookPayload;
 use super::summary::summary;
 
@@ -119,12 +120,13 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
             let tool_name = tool_name?;
             let succeeded = hook_name == "PostToolUse";
             let child_session = (succeeded && desktop::starts_session(&tool_name))
-                .then(|| tool_response.single())
-                .flatten()
-                .map(|host_session_id| ChildSession {
-                    host_session_id,
-                    title: tool_input.and_then(|input| input.title),
-                });
+                .then(|| {
+                    child_session(
+                        tool_input.and_then(|input| input.title).as_deref(),
+                        &tool_response,
+                    )
+                })
+                .flatten();
             EventBody::ToolFinished(ToolFinished {
                 tool_use_id,
                 tool_name,
@@ -160,6 +162,16 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         parent_session: None,
         inbox_socket: envelope.inbox_socket,
         body,
+    })
+}
+
+/// The session a Desktop start tool started: the id its response names, read with the call's
+/// full `title`, and that title cut like a host title.
+fn child_session(title: Option<&str>, response: &SessionIds) -> Option<ChildSession> {
+    let host_session_id = response.single(title)?;
+    Some(ChildSession {
+        host_session_id,
+        title: title.and_then(lenient::cap_host_title),
     })
 }
 
