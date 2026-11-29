@@ -1,0 +1,446 @@
+//! The ingest server (PRD 03 FR-1 to FR-4): producers' batches in, stored and applied events out.
+//!
+//! Producers (the hook helper, later the OpenCode plugin and the MCP server) connect to a Unix
+//! socket at `~/.nakama/nakama.sock` and write newline-delimited JSON, one [`Batch`] per line
+//! ([`nakama_schema::framing`], spec question Q2). The socket is the only endpoint: there is no
+//! TCP listener.
+//!
+//! # Lifecycle
+//!
+//! [`IngestServer::bind`] runs synchronously, before the app shows anything:
+//!
+//! 1. It creates the socket's directory with mode 0700, or tightens an existing one to 0700.
+//! 2. It takes an exclusive lock on a lock file next to the socket (`nakama.sock.lock`). The lock
+//!    is the single-instance check: if another Nakama holds it, binding fails with
+//!    [`IngestError::AlreadyRunning`] and the caller exits. The kernel releases the lock when its
+//!    holder exits, however it exits, so a crashed run never blocks the next one.
+//! 3. With the lock held, a socket file left at the path can only be stale, from a run that
+//!    crashed. As a second check it connects to it first: if something answers, it is left alone
+//!    and binding fails with [`IngestError::AlreadyRunning`]; if the connection is refused, the
+//!    file is removed. A path that is not a socket is never removed
+//!    ([`IngestError::SocketPathOccupied`]).
+//! 4. It opens the [`Store`], so a database that cannot be opened fails here, before any producer
+//!    can connect.
+//! 5. It binds the socket and sets it to mode 0600. The 0700 directory already keeps other users
+//!    out while the mode changes.
+//!
+//! [`IngestServer::run`] then accepts connections until its shutdown future completes.
+//!
+//! # Per connection
+//!
+//! Connections are handled concurrently, one task each. Each line is capped at
+//! [`MAX_LINE_BYTES`] (16 MiB, spec question Q30) while it is read, so a longer line is never
+//! buffered: it is dropped and logged as an error, and the connection reads on from the next line.
+//! Every other line is validated against the generated JSON Schema before it is deserialized
+//! ([`nakama_schema::framing::decode_batch`]). A rejected line is logged with its reason, its
+//! size and the peer (its process id and a connection number), never with its contents, which
+//! may hold prompt previews.
+//!
+//! A valid batch goes to the store as one transaction ([`Store::append_all`]), and the connection
+//! reads its next line only once that batch is committed. One connection's batches are therefore
+//! stored in the order they were sent, and a request (spec question Q2, arriving with SCH-4) can
+//! answer with the outcome on the same connection.
+//!
+//! # The store thread
+//!
+//! The [`Store`] blocks and is not `Sync`, so one dedicated thread owns it and applies batches in
+//! the order they arrive, through a bounded queue: when the store falls behind, connections wait
+//! instead of memory growing. After each committed batch that changed sessions, the thread calls
+//! the `on_change` callback given to [`IngestServer::run`] with their new states, in commit order.
+//! That callback is where the UI bridge (ING-4) emits its event.
+//!
+//! # Shutdown
+//!
+//! When the shutdown future completes, the server removes the socket file so no new producer
+//! finds it, accepts the connections already queued in the kernel, closes the listener, waits for
+//! open connections to finish (up to [`IngestConfig::shutdown_grace`]), and waits for the store
+//! thread to commit everything queued. Only then does it release the lock.
+//!
+//! [`Batch`]: nakama_schema::Batch
+//! [`MAX_LINE_BYTES`]: nakama_schema::limits::MAX_LINE_BYTES
+
+mod connection;
+mod line;
+mod socket;
+mod writer;
+
+use std::fmt;
+use std::future::{Future, poll_fn};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::Poll;
+use std::time::Duration;
+
+use tokio::net::UnixStream;
+use tokio::task::JoinSet;
+
+use crate::reducer::SessionState;
+use crate::store::{self, Store, StoreError};
+
+pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
+
+/// How long [`IngestServer::run`] waits, by default, for open connections to finish after it is
+/// told to shut down.
+pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// Where the ingest server listens and stores, and how it shuts down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestConfig {
+    /// The socket producers connect to. Its directory is created with mode 0700.
+    pub socket_path: PathBuf,
+    /// The SQLite database ([`Store::open`]).
+    pub database_path: PathBuf,
+    /// How long shutdown waits for open connections to finish before it closes them, or `None`
+    /// to wait for every connection to close on its own.
+    pub shutdown_grace: Option<Duration>,
+}
+
+impl IngestConfig {
+    /// A configuration with the given paths and [`DEFAULT_SHUTDOWN_GRACE`].
+    #[must_use]
+    pub fn new(socket_path: PathBuf, database_path: PathBuf) -> Self {
+        Self {
+            socket_path,
+            database_path,
+            shutdown_grace: Some(DEFAULT_SHUTDOWN_GRACE),
+        }
+    }
+
+    /// The real paths (spec question Q6): the socket at `~/.nakama/nakama.sock` and the database
+    /// in `~/Library/Application Support/dev.atlow.nakama/`. `None` when the home directory is
+    /// unknown.
+    #[must_use]
+    pub fn default_paths() -> Option<Self> {
+        Some(Self::new(default_socket_path()?, store::default_path()?))
+    }
+}
+
+/// A bound ingest server: it holds the single-instance lock, the listening socket and the open
+/// store, and starts accepting connections when [`IngestServer::run`] is awaited.
+///
+/// Dropping it without running it removes the socket file and releases the lock.
+#[derive(Debug)]
+pub struct IngestServer {
+    listener: std::os::unix::net::UnixListener,
+    store: Store,
+    shutdown_grace: Option<Duration>,
+    // Last: removes the socket file, then releases the lock, after everything above is closed.
+    socket: socket::SocketGuard,
+}
+
+impl IngestServer {
+    /// Takes the single-instance lock, clears a stale socket, opens the store and binds the
+    /// socket (see the [module documentation](self)). Needs no async runtime.
+    ///
+    /// # Errors
+    ///
+    /// [`IngestError::AlreadyRunning`] when another server owns the socket; the caller should
+    /// exit. [`IngestError::SocketPathOccupied`] when something other than a socket is at the
+    /// path. [`IngestError::Io`] or [`IngestError::Store`] when a file cannot be created or the
+    /// database cannot be opened.
+    pub fn bind(config: &IngestConfig) -> Result<Self, IngestError> {
+        let lock = socket::lock(&config.socket_path)?;
+        socket::clear_stale(&config.socket_path)?;
+        let store = Store::open(&config.database_path).map_err(IngestError::Store)?;
+        let (listener, socket) = socket::bind(&config.socket_path, lock)?;
+        Ok(Self {
+            listener,
+            store,
+            shutdown_grace: config.shutdown_grace,
+            socket,
+        })
+    }
+
+    /// The socket this server listens on.
+    #[must_use]
+    pub fn socket_path(&self) -> &Path {
+        self.socket.path()
+    }
+
+    /// Accepts connections and stores their batches until `shutdown` completes, then shuts down
+    /// (see the [module documentation](self)) and returns what it handled.
+    ///
+    /// `on_change` runs on the store thread after each committed batch that changed sessions,
+    /// with their new states, once per session per batch. The UI bridge (ING-4) hooks in here.
+    /// Keep it short: the next batch waits for it.
+    ///
+    /// Must run inside a Tokio runtime with I/O and time enabled.
+    ///
+    /// # Errors
+    ///
+    /// When the listener cannot be registered with the runtime or the store thread cannot be
+    /// started. Errors on single connections are logged, never returned.
+    pub async fn run<F>(
+        self,
+        on_change: F,
+        shutdown: impl Future<Output = ()>,
+    ) -> io::Result<IngestStats>
+    where
+        F: FnMut(Vec<SessionState>) + Send + 'static,
+    {
+        let Self {
+            listener,
+            store,
+            shutdown_grace,
+            mut socket,
+        } = self;
+        let counters = Arc::new(Counters::default());
+        let listener = tokio::net::UnixListener::from_std(listener)?;
+        let writer = writer::spawn(store, Box::new(on_change), Arc::clone(&counters))?;
+        let mut connections = Connections {
+            tasks: JoinSet::new(),
+            next_id: 0,
+            writer: writer.handle(),
+            counters: Arc::clone(&counters),
+        };
+        tracing::info!(socket = %socket.path().display(), "ingest server listening");
+
+        let mut shutdown = pin!(shutdown);
+        loop {
+            let accepted = poll_fn(|cx| {
+                if shutdown.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                listener.poll_accept(cx).map(Some)
+            })
+            .await;
+            match accepted {
+                None => break,
+                Some(Ok((stream, _))) => connections.spawn(stream),
+                Some(Err(error)) => {
+                    // Such as running out of file descriptors. Pause, so a persistent error does
+                    // not spin.
+                    tracing::warn!(%error, "accepting a connection failed");
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+                }
+            }
+            connections.reap();
+        }
+
+        tracing::info!("ingest server shutting down");
+        // No new producer finds the socket from here on; connections already queued are kept.
+        socket.unlink();
+        let listener = listener.into_std()?;
+        listener.set_nonblocking(true)?;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    // One connection failing to register does not stop the others.
+                    match stream
+                        .set_nonblocking(true)
+                        .and_then(|()| UnixStream::from_std(stream))
+                    {
+                        Ok(stream) => connections.spawn(stream),
+                        Err(error) => {
+                            tracing::warn!(%error, "registering a queued connection failed");
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => {
+                    tracing::warn!(%error, "accepting a queued connection failed");
+                    break;
+                }
+            }
+        }
+        drop(listener);
+        connections.finish(shutdown_grace).await;
+        // Every connection is done, so the queue is closed once the writer's own handle goes.
+        tokio::task::spawn_blocking(move || writer.finish())
+            .await
+            .map_err(io::Error::other)?;
+        drop(socket);
+        let stats = counters.snapshot();
+        tracing::info!(?stats, "ingest server stopped");
+        Ok(stats)
+    }
+}
+
+/// Pause after a failed `accept`, so a persistent error (no file descriptors left) does not spin.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(50);
+
+/// The connection tasks of a running server.
+struct Connections {
+    tasks: JoinSet<()>,
+    next_id: u64,
+    writer: writer::WriterHandle,
+    counters: Arc<Counters>,
+}
+
+impl Connections {
+    fn spawn(&mut self, stream: UnixStream) {
+        self.next_id += 1;
+        Counters::bump(&self.counters.connections);
+        self.tasks.spawn(connection::handle(
+            stream,
+            self.next_id,
+            self.writer.clone(),
+            Arc::clone(&self.counters),
+        ));
+    }
+
+    /// Collects finished tasks, so the set does not grow with every connection.
+    fn reap(&mut self) {
+        while let Some(result) = self.tasks.try_join_next() {
+            report_task(result);
+        }
+    }
+
+    /// Waits for every connection to finish, up to `grace`, then closes the rest.
+    async fn finish(mut self, grace: Option<Duration>) {
+        let tasks = &mut self.tasks;
+        let all = async {
+            while let Some(result) = tasks.join_next().await {
+                report_task(result);
+            }
+        };
+        let finished = match grace {
+            None => {
+                all.await;
+                true
+            }
+            Some(grace) => tokio::time::timeout(grace, all).await.is_ok(),
+        };
+        if !finished {
+            tracing::warn!(
+                open = self.tasks.len(),
+                "closing connections still open after the shutdown grace period"
+            );
+            self.tasks.abort_all();
+            while self.tasks.join_next().await.is_some() {}
+        }
+    }
+}
+
+fn report_task(result: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result
+        && error.is_panic()
+    {
+        tracing::error!(%error, "a connection task panicked");
+    }
+}
+
+/// What a server handled, returned by [`IngestServer::run`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IngestStats {
+    /// Connections accepted.
+    pub connections: u64,
+    /// Batches committed to the store.
+    pub batches: u64,
+    /// Events in committed batches, duplicates included (the store skips those).
+    pub events: u64,
+    /// Lines dropped for exceeding the line cap.
+    pub rejected_too_long: u64,
+    /// Lines rejected by validation: not JSON, an unsupported schema version, or not matching
+    /// the schema.
+    pub rejected_invalid: u64,
+    /// Batches the store failed to commit.
+    pub store_errors: u64,
+}
+
+/// Running totals, shared by the connection tasks and the store thread.
+#[derive(Debug, Default)]
+struct Counters {
+    connections: AtomicU64,
+    batches: AtomicU64,
+    events: AtomicU64,
+    rejected_too_long: AtomicU64,
+    rejected_invalid: AtomicU64,
+    store_errors: AtomicU64,
+}
+
+impl Counters {
+    fn bump(counter: &AtomicU64) {
+        Self::add(counter, 1);
+    }
+
+    fn add(counter: &AtomicU64, amount: u64) {
+        counter.fetch_add(amount, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> IngestStats {
+        let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        IngestStats {
+            connections: get(&self.connections),
+            batches: get(&self.batches),
+            events: get(&self.events),
+            rejected_too_long: get(&self.rejected_too_long),
+            rejected_invalid: get(&self.rejected_invalid),
+            store_errors: get(&self.store_errors),
+        }
+    }
+}
+
+/// Why the ingest server could not start.
+#[derive(Debug)]
+pub enum IngestError {
+    /// Another Nakama already owns the socket. Not a failure: the second instance should exit.
+    AlreadyRunning {
+        /// The socket the other instance listens on.
+        socket_path: PathBuf,
+    },
+    /// Something other than a socket is at the socket path. It is left in place.
+    SocketPathOccupied {
+        /// The socket path.
+        path: PathBuf,
+    },
+    /// A file or directory could not be created, locked, inspected or bound.
+    Io {
+        /// What was being done, such as "binding the socket".
+        action: &'static str,
+        /// The file or directory involved.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
+    /// The database could not be opened.
+    Store(StoreError),
+}
+
+impl IngestError {
+    fn io(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Self {
+        let path = path.to_owned();
+        move |source| Self::Io {
+            action,
+            path,
+            source,
+        }
+    }
+}
+
+impl fmt::Display for IngestError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyRunning { socket_path } => write!(
+                formatter,
+                "another Nakama is already listening on {}",
+                socket_path.display()
+            ),
+            Self::SocketPathOccupied { path } => write!(
+                formatter,
+                "{} exists and is not a socket; it was left in place",
+                path.display()
+            ),
+            Self::Io {
+                action,
+                path,
+                source,
+            } => write!(formatter, "{action} {} failed: {source}", path.display()),
+            Self::Store(error) => write!(formatter, "opening the database failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for IngestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Store(error) => Some(error),
+            Self::AlreadyRunning { .. } | Self::SocketPathOccupied { .. } => None,
+        }
+    }
+}

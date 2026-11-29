@@ -112,8 +112,9 @@ without polling.
   loop in the code path.
 - **AC-6** After restarting Nakama with a recorded PID that now belongs to another process, that
   session is Ended.
-- **AC-7** A 2 MB line is rejected without parsing, and the next valid batch on a new connection
-  succeeds.
+- **AC-7** A line over the 16 MiB line cap (Q30) is dropped without parsing and logged, and the next
+  valid batch on the same connection and on a new connection succeed. A smaller line, such as 2 MB,
+  is accepted.
 - **AC-8** 1,000 events per second from 10 concurrent producers are stored and applied without loss,
   with UI notifications capped as in FR-19.
 - **AC-9** A session whose working directory matches the ignore list never appears in session lists

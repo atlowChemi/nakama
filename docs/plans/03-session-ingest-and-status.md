@@ -43,8 +43,9 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
   cleanup, single-instance check, concurrent connections, per-line size cap, validation, store, and
   structured logging of rejects. Runs inside the Tauri app process.
 - **Touches:** `crates/nakama-core/src/ingest*`, `apps/desktop/src-tauri/src/**`
-- **Tests:** Permission bits; second instance exits; 2 MB line rejected and the next connection works;
-  10 concurrent producers at 1,000 events per second lose nothing.
+- **Tests:** Permission bits; second instance exits; a line over the 16 MiB cap (Q30) is dropped and
+  logged, and the next line and the next connection still work; 10 concurrent producers at 1,000
+  events per second lose nothing.
 - **Done when:** PRD 03 AC-1, AC-7 and AC-8 pass.
 
 ### ING-4 · UI bridge

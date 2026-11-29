@@ -1,7 +1,10 @@
-//! The Nakama desktop app: the Tauri shell and the typed commands the webview calls.
+//! The Nakama desktop app: the Tauri shell, the typed commands the webview calls, and the ingest
+//! server that receives agent events.
 
 mod commands;
+mod ingest;
 
+use tauri::Manager;
 use tauri_specta::{Builder, collect_commands};
 
 /// The tauri-specta builder holding every typed command.
@@ -9,22 +12,46 @@ fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![commands::app_info::<tauri::Wry>])
 }
 
-/// Starts the app.
+/// Starts the app, or returns at once if another Nakama is already running.
 ///
 /// # Panics
 ///
 /// Panics if Tauri fails to start the app.
 pub fn run() {
-    let builder = specta_builder();
+    // Log lines go to stderr for now; log files in the support directory (PRD 03 FR-4a) come
+    // later. An error means a subscriber is already set, which is fine.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_max_level(tracing::Level::INFO)
+        .try_init();
 
-    tauri::Builder::default()
+    // Before any window exists, so a second instance exits without showing anything.
+    let server = match ingest::bind(ingest::config()) {
+        ingest::Startup::Bound(server) => Some(server),
+        ingest::Startup::AlreadyRunning => return,
+        ingest::Startup::Unavailable => None,
+    };
+
+    let builder = specta_builder();
+    let app = tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
+            if let Some(server) = server {
+                app.manage(ingest::start(server));
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the Nakama app");
+        .build(tauri::generate_context!())
+        .expect("error while building the Nakama app");
+    app.run(|app, event| {
+        // Commit every batch already received before the process ends.
+        if let tauri::RunEvent::Exit = event
+            && let Some(ingest) = app.try_state::<ingest::Running>()
+        {
+            ingest.stop();
+        }
+    });
 }
 
 #[cfg(test)]
