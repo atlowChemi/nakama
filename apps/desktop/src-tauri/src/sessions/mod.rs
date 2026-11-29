@@ -1,0 +1,301 @@
+//! Sessions for the webview (ING-4, PRD 03 FR-19): the summary type the UI consumes, the typed
+//! `list_sessions` and `get_session` commands, and the `sessions_changed` event.
+//!
+//! # Threading
+//!
+//! The ingest server's store thread owns the only writing connection; the store is `Send` but not
+//! `Sync`, and every call blocks. The commands never touch it. They read through a
+//! [`SessionReader`]: a second connection to the same database, opened once at startup. The
+//! database is in WAL mode, so a read never waits for the writer and the writer never waits for a
+//! read, and each read sees one consistent snapshot of committed transactions. The reader's
+//! connection sits behind a mutex (commands run concurrently) and every read runs on Tauri's
+//! blocking pool, so neither the main thread nor an async worker blocks on SQLite.
+//!
+//! # Events
+//!
+//! After each committed batch, the ingest server hands the changed sessions to [`changes`]'s
+//! callback on its store thread. The callback only queues them. A task on the async runtime
+//! merges the queue and emits [`SessionsChanged`] through [`coalesce::run`]: the first change after
+//! a quiet spell goes out at once, then at most one event per [`coalesce::INTERVAL`], and the last
+//! change always goes out. Each event carries the newest summary of every session that changed
+//! since the previous one, so the UI updates without listing again.
+
+pub mod coalesce;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use nakama_core::reducer::{SessionState, Status};
+use nakama_core::store::{Store, StoreError};
+use nakama_schema::{AttentionRequest, EventKind, ReportingTool, SessionKey, Timestamp};
+use serde::Serialize;
+use specta::Type;
+use tauri::State;
+use tauri::async_runtime;
+use tokio::sync::mpsc;
+
+/// A session's status (spec: Data model and schema › Session status). Unread (PRD 03 FR-18b) is
+/// a presentation state layered on Idle, not a status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    /// Turn finished, nothing blocked.
+    Idle,
+    /// Mid-turn.
+    Working,
+    /// Blocked on the user: a permission or a question.
+    NeedsYou,
+    /// Closed, or its process is gone.
+    Ended,
+}
+
+impl From<Status> for SessionStatus {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Idle => Self::Idle,
+            Status::Working => Self::Working,
+            Status::NeedsYou => Self::NeedsYou,
+            Status::Ended => Self::Ended,
+        }
+    }
+}
+
+/// The tool call a session is running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RunningTool {
+    /// The tool's name, such as `Bash`.
+    pub tool_name: String,
+    /// A one-line summary of the call (the first line of a command, a file path).
+    pub summary: Option<String>,
+    /// When the call started, in microseconds since 1970.
+    pub since: Timestamp,
+}
+
+/// Why a session needs the user, and since when (PRD 03 FR-13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Attention {
+    /// The permission (tool and summary) or question (with options) the session waits on.
+    pub request: AttentionRequest,
+    /// When the session started waiting, in microseconds since 1970.
+    pub since: Timestamp,
+}
+
+/// The error marker a failed turn leaves on an Idle session (PRD 03 FR-11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct TurnError {
+    /// The error, as the agent reported it.
+    pub message: Option<String>,
+    /// When the turn failed, in microseconds since 1970.
+    pub at: Timestamp,
+}
+
+/// One session as the UI shows it in lists: its status and the facts a row needs. Built from the
+/// reducer's state; every timestamp is in microseconds since 1970.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct SessionSummary {
+    /// Identifies the session: the integration it reports through and the id that one assigned.
+    pub key: SessionKey,
+    /// The session's status.
+    pub status: SessionStatus,
+    /// When the status last changed.
+    pub status_since: Timestamp,
+    /// The session's title, once the agent has reported one.
+    pub title: Option<String>,
+    /// The working directory; sessions are grouped into projects by it.
+    pub cwd: Option<String>,
+    /// The tool whose hooks report the session (Claude Code, a background job, another agent).
+    pub tool: Option<ReportingTool>,
+    /// The session that started this one, for a sub-session or background job.
+    pub parent_session: Option<SessionKey>,
+    /// The newest tool call, while it runs. Never set on an Ended session.
+    pub running_tool: Option<RunningTool>,
+    /// Why the session needs the user. Set exactly while the status is Needs you.
+    pub attention: Option<Attention>,
+    /// The error of the last turn, if it failed and nothing ran since. Never set on an Ended
+    /// session.
+    pub error: Option<TurnError>,
+    /// Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
+    /// while the status is Ended, and only when the agent gave a reason.
+    pub end_reason: Option<String>,
+    /// The start of the last prompt.
+    pub last_prompt_preview: Option<String>,
+    /// The start of the agent's last message.
+    pub last_message_preview: Option<String>,
+    /// The earliest event's timestamp.
+    pub first_event_at: Timestamp,
+    /// The latest event's timestamp: when the session was last active.
+    pub last_event_at: Timestamp,
+    /// What the session last did: the kind of its newest event, at `last_event_at`.
+    pub last_event_kind: EventKind,
+}
+
+impl From<&SessionState> for SessionSummary {
+    fn from(state: &SessionState) -> Self {
+        let facts = state.facts();
+        Self {
+            key: state.key().clone(),
+            status: state.status().into(),
+            status_since: state.status_since(),
+            title: facts.title.get().cloned(),
+            cwd: facts.cwd.get().cloned(),
+            tool: facts.tool.get().cloned(),
+            parent_session: facts.parent_session.get().cloned(),
+            running_tool: state.running_tool().map(|tool| RunningTool {
+                tool_name: tool.tool_name.clone(),
+                summary: tool.summary.clone(),
+                since: tool.since(),
+            }),
+            attention: state.attention().map(|attention| Attention {
+                request: attention.request.clone(),
+                since: attention.since(),
+            }),
+            error: state.error().map(|error| TurnError {
+                message: error.message.clone(),
+                at: error.at,
+            }),
+            end_reason: (state.status() == Status::Ended)
+                .then(|| facts.end_reason.get().cloned())
+                .flatten(),
+            last_prompt_preview: facts.last_prompt_preview.get().cloned(),
+            last_message_preview: facts.last_message_preview.get().cloned(),
+            first_event_at: state.first_event_at(),
+            last_event_at: state.last_event_at(),
+            last_event_kind: state.last_event_kind(),
+        }
+    }
+}
+
+/// Sessions changed. Coalesced: at most one event per [`coalesce::INTERVAL`], and the last change
+/// always arrives.
+///
+/// Holds the newest summary of every session that changed since the previous event, once per
+/// session, in the order the sessions first changed. Replace each one by its `key` in the list
+/// from `list_sessions`; a key not in the list is a new session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type, tauri_specta::Event)]
+pub struct SessionsChanged {
+    /// The sessions that changed, each with its newest summary.
+    pub sessions: Vec<SessionSummary>,
+}
+
+/// Why a session command failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionsError {
+    /// The database could not be opened at startup, so there are no sessions to read. The reason
+    /// was logged then.
+    Unavailable,
+    /// Reading the database failed.
+    Storage {
+        /// What went wrong.
+        message: String,
+    },
+}
+
+impl From<StoreError> for SessionsError {
+    fn from(error: StoreError) -> Self {
+        Self::Storage {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// The commands' read-only view of the database: a connection of its own, next to the ingest
+/// server's writer (see the module documentation). Kept in Tauri's state.
+#[derive(Debug, Clone)]
+pub struct SessionReader {
+    store: Option<Arc<Mutex<Store>>>,
+}
+
+impl SessionReader {
+    /// Opens a connection to the database at `path`, which the ingest server has already opened
+    /// and brought up to date. When that fails, the reason is logged and every read returns
+    /// [`SessionsError::Unavailable`].
+    pub fn open(path: &Path) -> Self {
+        match Store::open(path) {
+            Ok(store) => Self {
+                store: Some(Arc::new(Mutex::new(store))),
+            },
+            Err(error) => {
+                tracing::error!(%error, "the session database could not be opened for reading");
+                Self::unavailable()
+            }
+        }
+    }
+
+    /// A reader with no database, for when the ingest server could not start.
+    pub const fn unavailable() -> Self {
+        Self { store: None }
+    }
+
+    /// Runs `read` on Tauri's blocking pool, with the connection to itself.
+    async fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, SessionsError> {
+        let store = Arc::clone(self.store.as_ref().ok_or(SessionsError::Unavailable)?);
+        async_runtime::spawn_blocking(move || {
+            // A panic while reading leaves the connection as it was: reads change nothing.
+            let store = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            read(&store)
+        })
+        .await
+        .map_err(|error| SessionsError::Storage {
+            message: format!("the read failed: {error}"),
+        })?
+        .map_err(SessionsError::from)
+    }
+
+    /// Every session, most recently active first.
+    async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
+        self.read(|store| Ok(store.sessions()?.iter().map(SessionSummary::from).collect()))
+            .await
+    }
+
+    /// One session, or `None` when there is no session with that key.
+    async fn get(&self, key: SessionKey) -> Result<Option<SessionSummary>, SessionsError> {
+        self.read(move |store| Ok(store.session(&key)?.as_ref().map(SessionSummary::from)))
+            .await
+    }
+}
+
+/// Lists every session, most recently active first. Rejects with a `SessionsError` when the
+/// database is unavailable or cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_sessions(
+    reader: State<'_, SessionReader>,
+) -> Result<Vec<SessionSummary>, SessionsError> {
+    reader.list().await
+}
+
+/// Gets one session by its key; `null` when there is none. Rejects with a `SessionsError` when
+/// the database is unavailable or cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_session(
+    reader: State<'_, SessionReader>,
+    key: SessionKey,
+) -> Result<Option<SessionSummary>, SessionsError> {
+    reader.get(key).await
+}
+
+/// Starts the task that turns committed changes into coalesced [`SessionsChanged`] events, passed
+/// to `emit`, and returns the callback for the ingest server to call after each commit.
+///
+/// The callback only queues the changes, so the store thread never waits on the UI. The task ends
+/// once the callback is dropped (the server stopped), after emitting what was still queued.
+pub fn changes(
+    emit: impl FnMut(SessionsChanged) + Send + 'static,
+) -> impl FnMut(Vec<SessionState>) + Send + 'static {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    async_runtime::spawn(coalesce::run(receiver, coalesce::INTERVAL, emit));
+    move |changed| {
+        // Fails only once the task is gone, when nobody is listening any more.
+        let _ = sender.send(changed);
+    }
+}

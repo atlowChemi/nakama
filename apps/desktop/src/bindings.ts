@@ -2,11 +2,27 @@
 
 import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 import type { InvokeOptions } from "@tauri-apps/api/core";
+import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
 	/**  Returns the app's name and version. The sample typed command that proves the bindings. */
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	/**
+	 *  Lists every session, most recently active first. Rejects with a `SessionsError` when the
+	 *  database is unavailable or cannot be read.
+	 */
+	listSessions: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary[]>("list_sessions", undefined, options),
+	/**
+	 *  Gets one session by its key; `null` when there is none. Rejects with a `SessionsError` when
+	 *  the database is unavailable or cannot be read.
+	 */
+	getSession: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary | null>("get_session", { key }, options),
+};
+
+/** Events */
+export const events = {
+	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
 };
 
 /* Types */
@@ -17,3 +33,263 @@ export type AppInfo = {
 	/**  The app version. */
 	version: string,
 };
+
+/**  Why a session needs the user, and since when (PRD 03 FR-13). */
+export type Attention = {
+	/**  The permission (tool and summary) or question (with options) the session waits on. */
+	request: AttentionRequest,
+	/**  When the session started waiting, in microseconds since 1970. */
+	since: Timestamp,
+};
+
+/**  One option offered with a question. */
+export type AttentionOption = {
+	/**  The option's label, as shown on a quick-reply button. */
+	label: string,
+	/**  A longer description, if the agent gave one. */
+	description?: string | null,
+};
+
+/**  What a session is waiting for, tagged by `type`. */
+export type AttentionRequest = 
+/**
+ *  The agent wants permission to run a tool (`PermissionRequest`, `Notification`
+ *  `permission_prompt`).
+ */
+{ type: "permission"; 
+/**  The tool asking for permission. */
+tool_name?: string | null; 
+/**  A one-line summary of the call, in full. */
+summary?: string | null; 
+/**  The agent's own message about the prompt, in full. */
+message?: string | null } | 
+/**  The agent asked the user a question. */
+{ type: "question"; 
+/**  Where the question came from. */
+origin: QuestionOrigin; 
+/**  The question, in full. */
+question: string; 
+/**
+ *  Every option offered, with its description, in full. Always sent, possibly empty;
+ *  optional on input only, where a missing list reads as empty.
+ */
+options?: AttentionOption[]; 
+/**
+ *  Whether more than one option may be chosen. Always sent; optional on input only, where
+ *  a missing value reads as `false`.
+ */
+multi_select?: boolean };
+
+/**
+ *  The kind of an event, named as its body's `kind` tag. Not part of a batch: the store and the
+ *  app use it to say what a session last did.
+ */
+export type EventKind = 
+/**  `session.started`. */
+"session.started" | 
+/**  `session.updated`. */
+"session.updated" | 
+/**  `session.ended`. */
+"session.ended" | 
+/**  `turn.started`. */
+"turn.started" | 
+/**  `tool.started`. */
+"tool.started" | 
+/**  `tool.finished`. */
+"tool.finished" | 
+/**  `attention.requested`. */
+"attention.requested" | 
+/**  `attention.resolved`. */
+"attention.resolved" | 
+/**  `turn.finished`. */
+"turn.finished" | 
+/**  `turn.failed`. */
+"turn.failed";
+
+/**  Where a question came from. */
+export type QuestionOrigin = 
+/**  The agent's question tool (`AskUserQuestion`), asked mid-turn. */
+"ask_user_question" | 
+/**
+ *  A question that ends the turn, such as Claude Desktop's (PRD 04 FR-8): the following
+ *  `turn.finished` leaves the session waiting on the user.
+ */
+"end_of_turn" | 
+/**  An MCP server's dialog (`Elicitation`). */
+"mcp_elicitation";
+
+/**
+ *  The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).
+ * 
+ *  Every process that runs the hook is reported; this says what it was.
+ */
+export type ReportingTool = 
+/**  Claude Code itself. */
+{ kind: "claude_code" } | 
+/**
+ *  A Claude Code background job or daemon worker (`CLAUDE_JOB_DIR` set). Its dispatching
+ *  session, when known, is the event's `parent_session`.
+ */
+{ kind: "claude_code_background_job" } | 
+/**
+ *  Another agent, recognized by its environment markers and reported under its own name
+ *  (for example a CLI that imports Claude Code's hooks, or OpenCode).
+ */
+{ kind: "other_agent"; 
+/**  The agent's name. */
+name: string } | 
+/**  A process that ran the hook but was not recognized. Never reported as Claude Code. */
+{ kind: "unknown"; 
+/**  The process name, when it could be read. */
+process_name?: string | null };
+
+/**  The tool call a session is running. */
+export type RunningTool = {
+	/**  The tool's name, such as `Bash`. */
+	tool_name: string,
+	/**  A one-line summary of the call (the first line of a command, a file path). */
+	summary: string | null,
+	/**  When the call started, in microseconds since 1970. */
+	since: Timestamp,
+};
+
+/**  Identifies a session: the source and the source's own session id (`claude-code:<session_id>`). */
+export type SessionKey = {
+	/**  The integration the session reports through. */
+	source: Source,
+	/**  The session id the source assigned. */
+	id: string,
+};
+
+/**
+ *  A session's status (spec: Data model and schema › Session status). Unread (PRD 03 FR-18b) is
+ *  a presentation state layered on Idle, not a status.
+ */
+export type SessionStatus = 
+/**  Turn finished, nothing blocked. */
+"idle" | 
+/**  Mid-turn. */
+"working" | 
+/**  Blocked on the user: a permission or a question. */
+"needs_you" | 
+/**  Closed, or its process is gone. */
+"ended";
+
+/**
+ *  One session as the UI shows it in lists: its status and the facts a row needs. Built from the
+ *  reducer's state; every timestamp is in microseconds since 1970.
+ */
+export type SessionSummary = {
+	/**  Identifies the session: the integration it reports through and the id that one assigned. */
+	key: SessionKey,
+	/**  The session's status. */
+	status: SessionStatus,
+	/**  When the status last changed. */
+	status_since: Timestamp,
+	/**  The session's title, once the agent has reported one. */
+	title: string | null,
+	/**  The working directory; sessions are grouped into projects by it. */
+	cwd: string | null,
+	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
+	tool: ReportingTool | null,
+	/**  The session that started this one, for a sub-session or background job. */
+	parent_session: SessionKey | null,
+	/**  The newest tool call, while it runs. Never set on an Ended session. */
+	running_tool: RunningTool | null,
+	/**  Why the session needs the user. Set exactly while the status is Needs you. */
+	attention: Attention | null,
+	/**
+	 *  The error of the last turn, if it failed and nothing ran since. Never set on an Ended
+	 *  session.
+	 */
+	error: TurnError | null,
+	/**
+	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
+	 *  while the status is Ended, and only when the agent gave a reason.
+	 */
+	end_reason: string | null,
+	/**  The start of the last prompt. */
+	last_prompt_preview: string | null,
+	/**  The start of the agent's last message. */
+	last_message_preview: string | null,
+	/**  The earliest event's timestamp. */
+	first_event_at: Timestamp,
+	/**  The latest event's timestamp: when the session was last active. */
+	last_event_at: Timestamp,
+	/**  What the session last did: the kind of its newest event, at `last_event_at`. */
+	last_event_kind: EventKind,
+};
+
+/**
+ *  Sessions changed. Coalesced: at most one event per [`coalesce::INTERVAL`], and the last change
+ *  always arrives.
+ * 
+ *  Holds the newest summary of every session that changed since the previous event, once per
+ *  session, in the order the sessions first changed. Replace each one by its `key` in the list
+ *  from `list_sessions`; a key not in the list is a new session.
+ */
+export type SessionsChanged = {
+	/**  The sessions that changed, each with its newest summary. */
+	sessions: SessionSummary[],
+};
+
+/**  Why a session command failed. */
+export type SessionsError = 
+/**
+ *  The database could not be opened at startup, so there are no sessions to read. The reason
+ *  was logged then.
+ */
+{ kind: "unavailable" } | 
+/**  Reading the database failed. */
+{ kind: "storage"; 
+/**  What went wrong. */
+message: string };
+
+/**  The integration a session reports through. */
+export type Source = 
+/**  Claude Code hooks, in the CLI, IDEs or Claude Desktop, and any tool that imports them. */
+"claude-code" | 
+/**  The OpenCode plugin (PRD 11). */
+"opencode";
+
+/**
+ *  A point in time with microsecond precision: microseconds since the Unix epoch.
+ * 
+ *  Microseconds order events that fire within the same millisecond (spec question Q3); ties are
+ *  broken by kind in the reducer.
+ */
+export type Timestamp = number;
+
+/**  The error marker a failed turn leaves on an Idle session (PRD 03 FR-11). */
+export type TurnError = {
+	/**  The error, as the agent reported it. */
+	message: string | null,
+	/**  When the turn failed, in microseconds since 1970. */
+	at: Timestamp,
+};
+
+/* Tauri Specta runtime */
+type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
+
+type EventEmitTo<T> = [T] extends [null] ? (target: __TAURI_EVENT.EventTarget | string) => Promise<void> : (target: __TAURI_EVENT.EventTarget | string, payload: T) => Promise<void>;
+
+function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload: TEmit) => unknown, deserialize?: (payload: any) => TListen) {
+    const mapEvent = (cb: __TAURI_EVENT.EventCallback<TListen>) => (event: __TAURI_EVENT.Event<any>) => cb({ ...event, payload: deserialize ? deserialize(event.payload) : event.payload });
+    const mapPayload = (payload: TEmit) => serialize ? serialize(payload) : payload;
+
+    const base = {
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => __TAURI_EVENT.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => __TAURI_EVENT.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    };
+
+    const fn = (target: import("@tauri-apps/api/webview").Webview | import("@tauri-apps/api/window").Window) => ({
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => target.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => target.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    });
+
+    return Object.assign(fn, base);
+}

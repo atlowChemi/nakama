@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::sync::Mutex;
 
 use nakama_core::ingest::{IngestConfig, IngestError, IngestServer, IngestStats};
+use nakama_core::reducer::SessionState;
 use tauri::async_runtime::{self, JoinHandle};
 use tokio::sync::oneshot;
 
@@ -104,18 +105,18 @@ pub struct Running {
     server: Mutex<Option<Handle>>,
 }
 
-/// Starts accepting connections on Tauri's async runtime.
-pub fn start(server: IngestServer) -> Running {
+/// Starts accepting connections on Tauri's async runtime. `on_change` gets the new state of the
+/// sessions each committed batch changed, on the store thread, in commit order: it must return
+/// quickly, since the next batch waits for it, and must not panic (release builds abort).
+pub fn start(
+    server: IngestServer,
+    on_change: impl FnMut(Vec<SessionState>) + Send + 'static,
+) -> Running {
     let (stop, stopped) = oneshot::channel::<()>();
-    let task = async_runtime::spawn(server.run(
-        // ING-4 hooks in here: the sessions each committed batch changed, to coalesce into the
-        // typed `sessions_changed` event.
-        |_changed| {},
-        async move {
-            // Either a stop request or the sender dropped: shut down.
-            let _ = stopped.await;
-        },
-    ));
+    let task = async_runtime::spawn(server.run(on_change, async move {
+        // Either a stop request or the sender dropped: shut down.
+        let _ = stopped.await;
+    }));
     Running {
         server: Mutex::new(Some((stop, task))),
     }
@@ -225,7 +226,7 @@ mod tests {
         let Startup::Bound(server) = bind(Some(config.clone())) else {
             panic!("bind failed");
         };
-        let running = start(server);
+        let running = start(server, |_| {});
 
         let event = SessionEvent {
             schema_version: SCHEMA_VERSION,

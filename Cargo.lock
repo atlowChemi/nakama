@@ -2170,6 +2170,7 @@ dependencies = [
  "nakama-core",
  "nakama-schema",
  "serde",
+ "serde_json",
  "specta",
  "specta-typescript",
  "tauri",

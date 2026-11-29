@@ -51,7 +51,7 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// Bump it whenever that form changes (a field of the reducer's state added, renamed or retyped),
 /// and regenerate the golden file `store/fixtures/day.sessions.golden` (see the store tests). The
 /// store then rebuilds `sessions` from `events` the first time it opens an older database.
-pub const STATE_FORMAT: i64 = 1;
+pub const STATE_FORMAT: i64 = 2;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

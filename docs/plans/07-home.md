@@ -10,8 +10,10 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Stage:** M1
 - **Blocked by:** ING-4, SHL-1
 - **Build:** The Home screen's Projects section: sessions grouped by working directory, each project
-  with name, path and status summary, each row with status pill, title, meta (launcher and current
-  tool or last event) and time in status, updating live from `sessions_changed`.
+  with name, path and status summary, each row with status pill, title, meta (the current tool, or
+  the last event's kind when none runs, and the end reason on an Ended row) and time in status,
+  updating live from `sessions_changed`. The launcher in the meta line arrives with ING-7 and the
+  Unread state with HOM-5 (both M2).
 - **Touches:** `apps/desktop/src/screens/home/**`
 - **Tests:** Grouping and summary from a fixture; a status change event updates the row without
   reload.
