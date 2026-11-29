@@ -59,8 +59,8 @@ pub const DATABASE_FILE: &str = "nakama.db";
 ///
 /// - 2: `last_event` (ING-4).
 /// - 3: the `project_dir` and `start_cwd` facts.
-/// - 4: the `host_session_id`, `host_title`, `child_sessions` and `parent` facts. The rebuild
-///   also fills the host session index (`session_hosts`, `session_children`).
+/// - 4: the `host_session_id`, `host_title`, `child_sessions`, `start_source` and `host_link`
+///   facts. The rebuild also fills the host session index (`session_hosts`, `session_children`).
 pub const STATE_FORMAT: i64 = 4;
 
 /// How long a statement waits for a lock held by another connection before failing.
@@ -289,9 +289,9 @@ fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let event: SessionEvent = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        let state = index.sessions.remove(&event.session);
-        let mut state = reduce(state, &event);
-        let linked = links::link(&mut index, &event, &mut state)?;
+        let before = index.sessions.remove(&event.session);
+        let mut state = reduce(before.clone(), &event);
+        let linked = links::link(&mut index, &event, before.as_ref(), &mut state)?;
         index.sessions.insert(event.session.clone(), state);
         for other in linked {
             index.sessions.insert(other.key().clone(), other);
@@ -354,8 +354,9 @@ fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionSt
     if inserted == 0 {
         return Ok(Vec::new());
     }
-    let mut state = reduce(load_session(tx, &event.session)?, event);
-    let linked = links::link(&mut links::SqlIndex(tx), event, &mut state)?;
+    let before = load_session(tx, &event.session)?;
+    let mut state = reduce(before.clone(), event);
+    let linked = links::link(&mut links::SqlIndex(tx), event, before.as_ref(), &mut state)?;
     save_session(tx, &state)?;
     for other in &linked {
         save_session(tx, other)?;

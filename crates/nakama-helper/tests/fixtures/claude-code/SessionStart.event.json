@@ -3,6 +3,7 @@
     "effort": "high",
     "kind": "session.started",
     "permission_mode": "default",
+    "source": "startup",
     "title": "Fix the parser",
     "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl"
   },

@@ -549,8 +549,8 @@ mod tests {
             format!(r#"{{"text": {text}}}"#),
             format!(r#"{{"stdout": {text}}}"#),
             format!(r#"{{"content": {text}}}"#),
-            format!(r#"[[{text}]]"#),
-            format!(r#"[{text}]"#),
+            format!("[[{text}]]"),
+            format!("[{text}]"),
             format!(r#"[{{"type": "text", "text": {{"value": {text}}}}}]"#),
         ] {
             assert_eq!(read(&json), None, "{json}");

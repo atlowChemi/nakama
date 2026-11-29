@@ -598,6 +598,13 @@
             "null"
           ]
         },
+        "source": {
+          "description": "Why the session started, as the agent names it (Claude Code: `startup`, `resume` or\n`clear`). The backend uses it to tell a session started anew in a host session (`clear`)\nfrom one nested inside another session's process, which inherits its host session id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "description": "The session's title, if one is set.",
           "type": [

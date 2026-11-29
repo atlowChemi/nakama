@@ -660,6 +660,7 @@ fn facts_keep_the_newest_value_even_from_late_events() {
         10,
         EventBody::SessionStarted(SessionStarted {
             title: Some("old title".to_owned()),
+            source: None,
             transcript_path: Some("/t.jsonl".to_owned()),
             permission_mode: Some("default".to_owned()),
             effort: Some("high".to_owned()),
@@ -1185,12 +1186,18 @@ fn the_title_is_the_custom_one_then_the_host_one_then_the_given_one() {
         source: Source::ClaudeCode,
         id: "parent".to_owned(),
     };
-    let link_at = super::OrderKey::of(&at(1, prompt()));
+    let linked = |nested| super::HostLink {
+        nested,
+        parent: Some(super::ParentLink {
+            key: other.clone(),
+            title: Some("Given title".to_owned()),
+        }),
+    };
 
     // Only the title the starting call gave it.
     let mut state = replay(&[at(10, prompt())]).unwrap();
     assert_eq!(state.title(), None);
-    assert!(state.link_parent(&other, Some("Given title".to_owned()), link_at));
+    assert!(state.set_host_link(linked(false)));
     assert_eq!(state.title(), Some("Given title"));
 
     // Desktop's title beats it.
@@ -1201,8 +1208,22 @@ fn the_title_is_the_custom_one_then_the_host_one_then_the_given_one() {
     state.apply(&at(15, titled_prompt("Custom title")));
     assert_eq!(state.title(), Some("Custom title"));
 
-    // Blank titles are skipped.
+    // Blank titles are skipped, and a blank host title never hides a real one.
     let state = replay(&[hosted(10, HOST, Some(" "), titled_prompt("  "))]).unwrap();
+    assert_eq!(state.title(), None);
+    let state = replay(&[
+        hosted(10, HOST, Some("Desktop title"), prompt()),
+        hosted(20, HOST, Some(" "), prompt()),
+    ])
+    .unwrap();
+    assert_eq!(state.title(), Some("Desktop title"));
+
+    // A nested session's inherited host title is ignored.
+    let mut state = replay(&[hosted(10, HOST, Some("Outer title"), prompt())]).unwrap();
+    assert!(state.set_host_link(super::HostLink {
+        nested: true,
+        parent: None
+    }));
     assert_eq!(state.title(), None);
 }
 
@@ -1239,6 +1260,41 @@ fn the_host_session_stays_where_the_session_started() {
         Some("local_00000000-0000-4000-8000-000000000003"),
         "a resumed process moves to its new host session"
     );
+    assert_eq!(
+        resumed.host_since(),
+        Some(super::OrderKey::of(&hosted(
+            40,
+            "local_00000000-0000-4000-8000-000000000003",
+            None,
+            session_started()
+        )))
+    );
+    assert_eq!(
+        state.host_since(),
+        Some(super::OrderKey::of(&hosted(10, HOST, None, prompt()))),
+        "the oldest event that carried it"
+    );
+}
+
+#[test]
+fn the_start_source_is_the_newest_session_starts() {
+    let started = |micros, source: &str| {
+        at(
+            micros,
+            EventBody::SessionStarted(SessionStarted {
+                source: Some(source.to_owned()),
+                ..SessionStarted::default()
+            }),
+        )
+    };
+    let state = replay(&[
+        started(20, "clear"),
+        started(10, "startup"),
+        at(30, prompt()),
+    ])
+    .unwrap();
+    assert_eq!(state.start_source(), Some("clear"));
+    assert_eq!(replay(&[at(10, prompt())]).unwrap().start_source(), None);
 }
 
 #[test]
@@ -1273,12 +1329,15 @@ fn a_starting_call_records_the_session_it_started() {
 }
 
 #[test]
-fn the_newest_link_wins_and_the_reported_parent_is_the_fallback() {
+fn the_linked_parent_wins_over_the_reported_one_and_never_the_session_itself() {
     let parent = |id: &str| SessionKey {
         source: Source::ClaudeCode,
         id: id.to_owned(),
     };
-    let key_at = |micros| super::OrderKey::of(&at(micros, prompt()));
+    let link = |key: SessionKey| super::HostLink {
+        nested: false,
+        parent: Some(super::ParentLink { key, title: None }),
+    };
     let mut state = replay(&[SessionEvent {
         parent_session: Some(parent("dispatcher")),
         ..at(10, prompt())
@@ -1286,18 +1345,16 @@ fn the_newest_link_wins_and_the_reported_parent_is_the_fallback() {
     .unwrap();
     assert_eq!(state.parent(), Some(&parent("dispatcher")));
 
-    assert!(state.link_parent(&parent("newer"), None, key_at(20)));
+    assert!(state.set_host_link(link(parent("starter"))));
     assert!(
-        !state.link_parent(&parent("older"), None, key_at(5)),
-        "older call"
+        !state.set_host_link(link(parent("starter"))),
+        "same link again"
     );
+    assert_eq!(state.parent(), Some(&parent("starter")));
     assert!(
-        !state.link_parent(&parent("newer"), None, key_at(20)),
-        "same call again"
+        state.set_host_link(link(key())),
+        "a link to itself is dropped"
     );
-    assert!(
-        !state.link_parent(&key(), None, key_at(30)),
-        "never its own parent"
-    );
-    assert_eq!(state.parent(), Some(&parent("newer")));
+    assert_eq!(state.parent(), Some(&parent("dispatcher")));
+    assert!(!state.set_host_link(super::HostLink::default()));
 }

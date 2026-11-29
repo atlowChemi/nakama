@@ -258,6 +258,12 @@ export type SessionKey = {
 export type SessionStarted = {
 	/**  The session's title, if one is set. */
 	title?: string | null,
+	/**
+	 *  Why the session started, as the agent names it (Claude Code: `startup`, `resume` or
+	 *  `clear`). The backend uses it to tell a session started anew in a host session (`clear`)
+	 *  from one nested inside another session's process, which inherits its host session id.
+	 */
+	source?: string | null,
 	/**  Path of the session's transcript file. */
 	transcript_path?: string | null,
 	/**  The agent's permission mode, as the agent names it (for example `default` or `plan`). */

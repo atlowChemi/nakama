@@ -31,6 +31,7 @@ export const samples = [
         "body": {
           "kind": "session.started",
           "title": "Fix the parser",
+          "source": "startup",
           "transcript_path": "/tmp/transcript.jsonl",
           "permission_mode": "default",
           "effort": "high"

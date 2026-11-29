@@ -109,6 +109,7 @@ describe('event bodies', () => {
     expectTypeOf<Body<'session.started'>>().branded.toEqualTypeOf<{
       kind: 'session.started';
       title?: string | null;
+      source?: string | null;
       transcript_path?: string | null;
       permission_mode?: string | null;
       effort?: string | null;

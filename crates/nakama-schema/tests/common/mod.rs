@@ -38,6 +38,7 @@ pub fn bodies() -> Vec<EventBody> {
     vec![
         EventBody::SessionStarted(SessionStarted {
             title: Some("Fix the parser".to_owned()),
+            source: Some("startup".to_owned()),
             transcript_path: Some("/tmp/transcript.jsonl".to_owned()),
             permission_mode: Some("default".to_owned()),
             effort: Some("high".to_owned()),

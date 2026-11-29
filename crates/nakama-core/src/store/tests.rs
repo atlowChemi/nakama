@@ -16,14 +16,15 @@ use super::{
 };
 use crate::reducer::{Status, reduce, replay};
 
-/// A day of synthetic traffic from eight sessions, in arrival order: a permission, an ended and
+/// A day of synthetic traffic from nine sessions, in arrival order: a permission, an ended and
 /// resumed session, a question, parallel calls, sub-agents and a plan, an end-of-turn question, a
 /// session first seen mid-turn, a failed turn, a background job, an OpenCode session, late
 /// deliveries and four retried (duplicate) events. `beta` comes from a helper that sends the
 /// project folder and runs `cd apps/desktop`; `alpha` to `delta` come from an older helper that
 /// does not. `lead` is a Claude Desktop session that starts `helper`, which reports before the
 /// starting call arrives; `helper-2` is the same Desktop session after a `/clear`, first seen
-/// after it.
+/// after it; `nested` is a `claude -p` started from `helper`'s shell, which inherited its host
+/// session id.
 const FIXTURE_DAY: &str = include_str!("fixtures/day.ndjson");
 
 fn fixture_day() -> Vec<SessionEvent> {
@@ -195,13 +196,17 @@ fn replaying_a_fixture_day_reproduces_sessions_exactly() {
     for batch in batched.chunks(5) {
         store.append_all(batch).expect("append_all");
     }
-    assert_eq!(count(&store, "events"), 52, "56 lines, 4 duplicates");
+    assert_eq!(count(&store, "events"), 53, "57 lines, 4 duplicates");
 
     let stored_rows = session_rows(&store.conn);
     let stored = store.sessions().expect("sessions");
-    assert_eq!(stored.len(), 8);
+    assert_eq!(stored.len(), 9);
     let stored_index = index_rows(&store.conn);
-    assert_eq!(stored_index.len(), 4, "three hosts carried, one started");
+    assert_eq!(
+        stored_index.len(),
+        5,
+        "four sessions report a host, one started"
+    );
 
     // In memory, without writing.
     assert_eq!(store.replay().expect("replay"), stored);
@@ -297,6 +302,13 @@ fn fixture_day_ends_in_the_expected_states() {
         assert_eq!(child.parent(), Some(lead.key()), "{:?}", child.key());
         assert_eq!(child.title(), Some("Write the docs"));
     }
+    let nested = session(Source::ClaudeCode, "nested");
+    assert!(nested.facts().host_link.nested);
+    assert_eq!(
+        nested.parent(),
+        None,
+        "an inherited host session id links nothing"
+    );
     assert_eq!(alpha.title(), Some("Alpha"), "a reported title, no Desktop");
     assert_eq!(gamma.parent(), None);
 }
@@ -314,7 +326,7 @@ fn sessions_are_listed_most_recently_active_first() {
     assert_eq!(
         listed,
         [
-            "alpha", "omega", "delta", "helper-2", "lead", "helper", "gamma", "beta"
+            "alpha", "omega", "delta", "nested", "helper-2", "lead", "helper", "gamma", "beta"
         ]
     );
 }
@@ -836,6 +848,24 @@ fn child_prompt(id: &str, micros: u64) -> SessionEvent {
     )
 }
 
+/// The `session.started` of session `session` in the child's host session, with `source`.
+fn started_in_child(id: &str, session: &str, micros: u64, source: &str) -> SessionEvent {
+    hosted(
+        id,
+        session,
+        CHILD_HOST,
+        micros,
+        EventBody::SessionStarted(nakama_schema::SessionStarted {
+            source: Some(source.to_owned()),
+            ..nakama_schema::SessionStarted::default()
+        }),
+    )
+}
+
+fn stored_state(store: &Store, id: &str) -> crate::reducer::SessionState {
+    store.session(&key(id)).expect("read").expect("stored")
+}
+
 fn parent_of(store: &Store, id: &str) -> Option<SessionKey> {
     store
         .session(&key(id))
@@ -865,8 +895,9 @@ fn a_child_reporting_after_the_starting_call_is_linked_by_its_first_event() {
     assert_eq!(
         child
             .facts()
+            .host_link
             .parent
-            .get()
+            .as_ref()
             .and_then(|link| link.title.as_deref()),
         Some("Fix login bug")
     );
@@ -988,10 +1019,7 @@ fn links_are_rebuilt_from_the_events() {
     assert_eq!(index_rows(&store.conn), index);
     assert_eq!(parent_of(&store, "child"), Some(key("parent")));
     // And a later session in the same host session (after `/clear`) still finds its parent.
-    let cleared = SessionEvent {
-        session: key("child-2"),
-        ..child_prompt("e3", 3_000)
-    };
+    let cleared = started_in_child("e3", "child-2", 3_000, "clear");
     store.append(&cleared).expect("append");
     assert_eq!(parent_of(&store, "child-2"), Some(key("parent")));
 }
@@ -1028,4 +1056,168 @@ fn sessions_without_host_ids_are_not_linked() {
     assert_eq!(parent_of(&store, "s1"), None);
     assert_eq!(count(&store, "session_hosts"), 0);
     assert_eq!(count(&store, "session_children"), 0);
+}
+
+/// A `claude -p` or background job started from the child's shell inherits its host session id
+/// (but not its title). It is not one of the host session's own sessions.
+fn nested_start(id: &str, micros: u64) -> SessionEvent {
+    SessionEvent {
+        host_title: None,
+        parent_session: Some(key("dispatcher")),
+        ..started_in_child(id, "nested", micros, "startup")
+    }
+}
+
+#[test]
+fn a_nested_session_that_inherited_the_host_id_is_not_linked_in_any_order() {
+    let events = [
+        started_in_child("e1", "child", 1_000, "startup"),
+        starting_call("e2", "parent", 500, CHILD_HOST, "Fix login bug"),
+        nested_start("e3", 3_000),
+        child_prompt("e4", 4_000),
+    ];
+    // Every arrival order: the nested session reports later, whenever it arrives.
+    for order in [
+        [0, 1, 2, 3],
+        [2, 1, 0, 3],
+        [2, 3, 0, 1],
+        [1, 2, 3, 0],
+        [3, 2, 1, 0],
+    ] {
+        let mut store = Store::open_in_memory().expect("open");
+        for at in order {
+            store.append(&events[at]).expect("append");
+        }
+        let child = stored_state(&store, "child");
+        assert_eq!(child.parent(), Some(&key("parent")), "{order:?}");
+        assert!(!child.facts().host_link.nested, "{order:?}");
+        let nested = stored_state(&store, "nested");
+        assert!(nested.facts().host_link.nested, "{order:?}");
+        assert_eq!(
+            nested.parent(),
+            Some(&key("dispatcher")),
+            "its producer's parent stands: {order:?}"
+        );
+        assert_eq!(nested.title(), None, "{order:?}");
+        assert_eq!(
+            store.replay().expect("replay"),
+            store.sessions().expect("read")
+        );
+    }
+}
+
+#[test]
+fn only_a_clear_starts_a_successor_in_a_host_session() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append(&started_in_child("e1", "child", 1_000, "startup"))
+        .expect("append");
+    store
+        .append(&starting_call(
+            "e2",
+            "parent",
+            2_000,
+            CHILD_HOST,
+            "Fix login bug",
+        ))
+        .expect("append");
+    // A later session seen without its start (connected mid-turn) is not taken for a successor.
+    let unseen_start = SessionEvent {
+        session: key("unseen"),
+        ..child_prompt("e3", 3_000)
+    };
+    store.append(&unseen_start).expect("append");
+    assert_eq!(parent_of(&store, "unseen"), None);
+    assert!(stored_state(&store, "unseen").facts().host_link.nested);
+    // Its `/clear` successor is.
+    store
+        .append(&started_in_child("e4", "cleared", 4_000, "clear"))
+        .expect("append");
+    assert_eq!(parent_of(&store, "cleared"), Some(key("parent")));
+    // A resume of another session id inside the host session is not.
+    store
+        .append(&started_in_child("e5", "resumed", 5_000, "resume"))
+        .expect("append");
+    assert_eq!(parent_of(&store, "resumed"), None);
+}
+
+#[test]
+fn a_late_earlier_event_moves_ownership_of_the_host_session() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append(&starting_call(
+            "e1",
+            "parent",
+            500,
+            CHILD_HOST,
+            "Fix login bug",
+        ))
+        .expect("append");
+    // The nested session arrives first; the child's first event, older, arrives after it.
+    store.append(&nested_start("e2", 3_000)).expect("append");
+    assert_eq!(
+        parent_of(&store, "nested"),
+        Some(key("parent")),
+        "for now, the first seen"
+    );
+    let changed = store
+        .append_all([&child_prompt("e3", 1_000)])
+        .expect("append");
+    let keys: Vec<_> = changed
+        .iter()
+        .map(|state| state.key().id.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        ["child", "nested"],
+        "the nested session is sent again"
+    );
+    assert_eq!(parent_of(&store, "child"), Some(key("parent")));
+    assert_eq!(parent_of(&store, "nested"), Some(key("dispatcher")));
+}
+
+#[test]
+fn a_session_resumed_in_another_host_session_leaves_the_old_one() {
+    let other_host = "local_00000000-0000-4000-8000-000000000009";
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append(&starting_call(
+            "e1",
+            "parent",
+            500,
+            CHILD_HOST,
+            "Fix login bug",
+        ))
+        .expect("append");
+    store
+        .append(&started_in_child("e2", "child", 1_000, "startup"))
+        .expect("append");
+    assert_eq!(parent_of(&store, "child"), Some(key("parent")));
+    let resumed = SessionEvent {
+        host_session_id: Some(other_host.to_owned()),
+        ..started_in_child("e3", "child", 2_000, "resume")
+    };
+    store.append(&resumed).expect("append");
+    assert_eq!(
+        parent_of(&store, "child"),
+        None,
+        "nobody started the new host session"
+    );
+    let index = index_rows(&store.conn);
+    assert!(
+        index
+            .iter()
+            .any(|row| row == &format!("session_hosts {other_host} claude-code child")),
+        "{index:?}"
+    );
+    assert!(
+        !index
+            .iter()
+            .any(|row| row == &format!("session_hosts {CHILD_HOST} claude-code child")),
+        "{index:?}"
+    );
+    assert_eq!(
+        store.replay().expect("replay"),
+        store.sessions().expect("read")
+    );
 }

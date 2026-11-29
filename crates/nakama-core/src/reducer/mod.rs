@@ -25,10 +25,12 @@
 //!   follows the shell (`cd`); these do not, so Home groups a session in one project card for its
 //!   whole life.
 //!
-//! One fact is not set by the session's own events: the parent linked through host session ids
-//! ([`SessionState::link_parent`]). The store sets it when it holds both halves, the child's
-//! host session id and the starting call in the parent, in whichever order they arrived. The
-//! reducer keeps the newest starting call's link, so the result does not depend on that order.
+//! One fact is not set by the session's own events: its place in its host session
+//! ([`SessionState::set_host_link`]): whether it is one of that host session's own sessions or
+//! nested in another session's process, and the parent linked through the host session. The store
+//! decides it from every session that reported the same host session id and the calls that
+//! started it, and recomputes it whenever one of those changes, so the result does not depend on
+//! the order events arrive in.
 //!
 //! The title ([`SessionState::title`]) is the agent's reported (custom) title, else the host
 //! app's title, else the title the starting call gave the session.
@@ -92,8 +94,8 @@ mod tests;
 
 pub use order::{Fact, OrderKey, StartFact, precedence};
 pub use state::{
-    Attention, ParentLink, RunningTool, SessionFacts, SessionState, StartedSession, Status,
-    Subagent, TurnError,
+    Attention, HostLink, ParentLink, RunningTool, SessionFacts, SessionState, StartedSession,
+    Status, Subagent, TurnError,
 };
 
 use nakama_schema::{QuestionOrigin, SessionEvent};

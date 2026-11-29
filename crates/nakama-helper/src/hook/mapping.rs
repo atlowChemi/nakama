@@ -2,7 +2,7 @@
 //!
 //! | Hook                       | Event             | Body fields                                               |
 //! | -------------------------- | ----------------- | --------------------------------------------------------- |
-//! | `SessionStart`             | `session.started` | title, transcript path, permission mode, effort           |
+//! | `SessionStart`             | `session.started` | title, source, transcript path, permission mode, effort   |
 //! | `SessionStart` (`compact`) | `session.updated` | the same facts, without ending the turn                   |
 //! | `UserPromptSubmit`         | `turn.started`    | prompt id, prompt preview, title, permission mode, effort |
 //! | `PreToolUse`               | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
@@ -95,6 +95,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         }
         "SessionStart" => EventBody::SessionStarted(SessionStarted {
             title: session_title,
+            source,
             transcript_path,
             permission_mode,
             effort,

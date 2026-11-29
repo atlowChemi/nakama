@@ -58,9 +58,14 @@ const ENVELOPE_FIELDS: [&str; 13] = [
 
 fn body_fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "session.started" | "session.updated" => {
-            &["title", "transcript_path", "permission_mode", "effort"]
-        }
+        "session.started" => &[
+            "title",
+            "source",
+            "transcript_path",
+            "permission_mode",
+            "effort",
+        ],
+        "session.updated" => &["title", "transcript_path", "permission_mode", "effort"],
         "turn.started" => &[
             "prompt_id",
             "prompt_preview",

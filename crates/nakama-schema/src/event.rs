@@ -271,6 +271,11 @@ pub struct SessionStarted {
     /// The session's title, if one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Why the session started, as the agent names it (Claude Code: `startup`, `resume` or
+    /// `clear`). The backend uses it to tell a session started anew in a host session (`clear`)
+    /// from one nested inside another session's process, which inherits its host session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Path of the session's transcript file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,

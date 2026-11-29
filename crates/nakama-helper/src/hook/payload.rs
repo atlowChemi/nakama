@@ -33,7 +33,8 @@ pub struct HookPayload {
     #[serde(deserialize_with = "lenient::text")]
     pub effort: Option<String>,
     /// `SessionStart`: why the session started (`startup`, `resume`, `clear` or `compact`). Read
-    /// to tell a compaction from a new session; not forwarded.
+    /// to tell a compaction from a new session, and forwarded on `session.started` so the backend
+    /// can tell a `/clear` in a Desktop session from a nested session that inherited its id.
     #[serde(deserialize_with = "lenient::text")]
     pub source: Option<String>,
     /// `SessionStart` and `UserPromptSubmit`: the session's custom title (`--name`, `/rename`, a
