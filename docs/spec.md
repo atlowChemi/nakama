@@ -397,8 +397,8 @@ Status is a pure reducer over events: no clock, no I/O. Events older than the la
 
 | Table                            | Holds                                         | Retention                     |
 | -------------------------------- | --------------------------------------------- | ----------------------------- |
-| `events`                         | Every accepted event, append-only             | 30 days, configurable         |
-| `sessions`                       | Current reducer state per session             | Until ended plus 7 days       |
+| `events`                         | Every accepted event, append-only             | 7 days, configurable          |
+| `sessions`                       | Current state per session; source of truth    | Until ended plus 7 days       |
 | `panels`                         | Current panel state, owner session, staleness | 24 hours after the owner ends |
 | `usage_snapshots`                | Usage windows over time                       | 90 days                       |
 | `workstreams`, `phases`, `links` | Workstream model with provenance per fact     | While active, then archived   |
