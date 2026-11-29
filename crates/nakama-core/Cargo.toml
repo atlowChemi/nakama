@@ -15,6 +15,16 @@ nakama-schema = { path = "../nakama-schema" }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# The ingest server (ING-3). Already in the app through Tauri; `tracing` without its default
+# `attributes` feature, so no proc-macro crate is added.
+tokio = { version = "1.54.1", features = ["io-util", "net", "rt", "sync", "time"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+# The effective user id and `O_NOFOLLOW`, without `unsafe`. Already in the lock through tempfile.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# `test-util` pauses the clock, so timeout tests run in virtual time.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "test-util"] }
+# Captures the ingest server's log lines, to check what a reject logs.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
