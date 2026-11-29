@@ -65,7 +65,7 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
 | Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
-| Type check     | `pnpm check`      | `vue-tsc` over the app, for `.vue` templates               |
+| Type check     | `pnpm check`      | `vue-tsc` over the whole app, `.vue` and `.ts`             |
 | Test           | `pnpm test`       | `cargo test`, and one `vitest run` over every package      |
 | Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
 | Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
@@ -78,15 +78,18 @@ time, and unchanged results come from pnpm's cache. Run a single task with `pnpm
 
 `test:js` is one `vitest run` at the root: every folder under `apps/` and `packages/` is a
 [Vitest project](https://vitest.dev/guide/projects) with its own config and name (`desktop`, and
-`schema-ts`, which only type-checks its `*.test-d.ts` files). A new package joins automatically;
+`schema-ts`, which runs no code: it type-checks its `*.test-d.ts` tests with tsrs, over the
+package's whole program, so a type error in `src/index.ts` or `tests/samples.ts` fails it too). A new package joins automatically;
 give it a Vite or Vitest config with a `test.name`. Run one project with `pnpm exec vitest run --project desktop`.
 
 Type checking is part of linting. oxlint runs with `typeAware` and `typeCheck` on, backed by
 [tsrs](https://github.com/oxc-project/tsrs) (a Rust port of the TypeScript 7 checker), so a type
 error in a `.ts` file fails `pnpm lint`, and the type-aware rules (such as
-`typescript/no-floating-promises`) see real types. oxlint does not read `.vue` files, so `pnpm check`
-runs `vue-tsc` over the app for templates and props. Write tsconfigs to TypeScript 7's rules: no
-`baseUrl` or other option TypeScript 6 deprecated.
+`typescript/no-floating-promises`) see real types. In `.vue` files oxlint lints the `<script>` block
+without type information: its other rules run, but the type check and the type-aware rules do not,
+so a floating promise there passes. Keep async logic in `.ts` composables. `pnpm check` runs
+`vue-tsc` over the whole app, which type-checks templates and props. Write tsconfigs to TypeScript
+7's rules: no `baseUrl` or other option TypeScript 6 deprecated.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see
