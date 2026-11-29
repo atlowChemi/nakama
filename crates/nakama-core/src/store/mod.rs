@@ -30,10 +30,12 @@ pub use migrations::latest_version;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nakama_schema::{SessionEvent, SessionKey, Source, Timestamp};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use crate::reducer::{SessionState, Status, reduce};
 
@@ -92,15 +94,21 @@ impl Store {
         set_auto_vacuum(&conn)?;
         // WAL with the default wal_autocheckpoint (1,000 pages). WAL is a property of the file,
         // so it is only switched on once; asking again would wait for another writer's lock.
-        let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            let mode = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| {
-                row.get::<_, String>(0)
-            })?;
-            if !mode.eq_ignore_ascii_case("wal") {
-                return Err(StoreError::JournalMode(mode));
+        // The switch returns SQLITE_BUSY without calling the busy handler while another
+        // connection is opening the same new file, so it is retried here.
+        retry_busy(|| {
+            let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+            if mode.eq_ignore_ascii_case("wal") {
+                return Ok(());
             }
-        }
+            let mode: String =
+                conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+            if mode.eq_ignore_ascii_case("wal") {
+                Ok(())
+            } else {
+                Err(StoreError::JournalMode(mode))
+            }
+        })?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
     }
@@ -118,9 +126,11 @@ impl Store {
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        migrations::run(&mut conn, migrations::MIGRATIONS)?;
+        // Both steps re-check their work under the write lock, so retrying them after
+        // SQLITE_BUSY is safe.
+        retry_busy(|| migrations::run(&mut conn, migrations::MIGRATIONS))?;
         let mut store = Self { conn };
-        store.check_state_format()?;
+        retry_busy(|| store.check_state_format())?;
         Ok(store)
     }
 
@@ -365,6 +375,30 @@ fn save_session(conn: &Connection, state: &SessionState) -> Result<(), StoreErro
         ],
     )?;
     Ok(())
+}
+
+/// Runs `step` again while SQLite reports the database busy, with a short backoff, until
+/// [`BUSY_TIMEOUT`] has passed.
+///
+/// The busy handler covers most statements, but a few return `SQLITE_BUSY` at once instead of
+/// waiting, notably switching a new database to WAL while another connection opens it. `step`
+/// must be safe to repeat.
+fn retry_busy<T>(mut step: impl FnMut() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    let mut pause = Duration::from_millis(1);
+    loop {
+        match step() {
+            Err(StoreError::Sqlite(error)) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
 }
 
 /// Creates new databases with `auto_vacuum = INCREMENTAL`, so pages freed by retention (ING-6)
