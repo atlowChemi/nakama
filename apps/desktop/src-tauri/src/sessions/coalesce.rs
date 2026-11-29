@@ -22,23 +22,25 @@ pub const INTERVAL: Duration = Duration::from_millis(200);
 
 /// Emits the changes from `changes` through `emit`, at most one event per `interval`, until the
 /// sending side is dropped and everything it sent has been emitted.
+/// Each changed state becomes a summary through `summarize`.
 pub async fn run(
     mut changes: UnboundedReceiver<Vec<SessionState>>,
     interval: Duration,
+    summarize: impl Fn(&SessionState) -> SessionSummary,
     mut emit: impl FnMut(SessionsChanged),
 ) {
     let mut pending = Pending::default();
     // The earliest the next event may go out; `None` until the first one has.
     let mut next_emit: Option<Instant> = None;
     while let Some(changed) = changes.recv().await {
-        pending.extend(&changed);
+        pending.extend(&changed, &summarize);
         if let Some(at) = next_emit {
             // Returns at once when the interval has already passed.
             tokio::time::sleep_until(at).await;
         }
         // Take everything that arrived meanwhile, so the event carries the newest state.
         while let Ok(changed) = changes.try_recv() {
-            pending.extend(&changed);
+            pending.extend(&changed, &summarize);
         }
         if pending.is_empty() {
             continue;
@@ -57,9 +59,13 @@ struct Pending {
 }
 
 impl Pending {
-    fn extend(&mut self, changed: &[SessionState]) {
+    fn extend(
+        &mut self,
+        changed: &[SessionState],
+        summarize: impl Fn(&SessionState) -> SessionSummary,
+    ) {
         for state in changed {
-            let summary = SessionSummary::from(state);
+            let summary = summarize(state);
             if let Some(&at) = self.index.get(&summary.key) {
                 self.sessions[at] = summary;
             } else {

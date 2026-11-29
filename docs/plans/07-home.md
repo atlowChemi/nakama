@@ -9,7 +9,8 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-4, SHL-1
-- **Build:** The Home screen's Projects section: sessions grouped by project folder, each project
+- **Build:** The Home screen's Projects section: sessions grouped by project folder (linked git
+  worktrees under their main worktree, rows labelled with the worktree's branch), each project
   with name, path and status summary, each row with status pill, title, meta (the current tool, or
   the last event's kind when none runs, and the end reason on an Ended row) and time in status,
   updating live from `sessions_changed`. The launcher in the meta line arrives with ING-7 and the

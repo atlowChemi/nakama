@@ -33,6 +33,7 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     status_since: agoUs(60),
     title: `Session ${id}`,
     ...folder(`${HOME}/work/alpha`),
+    worktree: null,
     tool: { kind: 'claude_code' },
     parent_session: null,
     running_tool: null,

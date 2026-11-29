@@ -807,42 +807,42 @@ fn every_order(events: &[SessionEvent]) -> Vec<Vec<SessionEvent>> {
 
 #[test]
 fn the_project_folder_does_not_follow_cd() {
-    let project = Some("/work/nakama");
+    let project = Some("/work/app");
     let events = [
-        in_folder(10, session_started(), project, "/work/nakama"),
-        in_folder(20, prompt(), project, "/work/nakama"),
+        in_folder(10, session_started(), project, "/work/app"),
+        in_folder(20, prompt(), project, "/work/app"),
         // The session ran `cd apps/desktop`: Claude Code's `cwd` follows the shell.
         in_folder(
             30,
             tool_started(Some("a")),
             project,
-            "/work/nakama/apps/desktop",
+            "/work/app/apps/desktop",
         ),
         in_folder(
             40,
             tool_finished(Some("a")),
             project,
-            "/work/nakama/apps/desktop",
+            "/work/app/apps/desktop",
         ),
-        in_folder(50, turn_finished(), project, "/work/nakama"),
+        in_folder(50, turn_finished(), project, "/work/app"),
     ];
     for order in every_order(&events[..4]) {
         let mut order = order;
         order.push(events[4].clone());
         let state = run(&order);
-        assert_eq!(project_dir(&state), Some("/work/nakama"));
-        assert_eq!(start_cwd(&state), Some("/work/nakama"));
+        assert_eq!(project_dir(&state), Some("/work/app"));
+        assert_eq!(start_cwd(&state), Some("/work/app"));
         assert_eq!(
             state.facts().cwd.get().map(String::as_str),
-            Some("/work/nakama")
+            Some("/work/app")
         );
     }
     let mid_cd = run(&events[..4]);
-    assert_eq!(project_dir(&mid_cd), Some("/work/nakama"));
-    assert_eq!(start_cwd(&mid_cd), Some("/work/nakama"));
+    assert_eq!(project_dir(&mid_cd), Some("/work/app"));
+    assert_eq!(start_cwd(&mid_cd), Some("/work/app"));
     assert_eq!(
         mid_cd.facts().cwd.get().map(String::as_str),
-        Some("/work/nakama/apps/desktop")
+        Some("/work/app/apps/desktop")
     );
 }
 

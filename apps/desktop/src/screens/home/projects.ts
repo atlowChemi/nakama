@@ -89,13 +89,14 @@ function trimSlashes(path: string): string {
 }
 
 /**
- * The folder a session belongs to on Home: the project folder it was started in, else the working
- * directory it started in (older helpers and agents that report no project folder). Never the
- * latest working directory, which follows the shell's `cd`: a session that changes folder stays
- * in its card. Blank reads as none.
+ * The folder a session belongs to on Home: its repository's main worktree when its project folder
+ * is a linked git worktree (resolved by the backend), else the project folder it was started in,
+ * else the working directory it started in (older helpers and agents that report no project
+ * folder). Never the latest working directory, which follows the shell's `cd`: a session that
+ * changes folder stays in its card. Blank reads as none.
  */
 export function projectFolder(session: SessionSummary): string | null {
-  for (const folder of [session.project_dir, session.start_cwd]) {
+  for (const folder of [session.worktree?.main, session.project_dir, session.start_cwd]) {
     if (folder?.trim()) return trimSlashes(folder);
   }
   return null;
@@ -215,6 +216,28 @@ export function groupProjects(
   }
 
   return projects.toSorted(compareProjects);
+}
+
+/** What tells a row's worktree apart within its repository's card. */
+export interface WorktreeLabel {
+  /** Shown on the row: the branch, else the worktree folder's name (a detached `HEAD`). */
+  readonly text: string;
+  /** Said by screen readers, and shown on hover: the worktree's name and branch. */
+  readonly description: string;
+}
+
+/**
+ * The label of a session in a linked worktree, or null for one in the main worktree or a plain
+ * folder. Git checks a branch out in one worktree at a time, so the branch tells them apart.
+ */
+export function worktreeLabel(session: SessionSummary): WorktreeLabel | null {
+  const worktree = session.worktree;
+  if (!worktree) return null;
+  const branch = worktree.branch?.trim();
+  const name = worktree.name.trim();
+  // A blank branch counts as none.
+  if (branch) return { text: branch, description: `Worktree ${name}, branch ${branch}` };
+  return { text: name, description: `Worktree ${name}` };
 }
 
 /**

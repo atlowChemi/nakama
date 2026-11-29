@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
@@ -139,9 +139,14 @@ fn coalesce_in_virtual_time(
         let start = Instant::now();
         let (sender, receiver) = mpsc::unbounded_channel();
         let (emitted, events) = std_mpsc::channel();
-        let task = tokio::spawn(coalesce::run(receiver, INTERVAL, move |changed| {
-            emitted.send((start.elapsed(), changed)).unwrap();
-        }));
+        let task = tokio::spawn(coalesce::run(
+            receiver,
+            INTERVAL,
+            |state: &SessionState| SessionSummary::from(state),
+            move |changed| {
+                emitted.send((start.elapsed(), changed)).unwrap();
+            },
+        ));
         for changed in changes {
             sender.send(changed).unwrap();
             if !gap.is_zero() {
@@ -298,7 +303,7 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 18, "{fields:?}");
+    assert_eq!(fields.len(), 19, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
@@ -328,7 +333,7 @@ fn the_commands_read_sessions_from_the_store() {
         .collect();
 
     let app = mock_app();
-    app.manage(SessionReader::open(&path));
+    app.manage(SessionReader::open(&path, Arc::default()));
 
     let listed = async_runtime::block_on(list_sessions(app.state())).unwrap();
     assert_eq!(listed, expected);
@@ -353,7 +358,7 @@ fn the_commands_read_sessions_from_the_store() {
 fn the_commands_see_new_commits_while_the_writer_holds_its_connection() {
     let dir = TempDir::new().unwrap();
     let path = stored(dir.path(), &script(SESSIONS));
-    let reader = SessionReader::open(&path);
+    let reader = SessionReader::open(&path, Arc::default());
     let mut writer = Store::open(&path).unwrap();
 
     let before = async_runtime::block_on(reader.get(key(0)))
@@ -416,7 +421,7 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
     let (emitted, received) = std_mpsc::channel();
     let running = ingest::start(
         server,
-        changes(move |changed| {
+        changes(Arc::default(), move |changed| {
             let _ = emitted.send((std::time::Instant::now(), changed));
         }),
     );
@@ -457,7 +462,96 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
     }
 
     // The commands read the same state from the database.
-    let reader = SessionReader::open(&config.database_path);
+    let reader = SessionReader::open(&config.database_path, Arc::default());
     let listed = async_runtime::block_on(reader.list()).unwrap();
     assert_eq!(by_key(listed), finals);
+}
+
+/// A session started in `project` (or, from an older helper, with only its `cwd`).
+fn started_in(project: Option<&Path>, cwd: &Path) -> SessionState {
+    let event = SessionEvent {
+        schema_version: SCHEMA_VERSION,
+        id: "e-start".to_owned(),
+        timestamp: Timestamp::from_micros(1_000),
+        session: key(0),
+        tool: ReportingTool::ClaudeCode,
+        pid: None,
+        cwd: Some(cwd.display().to_string()),
+        project_dir: project.map(|project| project.display().to_string()),
+        parent_session: None,
+        inbox_socket: None,
+        body: EventBody::SessionStarted(SessionStarted::default()),
+    };
+    nakama_core::reducer::reduce(None, &event)
+}
+
+/// Writes a linked worktree of `<root>/repos/app` at `<root>/repos/app-feature` on `branch`, as
+/// `git worktree add` lays it out; returns (main, worktree, its HEAD file).
+fn linked_worktree(root: &Path, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let main = root.join("repos/app");
+    let folder = root.join("repos/app-feature");
+    let git_dir = main.join(".git/worktrees/app-feature");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+    std::fs::write(
+        folder.join(".git"),
+        format!("gitdir: {}\n", git_dir.display()),
+    )
+    .unwrap();
+    (main, folder, git_dir.join("HEAD"))
+}
+
+#[test]
+fn a_session_in_a_linked_worktree_carries_its_main_worktree() {
+    let dir = TempDir::new().unwrap();
+    let (main, folder, _) = linked_worktree(dir.path(), "feature");
+    let worktrees = Worktrees::default();
+
+    // The session ran `cd src`: the worktree comes from the project folder, not the cwd.
+    let summary =
+        SessionSummary::resolved(&started_in(Some(&folder), &folder.join("src")), &worktrees);
+    assert_eq!(
+        summary.worktree,
+        Some(Worktree {
+            main: main.display().to_string(),
+            name: "app-feature".to_owned(),
+            branch: Some("feature".to_owned()),
+        })
+    );
+    assert_eq!(summary.project_dir, Some(folder.display().to_string()));
+
+    // An older helper: no project folder, so the folder the session started in.
+    let older = SessionSummary::resolved(&started_in(None, &folder), &worktrees);
+    assert_eq!(
+        older.worktree.map(|worktree| worktree.main),
+        Some(main.display().to_string())
+    );
+
+    // The main worktree and a plain folder are their own project.
+    for plain in [main.clone(), dir.path().join("notes")] {
+        std::fs::create_dir_all(&plain).unwrap();
+        let summary = SessionSummary::resolved(&started_in(Some(&plain), &plain), &worktrees);
+        assert_eq!(summary.worktree, None, "{}", plain.display());
+    }
+}
+
+#[test]
+fn change_events_reread_the_worktrees_branch() {
+    let dir = TempDir::new().unwrap();
+    let (_, folder, head) = linked_worktree(dir.path(), "one");
+    let worktrees = Arc::new(Worktrees::default());
+    let state = started_in(Some(&folder), &folder);
+    let branch = |worktrees: &Worktrees| {
+        SessionSummary::resolved(&state, worktrees)
+            .worktree
+            .and_then(|worktree| worktree.branch)
+    };
+    assert_eq!(branch(&worktrees).as_deref(), Some("one"));
+
+    std::fs::write(&head, "ref: refs/heads/two\n").unwrap();
+    assert_eq!(branch(&worktrees).as_deref(), Some("one"), "cached");
+    refresh_worktrees(std::slice::from_ref(&state), &worktrees);
+    assert_eq!(branch(&worktrees).as_deref(), Some("two"));
 }

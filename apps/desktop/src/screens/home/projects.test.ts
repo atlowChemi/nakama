@@ -17,6 +17,7 @@ import {
   sessionsErrorText,
   sessionTitle,
   summarize,
+  worktreeLabel,
 } from './projects';
 
 const ids = (sessions: readonly { key: { id: string } }[]): string[] =>
@@ -69,25 +70,25 @@ describe('groupProjects', () => {
   });
 
   it('keeps a session that changes folder in its card, whatever order cards are in', () => {
-    // The user's report: a session in ~/repos/nakama runs `cd apps/desktop`, then `cd ../..`.
-    const nakama = `${HOME}/repos/nakama`;
+    // A session in ~/repos/app runs `cd apps/desktop`, then goes somewhere else entirely.
+    const app = `${HOME}/repos/app`;
     const others = [
       summary('a', folder(`${HOME}/repos/api`)),
       summary('z', folder(`${HOME}/repos/zeta`)),
     ];
     const at = (cwd: string) =>
-      groupProjects([...others, summary('s', { ...folder(nakama), cwd, status: 'working' })], {
+      groupProjects([...others, summary('s', { ...folder(app), cwd, status: 'working' })], {
         home: HOME,
       }).map(({ name, path, sessions }) => ({ name, path, sessions: ids(sessions) }));
 
-    const before = at(nakama);
+    const before = at(app);
     expect(before).toEqual([
       { name: 'api', path: '~/repos/api', sessions: ['a'] },
-      { name: 'nakama', path: '~/repos/nakama', sessions: ['s'] },
+      { name: 'app', path: '~/repos/app', sessions: ['s'] },
       { name: 'zeta', path: '~/repos/zeta', sessions: ['z'] },
     ]);
     // No "desktop" card appears, and the cards keep their alphabetical order.
-    expect(at(`${nakama}/apps/desktop`)).toEqual(before);
+    expect(at(`${app}/apps/desktop`)).toEqual(before);
     expect(at('/somewhere/else')).toEqual(before);
   });
 
@@ -117,6 +118,32 @@ describe('groupProjects', () => {
     expect(projects.map(({ id, sessions }) => ({ id, sessions: ids(sessions) }))).toEqual([
       { id: '/w/app', sessions: ['new', 'old'] },
       { id: '', sessions: ['none'] },
+    ]);
+  });
+
+  it("groups a repository's worktrees in one card, still alphabetical by repository", () => {
+    const app = `${HOME}/repos/app`;
+    const inWorktree = (id: string, dir: string, branch: string | null): SessionSummary =>
+      summary(id, {
+        ...folder(dir),
+        worktree: { main: app, name: dir.slice(dir.lastIndexOf('/') + 1), branch },
+      });
+    const projects = groupProjects(
+      [
+        summary('zeta', folder(`${HOME}/repos/zeta`)),
+        inWorktree('sibling', `${HOME}/repos/app-feature`, 'feature'),
+        inWorktree('claude', `${app}/.claude/worktrees/x`, null),
+        summary('main', { ...folder(app), status_since: 1 }),
+        summary('alpha', folder(`${HOME}/repos/alpha`)),
+      ],
+      { home: HOME },
+    );
+    expect(
+      projects.map(({ name, path, sessions }) => ({ name, path, sessions: ids(sessions) })),
+    ).toEqual([
+      { name: 'alpha', path: '~/repos/alpha', sessions: ['alpha'] },
+      { name: 'app', path: '~/repos/app', sessions: ['claude', 'sibling', 'main'] },
+      { name: 'zeta', path: '~/repos/zeta', sessions: ['zeta'] },
     ]);
   });
 
@@ -317,6 +344,22 @@ describe('sessionMeta', () => {
     expect(sessionMeta(summary('e', { status: 'ended', last_event_kind: 'session.ended' }))).toBe(
       'ended',
     );
+  });
+});
+
+describe('worktreeLabel', () => {
+  it('names the branch, else the worktree, and nothing outside a linked worktree', () => {
+    const main = '/w/app';
+    expect(
+      worktreeLabel(
+        summary('b', { worktree: { main, name: 'app-feature', branch: 'feature/login' } }),
+      ),
+    ).toEqual({ text: 'feature/login', description: 'Worktree app-feature, branch feature/login' });
+    expect(worktreeLabel(summary('d', { worktree: { main, name: 'x', branch: null } }))).toEqual({
+      text: 'x',
+      description: 'Worktree x',
+    });
+    expect(worktreeLabel(summary('m', { worktree: null }))).toBeNull();
   });
 });
 

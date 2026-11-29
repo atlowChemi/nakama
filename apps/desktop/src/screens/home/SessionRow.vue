@@ -4,13 +4,14 @@ import { computed } from 'vue';
 import type { SessionSummary } from '../../bindings';
 import StatusPill from '../../components/status/StatusPill.vue';
 import RelativeTime from '../../components/time/RelativeTime.vue';
-import { sessionHref, sessionMeta, sessionTitle } from './projects';
+import { sessionHref, sessionMeta, sessionTitle, worktreeLabel } from './projects';
 
 const props = defineProps<{ session: SessionSummary }>();
 
 const title = computed(() => sessionTitle(props.session));
 const meta = computed(() => sessionMeta(props.session));
 const href = computed(() => sessionHref(props.session.key));
+const worktree = computed(() => worktreeLabel(props.session));
 </script>
 
 <template>
@@ -19,7 +20,16 @@ const href = computed(() => sessionHref(props.session.key));
       <StatusPill class="row-status" :status="session.status" />
       <span class="row-text">
         <span class="row-title" data-test="session-title">{{ title }}</span>
-        <span class="row-meta" data-test="session-meta">{{ meta }}</span>
+        <span class="row-meta">
+          <span
+            v-if="worktree"
+            class="row-worktree mono"
+            :title="worktree.description"
+            data-test="session-worktree"
+            ><span class="visually-hidden">{{ worktree.description }}</span
+            ><span aria-hidden="true">{{ worktree.text }}</span></span
+          ><span data-test="session-meta">{{ meta }}</span>
+        </span>
       </span>
       <RelativeTime class="row-time" :since-us="session.status_since" data-test="session-time" />
     </a>
@@ -61,6 +71,15 @@ const href = computed(() => sessionHref(props.session.key));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The worktree, so sessions in one repository's worktrees can be told apart. */
+.row-worktree {
+  margin-inline-end: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
 }
 
 .row-meta,

@@ -169,6 +169,35 @@ describe('ProjectsSection', () => {
     expect(cards().map((card) => card.name)).not.toContain('desktop');
   });
 
+  it("labels rows in a repository's worktrees, in the repository's card", async () => {
+    const app = `${HOME}/repos/app`;
+    listed = [
+      summary('main', { ...folder(app), title: 'Main' }),
+      summary('wt', {
+        ...folder(`${HOME}/repos/app-feature`),
+        title: 'Feature',
+        worktree: { main: app, name: 'app-feature', branch: 'feature/login' },
+      }),
+    ];
+    mockBackend();
+    const view = await render();
+
+    const cards = view.findAll('[data-test="project"]');
+    expect(cards.map((card) => card.find('[data-test="project-name"]').text())).toEqual(['app']);
+    const rows = view.findAll('[data-test="session-row"]');
+    const label = (title: string) =>
+      rows
+        .find((row) => row.find('[data-test="session-title"]').text() === title)
+        ?.find('[data-test="session-worktree"]');
+    expect(label('Main')?.exists()).toBe(false);
+    expect(label('Feature')?.find('[aria-hidden="true"]').text()).toBe('feature/login');
+    expect(label('Feature')?.find('.visually-hidden').text()).toBe(
+      'Worktree app-feature, branch feature/login',
+    );
+    vi.useRealTimers();
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
   it('adds a new session, and its project, as it arrives', async () => {
     listed = [];
     mockBackend();

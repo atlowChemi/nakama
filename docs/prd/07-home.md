@@ -34,7 +34,12 @@ workstreams and agent panels.
 - **FR-5 Projects.** Sessions grouped by project folder (project name and path) with a status
   summary per project. The project folder is where the session was started (Claude Code's
   `CLAUDE_PROJECT_DIR`), else the working directory it started in; never its current working
-  directory, which follows `cd`, so a session stays in one card for its whole life. Cards are
+  directory, which follows `cd`, so a session stays in one card for its whole life. A project
+  folder that is a linked git worktree (a sibling such as `~/repos/app-feature`, or a Claude Code
+  worktree under `<repo>/.claude/worktrees/<name>`) belongs to its repository's main worktree, so
+  one repository is one card; its rows show the worktree's branch (or name, when detached). The
+  backend resolves this from the folder's `.git` file without running `git`, once per folder;
+  submodules, bare repositories and unreadable files fall back to the folder itself. Cards are
   ordered by name, then path, and status never moves them. Each row: status pill, title, meta
   (launching app and current tool or last event, such as "Terminal · Edit · src/state.rs"), and
   time in status. Rows open the conversation.

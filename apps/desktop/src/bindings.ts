@@ -207,6 +207,12 @@ export type SessionSummary = {
 	 *  older helpers and agents that report no project folder.
 	 */
 	start_cwd: string | null,
+	/**
+	 *  Set when the project folder (`project_dir`, else `start_cwd`) is a linked git worktree,
+	 *  such as `<repo>/.claude/worktrees/<name>` or a sibling folder: Home groups the session
+	 *  under `worktree.main`. Resolved by the backend from the folder's `.git` file.
+	 */
+	worktree: Worktree | null,
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
 	tool: ReportingTool | null,
 	/**  The session that started this one, for a sub-session or background job. */
@@ -283,6 +289,19 @@ export type TurnError = {
 	message: string | null,
 	/**  When the turn failed, in microseconds since 1970. */
 	at: Timestamp,
+};
+
+/**
+ *  The git worktree a session's project folder is, when it is a linked worktree of another
+ *  folder: Home groups the session under the main worktree and labels the row with the worktree.
+ */
+export type Worktree = {
+	/**  The repository's main worktree, which names the project card. */
+	main: string,
+	/**  The worktree folder's own name, such as `app-feature`. */
+	name: string,
+	/**  The branch checked out in it, when `HEAD` names one. */
+	branch: string | null,
 };
 
 /* Tauri Specta runtime */
