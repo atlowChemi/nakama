@@ -2170,6 +2170,7 @@ name = "nakama-helper"
 version = "0.0.0"
 dependencies = [
  "nakama-schema",
+ "serde",
  "serde_json",
 ]
 

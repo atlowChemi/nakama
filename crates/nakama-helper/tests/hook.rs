@@ -1,10 +1,11 @@
-//! Runs the built `nakama` binary in hook mode (PRD 04 AC-3, AC-4).
+//! Runs the built `nakama` binary in hook mode (PRD 04 AC-2 to AC-5).
 //!
 //! Every run clears the environment and points `HOME` and `NAKAMA_SOCKET` at a temporary
 //! directory, so no test touches the user's real `~/.nakama` or `~/.claude`. `NAKAMA_SOCKET` is
 //! honoured only by debug builds, which is what `cargo test` builds.
 
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -14,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nakama_schema::framing::BatchReader;
-use nakama_schema::{EventBody, Message, Source};
+use nakama_schema::{EventBody, Message, ReportingTool, SessionEvent, Source};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_nakama");
 const PAYLOAD: &str = r#"{"session_id":"session-1","cwd":"/work","hook_event_name":"Stop"}"#;
@@ -329,7 +330,7 @@ fn reading_socket_receives_one_framed_batch() {
     assert_eq!(event.pid, Some(std::process::id()));
     assert_eq!(event.inbox_socket.as_deref(), Some("/tmp/inbox.sock"));
     assert_eq!(event.id.len(), 32);
-    assert!(matches!(event.body, EventBody::SessionUpdated(_)));
+    assert!(matches!(event.body, EventBody::TurnFinished(_)));
 }
 
 #[test]
@@ -353,4 +354,180 @@ fn event_ids_differ_between_runs() {
         std::fs::remove_file(&socket).unwrap();
     }
     assert_ne!(ids[0], ids[1]);
+}
+
+/// The one event in the bytes a [`reading_listener`] received.
+fn single_event(bytes: &[u8]) -> SessionEvent {
+    let batches: Vec<_> = BatchReader::new(bytes).collect::<Result<_, _>>().unwrap();
+    assert_eq!(batches.len(), 1);
+    let [Message::SessionEvent(event)] = batches[0].messages.as_slice() else {
+        panic!("expected one message: {batches:?}");
+    };
+    event.clone()
+}
+
+#[test]
+fn pid_is_the_process_that_ran_the_guard() {
+    // PRD 04 AC-5: Claude Code runs the hook command through `sh -c`; the guard script `exec`s
+    // the helper. The forwarded PID must be the process that ran the command (this test), not
+    // the shell or the guard.
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let guard = dir.0.join("nakama-hook");
+    std::fs::write(
+        &guard,
+        format!("#!/bin/sh\n[ -x '{BINARY}' ] || exit 0\nexec '{BINARY}' hook \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let received = reading_listener(&socket);
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(format!("'{}' Stop", guard.display()))
+        .env_clear()
+        .env("HOME", &dir.0)
+        .env("NAKAMA_SOCKET", &socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (output, _) = run(command, PAYLOAD.as_bytes());
+    assert_silent_success(&output);
+
+    let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(event.pid, Some(std::process::id()));
+}
+
+#[test]
+fn large_tool_output_never_leaves() {
+    // PRD 04 AC-2, end to end: 1 MB of command output becomes an event under 4 KB without it.
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let output = "PRIVATE-output\n".repeat(70_000);
+    let payload = format!(
+        r#"{{"session_id":"session-1","cwd":"/work","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{{"command":"cat big.log"}},"tool_response":{{"stdout":{output:?},"stderr":"","interrupted":false}},"tool_use_id":"toolu_1"}}"#
+    );
+    assert!(payload.len() > 1024 * 1024);
+    let received = reading_listener(&socket);
+    let (run_output, _) = run(
+        helper(&["hook", "PostToolUse"], &dir.0, Some(&socket)),
+        payload.as_bytes(),
+    );
+    assert_silent_success(&run_output);
+
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(bytes.len() < 4096, "{} bytes", bytes.len());
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+    let event = single_event(&bytes);
+    let EventBody::ToolFinished(body) = event.body else {
+        panic!("{event:?}");
+    };
+    assert_eq!(body.tool_name, "Bash");
+}
+
+#[test]
+fn permission_request_prints_no_decision_on_every_path() {
+    // PRD 04 AC-4: `PermissionRequest`'s stdout is exactly `{}`, whatever happens.
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let missing = dir.0.join("missing.sock");
+    let payload = r#"{"session_id":"session-1","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+    let cases: [(&[u8], &Path); 4] = [
+        (payload.as_bytes(), &missing),
+        (b"not json", &socket),
+        (b"", &socket),
+        (payload.as_bytes(), &socket),
+    ];
+    for (stdin, socket) in cases {
+        let (output, elapsed) = run(
+            helper(&["hook", "PermissionRequest"], &dir.0, Some(socket)),
+            stdin,
+        );
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.stdout, b"{}");
+        assert!(output.stderr.is_empty());
+        assert!(elapsed < STUCK_SOCKET_BUDGET, "took {elapsed:?}");
+    }
+    // Not mapped yet (HKH-3): nothing is sent.
+    assert_no_connection(&listener);
+}
+
+#[test]
+fn every_mapped_hook_is_silent_and_sends_its_event() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    for (fixture, hook, kind) in [
+        ("SessionStart", "SessionStart", "session.started"),
+        ("UserPromptSubmit", "UserPromptSubmit", "turn.started"),
+        ("PreToolUse-Bash", "PreToolUse", "tool.started"),
+        ("PostToolUse", "PostToolUse", "tool.finished"),
+        ("PostToolUseFailure", "PostToolUseFailure", "tool.finished"),
+        ("Stop", "Stop", "turn.finished"),
+        ("StopFailure", "StopFailure", "turn.failed"),
+        ("SessionEnd", "SessionEnd", "session.ended"),
+    ] {
+        let payload = std::fs::read(fixtures.join(format!("{fixture}.json"))).unwrap();
+        let received = reading_listener(&socket);
+        let (output, _) = run(helper(&["hook", hook], &dir.0, Some(&socket)), &payload);
+        assert_silent_success(&output);
+        let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("PRIVATE"),
+            "{fixture}"
+        );
+        assert_eq!(single_event(&bytes).body.kind(), kind, "{fixture}");
+        std::fs::remove_file(&socket).unwrap();
+    }
+}
+
+#[test]
+fn payload_over_sixteen_mib_still_sends_its_event() {
+    // The payload is parsed as it streams, with no size cap: a `Write` of a large file carries
+    // its content twice, and its event must still arrive, small.
+    warm_up();
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    // Just over 16 MiB in all; the debug build `cargo test` runs is several times slower than
+    // release here, and must still finish well inside the watchdog.
+    let content = "PRIVATE-content\n".repeat(8 * 1024 * 1024 / 17 + 1024);
+    let payload = format!(
+        r#"{{"session_id":"session-1","cwd":"/work","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{{"file_path":"/work/big.txt","content":{content:?}}},"tool_response":{{"type":"create","filePath":"/work/big.txt","content":{content:?}}},"tool_use_id":"toolu_1"}}"#
+    );
+    assert!(payload.len() > 16 * 1024 * 1024);
+    let received = reading_listener(&socket);
+    let (output, elapsed) = run(
+        helper(&["hook", "PostToolUse"], &dir.0, Some(&socket)),
+        payload.as_bytes(),
+    );
+    assert_silent_success(&output);
+    println!("{} MiB payload: {elapsed:?}", payload.len() / 1024 / 1024);
+
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(bytes.len() < 4096, "{} bytes", bytes.len());
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+    assert_eq!(single_event(&bytes).body.kind(), "tool.finished");
+}
+
+#[test]
+fn background_jobs_are_labelled() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    for (job_dir, expected) in [
+        (Some("/tmp/job-1"), ReportingTool::ClaudeCodeBackgroundJob),
+        (Some(""), ReportingTool::ClaudeCode),
+        (None, ReportingTool::ClaudeCode),
+    ] {
+        let received = reading_listener(&socket);
+        let mut command = helper(&["hook", "Stop"], &dir.0, Some(&socket));
+        if let Some(job_dir) = job_dir {
+            command.env("CLAUDE_JOB_DIR", job_dir);
+        }
+        let (output, _) = run(command, PAYLOAD.as_bytes());
+        assert_silent_success(&output);
+        let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(event.tool, expected, "{job_dir:?}");
+        std::fs::remove_file(&socket).unwrap();
+    }
 }

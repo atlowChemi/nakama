@@ -1,0 +1,23 @@
+{
+  "body": {
+    "effort": "medium",
+    "kind": "turn.started",
+    "permission_mode": "acceptEdits",
+    "prompt_id": "prompt-0001",
+    "prompt_preview": "Make the parser accept trailing commas.",
+    "title": "Fix the parser"
+  },
+  "cwd": "/work/project",
+  "id": "00000000000000000000000000000001",
+  "inbox_socket": "/tmp/cc-socks/4242.sock",
+  "pid": 4242,
+  "schema_version": 1,
+  "session": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "source": "claude-code"
+  },
+  "timestamp_us": 1764400000000000,
+  "tool": {
+    "kind": "claude_code"
+  }
+}

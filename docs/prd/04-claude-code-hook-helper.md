@@ -63,7 +63,8 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
   `permission_mode`, `effort`, `prompt_id`. The one-line tool summary is built per tool (for example
-  the first line of a Bash command, the file path for Edit and Read), truncated.
+  the first line of a Bash command, the file path for Edit and Read); it is one line but not cut to
+  a length, since only the two previews are (spec question Q30).
 - **FR-8 Desktop questions.** When `PreToolUse` reports Desktop's internal `mcp__ccd_turn__wrap_up`
   with an `ask` and options, the helper sends the question and options so the following `Stop` maps
   to Needs you (question).
