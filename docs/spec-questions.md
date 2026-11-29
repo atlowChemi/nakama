@@ -260,6 +260,27 @@ All answered.
   neighbours). Rows and toggles that are 40 px grow to 44 px.
 - **Blocks:** SHL-1.
 
+### Q32 · Event retention and exact replay
+
+- **Spec:** "Session state can be rebuilt by replaying stored events through the reducer, and the
+  result equals the stored state" (PRD 03, FR-6). "Retention: events 30 days, ended sessions 7 days
+  after ending" (FR-7).
+- **Issue:** The reducer needs a session's whole history: an old `session.started`, an old
+  `turn.failed` or a fact set once (title, working directory) still decides today's state. A session
+  that stays open longer than 30 days, or is resumed after that, loses its oldest events to
+  retention, and replaying what is left no longer equals the stored state. The store (ING-2)
+  replays all stored events, so a rebuild after retention would silently change such sessions.
+- **Options:**
+  1. Delete events by session, not by age: a session's events go when the session itself is
+     deleted (7 days after it ends). An open session keeps its whole history, however old.
+  2. Checkpoints: before deleting a session's old events, store its state as of the newest deleted
+     event; replay starts from the checkpoint. Exact, but adds a table and a second replay path.
+  3. Accept it: FR-6 holds only while all of a session's events are kept; a rebuild leaves sessions
+     with deleted events as stored instead of replaying them.
+- **Proposal:** Option 1. It keeps FR-6 exact with no new machinery; only sessions that stay open
+  for more than a month keep more than 30 days of events.
+- **Blocks:** ING-6.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel
