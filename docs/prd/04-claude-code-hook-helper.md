@@ -43,7 +43,9 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   Claude Code process it starts: its own session id (`local_<uuid>`) and its title for the
   session, generated or edited, as it stood when the process started. An empty value reads as
   unset, and the title is trimmed and cut to 200 characters. Home shows the host title for a
-  session nobody named (PRD 07 FR-5d).
+  session nobody named (PRD 07 FR-5d). Processes started from a session's shell inherit
+  `CLAUDE_CODE_HOST_SESSION_ID`; the helper cannot tell, so it forwards `SessionStart`'s `source`
+  on `session.started` and the backend sorts nested sessions out (PRD 03 FR-13b).
 - **FR-6** On every event it captures `CLAUDE_CODE_MESSAGING_SOCKET` from its environment as the
   session's inbox socket path. It never reads or forwards `CLAUDE_CODE_MESSAGING_TOKEN`.
 
@@ -85,12 +87,17 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   `session.updated` with plan steps and progress.
 - **FR-9a Desktop child sessions.** When `PostToolUse` reports Desktop's
   `mcp__ccd_session__start_session` or `mcp__ccd_session__hand_off_to_session`, the helper adds to
-  its `tool.finished` the session it started: the one `session_id: local_<uuid>` its
-  `tool_response` names (as a string, or in `text` content blocks, bare or under `content`;
-  strictly that label, word-bounded, and a canonical UUID) and the title from `tool_input.title`.
-  Nothing else of the call is read: its prompt, background and the rest of its output are skipped
-  while parsing. A failed call (`PostToolUseFailure`), a response naming no id or several, and
-  every other tool add nothing. Nakama's tool hooks have no `matcher`, so they fire for MCP tools
+  its `tool.finished` the session it started and the title from `tool_input.title`. The session is
+  read only from Desktop's sentence for a started session, `Started session "<title>"
+  (session_id: local_<uuid>, name: …). …` (as a string, or in `text` content blocks, bare or
+  under `content`): the text must begin with `Started session "`, and the id is taken right after
+  the last `" (session_id: `, which follows the echoed title, so a title containing
+  `session_id: …` can neither supply nor hide it. The id is a canonical `local_<uuid>` followed by
+  `,` or `)`. Nothing else of the call is read: its prompt, background and the rest of its output
+  are skipped while parsing. A failed call (`PostToolUseFailure`), an error result (`isError` or
+  `is_error` true), a proposal (`Proposed "…" (task_id: …)`), a response naming no session or
+  several, and every other tool add nothing. `hand_off_to_session`'s response was not recorded;
+  it is assumed to use the same sentence. Nakama's tool hooks have no `matcher`, so they fire for MCP tools
   too. Sessions forked from Desktop's own interface make no such call and are not linked.
 - **FR-10** FR-5b, FR-8, FR-9 and FR-9a live in one isolated module, since they use undocumented Desktop
   internals. If the documented `Notification` type `agent_needs_input` covers the same moment (probe),
@@ -132,9 +139,10 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   fixture's options in the backend; an `update_plan` fixture yields plan progress.
 - **AC-7** A test fails if any forwarded event contains a field outside the allowlist.
 - **AC-8** The host session variables are forwarded when set and left out when empty or unset. A
-  start tool's `PostToolUse`, in both response forms, forwards the started session's id and title
-  and nothing else of its input or output; a failed call, another tool and a response with no id
-  forward none.
+  start tool's `PostToolUse`, in each response form, forwards the started session's id and title
+  and nothing else of its input or output; a failed call, an error result, a proposal, another
+  tool and a response with no id forward none, and a title containing `session_id: …` never
+  changes the id forwarded.
 
 ## Out of scope
 

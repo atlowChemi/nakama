@@ -1,8 +1,13 @@
 //! Claude Desktop details the helper relies on (PRD 04 FR-10, spec: "Hook data only").
 //!
-//! None of these are documented. Each is read defensively, and when one changes Nakama loses only
-//! what it adds: no Desktop title (Home falls back to the latest prompt), or no link to the
-//! session that started this one.
+//! None of these are documented. Each is read strictly, so a change mostly costs only what it
+//! adds: no Desktop title (Home falls back to the latest prompt), or no link to the session that
+//! started this one. The spec's decision "Hook data only" lists the changes that could instead
+//! give a wrong link.
+//!
+//! [`HOST_SESSION_ID_ENV`] is also inherited by processes started from a session's shell (a
+//! `claude -p`, a background job). The helper cannot tell, so it forwards `SessionStart`'s
+//! `source`, and the backend decides which sessions are a host session's own.
 //!
 //! - [`HOST_SESSION_ID_ENV`] and [`HOST_TITLE_ENV`]: Desktop sets them in the environment of every
 //!   Claude Code process it starts, and hooks inherit them. They are read once per hook into the

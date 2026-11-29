@@ -2,12 +2,13 @@
 //!
 //! Nothing is rejected because a field is long (spec question Q30): validation checks structure,
 //! not length, and the UI truncates for display. Fields the user may act on (a question and its
-//! options, plan steps, titles, tool summaries, a permission request) travel in full.
+//! options, plan steps, a custom title, tool summaries, a permission request) travel in full.
 //!
 //! Two things are sized here:
 //!
-//! - The two preview fields and a host app's session titles ([`HOST_TITLE_CHARS`]), which the helper cuts with [`truncate_chars`] to keep events small
-//!   signals. The full text is in the transcript, which the conversation view reads in place.
+//! - The two preview fields and a host app's session titles ([`HOST_TITLE_CHARS`]), which the
+//!   helper cuts with [`truncate_chars`] to keep events small. The full prompt and message are in
+//!   the transcript, which the conversation view reads in place.
 //! - [`MAX_LINE_BYTES`], a single generous cap on one framed line that protects the backend's
 //!   memory.
 

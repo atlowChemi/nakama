@@ -33,7 +33,8 @@ defines how messages are framed on the Unix socket.
   in PRD 04 (title, prompt preview, tool name and one-line summary, question and options, last
   assistant message preview, permission mode, effort, transcript path, plan progress). A
   `tool.finished` may carry the host session the call started (its host session id and title),
-  for Claude Desktop's start tools (PRD 04 FR-9a).
+  for Claude Desktop's start tools (PRD 04 FR-9a), and `session.started` why the session started
+  (`source`: `startup`, `resume` or `clear`).
 - **FR-4 Usage snapshots and panel operations.** Their types are added by PRD 10 (usage) and PRD 12
   (panels) in this crate, following the same rules.
 - **FR-5 No size-based rejection** (spec question Q30). Validation checks structure, not length.

@@ -76,9 +76,16 @@ without polling.
   the two as soon as it holds both halves, whichever arrives first, including a child that was
   already running when Nakama was connected. The link is saved with the event that completes it
   and rebuilt by replay; the newest starting call wins, and a session is never its own parent.
-  Every session in one host session is linked (a `/clear` starts a new one there). A session's
-  title is its custom title (Claude Code's `session_title`), else its host title (Claude
-  Desktop's), else the title its starting call gave it.
+  Processes a session starts from its shell inherit its host session id, so only the host
+  session's own sessions are linked: the one that reported the id first (the oldest event
+  carrying it) and those started there by `/clear` (`session.started` source `clear`). Any other
+  session reporting the id is nested: its host session id and host title are ignored, and its
+  producer's `parent_session` stands. A session whose start was never seen is not taken for a
+  `/clear` successor, and a session resumed under another host id leaves the old one. The backend
+  recomputes every session of a host session whenever one of these inputs changes, so the result
+  does not depend on arrival order. A session's title is its custom title (Claude Code's
+  `session_title`), else its host title (Claude Desktop's, unless it is nested), else the title
+  its starting call gave it.
 
 ### Liveness and staleness
 
@@ -139,7 +146,8 @@ without polling.
 - **AC-10** Sessions launched from Claude Desktop, Terminal and one other launcher show the right
   launching app.
 - **AC-11** A child session is linked to its parent whether the child's events or the parent's
-  starting call arrive first, and the link survives a restart and a rebuild from events. The
+  starting call arrive first, and the link survives a restart and a rebuild from events. A
+  nested session that inherited the host session id is never linked, in any arrival order. The
   title follows FR-13b's order.
 
 ## Out of scope

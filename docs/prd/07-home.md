@@ -57,8 +57,9 @@ workstreams and agent panels.
   its parent's row when both are in the same card: indented, inside the parent's list item, and
   labelled for screen readers ("Started from <parent title>"). When the parent is in another
   card, the row shows a small "Started from <parent title>" line instead; a parent Nakama does not
-  know is not named. Rows are ordered by their most urgent session, nested rows by their own
-  status, so a child that needs you never sinks under an ended parent. Sessions forked from
+  know is not named. Rows and nested rows are ordered by their most urgent session, so a child
+  that needs you never sinks under an ended parent. A row shows its live nested rows and the
+  three most recent ended ones, and says how many more ended ("12 more ended"). Sessions forked from
   Claude Desktop's own interface are not linked (PRD 04 FR-9a) and show as unrelated rows.
 - **FR-5d Titles.** A row's title is the session's custom title, else Claude Desktop's title for
   it, else the title its starting session gave it, else its latest prompt, else "Untitled
