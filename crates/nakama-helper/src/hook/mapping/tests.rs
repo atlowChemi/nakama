@@ -5,6 +5,11 @@
 //! event it must produce. Every value the helper must never forward contains `PRIVATE`. Run with
 //! `UPDATE_GOLDEN=1` to rewrite the expected events after a deliberate change, and review the
 //! diff.
+//!
+//! The `PostToolUse-start_session*` fixtures carry Claude Desktop's verified response sentences
+//! (`Started session "…" (session_id: …, name: …). …` and `Proposed "…" (task_id: …). …`).
+//! `PostToolUse-hand_off_guessed` is a guess: `hand_off_to_session`'s response was not recorded,
+//! and is assumed to use the same sentence.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -520,6 +525,13 @@ fn carries_the_reporting_tool() {
 
 const CHILD: &str = "local_00000000-0000-4000-8000-000000000002";
 
+/// Desktop's response sentence for a started session.
+fn started(title: &str, id: &str) -> String {
+    format!(
+        "Started session \"{title}\" (session_id: {id}, name: PRIVATE-name). It runs on its own."
+    )
+}
+
 fn start_session_payload(tool_name: &str, response: &Value) -> Value {
     json!({
         "session_id": "s",
@@ -543,7 +555,7 @@ fn child_of(event: &SessionEvent) -> Option<&ChildSession> {
 
 #[test]
 fn a_start_tool_carries_the_session_it_started_and_nothing_else() {
-    let text = format!("Session started.\nsession_id: {CHILD}\nPRIVATE details");
+    let text = started("Fix login bug", CHILD);
     for tool in desktop::START_SESSION_TOOLS {
         for response in [
             json!(text),
@@ -566,7 +578,7 @@ fn a_start_tool_carries_the_session_it_started_and_nothing_else() {
 
 #[test]
 fn no_child_session_without_a_successful_start_naming_one_id() {
-    let named = json!([{"type": "text", "text": format!("session_id: {CHILD}")}]);
+    let named = json!([{"type": "text", "text": started("Fix login bug", CHILD)}]);
     let start = desktop::START_SESSION_TOOLS[0];
     // A failed call: its error text is never read, whatever it says.
     let mut failed = start_session_payload(start, &named);
@@ -582,15 +594,21 @@ fn no_child_session_without_a_successful_start_naming_one_id() {
         let event = map_json("PostToolUse", &start_session_payload(tool, &named)).unwrap();
         assert_eq!(child_of(&event), None, "{tool}");
     }
-    // A start tool whose response names no id, or two.
+    // A start tool whose response names no started session, or two, or is an error.
+    let other = "local_00000000-0000-4000-8000-000000000003";
     for response in [
         json!("The user chose to do it here."),
         json!(null),
-        json!([{"type": "text", "text": "proposal_id: p-1"}]),
+        json!([{"type": "text", "text": format!(
+            "Proposed \"Look at session_id: {CHILD}\" (task_id: task_00000001). PRIVATE"
+        )}]),
+        json!([{"type": "text", "text": format!("Session started.\nsession_id: {CHILD}")}]),
         json!([{"type": "text", "text": format!("parent_session_id: {CHILD}")}]),
-        json!(format!(
-            "session_id: {CHILD} session_id: local_00000000-0000-4000-8000-000000000003"
-        )),
+        json!([
+            {"type": "text", "text": started("a", CHILD)},
+            {"type": "text", "text": started("b", other)},
+        ]),
+        json!({"isError": true, "content": [{"type": "text", "text": started("a", CHILD)}]}),
     ] {
         let event = map_json("PostToolUse", &start_session_payload(start, &response)).unwrap();
         assert_eq!(child_of(&event), None, "{response}");
@@ -604,7 +622,7 @@ fn no_child_session_without_a_successful_start_naming_one_id() {
 #[test]
 fn a_started_session_title_is_optional_and_cut() {
     let start = desktop::START_SESSION_TOOLS[0];
-    let response = json!(format!("session_id: {CHILD}"));
+    let response = json!(started("Fix login bug", CHILD));
     let mut payload = start_session_payload(start, &response);
     payload["tool_input"] = json!({"prompt": "PRIVATE"});
     let event = map_json("PostToolUse", &payload).unwrap();
@@ -649,4 +667,25 @@ fn every_event_carries_the_host_session() {
     .unwrap();
     assert_eq!(event.host_session_id, None);
     assert_eq!(event.host_title, None);
+}
+
+#[test]
+fn a_crafted_title_never_links_another_session() {
+    let other = "local_00000000-0000-4000-8000-000000000003";
+    let title = format!("Look at session_id: {other}");
+    let start = desktop::START_SESSION_TOOLS[0];
+    let mut payload = start_session_payload(
+        start,
+        &json!([
+            {"type": "text", "text": started(&title, CHILD)}
+        ]),
+    );
+    payload["tool_input"]["title"] = json!(title);
+    let event = map_json("PostToolUse", &payload).unwrap();
+    let child = child_of(&event).unwrap();
+    assert_eq!(
+        child.host_session_id, CHILD,
+        "the started session, not the one in the title"
+    );
+    assert_eq!(child.title.as_deref(), Some(title.as_str()));
 }

@@ -1,0 +1,24 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__ccd_session__start_session",
+  "tool_input": {
+    "title": "Fix login bug",
+    "prompt": "PRIVATE prompt: the whole task brief",
+    "background": "PRIVATE background",
+    "initiation": "user_asked",
+    "context": "fresh"
+  },
+  "tool_response": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Started session \"Fix login bug\" (session_id: local_00000000-0000-4000-8000-000000000002, name: PRIVATE-name). It runs on its own; PRIVATE-details."
+      }
+    ]
+  },
+  "tool_use_id": "toolu_0002"
+}

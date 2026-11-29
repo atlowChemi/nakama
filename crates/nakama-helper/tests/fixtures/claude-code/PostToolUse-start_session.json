@@ -15,7 +15,7 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "Session started.\nsession_id: local_00000000-0000-4000-8000-000000000002\nname: PRIVATE-name\nPRIVATE-details"
+      "text": "Started session \"Fix login bug\" (session_id: local_00000000-0000-4000-8000-000000000002, name: PRIVATE-name). It runs on its own; PRIVATE-details."
     }
   ],
   "tool_use_id": "toolu_0002"
