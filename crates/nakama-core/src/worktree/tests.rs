@@ -24,10 +24,17 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+/// A git directory at `<folder>/.git`, as git takes one: `HEAD`, `objects` and `refs`.
+fn git_directory(folder: &Path) {
+    write(&folder.join(".git/HEAD"), "ref: refs/heads/main\n");
+    fs::create_dir_all(folder.join(".git/objects")).unwrap();
+    fs::create_dir_all(folder.join(".git/refs/heads")).unwrap();
+}
+
 /// A main worktree at `<root>/repos/app`, with a `.git` directory.
 fn main_repo(root: &Path) -> PathBuf {
     let main = root.join("repos/app");
-    write(&main.join(".git/HEAD"), "ref: refs/heads/main\n");
+    git_directory(&main);
     main
 }
 
@@ -739,10 +746,12 @@ fn worktree_name(resolution: &Resolution) -> Option<&str> {
 
 /// No home directory in the way, and room to walk up.
 fn unbounded() -> Bounds {
-    Bounds {
-        home: None,
-        max_depth: super::MAX_WALK_UP,
-    }
+    Bounds::new(None, super::MAX_WALK_UP)
+}
+
+/// Bounds with `home` as the home directory.
+fn at_home(home: &Path) -> Bounds {
+    Bounds::new(group_key(home).unwrap(), super::MAX_WALK_UP)
 }
 
 #[test]
@@ -826,15 +835,13 @@ fn a_deleted_claude_code_worktree_belongs_to_its_repository_by_its_path() {
         assert!(resolution.missing && resolution.repository);
     }
 
-    // Still there, but its git files are gone (`git worktree prune`): the path still tells.
+    // Still there, but its git files are gone (`git worktree prune`): the folder exists, so the
+    // disk places it, and its broken `.git` file stops the walk as it stops git.
     let pruned = claude_worktree(&main);
     fs::remove_dir_all(main.join(".git/worktrees/x")).unwrap();
     let resolution = resolve_folder_within(&pruned, &unbounded()).unwrap();
-    assert_eq!(
-        (resolution.key.as_path(), worktree_name(&resolution)),
-        (key.as_path(), Some("x"))
-    );
-    assert!(!resolution.missing);
+    assert_eq!(resolution.key, group_key(&pruned).unwrap().unwrap());
+    assert!(!resolution.missing && !resolution.repository);
 
     // The repository itself is gone: grouped under where it was.
     let gone = root.path().join("repos/gone/.claude/worktrees/y/src");
@@ -860,16 +867,7 @@ fn the_walk_up_stops_at_the_depth_cap() {
     let root = TempDir::new().unwrap();
     let main = main_repo(root.path());
     let deep = existing(&main, "a/b/c/d");
-    let at = |max_depth| {
-        resolve_folder_within(
-            &deep,
-            &Bounds {
-                home: None,
-                max_depth,
-            },
-        )
-        .unwrap()
-    };
+    let at = |max_depth| resolve_folder_within(&deep, &Bounds::new(None, max_depth)).unwrap();
     let short = at(3);
     assert_eq!(
         short.key,
@@ -887,14 +885,11 @@ fn the_walk_up_never_looks_at_the_home_directory_or_above() {
     // A dotfiles repository at home, and one above it: neither takes the folders below home.
     let root = TempDir::new().unwrap();
     let above = root.path().join("users");
-    write(&above.join(".git/HEAD"), "ref: refs/heads/main\n");
+    git_directory(&above);
     let home = above.join("someone");
-    write(&home.join(".git/HEAD"), "ref: refs/heads/main\n");
+    git_directory(&home);
     let folder = existing(&home, "notes/today");
-    let bounds = Bounds {
-        home: Some(group_key(&home).unwrap().unwrap()),
-        max_depth: super::MAX_WALK_UP,
-    };
+    let bounds = at_home(&home);
 
     let resolution = resolve_folder_within(&folder, &bounds).unwrap();
     assert_eq!(resolution.key, group_key(&folder).unwrap().unwrap());
@@ -926,9 +921,10 @@ fn resolve_within_wait(folder: &Path) -> Result<Resolution, Unreadable> {
 }
 
 #[test]
-fn a_fifo_in_an_ancestors_git_is_passed_over_without_hanging() {
-    // `<main>/pkg/.git` is a FIFO: git passes over it and finds `<main>`. Opening it for reading
-    // would block until a writer appears; it is only ever looked at with `stat`.
+fn a_fifo_git_in_an_ancestor_is_passed_over_without_hanging() {
+    // `<main>/pkg/.git` is a FIFO: git passes over it and finds `<main>`. A blocking open for
+    // reading would wait for a writer forever; the walk tells its type by `stat`, and opens only
+    // regular files, non-blocking.
     let root = TempDir::new().unwrap();
     let main = main_repo(root.path());
     mkfifo(&main.join("pkg/.git"));
@@ -951,6 +947,9 @@ struct Remembered(std::sync::Mutex<std::collections::HashMap<PathBuf, Saved>>);
 impl Memory for Remembered {
     fn recall(&self, folder: &Path) -> Option<Saved> {
         self.0.lock().unwrap().get(folder).cloned()
+    }
+    fn forget(&self, folder: &Path) {
+        self.0.lock().unwrap().remove(folder);
     }
     fn remember(&self, folder: &Path, saved: &Saved) {
         self.0
@@ -1011,10 +1010,16 @@ fn a_deleted_sibling_worktree_keeps_its_saved_answer_across_a_reopen() {
         assert_eq!(resolution.key, key, "{}", folder.display());
         assert_eq!(resolution.path, main);
         assert_eq!(worktree_name(&resolution), Some("app-feature"));
+        assert_eq!(
+            resolution.worktree.unwrap().branch.as_deref(),
+            Some("feature"),
+            "the same label as before"
+        );
         assert!(resolution.missing && resolution.repository);
     }
 
-    // The folder comes back as a plain folder: the disk's definite answer wins, and is saved.
+    // The folder comes back as a plain folder: the disk's definite answer wins, and the saved
+    // one is dropped (only answers in a repository are kept).
     fs::create_dir_all(&folder).unwrap();
     let own = group_key(&folder).unwrap().unwrap();
     let plain = wait_until(&worktrees, &folder, |resolution| !resolution.missing);
@@ -1023,8 +1028,9 @@ fn a_deleted_sibling_worktree_keeps_its_saved_answer_across_a_reopen() {
         (own.as_path(), false)
     );
     drop(worktrees);
-    let saved = FolderMemory::at(database.clone()).recall(&folder).unwrap();
-    assert_eq!((saved.key, saved.repository), (own, false));
+    let memory = FolderMemory::at(database.clone());
+    assert_eq!(memory.recall(&folder), None);
+    assert!(memory.recall(&inside).is_some(), "still saved");
 }
 
 #[test]
@@ -1041,6 +1047,7 @@ fn a_saved_answer_comes_before_the_path_and_never_before_the_disk() {
             key: other.clone(),
             path: other.clone(),
             worktree: Some("x".to_owned()),
+            branch: None,
             repository: true,
         },
     );
@@ -1071,6 +1078,7 @@ fn saved_answers_survive_a_reopen_and_skip_paths_that_are_not_utf8() {
         key: PathBuf::from("/repos/app"),
         path: PathBuf::from("/repos/app"),
         worktree: Some("app-feature".to_owned()),
+        branch: Some("feature".to_owned()),
         repository: true,
     };
     FolderMemory::at(database.clone()).remember(folder, &saved);
@@ -1082,6 +1090,9 @@ fn saved_answers_survive_a_reopen_and_skip_paths_that_are_not_utf8() {
     };
     reopened.remember(folder, &replaced);
     assert_eq!(reopened.recall(folder), Some(replaced.clone()));
+    reopened.forget(folder);
+    assert_eq!(reopened.recall(folder), None);
+    reopened.remember(folder, &replaced);
 
     let odd = Path::new(std::ffi::OsStr::from_bytes(b"/repos/\xff"));
     reopened.remember(odd, &replaced);
@@ -1105,4 +1116,271 @@ fn saved_answers_survive_a_reopen_and_skip_paths_that_are_not_utf8() {
     assert_eq!(refused.recall(folder), None);
     refused.remember(folder, &replaced);
     assert_eq!(refused.recall(folder), None);
+}
+
+#[test]
+fn the_path_never_makes_up_a_repository_or_reaches_home() {
+    let root = TempDir::new().unwrap();
+    let home = existing(root.path(), "home/someone");
+    let bounds = at_home(&home);
+
+    // `~/.claude/worktrees/feature-x/src`, deleted: home is no repository's root.
+    let under_home = home.join(".claude/worktrees/feature-x/src");
+    let resolution = resolve_folder_within(&under_home, &bounds).unwrap();
+    assert_eq!(resolution.key, under_home);
+    assert!(resolution.missing && !resolution.repository);
+
+    // Not even when home is a dotfiles repository.
+    git_directory(&home);
+    let resolution = resolve_folder_within(&under_home, &bounds).unwrap();
+    assert!(!resolution.repository, "{resolution:?}");
+
+    // A plain folder that exists under such a path is placed by the disk alone (here: in no
+    // repository, since the walk stops before home).
+    let plain = existing(&home, ".claude/worktrees/plain-y");
+    let resolution = resolve_folder_within(&plain, &bounds).unwrap();
+    assert_eq!(resolution.key, group_key(&plain).unwrap().unwrap());
+    assert!(!resolution.repository && !resolution.missing);
+
+    // `<notes>/.claude/worktrees/z`, deleted, where `notes` exists but is in no repository.
+    let notes = existing(&home, "notes");
+    let resolution = resolve_folder_within(&notes.join(".claude/worktrees/z"), &bounds).unwrap();
+    assert!(resolution.missing && !resolution.repository);
+    assert_eq!(resolution.key, notes.join(".claude/worktrees/z"));
+
+    // A repository below home keeps its deleted worktrees.
+    let main = main_repo(&home);
+    let resolution = resolve_folder_within(&main.join(".claude/worktrees/z"), &bounds).unwrap();
+    assert_eq!(resolution.key, group_key(&main).unwrap().unwrap());
+    assert!(resolution.repository && resolution.missing);
+}
+
+#[test]
+fn a_symlink_into_a_repository_shows_the_repository_not_the_links_parent() {
+    // `<home>/packages` -> `<main>/packages`: the folder `<home>/packages/web` is in `main`, and
+    // taking one component off the written path would show `<home>`.
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    existing(&main, "packages/web");
+    let home = existing(root.path(), "home");
+    std::os::unix::fs::symlink(main.join("packages"), home.join("packages")).unwrap();
+
+    let resolution = resolve_folder_within(&home.join("packages/web"), &unbounded()).unwrap();
+    let key = group_key(&main).unwrap().unwrap();
+    assert_eq!(resolution.key, key);
+    assert_eq!(
+        resolution.path, key,
+        "the root itself, never the link's parent"
+    );
+}
+
+/// The folder [`deleting_walk`] deletes once the walk has looked at it and moved up.
+static DELETE_MID_WALK: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// `st_dev`, except that the first look past the folder in [`DELETE_MID_WALK`] deletes it.
+fn deletes_mid_walk(path: &Path) -> Result<Option<u64>, Unreadable> {
+    let mut target = DELETE_MID_WALK.lock().unwrap();
+    if let Some(folder) = target.as_ref()
+        && let Ok(canonical) = fs::canonicalize(folder)
+        && canonical != path
+    {
+        fs::remove_dir_all(folder).unwrap();
+        *target = None;
+    }
+    super::device(path)
+}
+
+/// [`resolve_folder_within`] with [`deletes_mid_walk`].
+fn deleting_walk(folder: &Path) -> Result<Resolution, Unreadable> {
+    let mut bounds = unbounded();
+    bounds.volume_of = deletes_mid_walk;
+    resolve_folder_within(folder, &bounds)
+}
+
+#[test]
+fn a_folder_deleted_during_the_walk_is_missing_and_keeps_its_saved_answer() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let folder = existing(&main, "docs/old");
+    let database = root.path().join("data/folders.db");
+    let saved = Saved {
+        key: PathBuf::from("/repos/app"),
+        path: PathBuf::from("/repos/app"),
+        worktree: Some("feature-x".to_owned()),
+        branch: Some("feature-x".to_owned()),
+        repository: true,
+    };
+    FolderMemory::at(database.clone()).remember(&folder, &saved);
+
+    // Directly: the walk found `main`, but the folder was gone by then.
+    *DELETE_MID_WALK.lock().unwrap() = Some(folder.clone());
+    let resolution = deleting_walk(&folder).unwrap();
+    assert!(
+        DELETE_MID_WALK.lock().unwrap().is_none(),
+        "deleted mid-walk"
+    );
+    assert!(resolution.missing, "{resolution:?}");
+
+    // Through the resolver threads: shown by its saved answer, which is kept.
+    fs::create_dir_all(&folder).unwrap();
+    *DELETE_MID_WALK.lock().unwrap() = Some(folder.clone());
+    let worktrees = Worktrees::start_with_memory(
+        deleting_walk,
+        Duration::from_secs(60),
+        Some(Box::new(FolderMemory::at(database.clone()))),
+    );
+    let shown = wait_until(&worktrees, &folder, |_| true);
+    assert_eq!(
+        (shown.key.as_path(), shown.missing),
+        (saved.key.as_path(), true)
+    );
+    drop(worktrees);
+    assert_eq!(FolderMemory::at(database).recall(&folder), Some(saved));
+}
+
+/// The folder [`split_volume`] treats as a mount point.
+static MOUNT_POINT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// `st_dev`, but the folder in [`MOUNT_POINT`] and everything under it is on another volume.
+fn split_volume(path: &Path) -> Result<Option<u64>, Unreadable> {
+    let mounted = MOUNT_POINT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|mount| path.starts_with(mount));
+    Ok(super::device(path)?.map(|device| if mounted { device ^ 1 } else { device }))
+}
+
+#[test]
+fn the_walk_up_never_crosses_onto_another_volume() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let mount = existing(&main, "volume");
+    let folder = existing(&mount, "src");
+    *MOUNT_POINT.lock().unwrap() = Some(group_key(&mount).unwrap().unwrap());
+    let mut bounds = unbounded();
+    bounds.volume_of = split_volume;
+
+    let resolution = resolve_folder_within(&folder, &bounds).unwrap();
+    assert_eq!(resolution.key, group_key(&folder).unwrap().unwrap());
+    assert!(!resolution.repository, "crossed the mount point");
+    // On one volume, the same walk finds the repository.
+    assert!(
+        resolve_folder_within(&folder, &unbounded())
+            .unwrap()
+            .repository
+    );
+}
+
+#[test]
+fn the_walk_up_from_home_or_below_never_goes_above_home() {
+    // No repository at home, one above it.
+    let root = TempDir::new().unwrap();
+    let above = existing(root.path(), "users");
+    git_directory(&above);
+    let home = existing(&above, "someone");
+    let bounds = at_home(&home);
+
+    for folder in [home.clone(), existing(&home, "notes")] {
+        let resolution = resolve_folder_within(&folder, &bounds).unwrap();
+        assert_eq!(resolution.key, group_key(&folder).unwrap().unwrap());
+        assert!(!resolution.repository, "{}", folder.display());
+    }
+    // Without the home directory in the way, the walk finds the repository above.
+    assert!(
+        resolve_folder_within(&home, &unbounded())
+            .unwrap()
+            .repository
+    );
+}
+
+#[test]
+fn a_git_directory_git_would_not_take_is_passed_over() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    for (name, head) in [
+        ("empty", None),
+        ("no-objects", Some("ref: refs/heads/main\n")),
+        ("bad-head", Some("not a ref\n")),
+    ] {
+        let package = existing(&main, name);
+        fs::create_dir_all(package.join(".git")).unwrap();
+        if let Some(head) = head {
+            write(&package.join(".git/HEAD"), head);
+            if name != "no-objects" {
+                fs::create_dir_all(package.join(".git/objects")).unwrap();
+            }
+            fs::create_dir_all(package.join(".git/refs")).unwrap();
+        }
+        let inside = existing(&package, "src");
+        let resolution = resolve_folder_within(&inside, &unbounded()).unwrap();
+        assert_eq!(
+            resolution.key,
+            group_key(&main).unwrap().unwrap(),
+            "{name}: passed over to the repository above"
+        );
+    }
+
+    // A detached HEAD (an object id) is a git directory.
+    let detached = existing(&main, "detached");
+    git_directory(&detached);
+    write(
+        &detached.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    );
+    let resolution = resolve_folder_within(&detached, &unbounded()).unwrap();
+    assert_eq!(resolution.key, group_key(&detached).unwrap().unwrap());
+    assert!(resolution.repository);
+}
+
+#[test]
+fn an_unreadable_folder_shows_its_saved_answer() {
+    fn unreadable(_: &Path) -> Result<Resolution, Unreadable> {
+        Err(Unreadable)
+    }
+    let folder = PathBuf::from("/repos/app-feature/src");
+    let memory = Remembered::default();
+    let saved = Saved {
+        key: PathBuf::from("/repos/app"),
+        path: PathBuf::from("/repos/app"),
+        worktree: Some("app-feature".to_owned()),
+        branch: Some("feature".to_owned()),
+        repository: true,
+    };
+    memory.remember(&folder, &saved);
+    let worktrees =
+        Worktrees::start_with_memory(unreadable, Duration::from_secs(60), Some(Box::new(memory)));
+    let shown = wait_until(&worktrees, &folder, |_| true);
+    assert_eq!(shown.key, saved.key);
+    assert_eq!(shown.worktree.unwrap().branch, saved.branch);
+}
+
+#[test]
+fn a_locked_folder_database_is_skipped_quickly() {
+    let root = TempDir::new().unwrap();
+    let database = root.path().join("folders.db");
+    let folder = Path::new("/repos/app/src");
+    let saved = Saved {
+        key: PathBuf::from("/repos/app"),
+        path: PathBuf::from("/repos/app"),
+        worktree: None,
+        branch: None,
+        repository: true,
+    };
+    let memory = FolderMemory::at(database.clone());
+    memory.remember(folder, &saved);
+
+    let locker = rusqlite::Connection::open(&database).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let started = Instant::now();
+    assert_eq!(memory.recall(folder), None, "skipped while locked");
+    memory.remember(Path::new("/repos/other"), &saved);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "waited {:?}",
+        started.elapsed()
+    );
+    locker.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(memory.recall(folder), Some(saved));
+    assert_eq!(memory.recall(Path::new("/repos/other")), None, "skipped");
 }

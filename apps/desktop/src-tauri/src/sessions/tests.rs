@@ -504,6 +504,7 @@ fn linked_worktree(root: &Path, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
     let folder = root.join("repos/app-feature");
     let git_dir = main.join(".git/worktrees/app-feature");
     std::fs::create_dir_all(&git_dir).unwrap();
+    git_directory(&main);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
     std::fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
@@ -909,11 +910,17 @@ fn worked_in(id: &str, micros: u64, project: Option<&Path>, cwd: &Path) -> Sessi
     event
 }
 
+/// A git directory at `<folder>/.git`, as git takes one: `HEAD`, `objects` and `refs`.
+fn git_directory(folder: &Path) {
+    std::fs::create_dir_all(folder.join(".git/objects")).unwrap();
+    std::fs::create_dir_all(folder.join(".git/refs/heads")).unwrap();
+    std::fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 /// A main worktree at `<root>/<name>`, with a `.git` directory.
 fn repository(root: &Path, name: &str) -> PathBuf {
     let main = root.join(name);
-    std::fs::create_dir_all(main.join(".git")).unwrap();
-    std::fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    git_directory(&main);
     main
 }
 

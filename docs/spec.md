@@ -405,7 +405,7 @@ Status is a pure reducer over events: no clock, no I/O. Events older than the la
 | `stats_cache`                    | Aggregated git and GitHub figures             | Refreshed hourly              |
 | `folders` (in `folders.db`)      | Each project folder's last known repository   | Kept; a cache, safe to delete |
 
-The `folders` table lives in a database of its own next to the session database, written only by the threads that resolve project folders, so ingest never waits on its lock. Losing it only regroups sessions whose folders were deleted.
+The `folders` table lives in a database of its own next to the session database, written only by the threads that resolve project folders, so ingest never waits on its lock. It holds only folders in a repository, and the resolver threads wait at most 100 ms for its lock before skipping a lookup or save. Losing it only regroups sessions whose folders were deleted; a saved answer may name a repository's old location after the repository moves.
 
 Transcripts are never stored; the backend reads them from `transcript_path` while a conversation is open.
 
