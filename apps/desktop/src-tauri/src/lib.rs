@@ -3,13 +3,23 @@
 
 mod commands;
 mod ingest;
+mod sessions;
 
 use tauri::Manager;
-use tauri_specta::{Builder, collect_commands};
+use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
-/// The tauri-specta builder holding every typed command.
+/// The tauri-specta builder holding every typed command and event.
 fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![commands::app_info::<tauri::Wry>])
+    Builder::<tauri::Wry>::new()
+        // One TypeScript type per Rust type, as `@nakama/schema-ts` has, instead of a
+        // `_Serialize` and a `_Deserialize` variant of every type with an optional field.
+        .disable_serde_phases()
+        .commands(collect_commands![
+            commands::app_info::<tauri::Wry>,
+            sessions::list_sessions,
+            sessions::get_session,
+        ])
+        .events(collect_events![sessions::SessionsChanged])
 }
 
 /// Starts the app, or returns at once if another Nakama is already running.
@@ -26,7 +36,9 @@ pub fn run() {
         .try_init();
 
     // Before any window exists, so a second instance exits without showing anything.
-    let server = match ingest::bind(ingest::config()) {
+    let config = ingest::config();
+    let database_path = config.as_ref().map(|config| config.database_path.clone());
+    let server = match ingest::bind(config) {
         ingest::Startup::Bound(server) => Some(server),
         ingest::Startup::AlreadyRunning => return,
         ingest::Startup::Unavailable => None,
@@ -36,9 +48,20 @@ pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
+            // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
-            if let Some(server) = server {
-                app.manage(ingest::start(server));
+            if let (Some(server), Some(database_path)) = (server, database_path) {
+                // The server has opened the database and brought it up to date.
+                app.manage(sessions::SessionReader::open(&database_path));
+                let handle = app.handle().clone();
+                let on_change = sessions::changes(move |changed: sessions::SessionsChanged| {
+                    if let Err(error) = changed.emit(&handle) {
+                        tracing::warn!(%error, "could not send sessions_changed to the webview");
+                    }
+                });
+                app.manage(ingest::start(server, on_change));
+            } else {
+                app.manage(sessions::SessionReader::unavailable());
             }
             Ok(())
         })

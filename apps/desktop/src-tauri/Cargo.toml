@@ -23,17 +23,23 @@ tauri-build = { version = "~2.7", features = [] }
 
 [dependencies]
 nakama-core = { path = "../../../crates/nakama-core" }
+# The wire types the session summaries carry, with `specta` for the generated bindings.
+nakama-schema = { path = "../../../crates/nakama-schema", features = ["specta"] }
 serde = { version = "1", features = ["derive"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 tauri = { version = "~2.12", features = [] }
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
-tokio = { version = "1.54.1", features = ["sync"] }
+# `time` paces the `sessions_changed` event (src/sessions/coalesce.rs).
+tokio = { version = "1.54.1", features = ["sync", "time"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # Writes log lines to stderr. Log files in the support directory (PRD 03 FR-4a) come later.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
-nakama-schema = { path = "../../../crates/nakama-schema" }
+# Checks the JSON the webview receives.
+serde_json = "=1.0.154"
 tempfile = "3.27.0"
 specta-typescript = "=0.0.15"
 tauri = { version = "~2.12", features = ["test"] }
+# `test-util` pauses the clock, so the coalescing tests run in virtual time.
+tokio = { version = "1.54.1", features = ["rt", "test-util"] }

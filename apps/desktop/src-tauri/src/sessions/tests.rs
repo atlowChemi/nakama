@@ -1,0 +1,415 @@
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
+
+use nakama_core::ingest::IngestConfig;
+use nakama_schema::framing::encode_batch;
+use nakama_schema::{
+    AttentionRequest, AttentionRequested, Batch, EventBody, SCHEMA_VERSION, SessionEvent, Source,
+    ToolFinished, ToolOutcome, ToolStarted, TurnFinished, TurnStarted,
+};
+use tauri::Manager;
+use tauri::test::mock_app;
+use tempfile::TempDir;
+use tokio::time::Instant;
+
+use super::coalesce::{self, INTERVAL};
+use super::*;
+use crate::ingest;
+
+/// Sessions the scripted events spread over.
+const SESSIONS: usize = 7;
+
+fn key(session: usize) -> SessionKey {
+    SessionKey {
+        source: Source::ClaudeCode,
+        id: format!("s{session}"),
+    }
+}
+
+/// Event `index` of a script that cycles every session through a turn: prompt, tool call,
+/// permission, tool result, turn end. Sessions end in different statuses.
+fn scripted(index: usize) -> SessionEvent {
+    let session = index % SESSIONS;
+    let body = match (index / SESSIONS) % 5 {
+        0 => EventBody::TurnStarted(TurnStarted {
+            prompt_preview: Some(format!("prompt {index}")),
+            ..TurnStarted::default()
+        }),
+        1 => EventBody::ToolStarted(ToolStarted {
+            tool_use_id: Some(format!("call-{index}")),
+            tool_name: "Bash".to_owned(),
+            summary: Some(format!("make test-{index}")),
+        }),
+        2 => EventBody::AttentionRequested(AttentionRequested {
+            tool_use_id: None,
+            request: AttentionRequest::Permission {
+                tool_name: Some("Bash".to_owned()),
+                summary: Some("rm -rf build".to_owned()),
+                message: None,
+            },
+        }),
+        3 => EventBody::ToolFinished(ToolFinished {
+            tool_use_id: None,
+            tool_name: "Bash".to_owned(),
+            outcome: ToolOutcome::Succeeded,
+        }),
+        _ => EventBody::TurnFinished(TurnFinished {
+            last_message_preview: Some(format!("done {index}")),
+        }),
+    };
+    SessionEvent {
+        schema_version: SCHEMA_VERSION,
+        id: format!("e{index}"),
+        timestamp: Timestamp::from_micros(1_000_000 + 10 * index as u64),
+        session: key(session),
+        tool: ReportingTool::ClaudeCode,
+        pid: Some(4242),
+        cwd: Some(format!("/work/project-{}", session % 3)),
+        parent_session: None,
+        inbox_socket: None,
+        body,
+    }
+}
+
+fn script(count: usize) -> Vec<SessionEvent> {
+    (0..count).map(scripted).collect()
+}
+
+/// Applies `events` to an in-memory store, one commit each, as the ingest server would: the
+/// changes each commit hands the bridge, and the store's final summaries.
+fn commit_each(events: &[SessionEvent]) -> (Vec<Vec<SessionState>>, Vec<SessionSummary>) {
+    let mut store = Store::open_in_memory().unwrap();
+    let changes = events
+        .iter()
+        .map(|event| store.append(event).unwrap().into_iter().collect())
+        .collect();
+    let finals = store
+        .sessions()
+        .unwrap()
+        .iter()
+        .map(SessionSummary::from)
+        .collect();
+    (changes, finals)
+}
+
+/// What the UI holds after loading nothing and applying every event in order.
+fn apply_all<'a>(
+    events: impl IntoIterator<Item = &'a SessionsChanged>,
+) -> HashMap<SessionKey, SessionSummary> {
+    let mut sessions = HashMap::new();
+    for event in events {
+        for summary in &event.sessions {
+            sessions.insert(summary.key.clone(), summary.clone());
+        }
+    }
+    sessions
+}
+
+fn by_key(summaries: Vec<SessionSummary>) -> HashMap<SessionKey, SessionSummary> {
+    summaries
+        .into_iter()
+        .map(|summary| (summary.key.clone(), summary))
+        .collect()
+}
+
+/// Feeds `changes` to the coalescer, one every `gap` of virtual time, and returns each event it
+/// emitted with the virtual time it went out at. The clock is paused: it jumps to the next timer
+/// whenever both sides wait, so the result never depends on the machine's load.
+fn coalesce_in_virtual_time(
+    changes: Vec<Vec<SessionState>>,
+    gap: Duration,
+) -> Vec<(Duration, SessionsChanged)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let start = Instant::now();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (emitted, events) = std_mpsc::channel();
+        let task = tokio::spawn(coalesce::run(receiver, INTERVAL, move |changed| {
+            emitted.send((start.elapsed(), changed)).unwrap();
+        }));
+        for changed in changes {
+            sender.send(changed).unwrap();
+            if !gap.is_zero() {
+                tokio::time::sleep(gap).await;
+            }
+        }
+        drop(sender);
+        task.await.unwrap();
+        events.try_iter().collect()
+    })
+}
+
+fn assert_spaced(emitted: &[(Duration, SessionsChanged)]) {
+    for pair in emitted.windows(2) {
+        let gap = pair[1].0.checked_sub(pair[0].0).unwrap();
+        assert!(gap >= INTERVAL, "two events {gap:?} apart");
+    }
+}
+
+#[test]
+fn a_burst_of_500_events_over_a_second_makes_a_handful_of_ui_events() {
+    let events = script(500);
+    let (changes, finals) = commit_each(&events);
+
+    // 500 commits, one every 2 ms of virtual time: a busy second.
+    let emitted = coalesce_in_virtual_time(changes, Duration::from_millis(2));
+
+    // The first change goes out at once, then one event per interval: 1 s / 200 ms, plus the
+    // first and the trailing one.
+    assert!(emitted.len() <= 7, "{} UI events", emitted.len());
+    assert_eq!(emitted[0].0, Duration::ZERO);
+    assert_spaced(&emitted);
+    // Each event names a session once.
+    for (_, changed) in &emitted {
+        let mut keys: Vec<_> = changed
+            .sessions
+            .iter()
+            .map(|summary| &summary.key)
+            .collect();
+        keys.dedup();
+        assert_eq!(keys.len(), changed.sessions.len());
+    }
+    // Applying the events gives exactly the store's final state.
+    let shown = apply_all(emitted.iter().map(|(_, changed)| changed));
+    assert_eq!(shown.len(), SESSIONS);
+    assert_eq!(shown, by_key(finals));
+}
+
+#[test]
+fn a_burst_of_500_events_at_once_makes_at_most_two_ui_events() {
+    let events = script(500);
+    let (changes, finals) = commit_each(&events);
+
+    let emitted = coalesce_in_virtual_time(changes, Duration::ZERO);
+
+    assert!(emitted.len() <= 2, "{} UI events", emitted.len());
+    assert_spaced(&emitted);
+    let shown = apply_all(emitted.iter().map(|(_, changed)| changed));
+    assert_eq!(shown, by_key(finals));
+}
+
+#[test]
+fn a_change_after_a_quiet_spell_goes_out_at_once_and_a_late_one_trails() {
+    let events = script(3);
+    let (changes, _) = commit_each(&events);
+
+    // Three changes, 500 ms apart: each goes out the moment it arrives.
+    let emitted = coalesce_in_virtual_time(changes.clone(), Duration::from_millis(500));
+    let times: Vec<_> = emitted.iter().map(|(at, _)| *at).collect();
+    assert_eq!(
+        times,
+        [0, 500, 1000].map(Duration::from_millis),
+        "{emitted:?}"
+    );
+
+    // Three changes 50 ms apart: the first at once, the other two together one interval later.
+    let emitted = coalesce_in_virtual_time(changes, Duration::from_millis(50));
+    let times: Vec<_> = emitted.iter().map(|(at, _)| *at).collect();
+    assert_eq!(times, [Duration::ZERO, INTERVAL]);
+    assert_eq!(emitted[1].1.sessions.len(), 2);
+}
+
+#[test]
+fn summaries_carry_the_reducer_state() {
+    let events: Vec<_> = (0..3 * SESSIONS).map(scripted).collect();
+    let (_, finals) = commit_each(&events);
+    let s0 = finals.iter().find(|summary| summary.key == key(0)).unwrap();
+
+    // s0 saw: prompt, tool call, permission.
+    assert_eq!(s0.status, SessionStatus::NeedsYou);
+    assert_eq!(s0.cwd.as_deref(), Some("/work/project-0"));
+    assert_eq!(s0.tool, Some(ReportingTool::ClaudeCode));
+    assert_eq!(s0.last_prompt_preview.as_deref(), Some("prompt 0"));
+    let attention = s0.attention.as_ref().unwrap();
+    assert!(matches!(
+        attention.request,
+        AttentionRequest::Permission { .. }
+    ));
+    assert_eq!(attention.since, events[2 * SESSIONS].timestamp);
+    assert_eq!(s0.status_since, events[2 * SESSIONS].timestamp);
+    let tool = s0.running_tool.as_ref().unwrap();
+    assert_eq!(tool.tool_name, "Bash");
+    assert_eq!(
+        tool.summary.as_deref(),
+        Some(&*format!("make test-{SESSIONS}"))
+    );
+    assert_eq!(s0.first_event_at, events[0].timestamp);
+    assert_eq!(s0.last_event_at, events[2 * SESSIONS].timestamp);
+    assert_eq!(s0.error, None);
+}
+
+#[test]
+fn the_serialized_summary_matches_the_generated_type() {
+    let (_, finals) = commit_each(&script(3 * SESSIONS));
+    let json = serde_json::to_value(&finals[0]).unwrap();
+    // Every field is always present, so the UI can read `null` instead of a missing key.
+    let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(fields.len(), 14, "{fields:?}");
+    assert_eq!(json["status"], "needs_you");
+    assert_eq!(json["key"]["source"], "claude-code");
+    assert!(json["status_since"].is_u64());
+}
+
+/// A database at `dir` with `events` stored, as the ingest server would leave it.
+fn stored(dir: &Path, events: &[SessionEvent]) -> std::path::PathBuf {
+    let path = dir.join("nakama.db");
+    let mut store = Store::open(&path).unwrap();
+    store.append_all(events).unwrap();
+    path
+}
+
+#[test]
+fn the_commands_read_sessions_from_the_store() {
+    let dir = TempDir::new().unwrap();
+    let events = script(40);
+    let path = stored(dir.path(), &events);
+    let expected: Vec<_> = Store::open(&path)
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .iter()
+        .map(SessionSummary::from)
+        .collect();
+
+    let app = mock_app();
+    app.manage(SessionReader::open(&path));
+
+    let listed = async_runtime::block_on(list_sessions(app.state())).unwrap();
+    assert_eq!(listed, expected);
+    assert_eq!(listed.len(), SESSIONS);
+    // Most recently active first.
+    assert!(
+        listed
+            .windows(2)
+            .all(|pair| pair[0].last_event_at >= pair[1].last_event_at)
+    );
+
+    let one = async_runtime::block_on(get_session(app.state(), key(3))).unwrap();
+    assert_eq!(
+        one.as_ref(),
+        expected.iter().find(|summary| summary.key == key(3))
+    );
+    let missing = async_runtime::block_on(get_session(app.state(), key(99))).unwrap();
+    assert_eq!(missing, None);
+}
+
+#[test]
+fn the_commands_see_new_commits_while_the_writer_holds_its_connection() {
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &script(SESSIONS));
+    let reader = SessionReader::open(&path);
+    let mut writer = Store::open(&path).unwrap();
+
+    let before = async_runtime::block_on(reader.get(key(0)))
+        .unwrap()
+        .unwrap();
+    writer.append(&scripted(SESSIONS)).unwrap();
+    let after = async_runtime::block_on(reader.get(key(0)))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(before.status, SessionStatus::Working);
+    assert!(after.running_tool.is_some());
+    assert!(after.last_event_at > before.last_event_at);
+}
+
+#[test]
+fn the_commands_report_a_missing_database() {
+    let app = mock_app();
+    app.manage(SessionReader::unavailable());
+
+    assert_eq!(
+        async_runtime::block_on(list_sessions(app.state())),
+        Err(SessionsError::Unavailable)
+    );
+    assert_eq!(
+        async_runtime::block_on(get_session(app.state(), key(0))),
+        Err(SessionsError::Unavailable)
+    );
+}
+
+#[test]
+fn the_error_serializes_with_its_kind() {
+    assert_eq!(
+        serde_json::to_value(SessionsError::Unavailable).unwrap(),
+        serde_json::json!({ "kind": "unavailable" })
+    );
+    assert_eq!(
+        serde_json::to_value(SessionsError::Storage {
+            message: "disk I/O error".to_owned()
+        })
+        .unwrap(),
+        serde_json::json!({ "kind": "storage", "message": "disk I/O error" })
+    );
+}
+
+/// How long the end-to-end test waits for the final state before it fails, instead of hanging.
+/// Only a limit: the test passes as soon as the state arrives.
+const ARRIVAL_LIMIT: Duration = Duration::from_secs(60);
+
+// The whole path on the real clock: 500 events through the socket, the ingest server's commits,
+// the bridge's coalescing. The count is checked against the time the events took to go out, so
+// a slow machine makes the test slower, never flaky: events are at least one interval apart.
+#[test]
+fn events_through_the_socket_reach_the_ui_coalesced() {
+    let dir = TempDir::new().unwrap();
+    let config = IngestConfig::new(dir.path().join("nakama.sock"), dir.path().join("nakama.db"));
+    let ingest::Startup::Bound(server) = ingest::bind(Some(config.clone())) else {
+        panic!("bind failed");
+    };
+    let (emitted, received) = std_mpsc::channel();
+    let running = ingest::start(
+        server,
+        changes(move |changed| {
+            let _ = emitted.send((std::time::Instant::now(), changed));
+        }),
+    );
+
+    let events = script(500);
+    let mut stream = UnixStream::connect(&config.socket_path).unwrap();
+    for event in &events {
+        stream
+            .write_all(&encode_batch(&Batch::from(event.clone())).unwrap())
+            .unwrap();
+    }
+    drop(stream);
+
+    let (_, finals) = commit_each(&events);
+    let finals = by_key(finals);
+    let mut shown = HashMap::new();
+    let mut times = Vec::new();
+    while shown != finals {
+        let (at, changed) = received
+            .recv_timeout(ARRIVAL_LIMIT)
+            .expect("the final state never arrived");
+        times.push(at);
+        for summary in changed.sessions {
+            shown.insert(summary.key.clone(), summary);
+        }
+    }
+    running.stop();
+
+    let span = *times.last().unwrap() - times[0];
+    let most = span.as_millis() / INTERVAL.as_millis() + 1;
+    assert!(
+        times.len() as u128 <= most,
+        "{} UI events in {span:?}",
+        times.len()
+    );
+    for pair in times.windows(2) {
+        assert!(pair[1] - pair[0] >= INTERVAL);
+    }
+
+    // The commands read the same state from the database.
+    let reader = SessionReader::open(&config.database_path);
+    let listed = async_runtime::block_on(reader.list()).unwrap();
+    assert_eq!(by_key(listed), finals);
+}
