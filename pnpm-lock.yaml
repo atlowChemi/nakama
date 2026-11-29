@@ -181,6 +181,15 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+catalogs:
+  default:
+    tsrs:
+      specifier: 7.1.0-beta.tsrs5
+      version: 7.1.0-beta.tsrs5
+    typescript:
+      specifier: npm:tsrs@7.1.0-beta.tsrs5
+      version: 7.1.0-beta.tsrs5
+
 importers:
 
   .:
@@ -192,7 +201,7 @@ importers:
         specifier: 1.95.0
         version: 1.95.0
       tsrs:
-        specifier: 7.1.0-beta.tsrs5
+        specifier: 'catalog:'
         version: 7.1.0-beta.tsrs5
       vitest:
         specifier: 5.1.2
@@ -238,7 +247,7 @@ importers:
         specifier: 21.0.4
         version: 21.0.4
       typescript:
-        specifier: npm:tsrs@7.1.0-beta.tsrs5
+        specifier: 'catalog:'
         version: tsrs@7.1.0-beta.tsrs5
       vite:
         specifier: 8.4.0

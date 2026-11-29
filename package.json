@@ -6,9 +6,9 @@
   "type": "module",
   "scripts": {
     "lint": "pnpm pipeline lint --full",
-    "lint:js": "TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --no-error-on-unmatched-pattern",
+    "lint:js": "scripts/oxlint --no-error-on-unmatched-pattern",
     "lint:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings",
-    "lint:fix": "TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --fix && cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged",
+    "lint:fix": "scripts/oxlint --fix && cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged",
     "format": "pnpm pipeline format --full",
     "format:js": "oxfmt --check",
     "format:rust": "cargo fmt --all --check",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
-    "tsrs": "7.1.0-beta.tsrs5",
+    "tsrs": "catalog:",
     "vitest": "5.1.2"
   },
   "engines": {

@@ -18,9 +18,12 @@
   lints `<script>` blocks without type information, so the promise rules (`no-floating-promises`,
   `no-misused-promises`) never see them. `pnpm check` type-checks `.vue` files with tsrs through
   `@vue/content-mapper`.
-- `apps/desktop`'s `typescript` dependency is an alias of tsrs (`npm:tsrs@…`) for the Vue content
-  mapper. Keep its version equal to the root `tsrs`. Without TypeScript 6, the Vue compiler resolves
-  types that `defineProps<…>()` or `defineEmits<…>()` expand only from relative imports: declare the
-  props type in the app (its properties may use package types).
+- `apps/desktop`'s `typescript` dependency is an npm alias of tsrs, which the Vue content mapper
+  requires. Its version and the root `tsrs` are two entries of the pnpm catalog in
+  `pnpm-workspace.yaml`; bump both. Run oxlint through `scripts/oxlint`, which sets
+  `TSRS_LINT_RUN_EXTERNAL_CODE=1`; plain `oxlint` rejects the app's tsconfig.
+- Without TypeScript 6, the Vue compiler resolves types that `defineProps<…>()` or
+  `defineEmits<…>()` expand only from relative imports: declare the props type in the app (its
+  properties may use package types).
 - Plain CSS with tokens only. No Tailwind, no CSS-in-JS, no fonts or scripts loaded from the network.
 - Fixtures from real sessions must be stripped of prompts, paths, repo names and other private data.

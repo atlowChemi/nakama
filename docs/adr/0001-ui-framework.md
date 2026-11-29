@@ -22,18 +22,23 @@ Vue 3 with TypeScript, using single-file components and the Composition API.
 - **Plain CSS fits naturally.** Component styles go in `<style scoped>` blocks using the design
   tokens as CSS custom properties; no CSS-in-JS or utility framework.
 - **Type checking** runs on tsrs, the Oxc project's Rust port of the TypeScript 7.1 checker, for
-  every file type (FND-5, FND-6). There is no `tsc`, no `vue-tsc` and no TypeScript package.
+  every file type (FND-5, FND-6). There is no TypeScript compiler (no `tsc` and no `vue-tsc`);
+  the app's `typescript` dependency is an npm alias of tsrs, which the Vue content mapper requires.
   - `.vue` files reach tsrs through Vue's official TypeScript 7.1 content mapper,
     `@vue/content-mapper`, declared in `apps/desktop/tsconfig.app.json` (`contentMappers`). The
     mapper turns each component into TypeScript, so templates, props and `<script setup>` are
     checked, and errors point at the `.vue` source. Content mappers are external code, so tsrs runs
     them only when asked: `--runExternalCode` on the CLI, `TSRS_LINT_RUN_EXTERNAL_CODE=1` for
-    oxlint. Without it, tsrs rejects the tsconfig and the run fails, so checking cannot be skipped
-    silently.
+    oxlint. `scripts/oxlint` sets the variable and runs the workspace oxlint; `pnpm lint` and the
+    VS Code oxc extension (`oxc.path.oxlint` in `.vscode/settings.json`) both run it. Without the
+    variable, tsrs rejects the tsconfig and the run fails, so checking cannot be skipped silently.
   - The mapper parses scripts through TypeScript 7.1's `typescript/ast` and `typescript/sync`
     modules, resolved from the app's folder. tsrs ships the same modules, so the app's `typescript`
-    dependency is tsrs under an npm alias (`npm:tsrs@…`, the same version as the root `tsrs`).
-    Swapping it for the real `typescript` 7.1 package would also work.
+    dependency is tsrs under an npm alias. Its version is the `typescript` entry of the pnpm catalog
+    in `pnpm-workspace.yaml`, beside the `tsrs` entry the root uses: pnpm cannot point an alias at a
+    catalog entry, so the version is written twice there, and `apps/desktop/tests/tsrs-alias.test.ts`
+    fails when the two differ. Swapping the alias for the real `typescript` 7.1 package would also
+    work.
   - Templates are strict: Vue language tools 4 always check unknown components and unknown props.
     `data-*` attributes stay allowed through the mapper's `dataAttributes` option.
   - `.ts` files are type-checked by oxlint itself (`options.typeAware` and `options.typeCheck` in
