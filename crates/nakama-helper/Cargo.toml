@@ -19,6 +19,8 @@ serde_json = "1.0.154"
 [dev-dependencies]
 # The guard script the installer writes, run in front of the real helper (INS-2).
 nakama-core = { path = "../nakama-core" }
+# Runs the ingest server for the Connect end-to-end test (PRD 05 AC-8, tests/connect.rs).
+tokio = { version = "1.54.1", features = ["rt", "sync"] }
 
 [lints]
 workspace = true
