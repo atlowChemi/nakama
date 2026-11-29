@@ -595,3 +595,36 @@ fn the_cancel_command_drops_the_preview_off_the_main_thread() {
         InstallerErrorKind::Expired
     );
 }
+
+/// A development build pointed at the real home warns on every review (the maintainer's decision
+/// on dev builds): which settings it edits, the debug helper the hooks run, and where the install
+/// records go. Other builds, and the sandbox, carry no warning.
+#[test]
+fn a_dev_build_on_the_real_home_warns_on_every_review() {
+    let home = Home::new();
+    assert_eq!(
+        home.installer()
+            .preview(ReviewAction::Connect)
+            .unwrap()
+            .dev_warning,
+        None
+    );
+
+    let installer = home.installer().warning_dev_build(true);
+    for action in [ReviewAction::Connect, ReviewAction::Disconnect] {
+        let warning = installer
+            .preview(action)
+            .unwrap()
+            .dev_warning
+            .expect("a warning");
+        assert_eq!(warning.settings, "~/.claude/settings.json");
+        assert_eq!(
+            warning.helper,
+            "/Applications/Nakama.app/Contents/MacOS/nakama"
+        );
+        assert_eq!(
+            warning.records,
+            format!("~/{}/installer", nakama_core::store::DATA_DIR)
+        );
+    }
+}

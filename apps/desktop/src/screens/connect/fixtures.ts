@@ -1,4 +1,10 @@
-import type { ConnectionStatus, Review, ReviewFile, ReviewLine } from '../../bindings';
+import type {
+  ConnectionStatus,
+  DevBuildWarning,
+  Review,
+  ReviewFile,
+  ReviewLine,
+} from '../../bindings';
 import data from './fixtures/review.json';
 
 /**
@@ -59,6 +65,13 @@ export function disconnectReview(): Review {
     removed: connect.added,
   };
 }
+
+/** What a development build pointed at the real home warns about. */
+export const DEV_WARNING: DevBuildWarning = {
+  settings: '~/.claude/settings.json',
+  helper: '~/Documents/repos/nakama/target/debug/nakama',
+  records: '~/Library/Application Support/dev.atlow.nakama/installer',
+};
 
 export function status(state: ConnectionStatus['state']): ConnectionStatus {
   return { installed: true, state, message: null };

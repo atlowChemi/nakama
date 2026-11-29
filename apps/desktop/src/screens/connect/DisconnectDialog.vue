@@ -2,6 +2,7 @@
 import { onMounted, useTemplateRef } from 'vue';
 
 import type { ConnectionStatus } from '../../bindings';
+import DevBuildWarning from './DevBuildWarning.vue';
 import DiffView from './DiffView.vue';
 import { countsLabel, countsText, purposeText } from './review';
 import { useExpanded } from './selection';
@@ -67,6 +68,12 @@ function leave(): void {
       </div>
 
       <template v-if="review && !loading">
+        <DevBuildWarning
+          v-if="review.dev_warning"
+          action="disconnect"
+          :warning="review.dev_warning"
+          :heading-level="3"
+        />
         <p v-if="reviewScope(review) === 'nothing'" class="dialog-text" data-test="nothing">
           Nothing of Nakama’s is installed. There is nothing to remove.
         </p>

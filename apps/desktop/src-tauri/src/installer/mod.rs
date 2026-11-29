@@ -15,8 +15,10 @@
 //!
 //! The real layout is the user's home (`~/.claude`, honouring `CLAUDE_CONFIG_DIR`, `~/.nakama` and
 //! the support directory). Debug builds read [`INSTALLER_HOME_ENV`]: when set, every path the
-//! installer touches is inside that directory instead, so a development run never edits the real
-//! `~/.claude`. The helper the guard script runs is the `nakama` binary next to the app's own.
+//! installer touches is inside that directory instead (the sandbox every agent and test must use).
+//! A debug build without it uses the real home, as the maintainer decided, and every review then
+//! carries a [`DevBuildWarning`]: it edits the real `~/.claude`, the hooks run the debug helper,
+//! and the install records go where the released app keeps them. The helper the guard script runs is the `nakama` binary next to the app's own.
 //!
 //! # Not here yet
 //!
@@ -173,6 +175,18 @@ pub enum ReviewFinding {
     InUserGroup { entry: String },
 }
 
+/// Shown on a development build that edits the real home (no [`INSTALLER_HOME_ENV`]): what a
+/// Connect or Disconnect from it touches. Paths are written with `~`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct DevBuildWarning {
+    /// The real Claude Code settings file it edits.
+    pub settings: String,
+    /// The debug helper the hooks run (in `target/debug`).
+    pub helper: String,
+    /// Where Nakama's install records (markers) go: the support directory the released app uses.
+    pub records: String,
+}
+
 /// A preview for the review screen. Confirm it with its `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct Review {
@@ -192,6 +206,8 @@ pub struct Review {
     /// Nakama's install markers (its entries are in the files but unrecorded, or recorded but gone
     /// from the files); such a plan is not empty and must still be confirmed.
     pub empty: bool,
+    /// Set on a development build pointed at the real home; `null` otherwise.
+    pub dev_warning: Option<DevBuildWarning>,
 }
 
 /// What a confirm did.
@@ -293,6 +309,8 @@ pub struct Installer {
     version: Option<ClaudeCodeVersion>,
     pending: Mutex<Option<Pending>>,
     next_id: AtomicU64,
+    /// A development build editing the real home: every review carries a [`DevBuildWarning`].
+    dev_build: bool,
 }
 
 impl Installer {
@@ -305,7 +323,25 @@ impl Installer {
             version: None,
             pending: Mutex::new(None),
             next_id: AtomicU64::new(1),
+            dev_build: false,
         }
+    }
+
+    /// Marks this installer as a development build editing the real home, so every review warns
+    /// about it ([`DevBuildWarning`]).
+    #[must_use]
+    pub fn warning_dev_build(mut self, dev_build: bool) -> Self {
+        self.dev_build = dev_build;
+        self
+    }
+
+    /// What a development build pointed at the real home touches; `None` on any other build.
+    fn dev_warning(&self) -> Option<DevBuildWarning> {
+        self.dev_build.then(|| DevBuildWarning {
+            settings: display_path(&self.paths.claude_settings(), &self.home),
+            helper: display_path(&self.paths.helper, &self.home),
+            records: display_path(&self.paths.markers_dir(), &self.home),
+        })
     }
 
     /// The installer for the real home, or, in debug builds, for [`INSTALLER_HOME_ENV`]'s fake
@@ -322,7 +358,16 @@ impl Installer {
         }
         let home = std::env::home_dir()?;
         let paths = Paths::from_env(helper)?;
-        Some(Self::new(home, paths))
+        // A development build without the sandbox edits the real home, as the maintainer decided:
+        // it works, but every review says so.
+        let dev_build = cfg!(debug_assertions);
+        if dev_build {
+            tracing::warn!(
+                "development build: Connect and Disconnect edit the real home; set \
+                 NAKAMA_INSTALLER_HOME to a test folder to use a sandbox"
+            );
+        }
+        Some(Self::new(home, paths).warning_dev_build(dev_build))
     }
 
     fn integration(&self) -> Integration {
@@ -463,7 +508,8 @@ impl Installer {
             self.next_id.fetch_add(1, Ordering::Relaxed)
         )
         .to_lowercase();
-        let review = review(&id, action, &plan, &self.home, self.installed());
+        let mut review = review(&id, action, &plan, &self.home, self.installed());
+        review.dev_warning = self.dev_warning();
         *slot = Some(Pending { id, action, plan });
         review
     }
@@ -575,6 +621,7 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
         added: count(added),
         removed: count(removed),
         empty: plan.is_empty(),
+        dev_warning: None,
         findings: plan
             .findings
             .iter()

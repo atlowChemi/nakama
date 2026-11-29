@@ -2,6 +2,7 @@
 import { onMounted, useTemplateRef } from 'vue';
 
 import type { ConnectionStatus } from '../../bindings';
+import DevBuildWarning from './DevBuildWarning.vue';
 import DiffView from './DiffView.vue';
 import FileList from './FileList.vue';
 import { countsLabel, findingText, GUARANTEES, totalText } from './review';
@@ -73,6 +74,7 @@ function leave(): void {
     </div>
 
     <template v-if="review && !loading">
+      <DevBuildWarning v-if="review.dev_warning" action="connect" :warning="review.dev_warning" />
       <p v-if="!review.installed" class="connect-notice" data-test="not-installed">
         Claude Code’s settings folder was not found on this Mac. Connecting creates it, and sessions
         report once Claude Code runs.

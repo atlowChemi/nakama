@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ConfirmOutcome, Review } from '../../bindings';
 import { axeViolations } from '../../test-utils/axe';
 import DisconnectDialog from './DisconnectDialog.vue';
-import { disconnectReview, status } from './fixtures';
+import { DEV_WARNING, disconnectReview, status } from './fixtures';
 
 let wrapper: VueWrapper | null = null;
 let confirmed: unknown[] = [];
@@ -141,6 +141,19 @@ describe('DisconnectDialog', () => {
     await flushPromises();
     expect(view.emitted('disconnected')).toHaveLength(1);
     expect(view.emitted('busy')).toEqual([[true], [false]]);
+  });
+
+  it('warns on a development build that edits the real home', async () => {
+    mockInstaller({ preview: () => ({ ...disconnectReview(), dev_warning: DEV_WARNING }) });
+    const view = await render();
+    const warning = view.find('[data-test="dev-warning"]');
+    expect(warning.find('h3').text()).toBe('Development build: real settings');
+    expect(warning.find('[data-test="dev-warning-settings"]').text()).toBe(
+      'Disconnecting edits your real Claude Code settings, ~/.claude/settings.json.',
+    );
+    expect(warning.find('[data-test="dev-warning-helper"]').text()).toContain(DEV_WARNING.helper);
+    expect(warning.find('[data-test="dev-warning-records"]').text()).toContain(DEV_WARNING.records);
+    expect(await axeViolations(view.find('[data-test="disconnect-scrim"]').element)).toEqual([]);
   });
 
   it('passes axe in both themes, with the diffs open', async () => {

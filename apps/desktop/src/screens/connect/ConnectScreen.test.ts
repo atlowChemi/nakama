@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ConfirmOutcome, InstallerError, Review } from '../../bindings';
 import { axeViolations, rootElement } from '../../test-utils/axe';
 import ConnectScreen from './ConnectScreen.vue';
-import { connectReview, status } from './fixtures';
+import { connectReview, DEV_WARNING, status } from './fixtures';
 import { countsText } from './review';
 
 interface Calls {
@@ -302,6 +302,29 @@ describe('ConnectScreen', () => {
     const live = view.find('[data-test="live"]');
     expect(live.attributes('role')).toBe('status');
     expect(live.text()).toBe('');
+  });
+
+  it('warns on a development build that edits the real home', async () => {
+    mockInstaller();
+    const plain = await render();
+    expect(plain.find('[data-test="dev-warning"]').exists()).toBe(false);
+    plain.unmount();
+
+    mockInstaller({ preview: () => ({ ...connectReview(), dev_warning: DEV_WARNING }) });
+    const view = await render();
+    const warning = view.find('[data-test="dev-warning"]');
+    expect(warning.find('h2').text()).toBe('Development build: real settings');
+    expect(warning.find('[data-test="dev-warning-settings"]').text()).toBe(
+      'Connecting edits your real Claude Code settings, ~/.claude/settings.json.',
+    );
+    expect(warning.find('[data-test="dev-warning-helper"]').text()).toContain(
+      'target/debug/nakama',
+    );
+    expect(warning.find('[data-test="dev-warning-records"]').text()).toContain(
+      'the same folder the released app uses',
+    );
+    expect(warning.text()).toContain('NAKAMA_INSTALLER_HOME');
+    expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
   it('passes axe in both themes, folded and unfolded', async () => {

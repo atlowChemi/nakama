@@ -25,5 +25,12 @@
 - Without TypeScript 6, the Vue compiler resolves types that `defineProps<…>()` or
   `defineEmits<…>()` expand only from relative imports: declare the props type in the app (its
   properties may use package types).
+- Never let the installer touch the real `~/.claude`, `~/.claude.json`, `~/.nakama` or support
+  directory. Every agent run of a debug build (`pnpm tauri dev`, the built app) and every test that
+  reaches the installer must set `NAKAMA_INSTALLER_HOME` to a temporary folder: Claude Code's
+  config, `~/.nakama` and the install markers then all live inside it, and `CLAUDE_CONFIG_DIR` is
+  ignored. Point `NAKAMA_DATA_DIR` and `NAKAMA_SOCKET` there too. Without it, a debug build edits
+  the real home on purpose (the maintainer's own Connect) and warns about it on the review screen.
+  Rust tests use `Paths::for_home` with a temporary directory instead.
 - Plain CSS with tokens only. No Tailwind, no CSS-in-JS, no fonts or scripts loaded from the network.
 - Fixtures from real sessions must be stripped of prompts, paths, repo names and other private data.

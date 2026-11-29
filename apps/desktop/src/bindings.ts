@@ -140,6 +140,19 @@ export type ConnectionStatus = {
 };
 
 /**
+ *  Shown on a development build that edits the real home (no [`INSTALLER_HOME_ENV`]): what a
+ *  Connect or Disconnect from it touches. Paths are written with `~`.
+ */
+export type DevBuildWarning = {
+	/**  The real Claude Code settings file it edits. */
+	settings: string,
+	/**  The debug helper the hooks run (in `target/debug`). */
+	helper: string,
+	/**  Where Nakama's install records (markers) go: the support directory the released app uses. */
+	records: string,
+};
+
+/**
  *  The kind of an event, named as its body's `kind` tag. Not part of a batch: the store and the
  *  app use it to say what a session last did.
  */
@@ -257,6 +270,8 @@ export type Review = {
 	 *  from the files); such a plan is not empty and must still be confirmed.
 	 */
 	empty: boolean,
+	/**  Set on a development build pointed at the real home; `null` otherwise. */
+	dev_warning: DevBuildWarning | null,
 };
 
 /**  Which plan a review is for. */
