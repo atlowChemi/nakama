@@ -93,7 +93,7 @@ fn a_bad_line_is_reported_and_later_lines_still_read() {
     let results: Vec<_> = BatchReader::new(Cursor::new(stream)).collect();
     assert_eq!(results.len(), 3);
     assert_eq!(results[0].as_ref().expect("first is fine"), &sent[0]);
-    assert!(matches!(results[1], Err(FrameError::Json(_))));
+    assert!(matches!(results[1], Err(FrameError::Invalid(_))));
     assert_eq!(results[2].as_ref().expect("third is fine"), &sent[1]);
 }
 

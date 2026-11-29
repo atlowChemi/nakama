@@ -2,7 +2,8 @@
 //!
 //! A producer writes one [`Batch`] per line: compact JSON followed by `\n`. Compact JSON never
 //! contains a raw newline (newlines inside strings are escaped), so a line is always exactly one
-//! batch. The reader skips blank lines and accepts a trailing `\r`.
+//! batch. The reader skips blank lines and accepts a trailing `\r`. Each line is checked with
+//! [`validate_batch`] against the generated JSON Schema before it is deserialized.
 //!
 //! The only size check is the line cap, [`MAX_LINE_BYTES`] (16 MiB), which protects memory: no
 //! field is rejected for its length (spec question Q30). A line over the cap is rejected with
@@ -17,6 +18,7 @@ use std::io::{self, BufRead, Write};
 
 use crate::batch::Batch;
 use crate::limits::MAX_LINE_BYTES;
+use crate::validate::{ValidationError, validate_batch};
 
 /// Encodes `batch` as one framed line: compact JSON and a trailing `\n`.
 ///
@@ -38,14 +40,13 @@ pub fn write_batch<W: Write>(writer: &mut W, batch: &Batch) -> io::Result<()> {
     writer.write_all(&encode_batch(batch)?)
 }
 
-/// Decodes one line (without its `\n`; a trailing `\r` is ignored) into a [`Batch`].
-///
-/// This only parses. Validation against the schema's limits arrives with SCH-2.
+/// Decodes one line (without its `\n`; a trailing `\r` is ignored) into a [`Batch`], validating
+/// it against the generated JSON Schema first ([`validate_batch`]).
 ///
 /// # Errors
 ///
 /// Returns [`FrameError::LineTooLong`] if the line exceeds [`MAX_LINE_BYTES`], or
-/// [`FrameError::Json`] if it is not a valid batch.
+/// [`FrameError::Invalid`] if it is not a valid batch.
 pub fn decode_batch(line: &[u8]) -> Result<Batch, FrameError> {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     if line.len() > MAX_LINE_BYTES {
@@ -53,7 +54,7 @@ pub fn decode_batch(line: &[u8]) -> Result<Batch, FrameError> {
             limit: MAX_LINE_BYTES,
         });
     }
-    serde_json::from_slice(line).map_err(FrameError::Json)
+    validate_batch(line).map_err(FrameError::Invalid)
 }
 
 /// Reads framed batches from a stream, one per line.
@@ -91,8 +92,8 @@ impl<R: BufRead> BatchReader<R> {
     /// # Errors
     ///
     /// Returns [`FrameError::Io`] if reading fails, [`FrameError::LineTooLong`] if a line
-    /// exceeds the limit (the rest of that line is discarded), or [`FrameError::Json`] if a line
-    /// is not a valid batch.
+    /// exceeds the limit (the rest of that line is discarded), or [`FrameError::Invalid`] if a
+    /// line is not a valid batch.
     pub fn read_batch(&mut self) -> Result<Option<Batch>, FrameError> {
         loop {
             match self.read_line()? {
@@ -107,9 +108,7 @@ impl<R: BufRead> BatchReader<R> {
                     if line.iter().all(u8::is_ascii_whitespace) {
                         continue;
                     }
-                    return serde_json::from_slice(line)
-                        .map(Some)
-                        .map_err(FrameError::Json);
+                    return validate_batch(line).map(Some).map_err(FrameError::Invalid);
                 }
             }
         }
@@ -198,8 +197,9 @@ pub enum FrameError {
         /// The limit, in bytes.
         limit: usize,
     },
-    /// The line was not a valid batch.
-    Json(serde_json::Error),
+    /// The line was not a valid batch: not JSON, an unsupported schema version, or not matching
+    /// the schema.
+    Invalid(ValidationError),
 }
 
 impl fmt::Display for FrameError {
@@ -209,7 +209,7 @@ impl fmt::Display for FrameError {
             Self::LineTooLong { limit } => {
                 write!(formatter, "line exceeds the limit of {limit} bytes")
             }
-            Self::Json(error) => write!(formatter, "line is not a valid batch: {error}"),
+            Self::Invalid(error) => write!(formatter, "line is not a valid batch: {error}"),
         }
     }
 }
@@ -219,7 +219,7 @@ impl std::error::Error for FrameError {
         match self {
             Self::Io(error) => Some(error),
             Self::LineTooLong { .. } => None,
-            Self::Json(error) => Some(error),
+            Self::Invalid(error) => Some(error),
         }
     }
 }
