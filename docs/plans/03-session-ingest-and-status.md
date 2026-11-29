@@ -94,6 +94,8 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Blocked by:** ING-2
 - **Build:** Stale marking for sessions with no PID and no events for a configurable period; retention
   jobs for events (30 days) and ended sessions (7 days), both configurable.
+  After each retention pass, run `PRAGMA incremental_vacuum` (the store creates the database with
+  `auto_vacuum = INCREMENTAL`), so the file shrinks.
 - **Touches:** `crates/nakama-core/src/retention*`
 - **Tests:** Fake-clock tests for each rule.
 - **Done when:** Rules run on a schedule and on startup, and tests pass.

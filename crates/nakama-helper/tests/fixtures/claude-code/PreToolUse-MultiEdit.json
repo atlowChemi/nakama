@@ -1,0 +1,16 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "tool_name": "MultiEdit",
+  "tool_input": {
+    "file_path": "/work/project/src/parser.rs",
+    "edits": [
+      { "old_string": "PRIVATE-old-1", "new_string": "PRIVATE-new-1" },
+      { "old_string": "PRIVATE-old-2", "new_string": "PRIVATE-new-2", "replace_all": true }
+    ]
+  },
+  "tool_use_id": "toolu_0005"
+}

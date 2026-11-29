@@ -1,0 +1,468 @@
+//! Golden tests for the hook mapping (PRD 04 AC-1, AC-2, AC-7).
+//!
+//! Each fixture in `tests/fixtures/claude-code/` is a sanitized hook payload named after its hook
+//! (`PreToolUse-Bash.json` is a `PreToolUse` payload); next to it, `<name>.event.json` is the
+//! event it must produce. Every value the helper must never forward contains `PRIVATE`. Run with
+//! `UPDATE_GOLDEN=1` to rewrite the expected events after a deliberate change, and review the
+//! diff.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use nakama_schema::framing::encode_batch;
+use nakama_schema::limits::{ELLIPSIS, PROMPT_PREVIEW_CHARS};
+use nakama_schema::{Batch, EventBody, ToolOutcome};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::hook::parse_payload;
+
+/// Every hook this task maps (PRD 04 AC-1: each has at least one fixture).
+const MAPPED_HOOKS: [&str; 8] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+];
+
+/// Marks every fixture value that must never be forwarded.
+const PRIVATE: &str = "PRIVATE";
+
+/// The fields an event may carry (PRD 04 AC-7), as paths from the event's root. Body fields are
+/// listed per kind.
+const ENVELOPE_FIELDS: [&str; 10] = [
+    "schema_version",
+    "id",
+    "timestamp_us",
+    "session.source",
+    "session.id",
+    "tool.kind",
+    "pid",
+    "cwd",
+    "inbox_socket",
+    "body.kind",
+];
+
+fn body_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "session.started" | "session.updated" => {
+            &["title", "transcript_path", "permission_mode", "effort"]
+        }
+        "turn.started" => &[
+            "prompt_id",
+            "prompt_preview",
+            "title",
+            "permission_mode",
+            "effort",
+        ],
+        "tool.started" => &["tool_use_id", "tool_name", "summary"],
+        "tool.finished" => &["tool_use_id", "tool_name", "outcome"],
+        "turn.finished" => &["last_message_preview"],
+        "turn.failed" => &["error"],
+        "session.ended" => &["reason"],
+        _ => &[],
+    }
+}
+
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code")
+}
+
+/// Every payload fixture: (file stem, hook name, payload bytes).
+fn fixtures() -> Vec<(String, String, Vec<u8>)> {
+    let mut fixtures: Vec<_> = fs::read_dir(fixtures_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "json")
+                && !path.to_string_lossy().ends_with(".event.json")
+        })
+        .map(|path| {
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let hook = stem.split('-').next().unwrap().to_owned();
+            (stem, hook, fs::read(&path).unwrap())
+        })
+        .collect();
+    fixtures.sort();
+    fixtures
+}
+
+fn envelope() -> Envelope {
+    Envelope {
+        id: "00000000000000000000000000000001".into(),
+        timestamp: Timestamp::from_micros(1_764_400_000_000_000),
+        pid: 4242,
+        inbox_socket: Some("/tmp/cc-socks/4242.sock".into()),
+        tool: ReportingTool::ClaudeCode,
+    }
+}
+
+fn map(hook_name: &str, payload: &[u8]) -> Option<SessionEvent> {
+    to_event(
+        hook_name,
+        parse_payload(&mut payload.to_vec()).unwrap(),
+        envelope(),
+    )
+}
+
+fn map_json(hook_name: &str, payload: &Value) -> Option<SessionEvent> {
+    map(hook_name, payload.to_string().as_bytes())
+}
+
+/// Every path to a leaf value in `value`, joined with dots.
+fn leaf_paths(value: &Value, prefix: &str, paths: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                leaf_paths(child, &path, paths);
+            }
+        }
+        _ => {
+            paths.insert(prefix.to_owned());
+        }
+    }
+}
+
+/// Fails if `event` carries a field outside the allowlist or anything marked [`PRIVATE`]
+/// (PRD 04 AC-7).
+fn assert_only_allowlisted(event: &SessionEvent, context: &str) {
+    let value = serde_json::to_value(event).unwrap();
+    let mut paths = BTreeSet::new();
+    leaf_paths(&value, "", &mut paths);
+    let allowed: BTreeSet<String> = ENVELOPE_FIELDS
+        .iter()
+        .map(|field| (*field).to_owned())
+        .chain(
+            body_fields(event.body.kind())
+                .iter()
+                .map(|field| format!("body.{field}")),
+        )
+        .collect();
+    let outside: Vec<_> = paths.difference(&allowed).collect();
+    assert!(
+        outside.is_empty(),
+        "{context}: fields outside the allowlist: {outside:?}"
+    );
+    let text = value.to_string();
+    assert!(
+        !text.contains(PRIVATE),
+        "{context}: forwarded private data: {text}"
+    );
+}
+
+#[test]
+fn golden_events_for_every_fixture() {
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let fixtures = fixtures();
+    for hook in MAPPED_HOOKS {
+        assert!(
+            fixtures
+                .iter()
+                .any(|(_, fixture_hook, _)| fixture_hook == hook),
+            "no fixture for {hook}"
+        );
+    }
+    for (stem, hook, payload) in fixtures {
+        let event = map(&hook, &payload).unwrap_or_else(|| panic!("{stem}: no event"));
+        let actual = serde_json::to_value(&event).unwrap();
+        let expected_path = fixtures_dir().join(format!("{stem}.event.json"));
+        if update {
+            let mut text = serde_json::to_string_pretty(&actual).unwrap();
+            text.push('\n');
+            fs::write(&expected_path, text).unwrap();
+            continue;
+        }
+        let expected: Value = serde_json::from_slice(
+            &fs::read(&expected_path)
+                .unwrap_or_else(|error| panic!("{}: {error}", expected_path.display())),
+        )
+        .unwrap();
+        assert_eq!(actual, expected, "{stem}");
+    }
+}
+
+#[test]
+fn every_fixture_forwards_only_allowlisted_fields() {
+    for (stem, hook, payload) in fixtures() {
+        let event = map(&hook, &payload).unwrap();
+        assert_only_allowlisted(&event, &stem);
+    }
+}
+
+#[test]
+fn unknown_fields_and_types_never_leave() {
+    let payload = json!({
+        "session_id": "s",
+        "cwd": "/work",
+        "transcript_path": "/t.jsonl",
+        "permission_mode": "default",
+        "effort": {"level": "PRIVATE-effort"},
+        "session_title": ["PRIVATE-title"],
+        "prompt_id": 7,
+        "prompt": "hello",
+        "tool_name": "Bash",
+        "tool_use_id": "toolu_1",
+        "tool_input": {"command": "ls", "secret": "PRIVATE-input"},
+        "tool_response": {"stdout": "PRIVATE-output"},
+        "last_assistant_message": "done",
+        "error": "rate_limit",
+        "reason": "clear",
+        "PRIVATE-field": "PRIVATE-value",
+        "nested": {"PRIVATE": {"deeper": ["PRIVATE"]}},
+    });
+    for hook in MAPPED_HOOKS {
+        let event = map_json(hook, &payload).unwrap_or_else(|| panic!("{hook}: no event"));
+        assert_only_allowlisted(&event, hook);
+    }
+}
+
+#[test]
+fn large_tool_output_is_stripped() {
+    // PRD 04 AC-2: 1 MB of command output produces an event under 4 KB with none of it.
+    let output = format!("{PRIVATE}-output\n").repeat(70_000);
+    assert!(output.len() >= 1024 * 1024);
+    let payload = json!({
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/.claude/session.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat big.log"},
+        "tool_response": {"stdout": output, "stderr": output, "interrupted": false},
+        "tool_use_id": "toolu_0001",
+    });
+    let event = map_json("PostToolUse", &payload).unwrap();
+    let line = encode_batch(&Batch::from(event.clone())).unwrap();
+    assert!(line.len() < 4096, "{} bytes", line.len());
+    assert!(!String::from_utf8(line).unwrap().contains(PRIVATE));
+    assert_only_allowlisted(&event, "PostToolUse");
+}
+
+#[test]
+fn prompt_preview_is_cut_and_the_rest_never_leaves() {
+    let prompt = format!("{} {PRIVATE}", "word ".repeat(PROMPT_PREVIEW_CHARS));
+    let event = map_json(
+        "UserPromptSubmit",
+        &json!({"session_id": "s", "prompt": prompt}),
+    )
+    .unwrap();
+    let EventBody::TurnStarted(body) = &event.body else {
+        panic!("{event:?}");
+    };
+    let preview = body.prompt_preview.as_deref().unwrap();
+    assert_eq!(preview.chars().count(), PROMPT_PREVIEW_CHARS);
+    assert!(preview.ends_with(ELLIPSIS));
+    assert_only_allowlisted(&event, "UserPromptSubmit");
+}
+
+#[test]
+fn last_message_preview_is_cut() {
+    let message = format!("{}{PRIVATE}", "é".repeat(600));
+    let event = map_json(
+        "Stop",
+        &json!({"session_id": "s", "last_assistant_message": message}),
+    )
+    .unwrap();
+    let EventBody::TurnFinished(body) = &event.body else {
+        panic!("{event:?}");
+    };
+    let preview = body.last_message_preview.as_deref().unwrap();
+    assert_eq!(preview, format!("{}{ELLIPSIS}", "é".repeat(499)));
+    assert_only_allowlisted(&event, "Stop");
+}
+
+#[test]
+fn tool_hooks_need_a_tool_name() {
+    for hook in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
+        for payload in [
+            json!({"session_id": "s", "tool_use_id": "toolu_1"}),
+            json!({"session_id": "s", "tool_name": "", "tool_use_id": "toolu_1"}),
+            json!({"session_id": "s", "tool_name": 7, "tool_use_id": "toolu_1"}),
+        ] {
+            assert!(map_json(hook, &payload).is_none(), "{hook} {payload}");
+        }
+    }
+}
+
+#[test]
+fn tool_finished_outcome_follows_the_hook() {
+    let payload = json!({"session_id": "s", "tool_name": "Read", "tool_use_id": "toolu_1"});
+    for (hook, outcome) in [
+        ("PostToolUse", ToolOutcome::Succeeded),
+        ("PostToolUseFailure", ToolOutcome::Failed),
+    ] {
+        let EventBody::ToolFinished(body) = map_json(hook, &payload).unwrap().body else {
+            panic!("{hook}");
+        };
+        assert_eq!(body.outcome, outcome);
+        assert_eq!(body.tool_use_id.as_deref(), Some("toolu_1"));
+    }
+}
+
+#[test]
+fn unmapped_hooks_send_nothing() {
+    let payload = json!({"session_id": "s", "tool_name": "Bash", "message": "x"});
+    for hook in [
+        "PermissionRequest",
+        "Notification",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact",
+        "PostToolBatch",
+        "Elicitation",
+        "stop",
+        "",
+    ] {
+        assert!(map_json(hook, &payload).is_none(), "{hook}");
+    }
+}
+
+#[test]
+fn needs_a_session_id() {
+    for payload in [
+        json!({}),
+        json!({"session_id": ""}),
+        json!({"session_id": "  "}),
+        json!({"session_id": 7}),
+        json!({"session_id": null}),
+        json!({"cwd": "/work"}),
+    ] {
+        for hook in MAPPED_HOOKS {
+            assert!(map_json(hook, &payload).is_none(), "{hook} {payload}");
+        }
+    }
+}
+
+#[test]
+fn carries_the_envelope() {
+    let event = map_json("Stop", &json!({"session_id": "abc", "cwd": "/work"})).unwrap();
+    assert_eq!(event.session.id, "abc");
+    assert_eq!(event.session.source, Source::ClaudeCode);
+    assert_eq!(event.tool, ReportingTool::ClaudeCode);
+    assert_eq!(event.cwd.as_deref(), Some("/work"));
+    assert_eq!(event.pid, Some(4242));
+    assert_eq!(
+        event.inbox_socket.as_deref(),
+        Some("/tmp/cc-socks/4242.sock")
+    );
+    assert_eq!(event.schema_version, SCHEMA_VERSION);
+    assert_eq!(event.parent_session, None);
+}
+
+#[test]
+fn session_start_by_source() {
+    // A compaction can fire `SessionStart` mid-turn; `session.started` would end the turn.
+    for (source, kind) in [
+        (Some("startup"), "session.started"),
+        (Some("resume"), "session.started"),
+        (Some("clear"), "session.started"),
+        (None, "session.started"),
+        (Some("compact"), "session.updated"),
+    ] {
+        let mut payload = json!({
+            "session_id": "s",
+            "transcript_path": "/t.jsonl",
+            "permission_mode": "plan",
+            "effort": "high",
+            "session_title": "Title",
+            "model": "PRIVATE-model",
+        });
+        if let Some(source) = source {
+            payload["source"] = json!(source);
+        }
+        let event = map_json("SessionStart", &payload).unwrap();
+        assert_eq!(event.body.kind(), kind, "{source:?}");
+        assert_only_allowlisted(&event, kind);
+        let body = serde_json::to_value(&event.body).unwrap();
+        for (field, value) in [
+            ("title", "Title"),
+            ("transcript_path", "/t.jsonl"),
+            ("permission_mode", "plan"),
+            ("effort", "high"),
+        ] {
+            assert_eq!(body[field], value, "{source:?} {field}");
+        }
+    }
+}
+
+#[test]
+fn a_lone_surrogate_costs_only_that_character() {
+    // `JSON.stringify` writes `\ud83d` alone when it slices text inside an emoji.
+    let payload = br#"{"session_id": "s", "last_assistant_message": "ok \ud83d",
+        "tool_response": {"stdout": "\udc00 PRIVATE"}, "error": "\ud83d"}"#;
+    let event = map("Stop", payload).unwrap();
+    let EventBody::TurnFinished(body) = &event.body else {
+        panic!("{event:?}");
+    };
+    assert_eq!(body.last_message_preview.as_deref(), Some("ok \u{fffd}"));
+
+    let payload = br#"{"session_id": "s", "tool_name": "Bash",
+        "tool_input": {"command": "echo \ud83d\ude00 \ud83d"}}"#;
+    let EventBody::ToolStarted(body) = map("PreToolUse", payload).unwrap().body else {
+        panic!("PreToolUse");
+    };
+    assert_eq!(body.summary.as_deref(), Some("echo \u{1f600} \u{fffd}"));
+}
+
+#[test]
+fn large_tool_input_is_stripped() {
+    // AC-2 on the input side: a file's content or a multi-edit's strings never leave.
+    let content = format!("{PRIVATE}-content\n").repeat(70_000);
+    for (tool_name, input) in [
+        (
+            "Write",
+            json!({"file_path": "/work/big.txt", "content": content}),
+        ),
+        (
+            "MultiEdit",
+            json!({"file_path": "/work/big.txt", "edits": [
+                {"old_string": content, "new_string": content, "replace_all": false},
+            ]}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/work/big.txt", "old_string": content, "new_string": content}),
+        ),
+    ] {
+        let payload = json!({
+            "session_id": "s",
+            "tool_name": tool_name,
+            "tool_use_id": "toolu_1",
+            "tool_input": input,
+        });
+        for hook in ["PreToolUse", "PostToolUse"] {
+            let event = map_json(hook, &payload).unwrap();
+            let line = encode_batch(&Batch::from(event.clone())).unwrap();
+            assert!(
+                line.len() < 4096,
+                "{tool_name} {hook}: {} bytes",
+                line.len()
+            );
+            assert_only_allowlisted(&event, tool_name);
+        }
+        let EventBody::ToolStarted(body) = map_json("PreToolUse", &payload).unwrap().body else {
+            panic!("{tool_name}");
+        };
+        assert_eq!(body.summary.as_deref(), Some("/work/big.txt"));
+    }
+}
+
+#[test]
+fn carries_the_reporting_tool() {
+    let mut envelope = envelope();
+    envelope.tool = ReportingTool::ClaudeCodeBackgroundJob;
+    let payload = parse_payload(&mut br#"{"session_id": "s"}"#.to_vec()).unwrap();
+    let event = to_event("Stop", payload, envelope).unwrap();
+    assert_eq!(event.tool, ReportingTool::ClaudeCodeBackgroundJob);
+}

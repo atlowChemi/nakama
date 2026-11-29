@@ -1,0 +1,19 @@
+{
+  "body": {
+    "kind": "turn.finished",
+    "last_message_preview": "The parser now accepts trailing commas, and its tests pass."
+  },
+  "cwd": "/work/project",
+  "id": "00000000000000000000000000000001",
+  "inbox_socket": "/tmp/cc-socks/4242.sock",
+  "pid": 4242,
+  "schema_version": 1,
+  "session": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "source": "claude-code"
+  },
+  "timestamp_us": 1764400000000000,
+  "tool": {
+    "kind": "claude_code"
+  }
+}

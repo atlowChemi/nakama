@@ -1,6 +1,7 @@
 //! Ordering keys and last-writer-wins facts (spec question Q3).
 
 use nakama_schema::{EventBody, SessionEvent, Timestamp};
+use serde::{Deserialize, Serialize};
 
 /// Where an event sits in its session's history: the producer's microsecond timestamp, then the
 /// hook precedence of its kind ([`precedence`]) to break ties.
@@ -8,7 +9,7 @@ use nakama_schema::{EventBody, SessionEvent, Timestamp};
 /// Keys compare by timestamp first and precedence second. An event is *older* than another when
 /// its key is strictly smaller; two events with equal keys are not older than each other, so the
 /// one applied last wins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OrderKey {
     timestamp: Timestamp,
     precedence: u8,
@@ -70,7 +71,7 @@ pub const fn precedence(body: &EventBody) -> u8 {
 /// Each fact is its own kind of state: it keeps the value from the newest event that carried it,
 /// whatever other events arrived since. A late event can still fill in a fact no newer event has
 /// set, but never overwrites a newer value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact<T> {
     slot: Option<(T, OrderKey)>,
 }
