@@ -27,6 +27,8 @@ fn at(micros: u64, body: EventBody) -> SessionEvent {
         pid: None,
         cwd: None,
         project_dir: None,
+        host_session_id: None,
+        host_title: None,
         parent_session: None,
         inbox_socket: None,
         body,
@@ -60,6 +62,7 @@ fn tool_finished(id: Option<&str>) -> EventBody {
         tool_use_id: id.map(str::to_owned),
         tool_name: "Bash".to_owned(),
         outcome: ToolOutcome::Succeeded,
+        child_session: None,
     })
 }
 
@@ -1155,4 +1158,146 @@ fn last_event_kind_is_the_newest_events_kind() {
 
     let ended = run(&mid_turn([at(40, session_ended())]));
     assert_eq!(ended.last_event_kind(), EventKind::SessionEnded);
+}
+
+// --- Host sessions, titles and parents (Claude Desktop) ---
+
+fn hosted(micros: u64, host: &str, host_title: Option<&str>, body: EventBody) -> SessionEvent {
+    SessionEvent {
+        host_session_id: Some(host.to_owned()),
+        host_title: host_title.map(str::to_owned),
+        ..at(micros, body)
+    }
+}
+
+fn titled_prompt(title: &str) -> EventBody {
+    EventBody::TurnStarted(TurnStarted {
+        title: Some(title.to_owned()),
+        ..TurnStarted::default()
+    })
+}
+
+const HOST: &str = "local_00000000-0000-4000-8000-000000000001";
+
+#[test]
+fn the_title_is_the_custom_one_then_the_host_one_then_the_given_one() {
+    let other = SessionKey {
+        source: Source::ClaudeCode,
+        id: "parent".to_owned(),
+    };
+    let link_at = super::OrderKey::of(&at(1, prompt()));
+
+    // Only the title the starting call gave it.
+    let mut state = replay(&[at(10, prompt())]).unwrap();
+    assert_eq!(state.title(), None);
+    assert!(state.link_parent(&other, Some("Given title".to_owned()), link_at));
+    assert_eq!(state.title(), Some("Given title"));
+
+    // Desktop's title beats it.
+    state.apply(&hosted(20, HOST, Some("Desktop title"), prompt()));
+    assert_eq!(state.title(), Some("Desktop title"));
+
+    // A custom title beats both, whenever it arrived.
+    state.apply(&at(15, titled_prompt("Custom title")));
+    assert_eq!(state.title(), Some("Custom title"));
+
+    // Blank titles are skipped.
+    let state = replay(&[hosted(10, HOST, Some(" "), titled_prompt("  "))]).unwrap();
+    assert_eq!(state.title(), None);
+}
+
+#[test]
+fn the_host_session_stays_where_the_session_started() {
+    let state = replay(&[
+        hosted(
+            20,
+            "local_00000000-0000-4000-8000-000000000002",
+            None,
+            prompt(),
+        ),
+        hosted(10, HOST, None, prompt()),
+        at(30, prompt()),
+    ])
+    .unwrap();
+    assert_eq!(
+        state.facts().host_session_id.get().map(String::as_str),
+        Some(HOST),
+        "the oldest event's, until a session start reports one"
+    );
+    let resumed = replay(&[
+        hosted(10, HOST, None, prompt()),
+        hosted(
+            40,
+            "local_00000000-0000-4000-8000-000000000003",
+            None,
+            session_started(),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        resumed.facts().host_session_id.get().map(String::as_str),
+        Some("local_00000000-0000-4000-8000-000000000003"),
+        "a resumed process moves to its new host session"
+    );
+}
+
+#[test]
+fn a_starting_call_records_the_session_it_started() {
+    let call = |micros, title: &str| {
+        at(
+            micros,
+            EventBody::ToolFinished(ToolFinished {
+                tool_use_id: Some(format!("call-{micros}")),
+                tool_name: "mcp__ccd_session__start_session".to_owned(),
+                outcome: ToolOutcome::Succeeded,
+                child_session: Some(nakama_schema::ChildSession {
+                    host_session_id: HOST.to_owned(),
+                    title: Some(title.to_owned()),
+                }),
+            }),
+        )
+    };
+    for events in [
+        [call(10, "Old"), call(20, "New")],
+        [call(20, "New"), call(10, "Old")],
+    ] {
+        let state = replay(&events).unwrap();
+        let started = state.facts().child_sessions.get(HOST).unwrap();
+        assert_eq!(started.get().unwrap().title.as_deref(), Some("New"));
+        assert_eq!(
+            state.status(),
+            Status::Working,
+            "still an ordinary tool call"
+        );
+    }
+}
+
+#[test]
+fn the_newest_link_wins_and_the_reported_parent_is_the_fallback() {
+    let parent = |id: &str| SessionKey {
+        source: Source::ClaudeCode,
+        id: id.to_owned(),
+    };
+    let key_at = |micros| super::OrderKey::of(&at(micros, prompt()));
+    let mut state = replay(&[SessionEvent {
+        parent_session: Some(parent("dispatcher")),
+        ..at(10, prompt())
+    }])
+    .unwrap();
+    assert_eq!(state.parent(), Some(&parent("dispatcher")));
+
+    assert!(state.link_parent(&parent("newer"), None, key_at(20)));
+    assert!(
+        !state.link_parent(&parent("older"), None, key_at(5)),
+        "older call"
+    );
+    assert!(
+        !state.link_parent(&parent("newer"), None, key_at(20)),
+        "same call again"
+    );
+    assert!(
+        !state.link_parent(&key(), None, key_at(30)),
+        "never its own parent"
+    );
+    assert_eq!(state.parent(), Some(&parent("newer")));
 }

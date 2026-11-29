@@ -6,7 +6,7 @@
 //!
 //! Two things are sized here:
 //!
-//! - The two preview fields, which the helper cuts with [`truncate_chars`] to keep events small
+//! - The two preview fields and a host app's session titles ([`HOST_TITLE_CHARS`]), which the helper cuts with [`truncate_chars`] to keep events small
 //!   signals. The full text is in the transcript, which the conversation view reads in place.
 //! - [`MAX_LINE_BYTES`], a single generous cap on one framed line that protects the backend's
 //!   memory.
@@ -18,6 +18,11 @@ pub const PROMPT_PREVIEW_CHARS: usize = 500;
 /// Length the helper cuts `turn.finished`'s last message preview to, in characters. The helper
 /// cuts this; the full text is in the transcript.
 pub const LAST_MESSAGE_PREVIEW_CHARS: usize = 500;
+
+/// Length the helper cuts a host app's session title to, in characters: the envelope's
+/// `host_title` and a started session's title. These come from the environment and from a tool's
+/// input, so the helper bounds them like the previews; a custom `session_title` travels in full.
+pub const HOST_TITLE_CHARS: usize = 200;
 
 /// Maximum size of one framed line (one batch), in bytes, newline excluded.
 ///

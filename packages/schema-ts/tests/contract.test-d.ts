@@ -11,6 +11,7 @@ import type {
   AttentionOption,
   AttentionRequest,
   Batch,
+  ChildSession,
   EventBody,
   Message,
   Plan,
@@ -54,9 +55,18 @@ describe('session event envelope', () => {
       pid?: number | null;
       cwd?: string | null;
       project_dir?: string | null;
+      host_session_id?: string | null;
+      host_title?: string | null;
       parent_session?: SessionKey | null;
       inbox_socket?: string | null;
       body: EventBody;
+    }>();
+  });
+
+  test('a started session is a host session id and an optional title', () => {
+    expectTypeOf<ChildSession>().toEqualTypeOf<{
+      host_session_id: string;
+      title?: string | null;
     }>();
   });
 
@@ -150,6 +160,7 @@ describe('event bodies', () => {
       tool_use_id?: string | null;
       tool_name: string;
       outcome: ToolOutcome;
+      child_session?: ChildSession | null;
     }>();
   });
 

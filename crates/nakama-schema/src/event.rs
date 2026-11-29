@@ -39,6 +39,18 @@ pub struct SessionEvent {
     /// older producers and agents without one leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_dir: Option<String>,
+    /// The id of the host app's session that runs this agent, such as Claude Desktop's
+    /// `local_<uuid>` (`CLAUDE_CODE_HOST_SESSION_ID`). One host session can hold several agent
+    /// sessions over its life (`/clear` starts a new one in the same process). The backend links a
+    /// session to the session that started it through this id ([`ToolFinished::child_session`]).
+    /// Optional: sessions not run by a host app, older producers and other agents leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_session_id: Option<String>,
+    /// The host app's title for the session (`CLAUDE_CODE_SESSION_NAME`), such as the title Claude
+    /// Desktop generated, as it stood when the agent process started. Cut by the producer to
+    /// [`crate::limits::HOST_TITLE_CHARS`]. Optional, like `host_session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_title: Option<String>,
     /// The session that started this one, such as the dispatcher of a background job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<SessionKey>,
@@ -418,6 +430,23 @@ pub struct ToolFinished {
     pub tool_name: String,
     /// Whether the call succeeded. Tool output is never forwarded.
     pub outcome: ToolOutcome,
+    /// The host app session this call started, when the call was the host's own tool for starting
+    /// one (Claude Desktop's `start_session` or `hand_off_to_session`) and it succeeded. Only the
+    /// new session's id and title are taken from the call; nothing else of its input or output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session: Option<ChildSession>,
+}
+
+/// A host app session that another session started ([`ToolFinished::child_session`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ChildSession {
+    /// The new session's host session id: the `host_session_id` its own events will carry.
+    pub host_session_id: String,
+    /// The title it was started with, cut by the producer to
+    /// [`crate::limits::HOST_TITLE_CHARS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// How a tool call ended.

@@ -576,6 +576,55 @@ fn the_project_folder_is_read_from_claude_project_dir() {
     }
 }
 
+#[test]
+fn the_host_session_is_read_from_the_environment() {
+    const ID: &str = "local_00000000-0000-4000-8000-000000000001";
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let long_title = "a".repeat(nakama_schema::limits::HOST_TITLE_CHARS + 10);
+    for (id, title, expected_id, expected_title) in [
+        (
+            Some(ID),
+            Some("Fix login bug"),
+            Some(ID),
+            Some("Fix login bug".to_owned()),
+        ),
+        (
+            Some(ID),
+            Some("  Fix login bug \n"),
+            Some(ID),
+            Some("Fix login bug".to_owned()),
+        ),
+        (Some(""), Some(""), None, None),
+        (Some(" "), Some(" \t"), None, None),
+        (None, None, None, None),
+        (
+            Some(ID),
+            Some(long_title.as_str()),
+            Some(ID),
+            Some(format!(
+                "{}…",
+                "a".repeat(nakama_schema::limits::HOST_TITLE_CHARS - 1)
+            )),
+        ),
+    ] {
+        let received = reading_listener(&socket);
+        let mut command = delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket)));
+        if let Some(id) = id {
+            command.env("CLAUDE_CODE_HOST_SESSION_ID", id);
+        }
+        if let Some(title) = title {
+            command.env("CLAUDE_CODE_SESSION_NAME", title);
+        }
+        let (output, _) = run(command, PAYLOAD.as_bytes());
+        assert_silent_success(&output);
+        let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(event.host_session_id.as_deref(), expected_id, "{id:?}");
+        assert_eq!(event.host_title, expected_title, "{title:?}");
+        std::fs::remove_file(&socket).unwrap();
+    }
+}
+
 /// Writes the guard script Nakama installs (INS-2) into `dir`, pointing at `helper`.
 fn installed_guard(dir: &Path, helper: &Path) -> PathBuf {
     let guard = dir.join("nakama-hook");

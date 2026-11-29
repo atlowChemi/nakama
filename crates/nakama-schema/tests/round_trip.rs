@@ -40,6 +40,7 @@ fn every_kind_round_trips_with_only_required_fields() {
             tool_use_id: None,
             tool_name: "Read".to_owned(),
             outcome: nakama_schema::ToolOutcome::Succeeded,
+            child_session: None,
         }),
         EventBody::AttentionRequested(AttentionRequested {
             tool_use_id: None,
@@ -58,6 +59,8 @@ fn every_kind_round_trips_with_only_required_fields() {
         event.pid = None;
         event.cwd = None;
         event.project_dir = None;
+        event.host_session_id = None;
+        event.host_title = None;
         event.parent_session = None;
         event.inbox_socket = None;
         round_trip(&event);
@@ -67,6 +70,8 @@ fn every_kind_round_trips_with_only_required_fields() {
             "pid",
             "cwd",
             "project_dir",
+            "host_session_id",
+            "host_title",
             "parent_session",
             "inbox_socket",
         ] {
@@ -129,6 +134,8 @@ fn body_is_nested_under_body_not_flattened() {
         "pid",
         "cwd",
         "project_dir",
+        "host_session_id",
+        "host_title",
         "parent_session",
         "inbox_socket",
         "body",
@@ -164,6 +171,8 @@ fn envelope_wire_shape() {
             "pid": 4242,
             "cwd": "/tmp/project/src",
             "project_dir": "/tmp/project",
+            "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+            "host_title": "Fix login bug",
             "parent_session": { "source": "claude-code", "id": "session-0" },
             "inbox_socket": "/tmp/inbox.sock",
             "body": { "kind": "session.started" }

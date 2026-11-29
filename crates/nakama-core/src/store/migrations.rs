@@ -56,8 +56,31 @@ CREATE TABLE meta (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Version 2: the host session index (`store::links`). Both tables are derived from the events
+/// and rebuilt with `sessions`; `STATE_FORMAT` 4 makes the first open after this migration
+/// rebuild them.
+const V2: &str = "
+-- Host app session ids (Claude Desktop's local_<uuid>) and the sessions whose events carried
+-- them. One host session can hold several sessions (`/clear` starts a new one).
+CREATE TABLE session_hosts (
+    host_session_id TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    session_id      TEXT NOT NULL,
+    PRIMARY KEY (host_session_id, source, session_id)
+) STRICT, WITHOUT ROWID;
+
+-- Host sessions a session started (Claude Desktop's start_session): the started host session id
+-- and the starting session.
+CREATE TABLE session_children (
+    host_session_id TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    session_id      TEXT NOT NULL,
+    PRIMARY KEY (host_session_id, source, session_id)
+) STRICT, WITHOUT ROWID;
+";
+
 /// The store's migrations, oldest first.
-pub(super) const MIGRATIONS: &[&str] = &[V1];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2];
 
 /// The database version this build writes: the number of migrations.
 #[must_use]

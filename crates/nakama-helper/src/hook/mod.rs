@@ -5,6 +5,7 @@
 //! framed batch. Every failure ends the run quietly: a missing or malformed payload sends nothing,
 //! and an unreachable app is not retried.
 
+mod desktop;
 mod lenient;
 mod mapping;
 mod payload;
@@ -72,6 +73,8 @@ pub fn run(hook_name: &str) {
         // The guard `exec`s the helper, so its parent is the agent (FR-5).
         pid: std::os::unix::process::parent_id(),
         project_dir: project_dir(),
+        host_session_id: desktop::host_session_id(),
+        host_title: desktop::host_title(),
         inbox_socket: inbox_socket(),
         tool: reporting_tool(),
     };

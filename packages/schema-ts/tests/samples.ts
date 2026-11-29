@@ -21,6 +21,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -53,6 +55,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -104,6 +108,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -133,6 +139,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -166,6 +174,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -197,6 +207,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -206,7 +218,11 @@ export const samples = [
           "kind": "tool.finished",
           "tool_use_id": "tool-1",
           "tool_name": "Bash",
-          "outcome": "failed"
+          "outcome": "failed",
+          "child_session": {
+            "host_session_id": "local_00000000-0000-4000-8000-000000000002",
+            "title": "Write the docs"
+          }
         }
       }
     ]
@@ -228,6 +244,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -272,6 +290,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -301,6 +321,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"
@@ -330,6 +352,8 @@ export const samples = [
         "pid": 4242,
         "cwd": "/tmp/project/src",
         "project_dir": "/tmp/project",
+        "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+        "host_title": "Fix login bug",
         "parent_session": {
           "source": "claude-code",
           "id": "session-0"

@@ -61,6 +61,8 @@ pub fn event_with(session: &str, id: &str, micros: u64, preview: Option<String>)
         pid: Some(4242),
         cwd: Some("/work/project".to_owned()),
         project_dir: Some("/work/project".to_owned()),
+        host_session_id: None,
+        host_title: None,
         parent_session: None,
         inbox_socket: None,
         body: EventBody::TurnStarted(TurnStarted {

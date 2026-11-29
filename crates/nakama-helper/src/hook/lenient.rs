@@ -13,7 +13,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use nakama_schema::limits::{
-    ELLIPSIS, LAST_MESSAGE_PREVIEW_CHARS, PROMPT_PREVIEW_CHARS, truncate_chars,
+    ELLIPSIS, HOST_TITLE_CHARS, LAST_MESSAGE_PREVIEW_CHARS, PROMPT_PREVIEW_CHARS, truncate_chars,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -41,6 +41,17 @@ pub fn message_preview<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     deserializer.deserialize_any(Text(Shape::Preview(LAST_MESSAGE_PREVIEW_CHARS)))
+}
+
+/// A host app's session title: the text cut to [`HOST_TITLE_CHARS`].
+pub fn host_title<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    deserializer.deserialize_any(Text(Shape::Preview(HOST_TITLE_CHARS)))
+}
+
+/// `text` shaped as [`host_title`] reads it: trimmed and cut to [`HOST_TITLE_CHARS`], `None` when
+/// blank. For a title that comes from the environment rather than the payload.
+pub fn cap_host_title(text: &str) -> Option<String> {
+    Shape::Preview(HOST_TITLE_CHARS).apply(text)
 }
 
 /// A JSON object read as `T`; anything else reads as absent.
@@ -192,12 +203,12 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
     }
 }
 
-fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+pub(super) fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
     Ok(())
 }
 
-fn skip_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+pub(super) fn skip_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
     while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
     Ok(())
 }
@@ -290,6 +301,19 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn host_title_is_trimmed_and_cut_to_the_schema_limit() {
+        let long = "é".repeat(HOST_TITLE_CHARS * 2);
+        let title = cap_host_title(&long).unwrap();
+        assert_eq!(title.chars().count(), HOST_TITLE_CHARS);
+        assert!(title.ends_with(ELLIPSIS));
+        assert_eq!(
+            cap_host_title("  Fix login bug \n").as_deref(),
+            Some("Fix login bug")
+        );
+        assert_eq!(cap_host_title(" \t "), None);
     }
 
     #[test]

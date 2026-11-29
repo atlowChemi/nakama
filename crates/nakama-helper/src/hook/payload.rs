@@ -10,6 +10,7 @@
 
 use serde::Deserialize;
 
+use super::desktop::SessionIds;
 use super::lenient;
 
 /// The allowlisted fields of a Claude Code hook payload, for every hook Nakama maps.
@@ -56,6 +57,10 @@ pub struct HookPayload {
     /// Tool hooks: the few input fields a one-line summary is built from.
     #[serde(deserialize_with = "lenient::object")]
     pub tool_input: Option<ToolInput>,
+    /// `PostToolUse`: the Desktop session ids in the tool's response, and nothing else of it
+    /// ([`SessionIds`]). Used only for Desktop's start tools ([`super::desktop`]), whose response
+    /// names the session they started.
+    pub tool_response: SessionIds,
     /// `Stop`: the agent's last message, already cut to the preview length while parsing.
     #[serde(
         rename = "last_assistant_message",
@@ -105,4 +110,8 @@ pub struct ToolInput {
     /// `Skill`: the skill's name.
     #[serde(deserialize_with = "lenient::first_line")]
     pub skill: Option<String>,
+    /// Desktop's start tools ([`super::desktop::START_SESSION_TOOLS`]): the new session's title,
+    /// cut like a host title. Their prompt and background are never read.
+    #[serde(deserialize_with = "lenient::host_title")]
+    pub title: Option<String>,
 }

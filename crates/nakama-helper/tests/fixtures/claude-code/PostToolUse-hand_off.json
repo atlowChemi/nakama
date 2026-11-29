@@ -1,0 +1,14 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__ccd_session__hand_off_to_session",
+  "tool_input": {
+    "title": "Write the docs",
+    "remaining_plan": "PRIVATE remaining plan"
+  },
+  "tool_response": "Handed off. session_id: local_00000000-0000-4000-8000-000000000002. PRIVATE-details",
+  "tool_use_id": "toolu_0003"
+}

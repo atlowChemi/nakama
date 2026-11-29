@@ -19,10 +19,19 @@
 //! - the newest `attention.requested` and the newest `tool.started`, with their details;
 //! - each fact (title, working directory, plan, previews, …), which keeps the value from the
 //!   newest event that carried it ([`Fact`]);
-//! - the project folder and the starting working directory, which stay where the session started
-//!   ([`StartFact`]): the newest `session.started` that carried one, else the oldest event that
-//!   did. The working directory follows the shell (`cd`); these do not, so Home groups a session
-//!   in one project card for its whole life.
+//! - the host session (Claude Desktop's session id), the project folder and the starting working
+//!   directory, which stay where the session started ([`StartFact`]): the newest
+//!   `session.started` that carried one, else the oldest event that did. The working directory
+//!   follows the shell (`cd`); these do not, so Home groups a session in one project card for its
+//!   whole life.
+//!
+//! One fact is not set by the session's own events: the parent linked through host session ids
+//! ([`SessionState::link_parent`]). The store sets it when it holds both halves, the child's
+//! host session id and the starting call in the parent, in whichever order they arrived. The
+//! reducer keeps the newest starting call's link, so the result does not depend on that order.
+//!
+//! The title ([`SessionState::title`]) is the agent's reported (custom) title, else the host
+//! app's title, else the title the starting call gave the session.
 //!
 //! Status, attention, running tool and error marker are then derived from these marks, so a late
 //! event can never undo a newer one of a kind it is compared with: a late `tool.finished` cannot
@@ -82,7 +91,10 @@ mod state;
 mod tests;
 
 pub use order::{Fact, OrderKey, StartFact, precedence};
-pub use state::{Attention, RunningTool, SessionFacts, SessionState, Status, Subagent, TurnError};
+pub use state::{
+    Attention, ParentLink, RunningTool, SessionFacts, SessionState, StartedSession, Status,
+    Subagent, TurnError,
+};
 
 use nakama_schema::{QuestionOrigin, SessionEvent};
 

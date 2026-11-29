@@ -16,11 +16,14 @@ use super::{
 };
 use crate::reducer::{Status, reduce, replay};
 
-/// A day of synthetic traffic from five sessions, in arrival order: a permission, an ended and
+/// A day of synthetic traffic from eight sessions, in arrival order: a permission, an ended and
 /// resumed session, a question, parallel calls, sub-agents and a plan, an end-of-turn question, a
 /// session first seen mid-turn, a failed turn, a background job, an OpenCode session, late
-/// deliveries and three retried (duplicate) events. `beta` comes from a helper that sends the
-/// project folder and runs `cd apps/desktop`; the others come from an older helper that does not.
+/// deliveries and four retried (duplicate) events. `beta` comes from a helper that sends the
+/// project folder and runs `cd apps/desktop`; `alpha` to `delta` come from an older helper that
+/// does not. `lead` is a Claude Desktop session that starts `helper`, which reports before the
+/// starting call arrives; `helper-2` is the same Desktop session after a `/clear`, first seen
+/// after it.
 const FIXTURE_DAY: &str = include_str!("fixtures/day.ndjson");
 
 fn fixture_day() -> Vec<SessionEvent> {
@@ -47,6 +50,8 @@ fn event(id: &str, micros: u64, body: EventBody) -> SessionEvent {
         pid: Some(4242),
         cwd: Some("/work/project".to_owned()),
         project_dir: None,
+        host_session_id: None,
+        host_title: None,
         parent_session: None,
         inbox_socket: None,
         body,
@@ -65,6 +70,30 @@ fn finished(id: &str, micros: u64) -> SessionEvent {
             last_message_preview: Some("Done.".to_owned()),
         }),
     )
+}
+
+/// Every row of the host session index, as text, in key order.
+fn index_rows(conn: &Connection) -> Vec<String> {
+    let mut rows = Vec::new();
+    for table in ["session_hosts", "session_children"] {
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT host_session_id, source, session_id FROM {table} ORDER BY 1, 2, 3"
+            ))
+            .expect("prepare");
+        let found = statement
+            .query_map([], |row| {
+                Ok(format!(
+                    "{table} {} {} {}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?
+                ))
+            })
+            .expect("query");
+        rows.extend(found.map(|row| row.expect("row")));
+    }
+    rows
 }
 
 fn count(store: &Store, table: &str) -> i64 {
@@ -166,18 +195,21 @@ fn replaying_a_fixture_day_reproduces_sessions_exactly() {
     for batch in batched.chunks(5) {
         store.append_all(batch).expect("append_all");
     }
-    assert_eq!(count(&store, "events"), 45, "48 lines, 3 duplicates");
+    assert_eq!(count(&store, "events"), 52, "56 lines, 4 duplicates");
 
     let stored_rows = session_rows(&store.conn);
     let stored = store.sessions().expect("sessions");
-    assert_eq!(stored.len(), 5);
+    assert_eq!(stored.len(), 8);
+    let stored_index = index_rows(&store.conn);
+    assert_eq!(stored_index.len(), 4, "three hosts carried, one started");
 
     // In memory, without writing.
     assert_eq!(store.replay().expect("replay"), stored);
 
-    // Rewriting the table gives the same rows, byte for byte.
+    // Rewriting the table gives the same rows, byte for byte, and the same host session index.
     store.rebuild().expect("rebuild");
     assert_eq!(session_rows(&store.conn), stored_rows);
+    assert_eq!(index_rows(&store.conn), stored_index);
 
     // And so does a fresh database fed the stored events in stored order.
     let mut fresh = Store::open_in_memory().expect("open");
@@ -254,6 +286,19 @@ fn fixture_day_ends_in_the_expected_states() {
     );
 
     assert_eq!(session(Source::OpenCode, "omega").status(), Status::Ended);
+
+    // Claude Desktop: `lead` started `helper` (which reported first) and, after a `/clear` in
+    // the same Desktop session, `helper-2`.
+    let lead = session(Source::ClaudeCode, "lead");
+    assert_eq!(lead.title(), Some("Fix login bug"), "the Desktop title");
+    assert_eq!(lead.parent(), None);
+    for child in ["helper", "helper-2"] {
+        let child = session(Source::ClaudeCode, child);
+        assert_eq!(child.parent(), Some(lead.key()), "{:?}", child.key());
+        assert_eq!(child.title(), Some("Write the docs"));
+    }
+    assert_eq!(alpha.title(), Some("Alpha"), "a reported title, no Desktop");
+    assert_eq!(gamma.parent(), None);
 }
 
 #[test]
@@ -266,7 +311,12 @@ fn sessions_are_listed_most_recently_active_first() {
         .iter()
         .map(|state| state.key().id.clone())
         .collect();
-    assert_eq!(listed, ["alpha", "omega", "delta", "gamma", "beta"]);
+    assert_eq!(
+        listed,
+        [
+            "alpha", "omega", "delta", "helper-2", "lead", "helper", "gamma", "beta"
+        ]
+    );
 }
 
 // --- Stored state format ---
@@ -734,4 +784,248 @@ fn a_reader_sees_committed_state_while_an_append_is_in_progress() {
     let after = reader.session(&key("s1")).expect("read").expect("stored");
     assert_eq!(after.status(), Status::Idle);
     assert_eq!(reader.events(&key("s1")).expect("events").len(), 2);
+}
+
+// --- Links through host session ids (Claude Desktop) ---
+
+const PARENT_HOST: &str = "local_00000000-0000-4000-8000-000000000001";
+const CHILD_HOST: &str = "local_00000000-0000-4000-8000-000000000002";
+
+/// An event of session `session` in host session `host`.
+fn hosted(id: &str, session: &str, host: &str, micros: u64, body: EventBody) -> SessionEvent {
+    SessionEvent {
+        session: key(session),
+        host_session_id: Some(host.to_owned()),
+        host_title: Some(format!("Title of {session}")),
+        ..event(id, micros, body)
+    }
+}
+
+/// `parent`'s call that started the host session `child_host`, titled `title`.
+fn starting_call(
+    id: &str,
+    parent: &str,
+    micros: u64,
+    child_host: &str,
+    title: &str,
+) -> SessionEvent {
+    hosted(
+        id,
+        parent,
+        PARENT_HOST,
+        micros,
+        EventBody::ToolFinished(nakama_schema::ToolFinished {
+            tool_use_id: Some(format!("call-{id}")),
+            tool_name: "mcp__ccd_session__start_session".to_owned(),
+            outcome: nakama_schema::ToolOutcome::Succeeded,
+            child_session: Some(nakama_schema::ChildSession {
+                host_session_id: child_host.to_owned(),
+                title: Some(title.to_owned()),
+            }),
+        }),
+    )
+}
+
+fn child_prompt(id: &str, micros: u64) -> SessionEvent {
+    hosted(
+        id,
+        "child",
+        CHILD_HOST,
+        micros,
+        EventBody::TurnStarted(TurnStarted::default()),
+    )
+}
+
+fn parent_of(store: &Store, id: &str) -> Option<SessionKey> {
+    store
+        .session(&key(id))
+        .expect("read")
+        .expect("stored")
+        .parent()
+        .cloned()
+}
+
+#[test]
+fn a_child_reporting_after_the_starting_call_is_linked_by_its_first_event() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append(&starting_call(
+            "e1",
+            "parent",
+            1_000,
+            CHILD_HOST,
+            "Fix login bug",
+        ))
+        .expect("append");
+    let child = store
+        .append(&child_prompt("e2", 2_000))
+        .expect("append")
+        .expect("new");
+    assert_eq!(child.parent(), Some(&key("parent")));
+    assert_eq!(
+        child
+            .facts()
+            .parent
+            .get()
+            .and_then(|link| link.title.as_deref()),
+        Some("Fix login bug")
+    );
+    assert_eq!(parent_of(&store, "parent"), None);
+}
+
+#[test]
+fn a_child_reporting_before_the_starting_call_is_linked_by_the_call() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.append(&child_prompt("e1", 1_000)).expect("append");
+    assert_eq!(parent_of(&store, "child"), None);
+    let changed = store
+        .append_all([&starting_call(
+            "e2",
+            "parent",
+            2_000,
+            CHILD_HOST,
+            "Fix login bug",
+        )])
+        .expect("append");
+    // The child changed without a new event of its own, and is reported with the parent.
+    let keys: Vec<_> = changed
+        .iter()
+        .map(|state| state.key().id.as_str())
+        .collect();
+    assert_eq!(keys, ["parent", "child"]);
+    assert_eq!(changed[1].parent(), Some(&key("parent")));
+    assert_eq!(parent_of(&store, "child"), Some(key("parent")));
+    // The same call again (a retried event) changes nothing.
+    let again = store
+        .append_all([&starting_call(
+            "e2",
+            "parent",
+            2_000,
+            CHILD_HOST,
+            "Fix login bug",
+        )])
+        .expect("append");
+    assert!(again.is_empty());
+}
+
+#[test]
+fn both_arrival_orders_give_the_same_states() {
+    let call = starting_call("e2", "parent", 2_000, CHILD_HOST, "Fix login bug");
+    let events = [child_prompt("e1", 1_000), call, child_prompt("e3", 3_000)];
+    let mut forward = Store::open_in_memory().expect("open");
+    forward.append_all(&events).expect("append");
+    let mut backward = Store::open_in_memory().expect("open");
+    for event in events.iter().rev() {
+        backward.append(event).expect("append");
+    }
+    for id in ["parent", "child"] {
+        let a = forward.session(&key(id)).expect("read").expect("stored");
+        let b = backward.session(&key(id)).expect("read").expect("stored");
+        assert_eq!(a.parent(), b.parent(), "{id}");
+        assert_eq!(a.facts(), b.facts(), "{id}");
+    }
+    assert_eq!(parent_of(&forward, "child"), Some(key("parent")));
+}
+
+#[test]
+fn a_link_survives_a_restart_whichever_half_came_first() {
+    for child_first in [true, false] {
+        let (_dir, path) = temp_db();
+        let call = starting_call("e2", "parent", 2_000, CHILD_HOST, "Fix login bug");
+        let child = child_prompt("e1", 1_000);
+        let (first, second) = if child_first {
+            (&child, &call)
+        } else {
+            (&call, &child)
+        };
+        let mut store = Store::open(&path).expect("open");
+        store.append(first).expect("append");
+        drop(store);
+
+        let mut store = Store::open(&path).expect("reopen");
+        store.append(second).expect("append");
+        drop(store);
+
+        let store = Store::open(&path).expect("reopen");
+        assert_eq!(
+            parent_of(&store, "child"),
+            Some(key("parent")),
+            "child first: {child_first}"
+        );
+    }
+}
+
+#[test]
+fn links_are_rebuilt_from_the_events() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store.append(&child_prompt("e1", 1_000)).expect("append");
+    store
+        .append(&starting_call(
+            "e2",
+            "parent",
+            2_000,
+            CHILD_HOST,
+            "Fix login bug",
+        ))
+        .expect("append");
+    let rows = session_rows(&store.conn);
+    let index = index_rows(&store.conn);
+    drop(store);
+
+    // An older format, with the index lost: both are rebuilt at open.
+    let conn = Connection::open(&path).expect("open");
+    conn.execute_batch(
+        "UPDATE meta SET value = 3 WHERE key = 'state_format';
+         DELETE FROM session_hosts; DELETE FROM session_children;
+         UPDATE sessions SET state = '{\"older\":true}';",
+    )
+    .expect("make stale");
+    drop(conn);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(session_rows(&store.conn), rows);
+    assert_eq!(index_rows(&store.conn), index);
+    assert_eq!(parent_of(&store, "child"), Some(key("parent")));
+    // And a later session in the same host session (after `/clear`) still finds its parent.
+    let cleared = SessionEvent {
+        session: key("child-2"),
+        ..child_prompt("e3", 3_000)
+    };
+    store.append(&cleared).expect("append");
+    assert_eq!(parent_of(&store, "child-2"), Some(key("parent")));
+}
+
+#[test]
+fn the_newest_starting_call_wins_and_a_session_is_never_its_own_parent() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.append(&child_prompt("e1", 1_000)).expect("append");
+    store
+        .append(&starting_call("e3", "newer", 3_000, CHILD_HOST, "Newer"))
+        .expect("append");
+    store
+        .append(&starting_call("e2", "older", 2_000, CHILD_HOST, "Older"))
+        .expect("append");
+    assert_eq!(parent_of(&store, "child"), Some(key("newer")));
+
+    // A session whose own call names its own host session.
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append(&starting_call("e1", "parent", 1_000, PARENT_HOST, "Itself"))
+        .expect("append");
+    assert_eq!(parent_of(&store, "parent"), None);
+}
+
+#[test]
+fn sessions_without_host_ids_are_not_linked() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.append(&prompt("e1", 1_000)).expect("append");
+    let call = SessionEvent {
+        host_session_id: Some("  ".to_owned()),
+        ..starting_call("e2", "parent", 2_000, " ", "Blank")
+    };
+    store.append(&call).expect("append");
+    assert_eq!(parent_of(&store, "s1"), None);
+    assert_eq!(count(&store, "session_hosts"), 0);
+    assert_eq!(count(&store, "session_children"), 0);
 }

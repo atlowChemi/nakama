@@ -57,6 +57,7 @@ fn scripted(index: usize) -> SessionEvent {
             tool_use_id: None,
             tool_name: "Bash".to_owned(),
             outcome: ToolOutcome::Succeeded,
+            child_session: None,
         }),
         _ => EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some(format!("done {index}")),
@@ -76,6 +77,8 @@ fn scripted(index: usize) -> SessionEvent {
             format!("/work/project-{}/apps/desktop", session % 3)
         }),
         project_dir: Some(format!("/work/project-{}", session % 3)),
+        host_session_id: None,
+        host_title: None,
         parent_session: None,
         inbox_socket: None,
         body,
@@ -266,6 +269,130 @@ fn summaries_carry_the_reducer_state() {
     assert_eq!(s0.last_event_kind, EventKind::AttentionRequested);
     assert_eq!(s0.error, None);
     assert_eq!(s0.end_reason, None);
+}
+
+const PARENT_HOST: &str = "local_00000000-0000-4000-8000-000000000001";
+const CHILD_HOST: &str = "local_00000000-0000-4000-8000-000000000002";
+
+/// Session `session`'s event in Desktop session `host`, titled `host_title` by Desktop.
+fn in_desktop(
+    index: usize,
+    session: usize,
+    host: &str,
+    host_title: &str,
+    body: EventBody,
+) -> SessionEvent {
+    SessionEvent {
+        id: format!("desktop-{index}"),
+        timestamp: Timestamp::from_micros(10_000 + index as u64),
+        session: key(session),
+        host_session_id: Some(host.to_owned()),
+        host_title: Some(host_title.to_owned()),
+        body,
+        ..scripted(session)
+    }
+}
+
+/// Session 1's call that started Desktop session [`CHILD_HOST`].
+fn starts_child(index: usize) -> SessionEvent {
+    in_desktop(
+        index,
+        1,
+        PARENT_HOST,
+        "Fix login bug",
+        EventBody::ToolFinished(ToolFinished {
+            tool_use_id: Some("start".to_owned()),
+            tool_name: "mcp__ccd_session__start_session".to_owned(),
+            outcome: ToolOutcome::Succeeded,
+            child_session: Some(nakama_schema::ChildSession {
+                host_session_id: CHILD_HOST.to_owned(),
+                title: Some("Write the docs".to_owned()),
+            }),
+        }),
+    )
+}
+
+fn child_started(index: usize, host_title: &str) -> SessionEvent {
+    in_desktop(
+        index,
+        0,
+        CHILD_HOST,
+        host_title,
+        EventBody::SessionStarted(SessionStarted::default()),
+    )
+}
+
+#[test]
+fn summaries_carry_the_parent_and_the_resolved_title() {
+    let (_, finals) = commit_each(&[child_started(1, "Write the docs"), starts_child(2)]);
+    let finals = by_key(finals);
+    let child = &finals[&key(0)];
+    assert_eq!(child.parent, Some(key(1)));
+    assert_eq!(
+        child.title.as_deref(),
+        Some("Write the docs"),
+        "Desktop's title"
+    );
+    let parent = &finals[&key(1)];
+    assert_eq!(parent.parent, None);
+    assert_eq!(parent.title.as_deref(), Some("Fix login bug"));
+
+    // A custom title wins over Desktop's.
+    let renamed = SessionEvent {
+        id: "renamed".to_owned(),
+        body: EventBody::TurnStarted(TurnStarted {
+            title: Some("Docs pass".to_owned()),
+            ..TurnStarted::default()
+        }),
+        ..child_started(3, "Write the docs")
+    };
+    let (_, finals) = commit_each(&[child_started(1, "Write the docs"), renamed]);
+    assert_eq!(finals[0].title.as_deref(), Some("Docs pass"));
+
+    // No title at all: Home falls back to the latest prompt.
+    let (_, finals) = commit_each(&[scripted(0)]);
+    assert_eq!(finals[0].title, None);
+    assert_eq!(finals[0].parent, None);
+}
+
+#[test]
+fn a_link_that_arrives_without_a_new_event_is_sent_and_kept() {
+    // The child reports first; the parent's call then links it without a new event of its own,
+    // so both of its states have the same newest event.
+    let (changes, _) = commit_each(&[child_started(1, "Write the docs"), starts_child(2)]);
+    let unlinked = changes[0][0].clone();
+    assert_eq!(unlinked.parent(), None);
+    let mut store = Store::open_in_memory().unwrap();
+    store.append(&child_started(1, "Write the docs")).unwrap();
+    let linked_commit = store.append_all([&starts_child(2)]).unwrap();
+    let linked = linked_commit
+        .iter()
+        .find(|state| *state.key() == key(0))
+        .cloned()
+        .expect("the child is in the commit");
+    assert_eq!(linked.last_event_key(), unlinked.last_event_key());
+
+    let folder = PathBuf::from(project_folder(linked.facts()).unwrap());
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![unlinked.clone()]),
+            Change::Committed(linked_commit),
+            // A command's older read must not undo the link, and a resend carries it.
+            Change::Seen(vec![unlinked]),
+            Change::Resolved(folder),
+        ],
+        Duration::from_millis(1),
+    );
+    let last_child = emitted
+        .iter()
+        .rev()
+        .find_map(|(_, event)| event.sessions.iter().find(|summary| summary.key == key(0)))
+        .unwrap();
+    assert_eq!(last_child.parent, Some(key(1)));
+    assert_eq!(
+        apply_all(emitted.iter().map(|(_, event)| event))[&key(0)].parent,
+        Some(key(1))
+    );
 }
 
 #[test]
@@ -487,6 +614,8 @@ fn start_event(project: Option<&Path>, cwd: &Path) -> SessionEvent {
         pid: None,
         cwd: Some(cwd.display().to_string()),
         project_dir: project.map(|project| project.display().to_string()),
+        host_session_id: None,
+        host_title: None,
         parent_session: None,
         inbox_socket: None,
         body: EventBody::SessionStarted(SessionStarted::default()),
