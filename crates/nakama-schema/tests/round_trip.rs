@@ -93,6 +93,11 @@ fn kind_matches_the_serialized_tag() {
     for body in common::bodies() {
         let value = serde_json::to_value(&body).expect("serializes");
         assert_eq!(value["kind"], body.kind());
+        // The kind alone serializes to the same tag.
+        assert_eq!(
+            serde_json::to_value(body.event_kind()).expect("serializes"),
+            value["kind"]
+        );
     }
 }
 

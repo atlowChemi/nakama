@@ -1,8 +1,8 @@
 //! Reducer tests: every FR-8 transition, FR-9 to FR-13, and replay properties (PRD 03 AC-2).
 
 use nakama_schema::{
-    AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, EventBody, Plan,
-    PlanStep, PlanStepStatus, QuestionOrigin, ReportingTool, SCHEMA_VERSION, SessionEnded,
+    AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, EventBody, EventKind,
+    Plan, PlanStep, PlanStepStatus, QuestionOrigin, ReportingTool, SCHEMA_VERSION, SessionEnded,
     SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source, SubagentActivity,
     SubagentState, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished,
     TurnStarted,
@@ -969,4 +969,34 @@ fn delivery_order_does_not_change_the_state() {
         "{} of 3000 cases differ; first: {first}",
         failures.len()
     );
+}
+
+/// The last event's kind is the newest event's by order key, whatever order the events arrived in.
+#[test]
+fn last_event_kind_is_the_newest_events_kind() {
+    let first = run(&[at(10, session_started())]);
+    assert_eq!(first.last_event_kind(), EventKind::SessionStarted);
+
+    let in_order = run(&mid_turn([
+        at(40, tool_finished(Some("a"))),
+        at(50, turn_finished()),
+    ]));
+    assert_eq!(in_order.last_event_kind(), EventKind::TurnFinished);
+
+    // A late tool result does not replace the newer turn end.
+    let late = run(&mid_turn([
+        at(50, turn_finished()),
+        at(40, tool_finished(Some("a"))),
+    ]));
+    assert_eq!(late.last_event_kind(), EventKind::TurnFinished);
+
+    // On a tie, hook precedence decides: `turn.finished` comes after `tool.finished`.
+    let tie = run(&mid_turn([
+        at(40, turn_finished()),
+        at(40, tool_finished(Some("a"))),
+    ]));
+    assert_eq!(tie.last_event_kind(), EventKind::TurnFinished);
+
+    let ended = run(&mid_turn([at(40, session_ended())]));
+    assert_eq!(ended.last_event_kind(), EventKind::SessionEnded);
 }

@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 use nakama_core::reducer::{SessionState, Status};
 use nakama_core::store::{Store, StoreError};
-use nakama_schema::{AttentionRequest, ReportingTool, SessionKey, Timestamp};
+use nakama_schema::{AttentionRequest, EventKind, ReportingTool, SessionKey, Timestamp};
 use serde::Serialize;
 use specta::Type;
 use tauri::State;
@@ -117,6 +117,9 @@ pub struct SessionSummary {
     /// The error of the last turn, if it failed and nothing ran since. Never set on an Ended
     /// session.
     pub error: Option<TurnError>,
+    /// Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
+    /// while the status is Ended, and only when the agent gave a reason.
+    pub end_reason: Option<String>,
     /// The start of the last prompt.
     pub last_prompt_preview: Option<String>,
     /// The start of the agent's last message.
@@ -125,6 +128,8 @@ pub struct SessionSummary {
     pub first_event_at: Timestamp,
     /// The latest event's timestamp: when the session was last active.
     pub last_event_at: Timestamp,
+    /// What the session last did: the kind of its newest event, at `last_event_at`.
+    pub last_event_kind: EventKind,
 }
 
 impl From<&SessionState> for SessionSummary {
@@ -151,10 +156,14 @@ impl From<&SessionState> for SessionSummary {
                 message: error.message.clone(),
                 at: error.at,
             }),
+            end_reason: (state.status() == Status::Ended)
+                .then(|| facts.end_reason.get().cloned())
+                .flatten(),
             last_prompt_preview: facts.last_prompt_preview.get().cloned(),
             last_message_preview: facts.last_message_preview.get().cloned(),
             first_event_at: state.first_event_at(),
             last_event_at: state.last_event_at(),
+            last_event_kind: state.last_event_kind(),
         }
     }
 }

@@ -34,8 +34,10 @@ function summary(
     error: null,
     last_prompt_preview: null,
     last_message_preview: null,
+    end_reason: null,
     first_event_at: 1,
     last_event_at: lastEventAt,
+    last_event_kind: 'turn.finished',
     ...overrides,
   };
 }
@@ -116,10 +118,19 @@ describe('useSessions', () => {
         status: 'working',
         running_tool: { tool_name: 'Bash', summary: 'make', since: 40 },
       }),
-      summary('c', 35, { status: 'needs_you' }),
+      summary('c', 35, { status: 'needs_you', last_event_kind: 'attention.requested' }),
+    );
+    emit(
+      summary('a', 32, { status: 'ended', end_reason: 'logout', last_event_kind: 'session.ended' }),
     );
 
     expect(ids(sessions)).toEqual(['b', 'c', 'a']);
+    expect(sessions.byId.value.get('claude-code:c')?.last_event_kind).toBe('attention.requested');
+    expect(sessions.byId.value.get('claude-code:a')).toMatchObject({
+      status: 'ended',
+      end_reason: 'logout',
+      last_event_kind: 'session.ended',
+    });
     expect(sessions.byId.value.get('claude-code:b')?.status).toBe('working');
     expect(sessions.byId.value.get('claude-code:c')?.status).toBe('needs_you');
     expect(bindings.listSessions).toHaveBeenCalledTimes(1);

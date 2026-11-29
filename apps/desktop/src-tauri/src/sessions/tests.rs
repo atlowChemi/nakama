@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -8,8 +8,9 @@ use std::time::Duration;
 use nakama_core::ingest::IngestConfig;
 use nakama_schema::framing::encode_batch;
 use nakama_schema::{
-    AttentionRequest, AttentionRequested, Batch, EventBody, SCHEMA_VERSION, SessionEvent, Source,
-    ToolFinished, ToolOutcome, ToolStarted, TurnFinished, TurnStarted,
+    AttentionRequest, AttentionRequested, Batch, EventBody, EventKind, SCHEMA_VERSION,
+    SessionEnded, SessionEvent, SessionStarted, Source, ToolFinished, ToolOutcome, ToolStarted,
+    TurnFinished, TurnStarted,
 };
 use tauri::Manager;
 use tauri::test::mock_app;
@@ -169,13 +170,12 @@ fn a_burst_of_500_events_over_a_second_makes_a_handful_of_ui_events() {
     assert_spaced(&emitted);
     // Each event names a session once.
     for (_, changed) in &emitted {
-        let mut keys: Vec<_> = changed
+        let keys: HashSet<_> = changed
             .sessions
             .iter()
             .map(|summary| &summary.key)
             .collect();
-        keys.dedup();
-        assert_eq!(keys.len(), changed.sessions.len());
+        assert_eq!(keys.len(), changed.sessions.len(), "{changed:?}");
     }
     // Applying the events gives exactly the store's final state.
     let shown = apply_all(emitted.iter().map(|(_, changed)| changed));
@@ -243,7 +243,45 @@ fn summaries_carry_the_reducer_state() {
     );
     assert_eq!(s0.first_event_at, events[0].timestamp);
     assert_eq!(s0.last_event_at, events[2 * SESSIONS].timestamp);
+    assert_eq!(s0.last_event_kind, EventKind::AttentionRequested);
     assert_eq!(s0.error, None);
+    assert_eq!(s0.end_reason, None);
+}
+
+#[test]
+fn an_ended_session_says_why_until_it_resumes() {
+    let event = |index: u64, body| SessionEvent {
+        id: format!("end-{index}"),
+        timestamp: Timestamp::from_micros(index),
+        body,
+        ..scripted(0)
+    };
+    let ended = [
+        event(1, EventBody::TurnStarted(TurnStarted::default())),
+        event(
+            2,
+            EventBody::SessionEnded(SessionEnded {
+                reason: Some("logout".to_owned()),
+            }),
+        ),
+    ];
+    let (_, finals) = commit_each(&ended);
+    assert_eq!(finals[0].status, SessionStatus::Ended);
+    assert_eq!(finals[0].end_reason.as_deref(), Some("logout"));
+    assert_eq!(finals[0].last_event_kind, EventKind::SessionEnded);
+
+    // A resumed session is no longer Ended, so the old reason no longer shows.
+    let resumed: Vec<_> = ended
+        .into_iter()
+        .chain([event(
+            3,
+            EventBody::SessionStarted(SessionStarted::default()),
+        )])
+        .collect();
+    let (_, finals) = commit_each(&resumed);
+    assert_eq!(finals[0].status, SessionStatus::Idle);
+    assert_eq!(finals[0].end_reason, None);
+    assert_eq!(finals[0].last_event_kind, EventKind::SessionStarted);
 }
 
 #[test]
@@ -252,7 +290,9 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 14, "{fields:?}");
+    assert_eq!(fields.len(), 16, "{fields:?}");
+    assert_eq!(json["last_event_kind"], "attention.requested");
+    assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
     assert_eq!(json["key"]["source"], "claude-code");
     assert!(json["status_since"].is_u64());

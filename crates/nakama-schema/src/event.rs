@@ -169,17 +169,79 @@ impl EventBody {
     /// The `kind` tag this body is serialized with, such as `"turn.started"`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
+        self.event_kind().as_str()
+    }
+
+    /// The body's kind, without its fields.
+    #[must_use]
+    pub const fn event_kind(&self) -> EventKind {
         match self {
-            Self::SessionStarted(_) => "session.started",
-            Self::SessionUpdated(_) => "session.updated",
-            Self::SessionEnded(_) => "session.ended",
-            Self::TurnStarted(_) => "turn.started",
-            Self::ToolStarted(_) => "tool.started",
-            Self::ToolFinished(_) => "tool.finished",
-            Self::AttentionRequested(_) => "attention.requested",
-            Self::AttentionResolved(_) => "attention.resolved",
-            Self::TurnFinished(_) => "turn.finished",
-            Self::TurnFailed(_) => "turn.failed",
+            Self::SessionStarted(_) => EventKind::SessionStarted,
+            Self::SessionUpdated(_) => EventKind::SessionUpdated,
+            Self::SessionEnded(_) => EventKind::SessionEnded,
+            Self::TurnStarted(_) => EventKind::TurnStarted,
+            Self::ToolStarted(_) => EventKind::ToolStarted,
+            Self::ToolFinished(_) => EventKind::ToolFinished,
+            Self::AttentionRequested(_) => EventKind::AttentionRequested,
+            Self::AttentionResolved(_) => EventKind::AttentionResolved,
+            Self::TurnFinished(_) => EventKind::TurnFinished,
+            Self::TurnFailed(_) => EventKind::TurnFailed,
+        }
+    }
+}
+
+/// The kind of an event, named as its body's `kind` tag. Not part of a batch: the store and the
+/// app use it to say what a session last did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub enum EventKind {
+    /// `session.started`.
+    #[serde(rename = "session.started")]
+    SessionStarted,
+    /// `session.updated`.
+    #[serde(rename = "session.updated")]
+    SessionUpdated,
+    /// `session.ended`.
+    #[serde(rename = "session.ended")]
+    SessionEnded,
+    /// `turn.started`.
+    #[serde(rename = "turn.started")]
+    TurnStarted,
+    /// `tool.started`.
+    #[serde(rename = "tool.started")]
+    ToolStarted,
+    /// `tool.finished`.
+    #[serde(rename = "tool.finished")]
+    ToolFinished,
+    /// `attention.requested`.
+    #[serde(rename = "attention.requested")]
+    AttentionRequested,
+    /// `attention.resolved`.
+    #[serde(rename = "attention.resolved")]
+    AttentionResolved,
+    /// `turn.finished`.
+    #[serde(rename = "turn.finished")]
+    TurnFinished,
+    /// `turn.failed`.
+    #[serde(rename = "turn.failed")]
+    TurnFailed,
+}
+
+impl EventKind {
+    /// The kind as written in a body's `kind` tag, such as `"turn.started"`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionStarted => "session.started",
+            Self::SessionUpdated => "session.updated",
+            Self::SessionEnded => "session.ended",
+            Self::TurnStarted => "turn.started",
+            Self::ToolStarted => "tool.started",
+            Self::ToolFinished => "tool.finished",
+            Self::AttentionRequested => "attention.requested",
+            Self::AttentionResolved => "attention.resolved",
+            Self::TurnFinished => "turn.finished",
+            Self::TurnFailed => "turn.failed",
         }
     }
 }

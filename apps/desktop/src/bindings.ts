@@ -80,6 +80,32 @@ options?: AttentionOption[];
  */
 multi_select?: boolean };
 
+/**
+ *  The kind of an event, named as its body's `kind` tag. Not part of a batch: the store and the
+ *  app use it to say what a session last did.
+ */
+export type EventKind = 
+/**  `session.started`. */
+"session.started" | 
+/**  `session.updated`. */
+"session.updated" | 
+/**  `session.ended`. */
+"session.ended" | 
+/**  `turn.started`. */
+"turn.started" | 
+/**  `tool.started`. */
+"tool.started" | 
+/**  `tool.finished`. */
+"tool.finished" | 
+/**  `attention.requested`. */
+"attention.requested" | 
+/**  `attention.resolved`. */
+"attention.resolved" | 
+/**  `turn.finished`. */
+"turn.finished" | 
+/**  `turn.failed`. */
+"turn.failed";
+
 /**  Where a question came from. */
 export type QuestionOrigin = 
 /**  The agent's question tool (`AskUserQuestion`), asked mid-turn. */
@@ -177,6 +203,11 @@ export type SessionSummary = {
 	 *  session.
 	 */
 	error: TurnError | null,
+	/**
+	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
+	 *  while the status is Ended, and only when the agent gave a reason.
+	 */
+	end_reason: string | null,
 	/**  The start of the last prompt. */
 	last_prompt_preview: string | null,
 	/**  The start of the agent's last message. */
@@ -185,6 +216,8 @@ export type SessionSummary = {
 	first_event_at: Timestamp,
 	/**  The latest event's timestamp: when the session was last active. */
 	last_event_at: Timestamp,
+	/**  What the session last did: the kind of its newest event, at `last_event_at`. */
+	last_event_kind: EventKind,
 };
 
 /**

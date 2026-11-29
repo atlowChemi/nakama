@@ -4,7 +4,9 @@ import type { SessionStatus } from '../../bindings';
 
 /**
  * A session's status, as the reducer in `crates/nakama-core` derives it (spec: Data model and
- * schema › Session status). Generated from the Rust type the session commands return.
+ * schema › Session status). Generated into `bindings.ts` from the Rust type the session commands
+ * return. UI code takes backend types from `bindings.ts`, not from `@nakama/schema-ts`, which is
+ * the wire contract (see `tests/shared-types.test.ts`).
  */
 export type { SessionStatus };
 

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use nakama_schema::{
-    AttentionRequest, EventBody, Plan, ReportingTool, SessionEvent, SessionKey, SubagentState,
-    Timestamp,
+    AttentionRequest, EventBody, EventKind, Plan, ReportingTool, SessionEvent, SessionKey,
+    SubagentState, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -438,6 +438,8 @@ pub struct SessionState {
     status_since: Timestamp,
     first_event_at: Timestamp,
     last_event_at: Timestamp,
+    /// The key and kind of the newest event applied.
+    last_event: (OrderKey, EventKind),
     facts: SessionFacts,
     marks: Marks,
 }
@@ -504,6 +506,13 @@ impl SessionState {
         self.last_event_at
     }
 
+    /// The kind of the newest event applied: the one with the greatest [`OrderKey`], so it
+    /// does not depend on the order events arrived in.
+    #[must_use]
+    pub const fn last_event_kind(&self) -> EventKind {
+        self.last_event.1
+    }
+
     /// Facts the events carried.
     #[must_use]
     pub const fn facts(&self) -> &SessionFacts {
@@ -518,6 +527,7 @@ impl SessionState {
             status_since: event.timestamp,
             first_event_at: event.timestamp,
             last_event_at: event.timestamp,
+            last_event: (OrderKey::of(event), event.body.event_kind()),
             facts: SessionFacts::default(),
             marks: Marks::default(),
         }
@@ -530,6 +540,9 @@ impl SessionState {
         let at = OrderKey::of(event);
         self.first_event_at = self.first_event_at.min(event.timestamp);
         self.last_event_at = self.last_event_at.max(event.timestamp);
+        if at >= self.last_event.0 {
+            self.last_event = (at, event.body.event_kind());
+        }
         self.facts.apply(event, at);
         self.marks.apply(event, at);
 
