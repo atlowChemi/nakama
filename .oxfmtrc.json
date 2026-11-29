@@ -14,6 +14,7 @@
     "apps/desktop/src/bindings.ts",
     "packages/schema-ts/src/index.ts",
     "packages/schema-ts/tests/samples.ts",
-    "schema/batch.schema.json"
+    "schema/batch.schema.json",
+    "crates/nakama-core/src/installer/json_edit/fixtures"
   ]
 }

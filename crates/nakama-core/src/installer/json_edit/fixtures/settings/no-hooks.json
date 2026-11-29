@@ -1,0 +1,8 @@
+{
+  "model": "<string>",
+  "permissions": {
+    "allow": [
+      "<string>"
+    ]
+  }
+}

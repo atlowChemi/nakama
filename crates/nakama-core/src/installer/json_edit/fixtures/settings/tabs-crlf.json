@@ -1,0 +1,10 @@
+{
+	"hooks": {
+		"Stop": [
+		]
+	},
+	"statusLine": {
+		"type": "command",
+		"command": "<string>"
+	}
+}

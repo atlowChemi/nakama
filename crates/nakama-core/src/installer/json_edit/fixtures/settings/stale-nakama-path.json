@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Users/old-name/.nakama/bin/nakama-hook' Stop"
+          }
+        ]
+      }
+    ]
+  }
+}

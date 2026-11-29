@@ -1,0 +1,343 @@
+{
+  "numStartups": 0,
+  "installMethod": "<string>",
+  "autoUpdates": false,
+  "hasSeenTasksHint": false,
+  "tipsHistory": {
+    "<key-0>": 0,
+    "<key-1>": 0
+  },
+  "promptQueueUseCount": 0,
+  "btwUseCount": 0,
+  "cachedFeatureFlags": {
+    "<key-0>": false,
+    "<key-1>": "<string>"
+  },
+  "cachedGrowthBookFeatures": {
+    "<key-0>": false,
+    "<key-1>": "<string>"
+  },
+  "unpinOpus47LaunchEffort": false,
+  "unpinOpus48LaunchEffort": false,
+  "unpinFable5LaunchEffort": false,
+  "firstStartTime": "<string>",
+  "opusProMigrationComplete": false,
+  "sonnet1m45MigrationComplete": false,
+  "userID": "<string>",
+  "changelogLastFetched": 0,
+  "autoUpdatesProtectedForNative": false,
+  "officialMarketplaceAutoInstallAttempted": false,
+  "officialMarketplaceAutoInstalled": false,
+  "claudeCodeFirstTokenDate": "<string>",
+  "shiftEnterKeyBindingInstalled": false,
+  "projects": {
+    "<project-0>": {
+      "allowedTools": [],
+      "mcpContextUris": [],
+      "mcpServers": {},
+      "enabledMcpjsonServers": [],
+      "disabledMcpjsonServers": [],
+      "hasTrustDialogAccepted": false,
+      "hasClaudeMdExternalIncludesApproved": false,
+      "hasClaudeMdExternalIncludesWarningShown": false,
+      "exampleFiles": [
+        "<string>",
+        "<string>"
+      ],
+      "exampleFilesGeneratedAt": 0,
+      "lastCost": 0,
+      "lastAPIDuration": 0,
+      "lastAPIDurationWithoutRetries": 0,
+      "lastToolDuration": 0,
+      "lastDuration": 0,
+      "lastLinesAdded": 0,
+      "lastLinesRemoved": 0,
+      "lastTotalInputTokens": 0,
+      "lastTotalOutputTokens": 0,
+      "lastTotalCacheCreationInputTokens": 0,
+      "lastTotalCacheReadInputTokens": 0,
+      "lastTotalWebSearchRequests": 0,
+      "lastModelUsage": {
+        "<key-0>": {
+          "<key-0>": 0,
+          "<key-1>": 0
+        },
+        "<key-1>": {
+          "<key-0>": 0,
+          "<key-1>": 0
+        }
+      },
+      "lastSessionId": "<string>",
+      "lastSessionMetrics": {
+        "<key-0>": 0,
+        "<key-1>": 0
+      },
+      "lastGracefulShutdown": false,
+      "lastHintSessionId": "<string>",
+      "lastSessionFirstPrompt": "<string>",
+      "lastSessionModified": 0,
+      "hasUnseenTeamArtifacts": false,
+      "lastVersionBase": "<string>",
+      "lastStartTime": 0,
+      "lastFpsAverage": 0,
+      "lastFpsLow1Pct": 0
+    },
+    "<project-1>": {
+      "allowedTools": [],
+      "mcpContextUris": [],
+      "mcpServers": {},
+      "enabledMcpjsonServers": [],
+      "disabledMcpjsonServers": [],
+      "hasTrustDialogAccepted": false,
+      "hasClaudeMdExternalIncludesApproved": false,
+      "hasClaudeMdExternalIncludesWarningShown": false,
+      "exampleFiles": [
+        "<string>",
+        "<string>"
+      ],
+      "exampleFilesGeneratedAt": 0,
+      "lastCost": 0,
+      "lastAPIDuration": 0,
+      "lastAPIDurationWithoutRetries": 0,
+      "lastToolDuration": 0,
+      "lastDuration": 0,
+      "lastLinesAdded": 0,
+      "lastLinesRemoved": 0,
+      "lastTotalInputTokens": 0,
+      "lastTotalOutputTokens": 0,
+      "lastTotalCacheCreationInputTokens": 0,
+      "lastTotalCacheReadInputTokens": 0,
+      "lastTotalWebSearchRequests": 0,
+      "lastModelUsage": {
+        "<key-0>": {
+          "<key-0>": 0,
+          "<key-1>": 0
+        }
+      },
+      "lastSessionId": "<string>",
+      "lastSessionMetrics": {
+        "<key-0>": 0,
+        "<key-1>": 0
+      },
+      "lastGracefulShutdown": false,
+      "disabledMcpServers": [],
+      "lastHintSessionId": "<string>",
+      "lastSessionFirstPrompt": "<string>",
+      "lastSessionModified": 0,
+      "seenTeamArtifactPaths": [
+        "<string>",
+        "<string>"
+      ],
+      "lastVersionBase": "<string>",
+      "hasUnseenTeamArtifacts": false,
+      "lastStartTime": 0,
+      "lastFpsAverage": 0,
+      "lastFpsLow1Pct": 0,
+      "activeWorktreeSession": {
+        "<key-0>": "<string>",
+        "<key-1>": "<string>"
+      }
+    }
+  },
+  "hasCompletedOnboarding": false,
+  "lastOnboardingVersion": "<string>",
+  "githubRepoPaths": {
+    "<key-0>": [
+      "<string>",
+      "<string>"
+    ],
+    "<key-1>": [
+      "<string>",
+      "<string>"
+    ]
+  },
+  "effortCalloutV2Dismissed": false,
+  "lastReleaseNotesSeen": "<string>",
+  "penguinModeOrgEnabled": false,
+  "cachedExtraUsageDisabledReason": null,
+  "lastPlanModeUse": 0,
+  "showSpinnerTree": false,
+  "skillUsage": {
+    "<key-0>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    }
+  },
+  "lspRecommendationIgnoredCount": 0,
+  "overageCreditGrantCache": {
+    "<key-0>": {
+      "<key-0>": {
+        "<key-0>": false,
+        "<key-1>": false
+      },
+      "<key-1>": 0
+    }
+  },
+  "feedbackSurveyState": {
+    "<key-0>": 0
+  },
+  "migrationVersion": 0,
+  "hasUsedBackslashReturn": false,
+  "hasResetAutoModeOptInForDefaultOffer": false,
+  "autoPermissionsNotificationCount": 0,
+  "claudeAiMcpEverConnected": [
+    "<string>",
+    "<string>"
+  ],
+  "hasUsedRemoteControl": false,
+  "remoteDialogSeen": false,
+  "closedIssuesLastChecked": 0,
+  "pushNotifUpsellSeenCount": 0,
+  "cachedExperimentFeatures": [
+    "<string>",
+    "<string>"
+  ],
+  "seenNotifications": {},
+  "agentLastUsed": {
+    "<key-0>": 0
+  },
+  "hasUsedAgentsFleet": false,
+  "ideHintShownCount": 0,
+  "cachedGrowthBookFeaturesAt": 0,
+  "fleetViewGroupMode": "<string>",
+  "tipLifetimeShownCounts": {
+    "<key-0>": 0,
+    "<key-1>": 0
+  },
+  "pluginUsage": {
+    "<key-0>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    }
+  },
+  "lastShownEmergencyTip": "<string>",
+  "machineID": "<string>",
+  "announcementImpressions": {
+    "<key-0>": 0,
+    "<key-1>": 0
+  },
+  "pluginUsageLspGraceAppliedIds": [
+    "<string>",
+    "<string>"
+  ],
+  "cachedExperimentData": {
+    "<key-0>": {
+      "<key-0>": "<string>",
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": "<string>",
+      "<key-1>": 0
+    }
+  },
+  "fullscreenUpsellSeenCount": 0,
+  "hasOpenedAgentsView": false,
+  "hasSeenAutoDefaultNotice": false,
+  "lastClawdEntranceVersion": "<string>",
+  "mcpNeedsAuthNoticed": [
+    "<string>",
+    "<string>"
+  ],
+  "tipsHistoryByCommand": {
+    "<key-0>": {
+      "<key-0>": "<string>",
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": "<string>",
+      "<key-1>": 0
+    }
+  },
+  "diffSidebarOpen": false,
+  "oauthAccount": {
+    "<key-0>": "<string>",
+    "<key-1>": "<string>"
+  },
+  "clientDataCacheSlots": {
+    "<key-0>": {
+      "<key-0>": {
+        "<key-0>": {
+          "<key-0>": false,
+          "<key-1>": false
+        },
+        "<key-1>": false
+      },
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": {
+        "<key-0>": {
+          "<key-0>": false,
+          "<key-1>": false
+        },
+        "<key-1>": "<string>"
+      },
+      "<key-1>": 0
+    }
+  },
+  "additionalModelOptionsCache": [
+    {
+      "<key-0>": "<string>",
+      "<key-1>": "<string>"
+    }
+  ],
+  "additionalModelOptionsAnsweredAt": 0,
+  "additionalModelCostsCache": {
+    "<key-0>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    }
+  },
+  "modelAccessCache": [],
+  "orgModelDefaultCache": null,
+  "autoCompactWindowsCache": null,
+  "cachedArtifactRoster": {
+    "<key-0>": "<string>",
+    "<key-1>": "<string>"
+  },
+  "metricsStatusCacheByPrincipal": {
+    "<key-0>": {
+      "<key-0>": false,
+      "<key-1>": 0
+    }
+  },
+  "managedSettingsNoticeSeenOrg": "<string>",
+  "replBridgePlaceholders": {
+    "<key-0>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    },
+    "<key-1>": {
+      "<key-0>": 0,
+      "<key-1>": 0
+    }
+  },
+  "remoteControlSurfacesSeen": [
+    "<string>"
+  ],
+  "fable51OrgPickMoveDone": false,
+  "mcpServers": {
+    "<server-0>": {
+      "type": "stdio",
+      "command": "<string>",
+      "args": [
+        "<string>"
+      ],
+      "env": {}
+    }
+  },
+  "cachedFeatureFlagsAt": 0,
+  "remoteControlMachineId": "<string>"
+}

@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "say done"
+          },
+          {
+            "type": "command",
+            "command": "'/Users/nakama-probe/.nakama/bin/nakama-hook' Stop",
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}

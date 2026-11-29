@@ -1,0 +1,14 @@
+# INS-P1 throwaway probe: not a workspace member, not product code.
+[package]
+name = "json-edit-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the repository's workspace ignores it.
+[workspace]
+
+[dependencies]
+jsonc-parser = { version = "0.34", features = ["cst", "serde"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+serde = "1"
