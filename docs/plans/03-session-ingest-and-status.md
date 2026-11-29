@@ -12,7 +12,8 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Build:** A pure reducer in `nakama-core` from (session state, event) to session state: status
   transitions, session creation from any event, attention records, the Desktop-question rule, the
   error marker for failed turns, and the ordering rules from spec question Q3 (microsecond
-  timestamps, hook precedence on ties, "older" judged per kind of state).
+  timestamps, hook precedence on ties, "older" judged per kind of state). Since then also sticky
+  host session ids, Desktop titles and the parent link fact (PRD 03 FR-13b).
 - **Touches:** `crates/nakama-core/src/reducer*`
 - **Tests:** Table-driven tests for every transition in PRD 03 FR-8 to FR-13; property test that
   applying events in order then replaying gives the same state.
@@ -26,7 +27,9 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Blocked by:** ING-1
 - **Build:** rusqlite with migrations; append-only `events` with unique event ids; `sessions` with
   current state; a store API that appends, deduplicates, applies the reducer and saves in one
-  transaction; replay from events.
+  transaction; replay from events. Since then also the host session index (`session_hosts`,
+  `session_children`) that links a started session to its parent in either arrival order, in the
+  same transaction and in replay (PRD 03 FR-13b).
 - **Touches:** `crates/nakama-core/src/store*`
 - **Tests:** Duplicate id stored and applied once; replay of a fixture reproduces `sessions` exactly;
   migrations run on an empty and on a previous-version database.
@@ -55,7 +58,8 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Stage:** M1
 - **Blocked by:** ING-3, SCH-3
 - **Build:** Typed commands `list_sessions` and `get_session`, and a typed `sessions_changed` event,
-  coalesced to a few per second.
+  coalesced to a few per second. Summaries carry the resolved title and the parent session; a
+  link that arrives without a new event of the child's is sent like any change.
 - **Touches:** `apps/desktop/src-tauri/src/**`, generated bindings
 - **Tests:** A burst of 500 events produces at most a handful of UI events, and the final state is
   correct.

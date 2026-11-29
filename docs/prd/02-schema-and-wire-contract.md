@@ -23,19 +23,25 @@ defines how messages are framed on the Unix socket.
 - **FR-2 Session event envelope.** Every session event carries: schema version, a producer-generated
   id (for deduplication), a timestamp with microsecond precision, the session key (source and the source's session id), and
   optionally the agent PID, working directory, project folder (where the agent was started; it
-  does not follow `cd`), parent session, and the session's inbox socket path.
+  does not follow `cd`), host session id and host title (the id and title of the host app's
+  session that runs the agent, such as Claude Desktop's `local_<uuid>` and its title), parent
+  session, and the session's inbox socket path.
   The event body is **nested** under `body` and tagged by `kind` (no `serde(flatten)`).
 - **FR-3 Event kinds.** `session.started`, `session.updated`, `session.ended`, `turn.started`,
   `tool.started`, `tool.finished`, `attention.requested` (permission or question, with options),
   `attention.resolved`, `turn.finished`, `turn.failed`. Body fields per kind follow the hook mapping
   in PRD 04 (title, prompt preview, tool name and one-line summary, question and options, last
-  assistant message preview, permission mode, effort, transcript path, plan progress).
+  assistant message preview, permission mode, effort, transcript path, plan progress). A
+  `tool.finished` may carry the host session the call started (its host session id and title),
+  for Claude Desktop's start tools (PRD 04 FR-9a).
 - **FR-4 Usage snapshots and panel operations.** Their types are added by PRD 10 (usage) and PRD 12
   (panels) in this crate, following the same rules.
 - **FR-5 No size-based rejection** (spec question Q30). Validation checks structure, not length.
   The helper truncates only the two preview fields (the prompt preview and the last message
-  preview); the full text stays in the transcript. Fields the user may act on (a question and its
-  options, plan steps, titles, tool summaries, a permission request) travel in full. A single 16 MiB
+  preview), whose full text stays in the transcript, and the host app's titles (the envelope's
+  host title and a started session's title, 200 characters), which come from the environment and
+  a tool's input rather than from the agent. Fields the user may act on (a question and its
+  options, plan steps, a custom title, tool summaries, a permission request) travel in full. A single 16 MiB
   line cap protects memory; a line over it is rejected and logged loudly. The UI truncates for
   display.
 - **FR-6 Validation.** A function validates raw bytes against the generated JSON Schema with the

@@ -37,8 +37,8 @@ without polling.
   current reducer state. Events with an id already stored are ignored (deduplication). The
   `sessions` row is the source of truth; events are a recent log (Q32).
 - **FR-6** Session state can be rebuilt by replaying the kept events through the reducer, on top of
-  the session's stored facts (title, working directory, project folder, start time, transcript
-  path). For every
+  the session's stored facts (title, working directory, project folder, host session, parent,
+  start time, transcript path). For every
   session whose events are all kept, the result equals the stored state (Q32).
 - **FR-7** Retention: events 7 days by age, ended sessions 7 days after ending (both configurable,
   Q32).
@@ -67,7 +67,18 @@ without polling.
   each keeps the value from the newest `session.started` that carried one, else the oldest event
   that did. Later events of the same process never move them, whatever order they arrive in, so a
   session that runs `cd` stays in one project. A session resumed from another folder
-  (`claude --resume <id>` works from any folder) moves with its new process.
+  (`claude --resume <id>` works from any folder) moves with its new process. The host session id
+  (Claude Desktop's `local_<uuid>`) is sticky the same way.
+- **FR-13b Parent and title.** A session started from another one is linked to it through host
+  session ids: the parent's starting call names the child's host session id (PRD 04 FR-9a), and
+  the child's events carry it. The backend keeps an index from host session id to the sessions
+  that carried it and to the sessions whose call started it, updated from both sides, and links
+  the two as soon as it holds both halves, whichever arrives first, including a child that was
+  already running when Nakama was connected. The link is saved with the event that completes it
+  and rebuilt by replay; the newest starting call wins, and a session is never its own parent.
+  Every session in one host session is linked (a `/clear` starts a new one there). A session's
+  title is its custom title (Claude Code's `session_title`), else its host title (Claude
+  Desktop's), else the title its starting call gave it.
 
 ### Liveness and staleness
 
@@ -127,6 +138,9 @@ without polling.
   or triggers a notification.
 - **AC-10** Sessions launched from Claude Desktop, Terminal and one other launcher show the right
   launching app.
+- **AC-11** A child session is linked to its parent whether the child's events or the parent's
+  starting call arrive first, and the link survives a restart and a rebuild from events. The
+  title follows FR-13b's order.
 
 ## Out of scope
 

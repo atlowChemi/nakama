@@ -38,6 +38,12 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   project folder. Claude Code sets it for hook commands to the project root the session started in,
   and it stays there after `cd` or entering a worktree, while the payload's `cwd` follows the
   shell. Home groups sessions by the project folder (PRD 07 FR-5).
+- **FR-5b** On every event it captures `CLAUDE_CODE_HOST_SESSION_ID` and `CLAUDE_CODE_SESSION_NAME`
+  from its environment as the host session id and host title. Claude Desktop sets both for every
+  Claude Code process it starts: its own session id (`local_<uuid>`) and its title for the
+  session, generated or edited, as it stood when the process started. An empty value reads as
+  unset, and the title is trimmed and cut to 200 characters. Home shows the host title for a
+  session nobody named (PRD 07 FR-5d).
 - **FR-6** On every event it captures `CLAUDE_CODE_MESSAGING_SOCKET` from its environment as the
   session's inbox socket path. It never reads or forwards `CLAUDE_CODE_MESSAGING_TOKEN`.
 
@@ -49,7 +55,7 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 | `UserPromptSubmit`                                        | `turn.started` (prompt preview, `session_title`)   | Working                                     |
 | `PreToolUse`                                              | `tool.started` (tool, one-line summary)            | Working                                     |
 | `PreToolUse` for `AskUserQuestion`                        | `attention.requested` (question, options)          | Needs you                                   |
-| `PostToolUse`, `PostToolUseFailure`                       | `tool.finished`                                    | Working                                     |
+| `PostToolUse`, `PostToolUseFailure`                       | `tool.finished` (session started, FR-9a)           | Working                                     |
 | `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)                 | Needs you                                   |
 | `Stop`                                                    | `turn.finished` (`last_assistant_message` preview) | Idle, or Needs you after a Desktop question |
 | `StopFailure`                                             | `turn.failed`                                      | Idle with error                             |
@@ -68,7 +74,8 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
   `permission_mode`, `effort`, `prompt_id`. `session_title` is the session's custom title only
   (`--name`, `/rename`): Claude Code never sends the title it generates, so an unnamed session has
-  none and Home titles it by its latest prompt preview. The one-line tool summary is built per tool (for example
+  none. Home titles it by Claude Desktop's title (FR-5b) when it runs in Desktop, else by its
+  latest prompt preview. The one-line tool summary is built per tool (for example
   the first line of a Bash command, the file path for Edit and Read); it is one line but not cut to
   a length, since only the two previews are (spec question Q30).
 - **FR-8 Desktop questions.** When `PreToolUse` reports Desktop's internal `mcp__ccd_turn__wrap_up`
@@ -76,7 +83,16 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   to Needs you (question).
 - **FR-9 Desktop plans.** When `PreToolUse` reports `mcp__ccd_turn__update_plan`, the helper sends a
   `session.updated` with plan steps and progress.
-- **FR-10** FR-8 and FR-9 live in one isolated module, since they use undocumented Desktop
+- **FR-9a Desktop child sessions.** When `PostToolUse` reports Desktop's
+  `mcp__ccd_session__start_session` or `mcp__ccd_session__hand_off_to_session`, the helper adds to
+  its `tool.finished` the session it started: the one `session_id: local_<uuid>` its
+  `tool_response` names (as a string, or in `text` content blocks, bare or under `content`;
+  strictly that label, word-bounded, and a canonical UUID) and the title from `tool_input.title`.
+  Nothing else of the call is read: its prompt, background and the rest of its output are skipped
+  while parsing. A failed call (`PostToolUseFailure`), a response naming no id or several, and
+  every other tool add nothing. Nakama's tool hooks have no `matcher`, so they fire for MCP tools
+  too. Sessions forked from Desktop's own interface make no such call and are not linked.
+- **FR-10** FR-5b, FR-8, FR-9 and FR-9a live in one isolated module, since they use undocumented Desktop
   internals. If the documented `Notification` type `agent_needs_input` covers the same moment (probe),
   it is used instead and the module becomes optional enrichment.
 - **FR-11** `PermissionRequest` and `Notification` (`permission_prompt`) can describe the same
@@ -115,6 +131,10 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 - **AC-6** A `wrap_up` fixture followed by a `Stop` fixture yields Needs you (question) with the
   fixture's options in the backend; an `update_plan` fixture yields plan progress.
 - **AC-7** A test fails if any forwarded event contains a field outside the allowlist.
+- **AC-8** The host session variables are forwarded when set and left out when empty or unset. A
+  start tool's `PostToolUse`, in both response forms, forwards the started session's id and title
+  and nothing else of its input or output; a failed call, another tool and a response with no id
+  forward none.
 
 ## Out of scope
 
