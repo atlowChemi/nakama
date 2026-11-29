@@ -12,6 +12,7 @@
     "coverage",
     ".pnpm",
     "apps/desktop/src/bindings.ts",
+    "apps/desktop/src/screens/connect/fixtures/review.json",
     "packages/schema-ts/src/index.ts",
     "packages/schema-ts/tests/samples.ts",
     "schema/batch.schema.json",

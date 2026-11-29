@@ -1,0 +1,215 @@
+<script setup lang="ts">
+import { onMounted, useTemplateRef } from 'vue';
+
+import type { ConnectionStatus } from '../../bindings';
+import DiffView from './DiffView.vue';
+import FileList from './FileList.vue';
+import { countsLabel, findingText, GUARANTEES, totalText } from './review';
+import { useFileSelection } from './selection';
+import { useReview } from './useReview';
+
+const emit = defineEmits<{
+  /** The user left without connecting. */
+  cancel: [];
+  /** Connect wrote the files. */
+  connected: [status: ConnectionStatus];
+}>();
+
+const { review, loading, confirming, error, changed, retry, submit, cancel } = useReview(
+  'connect',
+  { onApplied: (status) => emit('connected', status) },
+);
+const { selected, file, select } = useFileSelection(review);
+
+const heading = useTemplateRef<HTMLElement>('heading');
+onMounted(() => heading.value?.focus());
+
+function leave(): void {
+  cancel();
+  emit('cancel');
+}
+</script>
+
+<template>
+  <div class="connect" @keydown.esc="leave">
+    <header class="connect-header">
+      <div class="connect-title">
+        <h1 ref="heading" tabindex="-1">Connect {{ review?.integration ?? 'Claude Code' }}</h1>
+        <p class="connect-sub">Nothing is written until you confirm.</p>
+      </div>
+      <p v-if="review && review.files.length > 0" class="connect-total tabular" data-test="total">
+        <span aria-hidden="true">{{ totalText(review) }}</span>
+        <span class="visually-hidden">
+          {{ review.files.length }} {{ review.files.length === 1 ? 'file' : 'files' }},
+          {{ countsLabel(review.added, review.removed) }}
+        </span>
+      </p>
+    </header>
+
+    <p v-if="loading" class="connect-status" role="status">Reading your Claude Code settings…</p>
+
+    <div v-if="error" class="connect-error" role="alert" data-test="error">
+      <p>{{ error.message }}</p>
+      <button v-if="error.kind !== 'unavailable'" type="button" class="btn" @click="retry">
+        Try again
+      </button>
+    </div>
+
+    <p v-if="changed" class="connect-notice" role="status" data-test="changed">
+      A file changed since this preview, so nothing was written. These are the changes as the files
+      are now.
+    </p>
+
+    <template v-if="review && !loading">
+      <p v-if="!review.installed" class="connect-notice" data-test="not-installed">
+        Claude Code’s settings folder was not found on this Mac. Connecting creates it, and sessions
+        report once Claude Code runs.
+      </p>
+      <ul v-if="review.findings.length > 0" class="connect-findings" data-test="findings">
+        <li v-for="finding in review.findings" :key="`${finding.type}:${finding.entry}`">
+          {{ findingText(finding) }}
+        </li>
+      </ul>
+
+      <p v-if="review.files.length === 0" class="connect-notice" data-test="nothing">
+        Claude Code is already connected. There is nothing to change.
+      </p>
+      <div v-else class="connect-body">
+        <FileList :files="review.files" :selected @select="select" />
+        <DiffView v-if="file" :key="`${review.id}:${file.path}`" action="connect" :file />
+      </div>
+    </template>
+
+    <footer class="connect-footer">
+      <ul class="connect-guarantees" aria-label="Guarantees">
+        <li v-for="guarantee in GUARANTEES" :key="guarantee">{{ guarantee }}</li>
+      </ul>
+      <div class="connect-actions">
+        <button type="button" class="btn" data-test="cancel" @click="leave">
+          {{ review && review.files.length === 0 ? 'Close' : 'Cancel' }}
+        </button>
+        <button
+          v-if="!review || review.files.length > 0"
+          type="button"
+          class="btn btn-primary"
+          data-test="connect"
+          :disabled="!review || loading || confirming"
+          @click="submit"
+        >
+          {{ confirming ? 'Connecting…' : 'Connect' }}
+        </button>
+      </div>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.connect {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 100vh;
+  padding: 28px 32px 0;
+}
+
+.connect-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px 24px;
+}
+
+.connect-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.connect-title h1:focus {
+  outline: none;
+}
+
+.connect-sub,
+.connect-total,
+.connect-status {
+  color: var(--color-muted);
+}
+
+.connect-total {
+  font-size: var(--text-sm);
+}
+
+.connect-error,
+.connect-notice,
+.connect-findings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+}
+
+.connect-findings {
+  padding-left: 32px;
+}
+
+.connect-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+/* Narrow windows: the file list goes above the diff. */
+@media (max-width: 760px) {
+  .connect {
+    padding: 20px 16px 0;
+  }
+
+  .connect-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.connect-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-top: auto;
+  padding: 16px 0 20px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.connect-guarantees {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  list-style: none;
+}
+
+.connect-guarantees li::before {
+  content: '✓ ';
+}
+
+.connect-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+</style>

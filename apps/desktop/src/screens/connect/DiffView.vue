@@ -1,0 +1,215 @@
+<script setup lang="ts">
+import type { ReviewAction, ReviewFile } from '../../bindings';
+import { backupText, countsLabel, countsText, plural } from './review';
+import { useUnfold } from './selection';
+
+const props = defineProps<{
+  action: ReviewAction;
+  file: ReviewFile;
+}>();
+
+const { items, toggle } = useUnfold(
+  () => props.action,
+  () => props.file,
+);
+</script>
+
+<template>
+  <section class="diff" aria-labelledby="diff-path">
+    <header class="diff-header">
+      <h2 id="diff-path" class="diff-path mono" data-test="diff-path">{{ file.path }}</h2>
+      <p class="diff-backup" data-test="diff-backup">{{ backupText(file) }}</p>
+    </header>
+    <div class="diff-scroll">
+      <table class="diff-table" data-test="diff-table">
+        <caption class="visually-hidden">
+          Changes to
+          {{ file.path
+          }}:
+          {{ countsLabel(file.added, file.removed)
+          }}. Unchanged lines far from a change are folded.
+        </caption>
+        <thead class="visually-hidden">
+          <tr>
+            <th scope="col">Line before</th>
+            <th scope="col">Line after</th>
+            <th scope="col">Change</th>
+            <th scope="col">Text</th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-for="item in items" :key="item.key">
+            <tr v-if="item.type === 'note'" class="diff-note-row" data-test="diff-note">
+              <td colspan="4" class="diff-note">{{ item.text }}</td>
+            </tr>
+            <tr v-if="item.type === 'folded'" class="diff-fold-row" data-test="diff-fold">
+              <td colspan="4">
+                <button
+                  type="button"
+                  class="diff-fold"
+                  :aria-expanded="item.open"
+                  @click="toggle(item.index)"
+                >
+                  {{ item.open ? 'Hide' : '' }}
+                  {{ plural(item.count, 'unchanged line') }}
+                </button>
+              </td>
+            </tr>
+            <tr
+              v-if="item.type === 'line'"
+              :class="['diff-line', `diff-line--${item.line.kind}`]"
+              :data-test="`diff-line-${item.line.kind}`"
+            >
+              <td class="diff-num tabular">{{ item.line.old_line ?? '' }}</td>
+              <td class="diff-num tabular">{{ item.line.new_line ?? '' }}</td>
+              <td class="diff-mark">
+                <template v-if="item.line.kind === 'added'">
+                  <span aria-hidden="true">+</span><span class="visually-hidden">Added</span>
+                </template>
+                <template v-else-if="item.line.kind === 'removed'">
+                  <span aria-hidden="true">−</span><span class="visually-hidden">Removed</span>
+                </template>
+              </td>
+              <td class="diff-text mono">{{ item.line.text }}</td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+    <p class="diff-counts tabular" aria-hidden="true">{{ countsText(file.added, file.removed) }}</p>
+  </section>
+</template>
+
+<style scoped>
+.diff {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.diff-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.diff-path {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.diff-backup {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.diff-scroll {
+  overflow: auto;
+}
+
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+}
+
+.diff-num {
+  width: 1%;
+  padding: 0 8px;
+  color: var(--color-subtle);
+  font-family: var(--font-mono);
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.diff-mark {
+  width: 1%;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  text-align: center;
+  user-select: none;
+}
+
+.diff-text {
+  padding: 0 16px 0 4px;
+  white-space: pre;
+}
+
+/*
+ * Added and removed lines differ by their mark, a left rule and a hidden "Added"/"Removed", not by
+ * color alone (FR-16). Amber means "needs you" everywhere else, so removed lines stay gray.
+ */
+.diff-line--added {
+  background: var(--color-blue-bg);
+}
+
+.diff-line--added .diff-mark,
+.diff-line--added .diff-num {
+  color: var(--color-blue);
+}
+
+.diff-line--added td:first-child {
+  box-shadow: inset 3px 0 0 var(--color-blue);
+}
+
+.diff-line--removed {
+  background: var(--color-idle-bg);
+}
+
+.diff-line--removed .diff-mark,
+.diff-line--removed .diff-num,
+.diff-line--removed .diff-text {
+  color: var(--color-muted);
+}
+
+.diff-line--removed td:first-child {
+  box-shadow: inset 3px 0 0 var(--color-muted);
+}
+
+.diff-note {
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-code-bg);
+  color: var(--color-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: var(--leading-body);
+}
+
+.diff-fold-row td {
+  padding: 0;
+  background: var(--color-code-bg);
+}
+
+.diff-fold {
+  width: 100%;
+  padding: 4px 16px;
+  border: 0;
+  border-block: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  text-align: left;
+}
+
+.diff-fold:hover {
+  color: var(--color-text);
+}
+
+.diff-counts {
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+</style>

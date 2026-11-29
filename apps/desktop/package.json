@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "bindings": "NAKAMA_UPDATE_BINDINGS=1 cargo test -p nakama-desktop --lib committed_bindings_are_up_to_date",
+    "bindings": "NAKAMA_UPDATE_BINDINGS=1 cargo test -p nakama-desktop --lib committed_",
     "build": "vite build",
     "dev": "vite",
     "tauri": "tauri"

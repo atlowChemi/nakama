@@ -1,0 +1,656 @@
+//! Connecting Claude Code from the app (INS-3, PRD 05 FR-12..FR-16): the typed commands the
+//! review screen calls, over the installer in `nakama_core::installer` (INS-2).
+//!
+//! # Preview, then confirm
+//!
+//! [`installer_preview`] plans Connect or Disconnect and keeps the [`Plan`] here, in the backend:
+//! the webview gets a [`Review`] (the files, their diffs and an opaque `id`) and never sends a plan
+//! back. A plan holds what the files were when it was made, which the webview never sees.
+//! [`installer_confirm`] takes the `id`, plans again from the files as they are now, and applies
+//! the kept plan only if nothing changed. If a file changed since the preview (the user or Claude
+//! Code wrote it), nothing is written and the confirm answers with a new [`Review`] to show
+//! instead (PRD 05 FR-1). Only the newest preview is kept: a new preview or a cancel drops it.
+//!
+//! # Paths
+//!
+//! The real layout is the user's home (`~/.claude`, honouring `CLAUDE_CONFIG_DIR`, `~/.nakama` and
+//! the support directory). Debug builds read [`INSTALLER_HOME_ENV`]: when set, every path the
+//! installer touches is inside that directory instead, so a development run never edits the real
+//! `~/.claude`. The helper the guard script runs is the `nakama` binary next to the app's own.
+//!
+//! # Not here yet
+//!
+//! - The Claude Code version is not read, so the hooks target plans for an unknown version (shell
+//!   form, which every version runs). INS-8 reads it.
+//! - Managed settings (PRD 05 FR-7) are not checked yet.
+//! - There is no restore from backup (INS-7c). When it comes, it must warn before restoring a
+//!   backup that still holds Nakama's hooks.
+
+pub mod menu;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use nakama_core::installer::{
+    Action, ChangeKind, ClaudeCodeVersion, DiffLine, DiffRow, FileChange, Finding, InstallError,
+    Integration, LineKind, Paths, Plan, Purpose, TargetState,
+};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Runtime, State};
+use tauri_specta::Event;
+
+/// Environment variable that points the installer at a fake home, in debug builds only: Claude
+/// Code's config directory, `~/.nakama` and the support directory are all taken inside it, and
+/// `CLAUDE_CONFIG_DIR` is ignored. Release builds ignore it.
+#[cfg(debug_assertions)]
+pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
+
+/// Unchanged lines shown around each change; longer runs fold ("9 unchanged lines").
+const CONTEXT_LINES: usize = 3;
+
+/// The fewest unchanged lines worth a fold: a shorter run takes no more room shown than folded.
+const MIN_FOLD: usize = 3;
+
+/// Which plan a review is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewAction {
+    Connect,
+    Disconnect,
+}
+
+impl From<ReviewAction> for Action {
+    fn from(action: ReviewAction) -> Self {
+        match action {
+            ReviewAction::Connect => Self::Connect,
+            ReviewAction::Disconnect => Self::Disconnect,
+        }
+    }
+}
+
+/// Whether Claude Code is connected to Nakama.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionState {
+    /// Nothing of Nakama's is installed.
+    NotConnected,
+    /// Nakama's entries and guard script are installed and current.
+    Connected,
+    /// Installed, but some entries are out of date or partly missing; the next launch repairs
+    /// them (INS-4).
+    NeedsRepair,
+    /// The files could not be checked; `message` says why.
+    Error,
+}
+
+/// The Claude Code integration's state, for Home and the app menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ConnectionStatus {
+    /// Whether Claude Code's config directory exists.
+    pub installed: bool,
+    pub state: ConnectionState,
+    /// Why the state is `error`.
+    pub message: Option<String>,
+}
+
+/// What a file is for, as the review screen lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FilePurpose {
+    /// Claude Code's hook entries in `settings.json`.
+    Hooks,
+    /// The guard script the hooks run, `~/.nakama/bin/nakama-hook`.
+    GuardScript,
+}
+
+/// Whether a file is created, changed or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeKind {
+    Create,
+    Modify,
+    Delete,
+}
+
+/// Whether a diff line is unchanged, added or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LineChange {
+    Unchanged,
+    Added,
+    Removed,
+}
+
+/// One line of a diff, without its line ending.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ReviewLine {
+    pub kind: LineChange,
+    /// 1-based line number before; `null` for an added line.
+    pub old_line: Option<u32>,
+    /// 1-based line number after; `null` for a removed line.
+    pub new_line: Option<u32>,
+    pub text: String,
+}
+
+/// A row of a file's diff: a line, or a fold of unchanged lines (with the lines, so the screen
+/// can unfold them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum ReviewRow {
+    Line { line: ReviewLine },
+    Folded { lines: Vec<ReviewLine> },
+}
+
+/// One file a plan changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ReviewFile {
+    /// The path, with the home directory written as `~`.
+    pub path: String,
+    /// What the file is for, per target.
+    pub purposes: Vec<FilePurpose>,
+    pub kind: FileChangeKind,
+    /// Where the file is copied before it is written, with `~`; `null` for a new file and for
+    /// Nakama's own file when it is removed.
+    pub backup: Option<String>,
+    pub added: u32,
+    pub removed: u32,
+    /// The diff, with unchanged lines far from a change folded.
+    pub rows: Vec<ReviewRow>,
+}
+
+/// Something the plan found besides file changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum ReviewFinding {
+    /// The user removed one of Nakama's hook entries; Connect adds it back.
+    RemovedByUser { entry: String },
+    /// One of Nakama's hook handlers sits in a hook group of the user's own and stays there.
+    InUserGroup { entry: String },
+}
+
+/// A preview for the review screen. Confirm it with its `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Review {
+    /// Opaque: names the plan kept in the backend.
+    pub id: String,
+    pub action: ReviewAction,
+    /// The integration's name, `Claude Code`.
+    pub integration: String,
+    /// Whether Claude Code's config directory exists.
+    pub installed: bool,
+    pub files: Vec<ReviewFile>,
+    /// Added and removed lines over every file.
+    pub added: u32,
+    pub removed: u32,
+    pub findings: Vec<ReviewFinding>,
+}
+
+/// What a confirm did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum ConfirmOutcome {
+    /// The plan was written.
+    Applied { status: ConnectionStatus },
+    /// A file changed since the preview, so nothing was written: show this review instead.
+    Changed { review: Review },
+}
+
+/// Why an installer command failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerErrorKind {
+    /// A file has comments or trailing commas (spec question Q37).
+    NotStrictJson,
+    InvalidJson,
+    NotUtf8,
+    /// A value Nakama edits has an unexpected shape.
+    UnexpectedShape,
+    NotAFile,
+    DanglingSymlink,
+    /// An install marker cannot be read.
+    Marker,
+    Io,
+    /// The preview is no longer kept (a newer preview or a cancel replaced it): preview again.
+    Expired,
+    /// The home directory is unknown, so there is nothing to connect.
+    Unavailable,
+    Other,
+}
+
+/// An installer command's error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct InstallerError {
+    pub kind: InstallerErrorKind,
+    /// What went wrong, in words, naming the file.
+    pub message: String,
+    /// The file it is about, with `~`.
+    pub path: Option<String>,
+}
+
+impl InstallerError {
+    fn new(kind: InstallerErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            path: None,
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self::new(
+            InstallerErrorKind::Unavailable,
+            "Nakama could not find your home folder, so it cannot connect Claude Code.",
+        )
+    }
+
+    fn from_install(error: &InstallError, home: &Path) -> Self {
+        let kind = match error {
+            InstallError::NotStrictJson { .. } => InstallerErrorKind::NotStrictJson,
+            InstallError::InvalidJson { .. } => InstallerErrorKind::InvalidJson,
+            InstallError::NotUtf8 { .. } => InstallerErrorKind::NotUtf8,
+            InstallError::UnexpectedShape { .. } => InstallerErrorKind::UnexpectedShape,
+            InstallError::NotAFile { .. } => InstallerErrorKind::NotAFile,
+            InstallError::DanglingSymlink { .. } => InstallerErrorKind::DanglingSymlink,
+            InstallError::Marker { .. } => InstallerErrorKind::Marker,
+            InstallError::Io { .. } => InstallerErrorKind::Io,
+            _ => InstallerErrorKind::Other,
+        };
+        let path = display_path(error.path(), home);
+        let message = error
+            .to_string()
+            .replace(&error.path().display().to_string(), &path);
+        Self {
+            kind,
+            message,
+            path: Some(path),
+        }
+    }
+}
+
+/// The plan kept between a preview and its confirm.
+#[derive(Debug)]
+struct Pending {
+    id: String,
+    action: ReviewAction,
+    plan: Plan,
+}
+
+/// The installer as the app runs it: where it writes, and the plan awaiting confirmation.
+#[derive(Debug)]
+pub struct Installer {
+    /// The home directory paths are shown relative to.
+    home: PathBuf,
+    paths: Paths,
+    version: Option<ClaudeCodeVersion>,
+    pending: Mutex<Option<Pending>>,
+    next_id: AtomicU64,
+}
+
+impl Installer {
+    /// An installer for `paths`, showing paths under `home` as `~/…`.
+    #[must_use]
+    pub fn new(home: PathBuf, paths: Paths) -> Self {
+        Self {
+            home,
+            paths,
+            version: None,
+            pending: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// The installer for the real home, or, in debug builds, for [`INSTALLER_HOME_ENV`]'s fake
+    /// one. `None` when the home directory is unknown.
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        let helper = helper_path();
+        #[cfg(debug_assertions)]
+        if let Some(home) = std::env::var_os(INSTALLER_HOME_ENV).filter(|home| !home.is_empty()) {
+            let home = PathBuf::from(home);
+            tracing::info!(home = %home.display(), "installer uses a fake home");
+            let paths = Paths::for_home(&home, helper);
+            return Some(Self::new(home, paths));
+        }
+        let home = std::env::home_dir()?;
+        let paths = Paths::from_env(helper)?;
+        Some(Self::new(home, paths))
+    }
+
+    fn integration(&self) -> Integration {
+        Integration::claude_code(&self.paths, self.version)
+    }
+
+    /// Whether Claude Code is connected. Reads the files; writes nothing.
+    #[must_use]
+    pub fn status(&self) -> ConnectionStatus {
+        let integration = self.integration();
+        let installed = integration.detect().installed;
+        let health = integration.verify();
+        let mut state = ConnectionState::Connected;
+        let mut message = None;
+        let not_connected = health
+            .targets
+            .iter()
+            .filter(|t| t.state == TargetState::NotConnected)
+            .count();
+        for target in &health.targets {
+            match &target.state {
+                TargetState::Error { message: m } => {
+                    state = ConnectionState::Error;
+                    message = Some(m.replace(&self.home.display().to_string(), "~"));
+                    break;
+                }
+                TargetState::NeedsRepair => state = ConnectionState::NeedsRepair,
+                TargetState::NotConnected | TargetState::Connected => {}
+            }
+        }
+        if state != ConnectionState::Error && not_connected > 0 {
+            // Every target unrecorded is not connected; some of them is a partial install, which
+            // a repair or a new Connect completes.
+            state = if not_connected == health.targets.len() {
+                ConnectionState::NotConnected
+            } else {
+                ConnectionState::NeedsRepair
+            };
+        }
+        ConnectionStatus {
+            installed,
+            state,
+            message,
+        }
+    }
+
+    /// Plans `action` and keeps the plan for [`confirm`](Self::confirm), replacing any earlier
+    /// preview. Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The plan's error (a file that is not strict JSON, say).
+    pub fn preview(&self, action: ReviewAction) -> Result<Review, InstallerError> {
+        let plan = self.plan(action)?;
+        let mut pending = self.lock();
+        Ok(self.keep(&mut pending, action, plan))
+    }
+
+    /// Drops the kept preview if it is `id`'s.
+    pub fn cancel(&self, id: &str) {
+        let mut pending = self.lock();
+        if pending.as_ref().is_some_and(|p| p.id == id) {
+            *pending = None;
+        }
+    }
+
+    /// Applies the preview `id`, if the files are still as it read them. Otherwise writes nothing
+    /// and returns a new preview, which replaces the old one.
+    ///
+    /// # Errors
+    ///
+    /// [`InstallerErrorKind::Expired`] when `id` is not the kept preview; a plan or write error
+    /// otherwise.
+    pub fn confirm(&self, id: &str) -> Result<ConfirmOutcome, InstallerError> {
+        // Held throughout, so two confirms never apply one plan twice.
+        let mut slot = self.lock();
+        let Some(kept) = slot.take_if(|p| p.id == id) else {
+            return Err(InstallerError::new(
+                InstallerErrorKind::Expired,
+                "This preview is out of date. Open the review again.",
+            ));
+        };
+        let integration = self.integration();
+        let fresh = integration
+            .plan(kept.action.into())
+            .map_err(|e| InstallerError::from_install(&e, &self.home))?;
+        if fresh != kept.plan {
+            let review = self.keep(&mut slot, kept.action, fresh);
+            return Ok(ConfirmOutcome::Changed { review });
+        }
+        match integration.apply(&kept.plan) {
+            Ok(()) => Ok(ConfirmOutcome::Applied {
+                status: self.status(),
+            }),
+            // Written between the re-plan and the write: plan once more and show that.
+            Err(InstallError::Changed { .. }) => {
+                let fresh = integration
+                    .plan(kept.action.into())
+                    .map_err(|e| InstallerError::from_install(&e, &self.home))?;
+                let review = self.keep(&mut slot, kept.action, fresh);
+                Ok(ConfirmOutcome::Changed { review })
+            }
+            Err(error) => Err(InstallerError::from_install(&error, &self.home)),
+        }
+    }
+
+    fn plan(&self, action: ReviewAction) -> Result<Plan, InstallerError> {
+        self.integration()
+            .plan(action.into())
+            .map_err(|e| InstallerError::from_install(&e, &self.home))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn keep(&self, slot: &mut Option<Pending>, action: ReviewAction, plan: Plan) -> Review {
+        let id = format!(
+            "{action:?}-{}",
+            self.next_id.fetch_add(1, Ordering::Relaxed)
+        )
+        .to_lowercase();
+        let review = review(&id, action, &plan, &self.home, self.installed());
+        *slot = Some(Pending { id, action, plan });
+        review
+    }
+
+    fn installed(&self) -> bool {
+        self.integration().detect().installed
+    }
+}
+
+/// The helper binary the guard script runs: `nakama`, next to the app's own binary
+/// (`Nakama.app/Contents/MacOS/`; `target/debug/` in development). Packaging (PKG) puts it there.
+fn helper_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("nakama")))
+        .unwrap_or_else(|| PathBuf::from("/Applications/Nakama.app/Contents/MacOS/nakama"))
+}
+
+/// `path` with `home` written as `~`.
+fn display_path(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn review_line(line: &DiffLine) -> ReviewLine {
+    ReviewLine {
+        kind: match line.kind {
+            LineKind::Unchanged => LineChange::Unchanged,
+            LineKind::Added => LineChange::Added,
+            LineKind::Removed => LineChange::Removed,
+        },
+        old_line: line.old_line.map(count),
+        new_line: line.new_line.map(count),
+        text: line.text.trim_end_matches(['\n', '\r']).to_owned(),
+    }
+}
+
+fn review_file(change: &FileChange, home: &Path) -> ReviewFile {
+    let diff = change.diff();
+    let mut next = 0;
+    let rows = diff
+        .folded(CONTEXT_LINES)
+        .into_iter()
+        .flat_map(|row| match row {
+            DiffRow::Line(line) => {
+                next += 1;
+                vec![ReviewRow::Line {
+                    line: review_line(&line),
+                }]
+            }
+            DiffRow::Folded { count, .. } => {
+                let lines = diff.lines[next..next + count]
+                    .iter()
+                    .map(review_line)
+                    .collect();
+                next += count;
+                vec![ReviewRow::Folded { lines }]
+            }
+        })
+        .flat_map(|row| match row {
+            ReviewRow::Folded { lines } if lines.len() < MIN_FOLD => lines
+                .into_iter()
+                .map(|line| ReviewRow::Line { line })
+                .collect(),
+            row => vec![row],
+        })
+        .collect();
+    ReviewFile {
+        path: display_path(&change.path, home),
+        purposes: change
+            .purposes
+            .iter()
+            .map(|purpose| match purpose {
+                Purpose::Hooks => FilePurpose::Hooks,
+                Purpose::GuardScript => FilePurpose::GuardScript,
+            })
+            .collect(),
+        kind: match change.kind {
+            ChangeKind::Create => FileChangeKind::Create,
+            ChangeKind::Modify => FileChangeKind::Modify,
+            ChangeKind::Delete => FileChangeKind::Delete,
+        },
+        backup: change.backup.as_deref().map(|b| display_path(b, home)),
+        added: count(diff.added),
+        removed: count(diff.removed),
+        rows,
+    }
+}
+
+fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: bool) -> Review {
+    let (added, removed) = plan.totals();
+    Review {
+        id: id.to_owned(),
+        action,
+        integration: "Claude Code".to_owned(),
+        installed,
+        files: plan
+            .changes
+            .iter()
+            .map(|change| review_file(change, home))
+            .collect(),
+        added: count(added),
+        removed: count(removed),
+        findings: plan
+            .findings
+            .iter()
+            .map(|finding| match finding {
+                Finding::RemovedByUser { entry, .. } => ReviewFinding::RemovedByUser {
+                    entry: entry.clone(),
+                },
+                Finding::InUserGroup { entry, .. } => ReviewFinding::InUserGroup {
+                    entry: entry.clone(),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// The installer in Tauri's state: `None` when the home directory is unknown.
+pub struct InstallerState(pub Option<Arc<Installer>>);
+
+impl InstallerState {
+    fn get(&self) -> Result<Arc<Installer>, InstallerError> {
+        self.0.clone().ok_or_else(InstallerError::unavailable)
+    }
+}
+
+/// Sent after Connect or Disconnect changed the integration's state.
+#[derive(Debug, Clone, Serialize, Type, tauri_specta::Event)]
+pub struct ConnectionChanged {
+    pub status: ConnectionStatus,
+}
+
+/// Sent when the user picks Connect or Disconnect in the app menu: the webview opens the review.
+#[derive(Debug, Clone, Serialize, Type, tauri_specta::Event)]
+pub struct ConnectionMenuPicked {
+    pub action: ReviewAction,
+}
+
+/// Runs `work` on the blocking pool: the installer reads and writes files.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, InstallerError> + Send + 'static,
+) -> Result<T, InstallerError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| InstallerError::new(InstallerErrorKind::Other, e.to_string()))?
+}
+
+/// Whether Claude Code is connected to Nakama. Reads the files; writes nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn installer_status(
+    state: State<'_, InstallerState>,
+) -> Result<ConnectionStatus, InstallerError> {
+    let installer = state.get()?;
+    blocking(move || Ok(installer.status())).await
+}
+
+/// Plans Connect or Disconnect for Claude Code and returns the preview. Writes nothing; the plan
+/// stays in the backend until [`installer_confirm`] or [`installer_cancel`].
+#[tauri::command]
+#[specta::specta]
+pub async fn installer_preview(
+    state: State<'_, InstallerState>,
+    action: ReviewAction,
+) -> Result<Review, InstallerError> {
+    let installer = state.get()?;
+    blocking(move || installer.preview(action)).await
+}
+
+/// Applies the preview `id` if no file changed since it was made; otherwise writes nothing and
+/// returns the new preview to show.
+#[tauri::command]
+#[specta::specta]
+pub async fn installer_confirm<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, InstallerState>,
+    id: String,
+) -> Result<ConfirmOutcome, InstallerError> {
+    let installer = state.get()?;
+    let outcome = blocking(move || installer.confirm(&id)).await?;
+    if let ConfirmOutcome::Applied { status } = &outcome {
+        menu::update(&app, status.state);
+        let changed = ConnectionChanged {
+            status: status.clone(),
+        };
+        if let Err(error) = changed.emit(&app) {
+            tracing::warn!(%error, "could not send connection_changed to the webview");
+        }
+    }
+    Ok(outcome)
+}
+
+/// Drops the preview `id`.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands commands owned arguments"
+)]
+pub fn installer_cancel(state: State<'_, InstallerState>, id: String) {
+    if let Ok(installer) = state.get() {
+        installer.cancel(&id);
+    }
+}
