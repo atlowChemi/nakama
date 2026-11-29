@@ -1,0 +1,82 @@
+//! Sizes on the wire.
+//!
+//! Nothing is rejected because a field is long (spec question Q30): validation checks structure,
+//! not length, and the UI truncates for display. Fields the user may act on (a question and its
+//! options, plan steps, titles, tool summaries, a permission request) travel in full.
+//!
+//! Two things are sized here:
+//!
+//! - The two preview fields, which the helper cuts with [`truncate_chars`] to keep events small
+//!   signals. The full text is in the transcript, which the conversation view reads in place.
+//! - [`MAX_LINE_BYTES`], a single generous cap on one framed line that protects the backend's
+//!   memory.
+
+/// Length the helper cuts `turn.started`'s prompt preview to, in characters. The helper cuts
+/// this; the full text is in the transcript.
+pub const PROMPT_PREVIEW_CHARS: usize = 500;
+
+/// Length the helper cuts `turn.finished`'s last message preview to, in characters. The helper
+/// cuts this; the full text is in the transcript.
+pub const LAST_MESSAGE_PREVIEW_CHARS: usize = 500;
+
+/// Maximum size of one framed line (one batch), in bytes, newline excluded.
+///
+/// Memory protection only, far above any real batch. A longer line is rejected without being
+/// parsed, and the backend logs it loudly (ING-3); it is never dropped silently.
+pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Marker appended by [`truncate_chars`] when it shortens a string.
+pub const ELLIPSIS: char = '…';
+
+/// Shortens `text` to at most `max_chars` characters (Unicode scalar values), ending in
+/// [`ELLIPSIS`] when it was cut.
+///
+/// Text that already fits is returned unchanged. Cuts fall on character boundaries, never inside
+/// a multi-byte character. Used only for the preview fields.
+#[must_use]
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().nth(max_chars).is_none() {
+        return text.to_owned();
+    }
+    // Keep `max_chars - 1` characters and the ellipsis.
+    let Some(kept) = max_chars.checked_sub(1) else {
+        return String::new();
+    };
+    let end = text
+        .char_indices()
+        .nth(kept)
+        .map_or(text.len(), |(index, _)| index);
+    let mut cut = String::with_capacity(end + ELLIPSIS.len_utf8());
+    cut.push_str(&text[..end]);
+    cut.push(ELLIPSIS);
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_unchanged() {
+        assert_eq!(truncate_chars("hello", 5), "hello");
+        assert_eq!(truncate_chars("", 5), "");
+    }
+
+    #[test]
+    fn long_text_is_cut_with_an_ellipsis() {
+        let cut = truncate_chars("hello world", 5);
+        assert_eq!(cut, "hell…");
+        assert_eq!(cut.chars().count(), 5);
+    }
+
+    #[test]
+    fn cuts_on_character_boundaries() {
+        let cut = truncate_chars("ééééé", 3);
+        assert_eq!(cut, "éé…");
+    }
+
+    #[test]
+    fn zero_limit_gives_empty_text() {
+        assert_eq!(truncate_chars("hello", 0), "");
+    }
+}

@@ -24,13 +24,14 @@ Milestone: [02 Schema and wire contract](https://github.com/atlowChemi/nakama/mi
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** SCH-1
-- **Build:** schemars derivation with limits as schema constraints; a `validate_batch(bytes)` function
-  that checks against the generated schema with the `jsonschema` crate, then deserializes; errors that
-  name the failing path and rule; version acceptance (current and previous).
+- **Build:** schemars derivation with no length, count or size constraints in the generated schema
+  (structure only, spec question Q30); a `validate_batch(bytes)` function that checks against the
+  generated schema with the `jsonschema` crate, then deserializes; errors that name the failing path
+  and rule; version acceptance (current and previous).
 - **Touches:** `crates/nakama-schema/**`
-- **Tests:** Oversized preview, too many options, oversized batch, unknown kind, missing envelope
-  field and unsupported version are each rejected with a precise error; a valid batch passes; a
-  benchmark test with a generous threshold.
+- **Tests:** Unknown kind, missing envelope field and unsupported version are each rejected with a
+  precise error; a valid batch passes; a long question with many options (and a large plan) validates;
+  a benchmark test with a generous threshold.
 - **Done when:** PRD 02 AC-2, AC-3 and AC-6 pass.
 
 ### SCH-3 · TypeScript generation, `pnpm codegen` and drift check
