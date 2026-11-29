@@ -44,6 +44,10 @@ reasoning, in a pull request of its own.
   request and say why in the description.
 - **Keep it reviewable.** If a task grows past a few hundred lines of non-generated code, split it
   and update the plan.
+- **Every change goes through a pull request, and CI must pass.** `main` is protected for everyone,
+  admins included: it accepts only merges whose `Verify` check passed, and blocks force-pushes. CI
+  also runs a debug `Tauri build` of the app. Run `pnpm verify` before pushing; it is what `Verify`
+  runs.
 
 ## Tooling
 
