@@ -288,6 +288,60 @@ All answered.
 - **Proposal:** Option 2.
 - **Blocks:** No task. The helper keeps 150 ms until this is answered.
 
+### Q34 · Async hooks are cancelled when the session ends
+
+- **Spec:** "Hooks that never return a decision are installed as `async` where Claude Code supports
+  it" (PRD 05, FR-11a).
+- **Issue:** INS-P1 measured Claude Code 2.1.322 in print mode: async hooks that fire at the end
+  were cancelled when the process exited, three times in three runs (`StopFailure` twice, 35 ms after
+  it started; `Stop` once, before it could deliver). The sync `SessionEnd` hook completed every
+  time. The hooks that fire last (`Stop`, `StopFailure`, `SessionEnd`) are the ones
+  most likely to be cut off, and losing them leaves a session Working or never Ended. They do not
+  sit before a model request, so async buys them little.
+- **Options:**
+  1. Async for every non-decision hook, as written. Accept that the last event of a print-mode or
+     exiting session may be lost.
+  2. Async for every non-decision hook except `Stop`, `StopFailure` and `SessionEnd`, which stay
+     sync (the helper is bounded at 400 ms, and these run after the turn).
+  3. Sync for every hook; async only where a hook holds a model request (`UserPromptSubmit`).
+- **Proposal:** Option 2.
+- **Blocks:** INS-8.
+
+### Q35 · Hook commands: exec form or a shell command line
+
+- **Spec:** Hooks run the guard script, which `exec`s the helper (PRD 05, FR-5).
+- **Issue:** Claude Code 2.1.322 runs a hook's `command` through the user's `$SHELL` (`zsh -c`
+  here) unless the entry has `args`, in which case it starts `command` directly with those
+  arguments and no shell. INS-P1 measured both: the helper's parent is Claude Code either way. A
+  shell command line also reads the user's shell startup file (`~/.zshenv`) on every hook, which
+  costs time, and anything it prints goes to stdout, which for `SessionStart` and
+  `UserPromptSubmit` is added to Claude's context and for `PermissionRequest` breaks the `{}`
+  answer. Which Claude Code version introduced `args` is not known yet.
+- **Options:**
+  1. Shell form always: `'<home>/.nakama/bin/nakama-hook' Stop`. Works on every version.
+  2. Exec form (`"command": "<home>/.nakama/bin/nakama-hook", "args": ["Stop"]`) on versions that
+     support `args`, shell form on older ones, chosen by the version-aware plan (INS-8).
+  3. Exec form always; versions without `args` are not supported.
+- **Proposal:** Option 2.
+- **Blocks:** INS-2, INS-8.
+
+### Q36 · Backing up and restoring `~/.claude.json`
+
+- **Spec:** Before every write the file is copied to a single sibling backup, which "can be
+  restored from Settings" (PRD 05, FR-3).
+- **Issue:** Claude Code rewrites `~/.claude.json` many times a day (counters, project state,
+  caches, account data), keeps its own timestamped backups (`backups/.claude.json.backup.<ms>` in its config directory), and the file is
+  mode `0600` because it holds account data. A Nakama backup of it is stale within minutes, and
+  restoring it rolls back everything Claude Code saved since, not just Nakama's entry.
+- **Options:**
+  1. Back up and offer restore as for every other file, with a warning that Claude Code's own
+     changes since the backup are lost.
+  2. Back it up (mode `0600`) before every write, but do not offer it for restore in Settings;
+     Disconnect removes the `nakama` entry structurally. Restore stays possible by hand.
+  3. Do not back it up; rely on Claude Code's own backups.
+- **Proposal:** Option 2.
+- **Blocks:** INS-2, INS-7c, MCP-3.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel

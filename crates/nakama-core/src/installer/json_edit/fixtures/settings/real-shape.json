@@ -1,0 +1,65 @@
+{
+  "hooks": {
+    "SessionStart": [
+    ],
+    "SessionEnd": [
+    ],
+    "UserPromptSubmit": [
+    ],
+    "Stop": [
+    ],
+    "StopFailure": [
+    ],
+    "SubagentStart": [
+    ],
+    "SubagentStop": [
+    ],
+    "PostToolUse": [
+    ],
+    "PostToolUseFailure": [
+    ],
+    "PermissionRequest": [
+    ],
+    "PreToolUse": [
+    ],
+    "Notification": [
+    ],
+    "UserPromptExpansion": [
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "<string>"
+  },
+  "enabledPlugins": {
+    "<enabledPlugins-0>": true,
+    "<enabledPlugins-1>": true,
+    "<enabledPlugins-2>": true,
+    "<enabledPlugins-3>": true,
+    "<enabledPlugins-4>": true,
+    "<enabledPlugins-5>": true
+  },
+  "extraKnownMarketplaces": {
+    "<extraKnownMarketplaces-0>": {
+      "source": {
+        "source": "<string>",
+        "repo": "<string>"
+      }
+    },
+    "<extraKnownMarketplaces-1>": {
+      "source": {
+        "source": "<string>",
+        "repo": "<string>"
+      }
+    }
+  },
+  "effortLevel": "<string>",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "<string>"
+    }
+  },
+  "tui": "<string>",
+  "switchModelsOnFlag": false,
+  "remoteControlAtStartup": false
+}

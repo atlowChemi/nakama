@@ -1,0 +1,33 @@
+{
+  "numStartups": 0,
+  "installMethod": "<string>",
+  "autoUpdates": true,
+  "tipsHistory": {
+    "<key-0>": 0
+  },
+  "projects": {
+    "<project-0>": {
+      "allowedTools": [],
+      "mcpContextUris": [],
+      "mcpServers": {},
+      "enabledMcpjsonServers": [],
+      "disabledMcpjsonServers": [],
+      "hasTrustDialogAccepted": false
+    }
+  },
+  "userID": "<string>",
+  "lastReleaseNotesSeen": "<string>",
+  "cachedFeatureFlags": {
+    "<key-0>": "café — “quoted” → ✓"
+  },
+  "mcpServers": {
+    "<server-0>": {
+      "type": "stdio",
+      "command": "<string>",
+      "args": [
+        "<string>"
+      ],
+      "env": {}
+    }
+  }
+}

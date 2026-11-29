@@ -1,0 +1,2 @@
+# Installer corpus: keep every byte (CRLF, no final newline) as committed.
+crates/nakama-core/src/installer/json_edit/fixtures/** -text
