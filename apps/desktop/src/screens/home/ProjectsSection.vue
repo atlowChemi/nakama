@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import ProjectCard from './ProjectCard.vue';
-import { sessionsErrorText } from './projects';
+import { type ConnectionState, sessionsErrorText } from './projects';
 import { useProjects } from './useProjects';
 
-const { projects, hasSessions, loading, error } = useProjects();
+const props = withDefaults(
+  defineProps<{
+    /** Whether Claude Code is connected to Nakama; unknown until INS-3 can tell. */
+    connection?: ConnectionState;
+  }>(),
+  { connection: 'unknown' },
+);
+
+const { projects, empty, loading, error } = useProjects(() => props.connection);
 </script>
 
 <template>
@@ -14,19 +22,11 @@ const { projects, hasSessions, loading, error } = useProjects();
       <ProjectCard v-for="project in projects" :key="project.id" :project />
     </div>
     <div v-else-if="!loading && !error" class="projects-empty" data-test="projects-empty">
-      <template v-if="hasSessions">
-        <p class="projects-empty-title">No recent sessions</p>
-        <p class="projects-empty-hint">
-          Projects leave Home a day after their last session ended. Start <code>claude</code> in a
-          terminal to begin another.
-        </p>
-      </template>
-      <template v-else>
-        <p class="projects-empty-title">No sessions yet</p>
-        <p class="projects-empty-hint">
-          Start <code>claude</code> in a terminal and the session shows up here, under its project.
-        </p>
-      </template>
+      <p class="projects-empty-title">{{ empty.title }}</p>
+      <p class="projects-empty-hint">{{ empty.hint }}</p>
+      <p v-if="empty.note" class="projects-empty-note" data-test="projects-empty-note">
+        {{ empty.note }}
+      </p>
     </div>
   </section>
 </template>
@@ -61,5 +61,10 @@ const { projects, hasSessions, loading, error } = useProjects();
 .projects-empty-hint,
 .projects-error {
   color: var(--color-muted);
+}
+
+.projects-empty-note {
+  color: var(--color-subtle);
+  font-size: var(--text-xs);
 }
 </style>

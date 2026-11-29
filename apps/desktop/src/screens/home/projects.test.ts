@@ -4,6 +4,7 @@ import type { SessionStatus, SessionSummary } from '../../bindings';
 import { fixture, HOME, summary } from './fixtures';
 import {
   displayPath,
+  emptyState,
   ENDED_PROJECT_TTL_US,
   groupProjects,
   hiddenEndedText,
@@ -282,6 +283,40 @@ describe('sessionHref', () => {
     expect(sessionHref({ source: 'claude-code', id: '../x?y#z' })).toBe(
       '#/agents/claude-code/..%2Fx%3Fy%23z',
     );
+  });
+});
+
+describe('emptyState', () => {
+  it('names no launcher, and does not promise sessions while the connection is unknown', () => {
+    expect(emptyState(false, 'unknown')).toEqual({
+      title: 'No sessions yet',
+      hint: 'Claude Code sessions, from the terminal or Claude Desktop, show up here under their project as soon as they start.',
+      note: 'They appear once Claude Code is connected to Nakama.',
+    });
+    expect(emptyState(false, 'connected').note).toBeNull();
+  });
+
+  it('says when every project has aged out', () => {
+    expect(emptyState(true, 'unknown')).toEqual({
+      title: 'No recent sessions',
+      hint: 'Projects leave Home a day after their last session ended. New Claude Code sessions show up here as soon as they start.',
+      note: null,
+    });
+  });
+
+  it('points at connecting when nothing is connected', () => {
+    for (const hasSessions of [false, true]) {
+      expect(emptyState(hasSessions, 'none').title).toBe('Nothing connected');
+    }
+  });
+
+  it('never assumes a terminal launch', () => {
+    for (const hasSessions of [false, true]) {
+      for (const connection of ['unknown', 'connected', 'none'] as const) {
+        const { title, hint, note } = emptyState(hasSessions, connection);
+        expect(`${title} ${hint} ${note ?? ''}`).not.toMatch(/\bin a terminal\b|`?claude`? in/);
+      }
+    }
   });
 });
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { events, type SessionSummary } from '../../bindings';
 import { axeViolations, rootElement } from '../../test-utils/axe';
 import { agoUs, fixture, HOME, NOW_MS, summary } from './fixtures';
+import type { ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
 
 let listed: SessionSummary[] = [];
@@ -26,8 +27,8 @@ function mockBackend(list: () => SessionSummary[] = () => listed): void {
   );
 }
 
-async function render(): Promise<VueWrapper> {
-  wrapper = mount(ProjectsSection, { attachTo: document.body });
+async function render(props: { connection?: ConnectionState } = {}): Promise<VueWrapper> {
+  wrapper = mount(ProjectsSection, { attachTo: document.body, props });
   await flushPromises();
   return wrapper;
 }
@@ -169,8 +170,33 @@ describe('ProjectsSection', () => {
     mockBackend();
     const view = await render();
 
-    expect(view.find('[data-test="projects-empty"]').text()).toContain('No sessions yet');
+    const empty = view.find('[data-test="projects-empty"]');
+    expect(empty.findAll('p').map((line) => line.text())).toEqual([
+      'No sessions yet',
+      'Claude Code sessions, from the terminal or Claude Desktop, show up here under their project as soon as they start.',
+      'They appear once Claude Code is connected to Nakama.',
+    ]);
+    expect(empty.text()).not.toMatch(/\bin a terminal\b/);
     expect(view.find('[data-test="project"]').exists()).toBe(false);
+  });
+
+  it('says nothing is connected when told so, without promising sessions', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render({ connection: 'none' });
+
+    const empty = view.find('[data-test="projects-empty"]');
+    expect(empty.find('.projects-empty-title').text()).toBe('Nothing connected');
+    expect(empty.find('[data-test="projects-empty-note"]').exists()).toBe(false);
+  });
+
+  it('drops the connection note once Claude Code is known to be connected', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render({ connection: 'connected' });
+
+    expect(view.find('.projects-empty-title').text()).toBe('No sessions yet');
+    expect(view.find('[data-test="projects-empty-note"]').exists()).toBe(false);
   });
 
   it('counts the Ended rows a card leaves out', async () => {

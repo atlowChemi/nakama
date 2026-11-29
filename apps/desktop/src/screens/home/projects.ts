@@ -250,6 +250,46 @@ export function sessionHref(key: SessionKey): string {
   return `#/agents/${encodeURIComponent(key.source)}/${encodeURIComponent(key.id)}`;
 }
 
+/**
+ * Whether an agent integration is connected to Nakama. Unknown until INS-3 adds onboarding and
+ * Connect, which can tell; until then Home cannot know, and says so instead of promising sessions.
+ */
+export type ConnectionState = 'unknown' | 'connected' | 'none';
+
+export interface EmptyState {
+  readonly title: string;
+  readonly hint: string;
+  /** A second, quieter line, when one is needed. */
+  readonly note: string | null;
+}
+
+/**
+ * What the Projects section says when it has no card to show (PRD 07 FR-7). Sessions are Claude
+ * Code's wherever they run (terminal, IDE, Claude Desktop), so the copy names no launcher.
+ */
+export function emptyState(hasSessions: boolean, connection: ConnectionState): EmptyState {
+  // TODO(INS-3, HOM-4): link "Nothing connected" to onboarding once Connect exists.
+  if (connection === 'none') {
+    return {
+      title: 'Nothing connected',
+      hint: 'Connect Claude Code to Nakama and its sessions show up here, under their project.',
+      note: null,
+    };
+  }
+  if (hasSessions) {
+    return {
+      title: 'No recent sessions',
+      hint: 'Projects leave Home a day after their last session ended. New Claude Code sessions show up here as soon as they start.',
+      note: null,
+    };
+  }
+  return {
+    title: 'No sessions yet',
+    hint: 'Claude Code sessions, from the terminal or Claude Desktop, show up here under their project as soon as they start.',
+    note: connection === 'unknown' ? 'They appear once Claude Code is connected to Nakama.' : null,
+  };
+}
+
 /** Why the sessions could not be shown, in words. */
 export function sessionsErrorText(error: SessionsError): string {
   return error.kind === 'unavailable'
