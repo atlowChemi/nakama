@@ -26,7 +26,11 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Build:** Mapping for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
   `PostToolUseFailure`, `Stop`, `StopFailure` and `SessionEnd` to schema events; the field allowlist;
   per-tool one-line summaries; preview truncation; PID from the parent; inbox socket path from
-  `CLAUDE_CODE_MESSAGING_SOCKET`.
+  `CLAUDE_CODE_MESSAGING_SOCKET`. Deserialize the payload into a typed struct of the allowlisted
+  fields and skip everything else with `serde::de::IgnoredAny`, not into `serde_json::Value`, which
+  costs about 18 times the payload in memory. HKH-1's 400 ms watchdog applies to every hook; the
+  task that makes `PermissionRequest` wait for a decision (HKH-3 or RPL-1) must exempt it, since it
+  holds for the permission hold time (spec question Q2).
 - **Touches:** `crates/nakama-helper/src/hook/**`, fixtures
 - **Tests:** Golden tests per hook from sanitized fixtures; 1 MB `PostToolUse` output stripped; no
   field outside the allowlist; PID test running the guard through `sh -c`.
