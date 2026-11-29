@@ -614,8 +614,10 @@ fn a_newer_database_is_refused() {
 
 #[test]
 fn connections_opening_a_new_database_at_once_all_succeed() {
-    // Each migration step re-reads the version under the write lock, so only one connection
-    // creates the tables and the others skip that step.
+    // Switching a new file to WAL can return SQLITE_BUSY without waiting while another
+    // connection opens it, so the store retries it. Each migration step re-reads the version
+    // under the write lock, so only one connection creates the tables and the others skip that
+    // step. Under CPU load this failed about 1 run in 10 before the retry.
     for _ in 0..10 {
         let (_dir, path) = temp_db();
         let barrier = std::sync::Barrier::new(4);
@@ -634,6 +636,14 @@ fn connections_opening_a_new_database_at_once_all_succeed() {
                 assert_eq!(version, latest_version());
             }
         });
+        let conn = Connection::open(&path).expect("open");
+        let auto_vacuum: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+            .expect("auto_vacuum");
+        assert_eq!(
+            auto_vacuum, 2,
+            "INCREMENTAL, whichever connection created the file"
+        );
     }
 }
 
