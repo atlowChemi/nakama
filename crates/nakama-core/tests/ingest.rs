@@ -15,7 +15,7 @@ use std::io::Write;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nakama_core::ingest::{IngestError, IngestServer, lock_path};
 use nakama_core::reducer::SessionState;
@@ -23,10 +23,11 @@ use nakama_core::store::Store;
 use nakama_schema::limits::MAX_LINE_BYTES;
 use nakama_schema::{Batch, EventBody, SCHEMA_VERSION};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 
 use common::{
     SECRET, config, connect_retrying, event, event_with, key, line, mode, send, send_retrying,
-    start, stored_ids,
+    start, start_with, stored_ids,
 };
 
 // AC-1: the socket is 0600 in a 0700 directory, and the same user can connect.
@@ -229,6 +230,128 @@ fn invalid_lines_are_rejected_and_valid_ones_around_them_stored() {
     assert_eq!(stats.rejected_invalid, 3);
     assert_eq!(stats.batches, 1);
     assert_eq!(stored_ids(&config.database_path, "s1"), ["good"]);
+}
+
+// A panic in the change callback (where ING-4 emits to the UI) is caught: its batch is stored,
+// and the store thread goes on storing every later batch.
+#[test]
+fn a_panicking_change_callback_does_not_stop_ingest() {
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    let mut calls = 0;
+    let server = start_with(&config, move |_| {
+        calls += 1;
+        assert!(calls != 1, "the first change callback panics");
+    });
+    for index in 0..6 {
+        send(
+            &server.socket,
+            &line(event(&format!("s{index}"), &format!("e{index}"), 1)),
+        );
+    }
+    let (stats, changes) = server.stop();
+    assert_eq!(stats.on_change_panics, 1);
+    assert_eq!(stats.batches, 6);
+    assert_eq!(stats.batches_lost, 0);
+    assert_eq!(changes.len(), 6);
+    for index in 0..6 {
+        assert_eq!(
+            stored_ids(&config.database_path, &format!("s{index}")),
+            [format!("e{index}")]
+        );
+    }
+}
+
+// With the connection cap reached, a new producer waits in the kernel's queue until an open
+// connection closes, so the memory partial lines can hold stays bounded. No clock: the order in
+// which sessions are committed shows which connection was served when.
+#[test]
+fn connections_over_the_cap_wait_for_a_free_slot() {
+    let dir = TempDir::new().unwrap();
+    let mut config = config(dir.path());
+    config.max_connections = 2;
+    let (committed, commits) = std::sync::mpsc::channel::<String>();
+    let server = start_with(&config, move |changed| {
+        for state in changed {
+            committed.send(state.key().id.clone()).unwrap();
+        }
+    });
+
+    // Two connections take both slots; the kernel hands them to the server first.
+    let mut first = UnixStream::connect(&server.socket).unwrap();
+    let second = UnixStream::connect(&server.socket).unwrap();
+    // A third producer sends at once, but is not served while both slots are taken.
+    let mut third = UnixStream::connect(&server.socket).unwrap();
+    third.write_all(&line(event("third", "e3", 1))).unwrap();
+    drop(third);
+    // The first connection sends and closes. Its slot frees only after its batch is committed,
+    // and the second connection keeps the other slot.
+    first.write_all(&line(event("first", "e1", 1))).unwrap();
+    drop(first);
+    let order = [
+        commits.recv_timeout(RECV_LIMIT).unwrap(),
+        commits.recv_timeout(RECV_LIMIT).unwrap(),
+    ];
+    drop(second);
+
+    let (stats, _) = server.stop();
+    assert_eq!(order, ["first", "third"]);
+    assert_eq!(stats.connections, 3);
+    assert_eq!(stats.batches, 2);
+}
+
+/// How long a test waits for a commit it knows is coming before it fails, instead of hanging.
+const RECV_LIMIT: Duration = Duration::from_secs(30);
+
+// A partial line that stops arriving closes its connection after the progress timeout, while a
+// connection idle between lines is kept however long it waits. Runs in virtual time: the paused
+// clock jumps to the next timer whenever the server has nothing else to do.
+#[test]
+fn a_stalled_partial_line_is_dropped_but_an_idle_connection_is_kept() {
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    let server = IngestServer::bind(&config).unwrap();
+    let (shutdown, stop) = oneshot::channel::<()>();
+    let (idle_for, idled) = std::sync::mpsc::channel::<Duration>();
+    let timeout = config.line_progress_timeout;
+    let runner = thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let begun = tokio::time::Instant::now();
+            let server = tokio::spawn(server.run(|_| {}, async move {
+                let _ = stop.await;
+            }));
+            // Virtual time passes only while the server waits; record how much did.
+            let stats = server.await.unwrap().unwrap();
+            idle_for.send(begun.elapsed()).unwrap();
+            stats
+        })
+    });
+
+    let mut idle = UnixStream::connect(&config.socket_path).unwrap();
+    let mut stalled = UnixStream::connect(&config.socket_path).unwrap();
+    stalled.write_all(br#"{"messages":[{"type":"#).unwrap();
+    // The server closes the stalled connection: reading it ends.
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(&mut stalled, &mut rest).unwrap();
+    assert!(rest.is_empty());
+    // The idle connection outlived the timeout and still works.
+    idle.write_all(&line(event("s1", "after-idle", 1))).unwrap();
+    drop(idle);
+    send(&config.socket_path, &line(event("s1", "next", 2)));
+    shutdown.send(()).unwrap();
+    let stats = runner.join().unwrap();
+
+    assert!(idled.recv().unwrap() >= timeout);
+    assert_eq!(stats.stalled, 1);
+    assert_eq!(stats.batches, 2);
+    let mut stored = stored_ids(&config.database_path, "s1");
+    stored.sort();
+    assert_eq!(stored, ["after-idle", "next"]);
 }
 
 /// Producers in the load test.

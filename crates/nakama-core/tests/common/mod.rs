@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use nakama_core::ingest::{IngestConfig, IngestServer, IngestStats};
 use nakama_core::reducer::SessionState;
@@ -29,13 +30,14 @@ use tokio::sync::oneshot;
 pub const SECRET: &str = "SECRET-PROMPT-TEXT";
 
 pub fn config(dir: &Path) -> IngestConfig {
-    IngestConfig {
+    let mut config = IngestConfig::new(
         // Nested, so the test sees the server create the directory.
-        socket_path: dir.join("home/.nakama/nakama.sock"),
-        database_path: dir.join("support/nakama.db"),
-        // Every producer has closed its connection before shutdown, so waiting is bounded.
-        shutdown_grace: None,
-    }
+        dir.join("home/.nakama/nakama.sock"),
+        dir.join("support/nakama.db"),
+    );
+    // Every producer has closed its connection before shutdown, so waiting is bounded.
+    config.shutdown_grace = None;
+    config
 }
 
 pub fn key(session: &str) -> SessionKey {
@@ -77,19 +79,29 @@ pub fn send(socket: &Path, bytes: &[u8]) {
     stream.write_all(bytes).expect("write");
 }
 
+/// How long [`connect_retrying`] keeps trying before it fails the test. Only a dead server takes
+/// anywhere near this long; it turns a hang into a failure.
+const CONNECT_RETRY_LIMIT: Duration = Duration::from_secs(10);
+
 /// Connects, retrying while the kernel refuses the connection, and returns the stream and how
-/// many times it was refused.
+/// many times it was refused. Panics after [`CONNECT_RETRY_LIMIT`].
 ///
 /// macOS refuses a connect at once, instead of waiting, while 128 connections
 /// (`kern.ipc.somaxconn`) are queued and not yet accepted. Producers in a tight loop can get that
 /// far ahead of the accept loop for a moment, however fast it is.
 pub fn connect_retrying(socket: &Path) -> (UnixStream, u64) {
+    let begun = Instant::now();
     let mut refused = 0;
     loop {
         match UnixStream::connect(socket) {
             Ok(stream) => return (stream, refused),
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
                 refused += 1;
+                assert!(
+                    begun.elapsed() < CONNECT_RETRY_LIMIT,
+                    "the server refused {refused} connects over {CONNECT_RETRY_LIMIT:?}: is it \
+                     still accepting?"
+                );
                 std::thread::yield_now();
             }
             Err(error) => panic!("connect: {error}"),
@@ -116,6 +128,14 @@ pub struct Running {
 }
 
 pub fn start(config: &IngestConfig) -> Running {
+    start_with(config, |_| {})
+}
+
+/// Like [`start`], also calling `on_change` after the server's own bookkeeping of each change.
+pub fn start_with(
+    config: &IngestConfig,
+    mut on_change: impl FnMut(&[SessionState]) + Send + 'static,
+) -> Running {
     let server = IngestServer::bind(config).expect("bind");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -126,7 +146,12 @@ pub fn start(config: &IngestConfig) -> Running {
     let changes = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&changes);
     let task = runtime.spawn(server.run(
-        move |changed| seen.lock().expect("changes").extend(changed),
+        move |changed: Vec<SessionState>| {
+            seen.lock()
+                .expect("changes")
+                .extend(changed.iter().cloned());
+            on_change(&changed);
+        },
         async move {
             let _ = stop.await;
         },

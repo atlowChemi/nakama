@@ -1,6 +1,8 @@
 //! The store thread: the one owner of the [`Store`], applying batches in arrival order.
 
+use std::any::Any;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -57,37 +59,84 @@ pub(super) fn spawn(
     let thread = std::thread::Builder::new()
         .name("nakama-ingest-store".to_owned())
         .spawn(move || {
-            while let Some(job) = jobs.blocking_recv() {
-                let result = match store.append_all(&job.events) {
-                    Ok(changed) => {
-                        Counters::bump(&counters.batches);
-                        Counters::add(
-                            &counters.events,
-                            u64::try_from(job.events.len()).unwrap_or(u64::MAX),
-                        );
-                        if !changed.is_empty() {
-                            on_change(changed);
-                        }
-                        Ok(())
-                    }
-                    Err(error) => {
-                        Counters::bump(&counters.store_errors);
-                        tracing::error!(
-                            %error,
-                            events = job.events.len(),
-                            "storing a batch failed: its events are lost"
-                        );
-                        Err(())
-                    }
-                };
-                // The connection may be gone (aborted at shutdown); the batch is committed anyway.
-                let _ = job.done.send(result);
+            // Panics in `on_change` are caught below, so reaching this means the store itself
+            // panicked. Say so at once: every later batch is lost until the app restarts.
+            let run = panic::catch_unwind(AssertUnwindSafe(|| {
+                apply_all(&mut jobs, &mut store, &mut on_change, &counters);
+            }));
+            if let Err(payload) = run {
+                tracing::error!(
+                    panic = panic_message(payload.as_ref()),
+                    "the store thread panicked: no more events will be stored until Nakama restarts"
+                );
             }
         })?;
     Ok(Writer {
         handle: WriterHandle { queue },
         thread,
     })
+}
+
+/// Applies queued batches in order until every handle is dropped.
+fn apply_all(
+    jobs: &mut mpsc::Receiver<Job>,
+    store: &mut Store,
+    on_change: &mut OnChange,
+    counters: &Counters,
+) {
+    while let Some(job) = jobs.blocking_recv() {
+        let result = match store.append_all(&job.events) {
+            Ok(changed) => {
+                Counters::bump(&counters.batches);
+                Counters::add(
+                    &counters.events,
+                    u64::try_from(job.events.len()).unwrap_or(u64::MAX),
+                );
+                if !changed.is_empty() {
+                    notify(on_change, changed, counters);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                Counters::bump(&counters.store_errors);
+                tracing::error!(
+                    %error,
+                    events = job.events.len(),
+                    "storing a batch failed: its events are lost"
+                );
+                Err(())
+            }
+        };
+        // The connection may be gone (aborted at shutdown); the batch is committed anyway.
+        let _ = job.done.send(result);
+    }
+}
+
+/// Calls `on_change`, catching a panic so the store thread, and every later batch, survives it.
+/// The batch is already committed either way.
+///
+/// Release builds abort on panic (`panic = "abort"`), so there a panic still ends the app; this
+/// keeps debug builds and tests honest, and keeps a bug in the UI bridge from silently stopping
+/// ingest.
+fn notify(on_change: &mut OnChange, changed: Vec<SessionState>, counters: &Counters) {
+    let sessions = changed.len();
+    if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| on_change(changed))) {
+        Counters::bump(&counters.on_change_panics);
+        tracing::error!(
+            panic = panic_message(payload.as_ref()),
+            sessions,
+            "the session change callback panicked; the batch is stored"
+        );
+    }
+}
+
+/// The message of a panic payload, when it is a string.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(not a string)")
 }
 
 impl Writer {

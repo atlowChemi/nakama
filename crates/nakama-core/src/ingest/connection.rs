@@ -1,6 +1,7 @@
 //! One producer connection: capped lines in, validated batches to the store, rejects logged.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use nakama_schema::framing::{FrameError, decode_batch};
 use nakama_schema::limits::MAX_LINE_BYTES;
@@ -38,11 +39,15 @@ struct Peer {
 /// The stream stays whole (not split into halves) so the request framing of SCH-4 can write its
 /// one reply line back on it, through the reader's [`BufReader::get_mut`], once the batch is
 /// committed.
+///
+/// A line that starts and then makes no progress for `progress` closes the connection
+/// ([`Line::Stalled`]).
 pub(super) async fn handle(
     stream: UnixStream,
     connection: u64,
     writer: WriterHandle,
     counters: Arc<Counters>,
+    progress: Duration,
 ) {
     let peer = Peer {
         connection,
@@ -51,7 +56,7 @@ pub(super) async fn handle(
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     loop {
-        let found = match read_line(&mut reader, &mut line, MAX_LINE_BYTES).await {
+        let found = match read_line(&mut reader, &mut line, MAX_LINE_BYTES, progress).await {
             Ok(Some(found)) => found,
             Ok(None) => break,
             Err(error) => {
@@ -65,6 +70,18 @@ pub(super) async fn handle(
             }
         };
         match found {
+            Line::Stalled { size } => {
+                Counters::bump(&counters.stalled);
+                tracing::warn!(
+                    reason = "stalled",
+                    size,
+                    timeout_s = progress.as_secs(),
+                    connection = peer.connection,
+                    peer_pid = peer.pid,
+                    "closed a connection whose partial line stopped arriving: its events are lost"
+                );
+                break;
+            }
             Line::TooLong { size } => {
                 Counters::bump(&counters.rejected_too_long);
                 tracing::error!(
@@ -86,9 +103,14 @@ pub(super) async fn handle(
                 match decoded {
                     Ok(batch) => {
                         if store(&writer, batch).await.is_err() {
-                            tracing::error!(
+                            // The store thread logged why it stopped, once, when it stopped.
+                            Counters::bump(&counters.batches_lost);
+                            tracing::warn!(
+                                size,
                                 connection = peer.connection,
-                                "the store thread has stopped; closing the connection"
+                                peer_pid = peer.pid,
+                                "the store thread has stopped: dropped a batch and closed the \
+                                 connection"
                             );
                             break;
                         }

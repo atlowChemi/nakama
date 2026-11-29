@@ -9,15 +9,18 @@
 //!
 //! [`IngestServer::bind`] runs synchronously, before the app shows anything:
 //!
-//! 1. It creates the socket's directory with mode 0700, or tightens an existing one to 0700.
+//! 1. It creates the socket's directory with mode 0700, or tightens an existing one to 0700. The
+//!    directory, and later the lock file and any socket found, must belong to the user Nakama runs
+//!    as ([`IngestError::NotOwned`]).
 //! 2. It takes an exclusive lock on a lock file next to the socket (`nakama.sock.lock`). The lock
-//!    is the single-instance check: if another Nakama holds it, binding fails with
+//!    is the single-instance check (the file is opened with `O_NOFOLLOW`): if another Nakama holds it, binding fails with
 //!    [`IngestError::AlreadyRunning`] and the caller exits. The kernel releases the lock when its
 //!    holder exits, however it exits, so a crashed run never blocks the next one.
 //! 3. With the lock held, a socket file left at the path can only be stale, from a run that
-//!    crashed. As a second check it connects to it first: if something answers, it is left alone
-//!    and binding fails with [`IngestError::AlreadyRunning`]; if the connection is refused, the
-//!    file is removed. A path that is not a socket is never removed
+//!    crashed. One that belongs to another user is removed without being trusted. For the user's
+//!    own, as a second check it connects first: if something answers, it is left alone and
+//!    binding fails with [`IngestError::AlreadyRunning`]; if the connection is refused, the file
+//!    is removed. A path that is not a socket is never removed
 //!    ([`IngestError::SocketPathOccupied`]).
 //! 4. It opens the [`Store`], so a database that cannot be opened fails here, before any producer
 //!    can connect.
@@ -28,9 +31,16 @@
 //!
 //! # Per connection
 //!
-//! Connections are handled concurrently, one task each. Each line is capped at
+//! Connections are handled concurrently, one task each, up to [`IngestConfig::max_connections`]
+//! at once; further producers wait in the kernel's queue until a slot frees. The kernel refuses a
+//! connect outright while that queue holds 128 connections (macOS's `kern.ipc.somaxconn`, which
+//! also caps `listen`). The server accepts tens of thousands of connections per second, so only a
+//! burst can reach that, but a producer that does not retry loses its batch then. Each line is capped at
 //! [`MAX_LINE_BYTES`] (16 MiB, spec question Q30) while it is read, so a longer line is never
 //! buffered: it is dropped and logged as an error, and the connection reads on from the next line.
+//! A line that has started must keep arriving: with no new bytes for
+//! [`IngestConfig::line_progress_timeout`], the partial line is dropped and the connection
+//! closed. Idle time between lines never times out, so a connection can wait for a reply.
 //! Every other line is validated against the generated JSON Schema before it is deserialized
 //! ([`nakama_schema::framing::decode_batch`]). A rejected line is logged with its reason, its
 //! size and the peer (its process id and a connection number), never with its contents, which
@@ -47,7 +57,10 @@
 //! the order they arrive, through a bounded queue: when the store falls behind, connections wait
 //! instead of memory growing. After each committed batch that changed sessions, the thread calls
 //! the `on_change` callback given to [`IngestServer::run`] with their new states, in commit order.
-//! That callback is where the UI bridge (ING-4) emits its event.
+//! That callback is where the UI bridge (ING-4) emits its event. A panic in it is caught and
+//! logged, and the thread goes on (release builds abort on panic instead). Should the thread stop
+//! anyway, it logs that at once, and each batch that arrives later is counted
+//! ([`IngestStats::batches_lost`]) and logged.
 //!
 //! # Shutdown
 //!
@@ -68,13 +81,14 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
 use tokio::net::UnixStream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::reducer::SessionState;
@@ -86,6 +100,15 @@ pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
 /// told to shut down.
 pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+/// How many connections the server handles at once by default ([`IngestConfig::max_connections`]).
+/// With the 16 MiB line cap, this bounds what partial lines can hold to 4 GiB in the worst case;
+/// real batches are a few kilobytes.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+
+/// How long, by default, a started line may go without new bytes before its connection is closed
+/// ([`IngestConfig::line_progress_timeout`]).
+pub const DEFAULT_LINE_PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Where the ingest server listens and stores, and how it shuts down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IngestConfig {
@@ -96,16 +119,25 @@ pub struct IngestConfig {
     /// How long shutdown waits for open connections to finish before it closes them, or `None`
     /// to wait for every connection to close on its own.
     pub shutdown_grace: Option<Duration>,
+    /// How many connections are handled at once. Further producers wait in the kernel's queue
+    /// until one closes. At least 1.
+    pub max_connections: usize,
+    /// How long a line that has started may go without new bytes before its connection is closed
+    /// and the partial line dropped. Idle time between lines never times out.
+    pub line_progress_timeout: Duration,
 }
 
 impl IngestConfig {
-    /// A configuration with the given paths and [`DEFAULT_SHUTDOWN_GRACE`].
+    /// A configuration with the given paths and the defaults: [`DEFAULT_SHUTDOWN_GRACE`],
+    /// [`DEFAULT_MAX_CONNECTIONS`] and [`DEFAULT_LINE_PROGRESS_TIMEOUT`].
     #[must_use]
     pub fn new(socket_path: PathBuf, database_path: PathBuf) -> Self {
         Self {
             socket_path,
             database_path,
             shutdown_grace: Some(DEFAULT_SHUTDOWN_GRACE),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            line_progress_timeout: DEFAULT_LINE_PROGRESS_TIMEOUT,
         }
     }
 
@@ -127,6 +159,8 @@ pub struct IngestServer {
     listener: std::os::unix::net::UnixListener,
     store: Store,
     shutdown_grace: Option<Duration>,
+    max_connections: usize,
+    line_progress_timeout: Duration,
     // Last: removes the socket file, then releases the lock, after everything above is closed.
     socket: socket::SocketGuard,
 }
@@ -150,6 +184,8 @@ impl IngestServer {
             listener,
             store,
             shutdown_grace: config.shutdown_grace,
+            max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
+            line_progress_timeout: config.line_progress_timeout,
             socket,
         })
     }
@@ -185,6 +221,8 @@ impl IngestServer {
             listener,
             store,
             shutdown_grace,
+            max_connections,
+            line_progress_timeout,
             mut socket,
         } = self;
         let counters = Arc::new(Counters::default());
@@ -195,21 +233,23 @@ impl IngestServer {
             next_id: 0,
             writer: writer.handle(),
             counters: Arc::clone(&counters),
+            progress: line_progress_timeout,
         };
+        let permits = Arc::new(Semaphore::new(max_connections));
         tracing::info!(socket = %socket.path().display(), "ingest server listening");
 
         let mut shutdown = pin!(shutdown);
         loop {
-            let accepted = poll_fn(|cx| {
-                if shutdown.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                listener.poll_accept(cx).map(Some)
-            })
-            .await;
-            match accepted {
+            // A free slot first, so at most `max_connections` are open; the rest wait in the
+            // kernel's queue.
+            let Some(permit) = until(shutdown.as_mut(), Arc::clone(&permits).acquire_owned()).await
+            else {
+                break;
+            };
+            let permit = permit.map_err(io::Error::other)?;
+            match until(shutdown.as_mut(), listener.accept()).await {
                 None => break,
-                Some(Ok((stream, _))) => connections.spawn(stream),
+                Some(Ok((stream, _))) => connections.spawn(stream, Some(permit)),
                 Some(Err(error)) => {
                     // Such as running out of file descriptors. Pause, so a persistent error does
                     // not spin.
@@ -233,7 +273,9 @@ impl IngestServer {
                         .set_nonblocking(true)
                         .and_then(|()| UnixStream::from_std(stream))
                     {
-                        Ok(stream) => connections.spawn(stream),
+                        // Already queued and written to: taken past the connection cap, which the
+                        // kernel's queue (128 on macOS) bounds.
+                        Ok(stream) => connections.spawn(stream, None),
                         Err(error) => {
                             tracing::warn!(%error, "registering a queued connection failed");
                         }
@@ -263,24 +305,48 @@ impl IngestServer {
 /// Pause after a failed `accept`, so a persistent error (no file descriptors left) does not spin.
 const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(50);
 
+/// Runs `work` until it finishes, or returns `None` as soon as `shutdown` completes. A completed
+/// `shutdown` must not be passed again.
+async fn until<S, T>(mut shutdown: Pin<&mut S>, work: impl Future<Output = T>) -> Option<T>
+where
+    S: Future<Output = ()>,
+{
+    let mut work = pin!(work);
+    poll_fn(move |cx| {
+        if shutdown.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        work.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
 /// The connection tasks of a running server.
 struct Connections {
     tasks: JoinSet<()>,
     next_id: u64,
     writer: writer::WriterHandle,
     counters: Arc<Counters>,
+    progress: Duration,
 }
 
 impl Connections {
-    fn spawn(&mut self, stream: UnixStream) {
+    /// Starts a task for `stream`, holding `permit` (its slot under the connection cap) until the
+    /// connection closes.
+    fn spawn(&mut self, stream: UnixStream, permit: Option<OwnedSemaphorePermit>) {
         self.next_id += 1;
         Counters::bump(&self.counters.connections);
-        self.tasks.spawn(connection::handle(
+        let handle = connection::handle(
             stream,
             self.next_id,
             self.writer.clone(),
             Arc::clone(&self.counters),
-        ));
+            self.progress,
+        );
+        self.tasks.spawn(async move {
+            handle.await;
+            drop(permit);
+        });
     }
 
     /// Collects finished tasks, so the set does not grow with every connection.
@@ -340,6 +406,13 @@ pub struct IngestStats {
     pub rejected_invalid: u64,
     /// Batches the store failed to commit.
     pub store_errors: u64,
+    /// Valid batches dropped because the store thread had stopped (it panicked).
+    pub batches_lost: u64,
+    /// Panics caught in the `on_change` callback. Each one's batch was still stored.
+    pub on_change_panics: u64,
+    /// Connections closed because a partial line made no progress for
+    /// [`IngestConfig::line_progress_timeout`].
+    pub stalled: u64,
 }
 
 /// Running totals, shared by the connection tasks and the store thread.
@@ -351,6 +424,9 @@ struct Counters {
     rejected_too_long: AtomicU64,
     rejected_invalid: AtomicU64,
     store_errors: AtomicU64,
+    batches_lost: AtomicU64,
+    on_change_panics: AtomicU64,
+    stalled: AtomicU64,
 }
 
 impl Counters {
@@ -371,6 +447,9 @@ impl Counters {
             rejected_too_long: get(&self.rejected_too_long),
             rejected_invalid: get(&self.rejected_invalid),
             store_errors: get(&self.store_errors),
+            batches_lost: get(&self.batches_lost),
+            on_change_panics: get(&self.on_change_panics),
+            stalled: get(&self.stalled),
         }
     }
 }
@@ -387,6 +466,14 @@ pub enum IngestError {
     SocketPathOccupied {
         /// The socket path.
         path: PathBuf,
+    },
+    /// The socket's directory, the lock file or a socket that could not be removed belongs to
+    /// another user.
+    NotOwned {
+        /// The file or directory.
+        path: PathBuf,
+        /// Its owner's user id.
+        owner: u32,
     },
     /// A file or directory could not be created, locked, inspected or bound.
     Io {
@@ -425,6 +512,11 @@ impl fmt::Display for IngestError {
                 "{} exists and is not a socket; it was left in place",
                 path.display()
             ),
+            Self::NotOwned { path, owner } => write!(
+                formatter,
+                "{} belongs to user {owner}, not to the user Nakama runs as",
+                path.display()
+            ),
             Self::Io {
                 action,
                 path,
@@ -440,7 +532,9 @@ impl std::error::Error for IngestError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Store(error) => Some(error),
-            Self::AlreadyRunning { .. } | Self::SocketPathOccupied { .. } => None,
+            Self::AlreadyRunning { .. }
+            | Self::SocketPathOccupied { .. }
+            | Self::NotOwned { .. } => None,
         }
     }
 }
