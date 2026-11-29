@@ -1,0 +1,112 @@
+//! The status reducer: a pure function from (session state, event) to session state (PRD 03
+//! FR-8 to FR-13). No clock and no I/O: everything it knows comes from the events.
+//!
+//! # Ordering (spec question Q3, FR-12)
+//!
+//! Hooks run in separate processes, so a session's events arrive out of order. Each event has an
+//! [`OrderKey`]: its microsecond timestamp, then its hook [`precedence`] on ties (the order Claude
+//! Code fires the hooks within a turn, for example `tool.finished` before `turn.finished`).
+//! "Older" means a strictly smaller key.
+//!
+//! "Older" is judged per kind of state. The reducer keeps, for each kind, the key of the newest
+//! event of that kind it has seen, and a late event only raises the marks it is newer than:
+//!
+//! - session starts, session ends, turn starts, turn finishes and turn failures;
+//! - activity: `turn.started`, `tool.*`, and `attention.requested` other than an end-of-turn
+//!   question;
+//! - per tool call, its newest `tool.started`, `tool.finished` and `attention.resolved`, plus the
+//!   same for events with no `tool_use_id`;
+//! - the newest `attention.requested` and the newest `tool.started`, with their details;
+//! - each fact (title, working directory, plan, previews, …), which keeps the value from the
+//!   newest event that carried it ([`Fact`]).
+//!
+//! Status, attention, running tool and error marker are then derived from these marks, so a late
+//! event can never undo a newer one of a kind it is compared with: a late `tool.finished` cannot
+//! undo a newer `turn.finished`, a late `turn.finished` still ends the turn unless newer activity
+//! followed, and a late `attention.requested` for a tool call still applies unless something newer
+//! closed it. For events with distinct timestamps the result does not depend on the order they
+//! arrive in, and applying an event twice changes nothing.
+//!
+//! **Accepted limit:** a tie is ordered by precedence, which is right within a turn but not across
+//! turns. A `turn.started` in the same microsecond as the previous `turn.finished` sorts before it,
+//! so the session reads Idle until the next tool event (it still closes an open end-of-turn
+//! question).
+//!
+//! # Status
+//!
+//! In order of priority:
+//!
+//! - **Ended** while the newest `session.ended` is newer than the newest `session.started`. Ended
+//!   has no way out except a newer `session.started` (a resumed session).
+//! - **Needs you** while the newest attention is open (below).
+//! - **Working** while the newest activity is newer than the newest turn end (`turn.finished`,
+//!   `turn.failed` or `session.started`).
+//! - **Idle** otherwise, with an error marker while the newest turn end is a `turn.failed` (FR-11).
+//!
+//! Transitions (FR-8):
+//!
+//! | Event                           | Effect                                                     |
+//! | ------------------------------- | ---------------------------------------------------------- |
+//! | `turn.started`                  | Working; closes any older attention, clears the error      |
+//! | `tool.started`, `tool.finished` | Working; closes an older attention of the same call        |
+//! | `attention.requested`           | Needs you, recording kind, details and since (FR-13)       |
+//! | `attention.resolved`            | closes an older attention of the same call                 |
+//! | `turn.finished`                 | Idle, unless an end-of-turn question is open (FR-10)       |
+//! | `turn.failed`                   | Idle with an error marker (FR-11)                          |
+//! | `session.started`               | Idle (a new or resumed process)                            |
+//! | `session.ended`                 | Ended                                                      |
+//! | `session.updated`               | facts only                                                 |
+//!
+//! The newest attention is closed by any newer turn start (`turn.started`, `turn.failed`,
+//! `session.started`, `session.ended`) or newer `attention.resolved` of the same call, and:
+//!
+//! - an ordinary attention also by a newer `turn.finished`, or a newer `tool.started` or
+//!   `tool.finished` of the same call;
+//! - an end-of-turn question ([`QuestionOrigin::EndOfTurn`], PRD 04 FR-8) not by its own tool
+//!   finishing nor by `turn.finished`, but by a newer `tool.started` of another call (the agent
+//!   went on working).
+//!
+//! "Same call" means the same `tool_use_id`; an event or attention without one matches any call.
+//! An attention tied to one call is not closed by another call's events, since parallel calls fire
+//! their `PreToolUse` hooks together (spec question Q7). The reducer keeps one attention: a newer
+//! `attention.requested` replaces the older one, even when the older is still pending.
+
+mod order;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use order::{Fact, OrderKey, precedence};
+pub use state::{Attention, RunningTool, SessionFacts, SessionState, Status, Subagent, TurnError};
+
+use nakama_schema::{QuestionOrigin, SessionEvent};
+
+/// Applies one event to a session's state, creating the session if this is its first event
+/// (FR-9).
+///
+/// `state` must belong to the event's session.
+#[must_use]
+pub fn reduce(state: Option<SessionState>, event: &SessionEvent) -> SessionState {
+    let mut state = state.unwrap_or_else(|| SessionState::new(event));
+    state.apply(event);
+    state
+}
+
+/// Applies a session's events in order, from nothing. `None` when there are no events.
+pub fn replay<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Option<SessionState> {
+    events
+        .into_iter()
+        .fold(None, |state, event| Some(reduce(state, event)))
+}
+
+/// Whether a question ends the turn rather than blocking inside it.
+fn is_end_of_turn(request: &nakama_schema::AttentionRequest) -> bool {
+    matches!(
+        request,
+        nakama_schema::AttentionRequest::Question {
+            origin: QuestionOrigin::EndOfTurn,
+            ..
+        }
+    )
+}

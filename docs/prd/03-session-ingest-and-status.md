@@ -45,7 +45,9 @@ without polling.
   spec's status machine:
   - Idle to Working on a prompt or a tool call; Working to Idle on turn finished or failed.
   - Working to Needs you on a permission or question; Needs you to Working when answered or resumed.
-  - Any state to Ended on session end or process exit.
+  - Any state to Ended on session end or process exit. Ended has no way out except a newer
+    `session.started` (a resumed session), which makes the session Idle; other events after the
+    end do not reopen it.
 - **FR-9** A session is created from whatever event arrives first, not only `session.started`.
 - **FR-10** A `turn.finished` after a Desktop question (PRD 04, FR-8) maps to Needs you (question)
   with its options, not Idle.

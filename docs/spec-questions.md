@@ -64,6 +64,19 @@ All answered.
   denied itself (no `Post*` hook fires), `PostCompact` ends a manual compaction that fired no `Stop`,
   and `Elicitation` and `ElicitationResult` open and close MCP dialogs. HKH-P1 records what an
   interrupt fires and confirms these.
+- **What ING-1 does meanwhile** (the reducer in `nakama-core`; HKH-P1 should check both against
+  real sessions):
+  1. **An attention is scoped to its tool call.** A permission on call `a` is closed only by a newer
+     event of call `a` (`tool.started`, `tool.finished`, `attention.resolved`), a new prompt, a turn
+     end or a session event. Calls `b`, `c`, … starting and finishing do not close it, because
+     parallel calls fire their `PreToolUse` hooks together. An attention with no `tool_use_id` is
+     closed by any newer tool event. The cost: when the user denies a permission and no `Post*` hook
+     fires, the session stays Needs you while the agent goes on, until `PostToolBatch` (mapped to
+     `attention.resolved`), the next prompt or `Stop`.
+  2. **One attention at a time.** A newer `attention.requested` replaces the older one. With
+     permission `a`, then permission `b`, then `tool.finished(b)`, the session reads Working while
+     `a` may still be pending. Keeping a set of open attentions would fix it if HKH-P1 shows two
+     prompts can be open at once.
 - **Blocks:** RPL-2.
 
 ### Q8 · Quick replies to `AskUserQuestion`
