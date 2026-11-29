@@ -83,11 +83,28 @@ jobs:
             cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-
 
+      # On GitHub's macOS runners `hdiutil create` sometimes fails with "Resource busy" while a
+      # background service, usually Spotlight indexing, holds the new volume. Turn indexing off
+      # first; the build below also retries.
+      - name: Turn off Spotlight indexing
+        run: sudo mdutil -a -i off
+
       # A debug build keeps the webview's developer tools. Signed ad hoc ("-"): no Developer ID or
       # notarization until PKG-2, so a downloaded copy opens with right-click > Open. Tauri skips
       # the Finder layout script in the .dmg step when CI is set, which GitHub Actions sets.
+      # Up to three attempts for the intermittent "Resource busy"; compilation is cached after the
+      # first, so a retry only redoes the bundle.
       - name: Build the app (debug .dmg)
-        run: pnpm tauri build --debug --bundles dmg --target aarch64-apple-darwin
+        run: |
+          for attempt in 1 2 3; do
+            if pnpm tauri build --debug --bundles dmg --target aarch64-apple-darwin; then
+              exit 0
+            fi
+            echo "::warning::Tauri build attempt $attempt failed; retrying"
+            rm -f target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg
+            sleep 10
+          done
+          exit 1
         env:
           APPLE_SIGNING_IDENTITY: '-'
 
