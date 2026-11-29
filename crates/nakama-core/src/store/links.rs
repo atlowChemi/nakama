@@ -5,18 +5,23 @@
 //! - the child's events carry its host session id (`host_session_id`);
 //! - the parent's starting call carries the same id as `tool.finished`'s `child_session`.
 //!
-//! The store indexes both halves in `session_hosts` (host id → the sessions that report it as
-//! their own, [`SessionState::host_session_id`]) and `session_children` (host id → the sessions
+//! The store indexes both halves in `session_hosts` (host id → every session an event of which
+//! carried it, even one that has since moved on) and `session_children` (host id → the sessions
 //! whose call started it). Whenever an event changes either side of a host session, the store
 //! recomputes every session in it ([`recompute`]):
 //!
 //! - **Whose host session it is.** Every process of a Desktop session carries its id, and so does
 //!   every process started from its shell (a `claude -p`, a background job), which inherits the
-//!   variable. A session counts as the host session's own when it reported the id first (the
-//!   oldest event carrying it) or when it was started anew in it by `/clear` (its
-//!   `session.started` source is `clear`). Any other session reporting the id is nested: its host
-//!   session id and title are ignored, and it is not linked. A session whose start was never seen
-//!   is not taken for a `/clear` successor.
+//!   variable. The host session's owner is the session that reported the id first, over all
+//!   history ([`SessionState::first_reported`]): it stays the owner after it moves to another host
+//!   session, so a nested session is never promoted because the owner left. A session that
+//!   reports the id as its own ([`SessionState::host_session_id`]) belongs to the host session
+//!   when it is the owner, or when Desktop started it there under a new session id: its
+//!   `session.started` source is `clear` (`/clear`) or `resume` (Desktop resuming a session, such
+//!   as after the app restarts). Any other session reporting the id (`startup`, or a start never
+//!   seen) is nested: its host session id and title are ignored, and it is not linked. A
+//!   `claude -p --resume` run from a session's shell would pass for a successor; that is rarer
+//!   than Desktop resuming its sessions, which a `clear`-only rule would leave unlinked.
 //! - **The parent.** The host session's own sessions are linked to the session whose call started
 //!   the host session, the newest such call winning.
 //!
@@ -32,18 +37,16 @@ use rusqlite::{Connection, params};
 use super::{StoreError, load_session, source_name};
 use crate::reducer::{HostLink, OrderKey, ParentLink, SessionState};
 
-/// The `session.started` source of a session started anew in its host session.
-const CLEAR: &str = "clear";
+/// The `session.started` sources of a session Desktop started anew in an existing host session.
+const SUCCESSOR_SOURCES: [&str; 2] = ["clear", "resume"];
 
 /// Where the two halves of a link are looked up, and the sessions they point at loaded.
 pub(super) trait Index {
-    /// Records that `key` reports `host` as its own. Whether it is new.
+    /// Records that an event of `key` carried `host`. Whether it is new.
     fn add_host(&mut self, host: &str, key: &SessionKey) -> Result<bool, StoreError>;
-    /// Forgets that `key` reports `host`.
-    fn remove_host(&mut self, host: &str, key: &SessionKey) -> Result<(), StoreError>;
     /// Records that `parent` started `host`.
     fn add_child(&mut self, host: &str, parent: &SessionKey) -> Result<(), StoreError>;
-    /// The sessions that report `host`, in key order.
+    /// The sessions an event of which carried `host`, in key order.
     fn sessions_of(&self, host: &str) -> Result<Vec<SessionKey>, StoreError>;
     /// The sessions that started `host`, in key order.
     fn parents_of(&self, host: &str) -> Result<Vec<SessionKey>, StoreError>;
@@ -51,11 +54,14 @@ pub(super) trait Index {
     fn load(&self, key: &SessionKey) -> Result<Option<SessionState>, StoreError>;
 }
 
-/// What decides a session's place in its host session.
-fn host_inputs(state: &SessionState) -> (Option<&str>, Option<OrderKey>, Option<&str>) {
+/// What decides a session's place in host session `host`.
+fn host_inputs<'a>(
+    state: &'a SessionState,
+    host: &str,
+) -> (Option<&'a str>, Option<OrderKey>, Option<&'a str>) {
     (
         state.host_session_id(),
-        state.host_since(),
+        state.first_reported(host),
         state.start_source(),
     )
 }
@@ -71,18 +77,10 @@ pub(super) fn link(
 ) -> Result<Vec<SessionState>, StoreError> {
     let key = state.key().clone();
     let mut hosts: Vec<String> = Vec::new();
-    let old_host = before.and_then(SessionState::host_session_id);
-    let new_host = state.host_session_id();
-    if let Some(old) = old_host
-        && Some(old) != new_host
-    {
-        // Resumed in another host session: it no longer counts in the old one.
-        index.remove_host(old, &key)?;
-        hosts.push(old.to_owned());
-    }
-    if let Some(host) = new_host {
+    if let Some(host) = non_blank(event.host_session_id.as_deref()) {
         let added = index.add_host(host, &key)?;
-        if added || before.map(host_inputs) != Some(host_inputs(state)) {
+        if added || before.map(|before| host_inputs(before, host)) != Some(host_inputs(state, host))
+        {
             hosts.push(host.to_owned());
         }
     }
@@ -127,22 +125,24 @@ fn recompute(
         index.load(key)
     };
 
+    // Every session that ever reported `host`, for the owner; those that report it now, to set.
+    let mut owner: Option<(OrderKey, SessionKey)> = None;
     let mut sessions = Vec::new();
     for key in index.sessions_of(host)? {
-        if let Some(state) = get(&key, current, changed)?
-            && state.host_session_id() == Some(host)
+        let Some(state) = get(&key, current, changed)? else {
+            continue;
+        };
+        // In key order, so an equal key keeps the first session.
+        if let Some(at) = state.first_reported(host)
+            && owner.as_ref().is_none_or(|(first, _)| at < *first)
         {
+            owner = Some((at, key.clone()));
+        }
+        if state.host_session_id() == Some(host) {
             sessions.push(state);
         }
     }
-    let first = sessions
-        .iter()
-        .min_by(|a, b| {
-            a.host_since()
-                .cmp(&b.host_since())
-                .then_with(|| key_order(a.key(), b.key()))
-        })
-        .map(|state| state.key().clone());
+    let first = owner.map(|(_, key)| key);
 
     // The newest call that started the host session; on a tie, the first parent in key order.
     let mut started: Option<(OrderKey, ParentLink)> = None;
@@ -163,7 +163,10 @@ fn recompute(
     }
 
     for mut state in sessions {
-        let own = first.as_ref() == Some(state.key()) || state.start_source() == Some(CLEAR);
+        let own = first.as_ref() == Some(state.key())
+            || state
+                .start_source()
+                .is_some_and(|source| SUCCESSOR_SOURCES.contains(&source));
         let link = HostLink {
             nested: !own,
             parent: own
@@ -226,15 +229,6 @@ impl Index for SqlIndex<'_> {
         Ok(inserted > 0)
     }
 
-    fn remove_host(&mut self, host: &str, key: &SessionKey) -> Result<(), StoreError> {
-        self.0.execute(
-            "DELETE FROM session_hosts
-             WHERE host_session_id = ?1 AND source = ?2 AND session_id = ?3",
-            params![host, source_name(key.source), key.id],
-        )?;
-        Ok(())
-    }
-
     fn add_child(&mut self, host: &str, parent: &SessionKey) -> Result<(), StoreError> {
         self.0.execute(
             "INSERT INTO session_children (host_session_id, source, session_id)
@@ -286,16 +280,6 @@ fn add(table: &mut HashMap<String, Vec<SessionKey>>, host: &str, key: &SessionKe
 impl Index for MemoryIndex {
     fn add_host(&mut self, host: &str, key: &SessionKey) -> Result<bool, StoreError> {
         Ok(add(&mut self.hosts, host, key))
-    }
-
-    fn remove_host(&mut self, host: &str, key: &SessionKey) -> Result<(), StoreError> {
-        if let Some(keys) = self.hosts.get_mut(host) {
-            keys.retain(|other| other != key);
-            if keys.is_empty() {
-                self.hosts.remove(host);
-            }
-        }
-        Ok(())
     }
 
     fn add_child(&mut self, host: &str, parent: &SessionKey) -> Result<(), StoreError> {

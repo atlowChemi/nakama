@@ -143,6 +143,10 @@ pub struct SessionFacts {
     /// The host app's title for the session (Claude Desktop's generated or edited title), as of
     /// the newest event that carried one.
     pub host_title: Fact<String>,
+    /// Every host session id an event carried, with the key of the oldest event that carried it.
+    /// Kept after the session moves on, so the store can tell which session reported a host
+    /// session id first ([`HostLink`]).
+    pub host_reports: BTreeMap<String, OrderKey>,
     /// Host sessions this session started, by their host session id, each as of the newest call
     /// that reported it.
     pub child_sessions: BTreeMap<String, Fact<StartedSession>>,
@@ -202,6 +206,10 @@ impl SessionFacts {
         );
         self.host_title
             .set_some(non_blank(event.host_title.as_ref()), at);
+        if let Some(host) = non_blank(event.host_session_id.as_ref()) {
+            let first = self.host_reports.entry(host.clone()).or_insert(at);
+            *first = (*first).min(at);
+        }
         self.inbox_socket.set_some(event.inbox_socket.as_ref(), at);
 
         match &event.body {
@@ -636,12 +644,11 @@ impl SessionState {
         self.facts.host_session_id.get().map(String::as_str)
     }
 
-    /// When the session first reported [`SessionState::host_session_id`]: the key of the oldest
-    /// event that carried it.
+    /// When the session first reported `host`: the key of the oldest event that carried it, even
+    /// if the session has since moved to another host session.
     #[must_use]
-    pub fn host_since(&self) -> Option<OrderKey> {
-        let host = self.facts.host_session_id.get()?;
-        self.facts.host_session_id.earliest_key_of(host)
+    pub fn first_reported(&self, host: &str) -> Option<OrderKey> {
+        self.facts.host_reports.get(host).copied()
     }
 
     /// Why the newest `session.started` started the session, if one reported it.

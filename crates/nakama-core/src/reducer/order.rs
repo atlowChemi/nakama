@@ -156,20 +156,6 @@ impl<T: Clone> StartFact<T> {
         self.at_start.get().or_else(|| self.first.get())
     }
 
-    /// The key of the oldest event this fact knows carried `value`: the oldest event of all, or
-    /// else the newest `session.started`, when either carried it.
-    #[must_use]
-    pub fn earliest_key_of(&self, value: &T) -> Option<OrderKey>
-    where
-        T: PartialEq,
-    {
-        [&self.first, &self.at_start]
-            .into_iter()
-            .filter(|fact| fact.get() == Some(value))
-            .filter_map(Fact::key)
-            .min()
-    }
-
     /// Records the value an event carried, if any.
     pub(crate) fn set_some(&mut self, value: Option<&T>, at: OrderKey, starts_session: bool) {
         let Some(value) = value else {

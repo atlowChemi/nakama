@@ -1261,7 +1261,7 @@ fn the_host_session_stays_where_the_session_started() {
         "a resumed process moves to its new host session"
     );
     assert_eq!(
-        resumed.host_since(),
+        resumed.first_reported("local_00000000-0000-4000-8000-000000000003"),
         Some(super::OrderKey::of(&hosted(
             40,
             "local_00000000-0000-4000-8000-000000000003",
@@ -1270,9 +1270,18 @@ fn the_host_session_stays_where_the_session_started() {
         )))
     );
     assert_eq!(
-        state.host_since(),
+        resumed.first_reported(HOST),
         Some(super::OrderKey::of(&hosted(10, HOST, None, prompt()))),
-        "the oldest event that carried it"
+        "a host session it left is still remembered"
+    );
+    assert_eq!(
+        state.first_reported(HOST),
+        Some(super::OrderKey::of(&hosted(10, HOST, None, prompt()))),
+        "the oldest event that carried it, whatever order they arrived in"
+    );
+    assert_eq!(
+        state.first_reported("local_00000000-0000-4000-8000-00000000000f"),
+        None
     );
 }
 

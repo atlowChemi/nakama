@@ -1107,7 +1107,7 @@ fn a_nested_session_that_inherited_the_host_id_is_not_linked_in_any_order() {
 }
 
 #[test]
-fn only_a_clear_starts_a_successor_in_a_host_session() {
+fn a_clear_or_a_resume_starts_a_successor_in_a_host_session() {
     let mut store = Store::open_in_memory().expect("open");
     store
         .append(&started_in_child("e1", "child", 1_000, "startup"))
@@ -1134,11 +1134,29 @@ fn only_a_clear_starts_a_successor_in_a_host_session() {
         .append(&started_in_child("e4", "cleared", 4_000, "clear"))
         .expect("append");
     assert_eq!(parent_of(&store, "cleared"), Some(key("parent")));
-    // A resume of another session id inside the host session is not.
+    // So is a session Desktop resumed in it under a new session id (after the app restarts).
     store
         .append(&started_in_child("e5", "resumed", 5_000, "resume"))
         .expect("append");
-    assert_eq!(parent_of(&store, "resumed"), None);
+    assert_eq!(parent_of(&store, "resumed"), Some(key("parent")));
+    assert_eq!(
+        stored_state(&store, "resumed").title(),
+        Some("Title of resumed")
+    );
+    // A new session started there (`startup`) is nested, and so is a compaction's.
+    store
+        .append(&started_in_child("e6", "fresh", 6_000, "startup"))
+        .expect("append");
+    store
+        .append(&started_in_child("e7", "compacted", 7_000, "compact"))
+        .expect("append");
+    for nested in ["fresh", "compacted"] {
+        assert_eq!(parent_of(&store, nested), None, "{nested}");
+        assert!(
+            stored_state(&store, nested).facts().host_link.nested,
+            "{nested}"
+        );
+    }
 }
 
 #[test]
@@ -1203,21 +1221,119 @@ fn a_session_resumed_in_another_host_session_leaves_the_old_one() {
         None,
         "nobody started the new host session"
     );
-    let index = index_rows(&store.conn);
-    assert!(
-        index
-            .iter()
-            .any(|row| row == &format!("session_hosts {other_host} claude-code child")),
-        "{index:?}"
-    );
-    assert!(
-        !index
-            .iter()
-            .any(|row| row == &format!("session_hosts {CHILD_HOST} claude-code child")),
-        "{index:?}"
-    );
     assert_eq!(
         store.replay().expect("replay"),
         store.sessions().expect("read")
     );
+}
+
+#[test]
+fn a_nested_session_is_never_promoted_when_the_owner_leaves() {
+    let other_host = "local_00000000-0000-4000-8000-000000000009";
+    let leaves = SessionEvent {
+        host_session_id: Some(other_host.to_owned()),
+        ..started_in_child("e4", "child", 4_000, "resume")
+    };
+    let events = [
+        starting_call("e1", "parent", 500, CHILD_HOST, "Fix login bug"),
+        started_in_child("e2", "child", 1_000, "startup"),
+        nested_start("e3", 3_000),
+        leaves,
+    ];
+    let mut results = Vec::new();
+    for order in [
+        [0, 1, 2, 3],
+        [3, 2, 1, 0],
+        [2, 3, 0, 1],
+        [1, 3, 2, 0],
+        [0, 2, 3, 1],
+    ] {
+        let mut store = Store::open_in_memory().expect("open");
+        for at in order {
+            store.append(&events[at]).expect("append");
+        }
+        let nested = stored_state(&store, "nested");
+        assert!(nested.facts().host_link.nested, "{order:?}");
+        assert_eq!(nested.parent(), Some(&key("dispatcher")), "{order:?}");
+        assert_eq!(parent_of(&store, "child"), None, "{order:?}");
+        assert_eq!(
+            store.replay().expect("replay"),
+            store.sessions().expect("read")
+        );
+        results.push(link_facts(&store, &["parent", "child", "nested"]));
+    }
+    assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+/// The facts of `ids` that links decide, which must not depend on arrival order.
+fn link_facts(
+    store: &Store,
+    ids: &[&str],
+) -> Vec<(String, crate::reducer::HostLink, Option<String>)> {
+    ids.iter()
+        .map(|id| {
+            let state = stored_state(store, id);
+            (
+                (*id).to_owned(),
+                state.facts().host_link.clone(),
+                state.title().map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+/// Every order of `items`.
+fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let mut rest = items.to_vec();
+        rest.remove(at);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, item.clone());
+            all.push(tail);
+        }
+    }
+    all
+}
+
+#[test]
+fn links_do_not_depend_on_arrival_order() {
+    let other_host = "local_00000000-0000-4000-8000-000000000009";
+    let events = vec![
+        starting_call("e1", "parent", 500, CHILD_HOST, "Fix login bug"),
+        started_in_child("e2", "child", 1_000, "startup"),
+        nested_start("e3", 3_000),
+        started_in_child("e4", "cleared", 4_000, "clear"),
+        SessionEvent {
+            host_session_id: Some(other_host.to_owned()),
+            ..started_in_child("e5", "child", 5_000, "resume")
+        },
+        starting_call("e6", "parent", 6_000, CHILD_HOST, "Fix login bug again"),
+    ];
+    let ids = ["parent", "child", "nested", "cleared"];
+    let mut expected = None;
+    for order in permutations(&events) {
+        let mut store = Store::open_in_memory().expect("open");
+        store.append_all(&order).expect("append");
+        let facts = link_facts(&store, &ids);
+        match &expected {
+            None => expected = Some(facts),
+            Some(expected) => assert_eq!(&facts, expected),
+        }
+    }
+    let expected = expected.expect("at least one order");
+    // `cleared` is linked with the newest call's title; `child` left; `nested` stays nested.
+    assert_eq!(
+        expected[3]
+            .1
+            .parent
+            .as_ref()
+            .map(|link| (link.key.id.as_str(), link.title.as_deref())),
+        Some(("parent", Some("Fix login bug again")))
+    );
+    assert!(expected[1].1.parent.is_none());
+    assert!(expected[2].1.nested);
 }
