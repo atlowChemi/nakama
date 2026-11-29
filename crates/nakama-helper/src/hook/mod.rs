@@ -1,22 +1,26 @@
-//! Hook mode: `nakama hook <HookName>` (PRD 04 FR-1 to FR-6).
+//! Hook mode: `nakama hook <HookName>` (PRD 04 FR-1 to FR-7).
 //!
-//! Reads the hook payload from stdin (capped in size and time), turns it into one schema event
-//! ([`mapping`]) and sends it to Nakama as one framed batch. Every failure ends the run quietly:
-//! a missing or malformed payload sends nothing, and an unreachable app is not retried.
+//! Reads the hook payload from stdin (capped in size and time) into its field allowlist
+//! ([`payload`]), turns it into one schema event ([`mapping`]) and sends it to Nakama as one
+//! framed batch. Every failure ends the run quietly: a missing or malformed payload sends nothing,
+//! and an unreachable app is not retried.
 
+mod lenient;
 mod mapping;
+mod payload;
+mod summary;
 
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::time::Duration;
 
 use nakama_schema::{Batch, Timestamp};
-use serde_json::Value;
 
 use crate::timeout::run_with_timeout;
 use crate::transport;
 
 use self::mapping::Envelope;
+use self::payload::HookPayload;
 
 /// Largest hook payload the helper reads, in bytes. A larger payload is dropped unparsed.
 ///
@@ -33,8 +37,21 @@ const STDIN_TIMEOUT: Duration = Duration::from_millis(150);
 /// `CLAUDE_CODE_MESSAGING_TOKEN`, its companion, is never read.
 const INBOX_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 
-/// Runs one hook: reads the payload, maps it and sends it. Never prints, never fails.
+/// The hook whose stdout is read as a permission decision (PRD 04 FR-4).
+const PERMISSION_REQUEST: &str = "PermissionRequest";
+
+/// What `PermissionRequest` prints: no decision. Permission hooks may fail closed on empty
+/// stdout, so it is printed on every path, before anything that could fail.
+const NO_DECISION: &[u8] = b"{}";
+
+/// Runs one hook: reads the payload, maps it and sends it. Never fails, and prints nothing except
+/// [`NO_DECISION`] for `PermissionRequest`.
 pub fn run(hook_name: &str) {
+    if hook_name == PERMISSION_REQUEST {
+        let mut stdout = io::stdout().lock();
+        // A closed stdout is Claude Code's concern; the helper still exits 0.
+        let _ = stdout.write_all(NO_DECISION).and_then(|()| stdout.flush());
+    }
     let Some(payload) = read_payload() else {
         return;
     };
@@ -45,7 +62,7 @@ pub fn run(hook_name: &str) {
         pid: std::os::unix::process::parent_id(),
         inbox_socket: inbox_socket(),
     };
-    let Some(event) = mapping::to_event(hook_name, &payload, envelope) else {
+    let Some(event) = mapping::to_event(hook_name, payload, envelope) else {
         return;
     };
     let Some(path) = transport::socket_path() else {
@@ -55,10 +72,10 @@ pub fn run(hook_name: &str) {
     let _ = transport::send_batch(path, &Batch::from(event));
 }
 
-/// Reads stdin as a JSON object, within [`STDIN_TIMEOUT`] and [`MAX_PAYLOAD_BYTES`].
+/// Reads stdin into the payload allowlist, within [`STDIN_TIMEOUT`] and [`MAX_PAYLOAD_BYTES`].
 ///
 /// `None` if stdin does not close in time, is too large, or is not a JSON object.
-fn read_payload() -> Option<Value> {
+fn read_payload() -> Option<HookPayload> {
     let bytes = run_with_timeout(STDIN_TIMEOUT, || {
         let mut bytes = Vec::new();
         io::stdin()
@@ -71,9 +88,17 @@ fn read_payload() -> Option<Value> {
     if bytes.len() as u64 > MAX_PAYLOAD_BYTES {
         return None;
     }
-    serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .filter(Value::is_object)
+    parse_payload(&bytes)
+}
+
+/// Parses a payload: a JSON object, read into the allowlist. Anything else is `None`.
+fn parse_payload(bytes: &[u8]) -> Option<HookPayload> {
+    // A JSON array would otherwise be read as the struct's fields in order.
+    let start = bytes.iter().find(|byte| !byte.is_ascii_whitespace())?;
+    if *start != b'{' {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
 }
 
 /// The session's inbox socket path, if the agent set one.
@@ -92,4 +117,32 @@ fn event_id() -> String {
     let high = RandomState::new().hash_one(std::process::id());
     let low = RandomState::new().hash_one(Timestamp::now().as_micros());
     format!("{high:016x}{low:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_only_json_objects() {
+        let payload = parse_payload(b" \n{\"session_id\": \"s\", \"extra\": [1, {\"a\": 2}]}")
+            .expect("an object");
+        assert_eq!(payload.session_id.as_deref(), Some("s"));
+        for bytes in [
+            &b""[..],
+            b"  ",
+            b"[\"s\", \"/work\"]",
+            b"null",
+            b"\"text\"",
+            b"7",
+            b"{\"session_id\":",
+            b"{} trailing",
+        ] {
+            assert!(
+                parse_payload(bytes).is_none(),
+                "{:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+    }
 }

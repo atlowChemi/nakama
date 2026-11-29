@@ -80,7 +80,7 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   `ElicitationResult` to a question attention and its resolution; `PostToolBatch` settling waits that
   fired no `Post*` hook; matching `PermissionRequest` to its open `PreToolUse` (bounded number of open
   calls) and the dedup key from HKH-P1, so the backend records one attention. `PermissionRequest`
-  prints `{}` on every path.
+  prints `{}` on every path (in place since HKH-2, which prints it before reading stdin).
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
 - **Tests:** Golden tests from HKH-P1 fixtures; both hooks for one prompt produce one attention.
 - **Done when:** A permission prompt or question in a real session shows the session as Needs you.

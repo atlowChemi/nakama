@@ -1,15 +1,29 @@
-//! From a hook payload to a schema event: the one place that decides what leaves the session.
+//! From a hook payload to a schema event: the hook mapping table (PRD 04, "Hook mapping").
 //!
-//! **Placeholder (HKH-1).** This skeleton forwards only the session id and working directory from
-//! the payload, as an empty `session.updated`, so the transport can be tested end to end. HKH-2
-//! replaces this module with the real hook mapping table and field allowlist (PRD 04 FR-2, FR-7):
-//! keep every read of the payload in this module.
+//! | Hook                 | Event             | Body fields                                               |
+//! | -------------------- | ----------------- | --------------------------------------------------------- |
+//! | `SessionStart`       | `session.started` | title, transcript path, permission mode, effort           |
+//! | `UserPromptSubmit`   | `turn.started`    | prompt id, prompt preview, title, permission mode, effort |
+//! | `PreToolUse`         | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
+//! | `PostToolUse`        | `tool.finished`   | tool call id, tool name, `succeeded`                      |
+//! | `PostToolUseFailure` | `tool.finished`   | tool call id, tool name, `failed`                         |
+//! | `Stop`               | `turn.finished`   | last message preview                                      |
+//! | `StopFailure`        | `turn.failed`     | error type                                                |
+//! | `SessionEnd`         | `session.ended`   | reason                                                    |
+//!
+//! Every event also carries the session id, working directory, agent PID and inbox socket. Other
+//! hooks send nothing until a later task maps them (attention in HKH-3, Desktop enrichment in
+//! HKH-4, lifecycle hooks in HKH-6). Which payload fields are read at all is decided in
+//! [`HookPayload`].
 
 use nakama_schema::{
-    EventBody, ReportingTool, SCHEMA_VERSION, SessionEvent, SessionKey, SessionUpdated, Source,
-    Timestamp,
+    EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
+    SessionStarted, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed,
+    TurnFinished, TurnStarted,
 };
-use serde_json::Value;
+
+use super::payload::HookPayload;
+use super::summary::summary;
 
 /// Envelope fields that come from the helper's own process, not from the payload.
 #[derive(Debug)]
@@ -26,75 +40,82 @@ pub struct Envelope {
 
 /// Maps one hook payload to the event to send, or `None` to send nothing.
 ///
-/// Placeholder: every hook becomes an empty `session.updated` for the payload's session. A payload
-/// without a `session_id` string sends nothing, since the event could not be tied to a session.
-/// `_hook_name` is unused until HKH-2 maps each hook to its own event.
-pub fn to_event(_hook_name: &str, payload: &Value, envelope: Envelope) -> Option<SessionEvent> {
-    let session_id = payload
-        .get("session_id")?
-        .as_str()
-        .filter(|id| !id.is_empty())?;
-    let cwd = payload
-        .get("cwd")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+/// Nothing is sent for a hook this table does not map, a payload without a `session_id` (the
+/// event could not be tied to a session), or a tool hook without a `tool_name`.
+pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Option<SessionEvent> {
+    let HookPayload {
+        session_id,
+        cwd,
+        transcript_path,
+        permission_mode,
+        effort,
+        session_title,
+        prompt_id,
+        prompt_preview,
+        tool_name,
+        tool_use_id,
+        tool_input,
+        last_message_preview,
+        error,
+        reason,
+    } = payload;
+    let session_id = session_id?;
+    let body = match hook_name {
+        "SessionStart" => EventBody::SessionStarted(SessionStarted {
+            title: session_title,
+            transcript_path,
+            permission_mode,
+            effort,
+        }),
+        "UserPromptSubmit" => EventBody::TurnStarted(TurnStarted {
+            prompt_id,
+            prompt_preview,
+            title: session_title,
+            permission_mode,
+            effort,
+        }),
+        "PreToolUse" => {
+            let tool_name = tool_name?;
+            EventBody::ToolStarted(ToolStarted {
+                summary: summary(&tool_name, tool_input),
+                tool_use_id,
+                tool_name,
+            })
+        }
+        "PostToolUse" | "PostToolUseFailure" => EventBody::ToolFinished(ToolFinished {
+            tool_use_id,
+            tool_name: tool_name?,
+            outcome: if hook_name == "PostToolUse" {
+                ToolOutcome::Succeeded
+            } else {
+                ToolOutcome::Failed
+            },
+        }),
+        "Stop" => EventBody::TurnFinished(TurnFinished {
+            last_message_preview,
+        }),
+        "StopFailure" => EventBody::TurnFailed(TurnFailed { error }),
+        "SessionEnd" => EventBody::SessionEnded(SessionEnded { reason }),
+        _ => return None,
+    };
     Some(SessionEvent {
         schema_version: SCHEMA_VERSION,
         id: envelope.id,
         timestamp: envelope.timestamp,
         session: SessionKey {
             source: Source::ClaudeCode,
-            id: session_id.to_owned(),
+            id: session_id,
         },
-        // Tool detection (FR-12, FR-13) arrives with a later task.
+        // Every process that runs the hook is reported (spec question Q28). Telling Claude Code
+        // from background jobs and other tools that import its hooks is HKH-5's.
         tool: ReportingTool::ClaudeCode,
         pid: Some(envelope.pid),
         cwd,
         parent_session: None,
         inbox_socket: envelope.inbox_socket,
-        body: EventBody::SessionUpdated(SessionUpdated::default()),
+        body,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn envelope() -> Envelope {
-        Envelope {
-            id: "event-1".into(),
-            timestamp: Timestamp::from_micros(1),
-            pid: 42,
-            inbox_socket: Some("/tmp/inbox.sock".into()),
-        }
-    }
-
-    #[test]
-    fn carries_session_cwd_pid_and_inbox() {
-        let payload = json!({"session_id": "abc", "cwd": "/work", "prompt": "secret"});
-        let event = to_event("UserPromptSubmit", &payload, envelope()).unwrap();
-        assert_eq!(event.session.id, "abc");
-        assert_eq!(event.session.source, Source::ClaudeCode);
-        assert_eq!(event.cwd.as_deref(), Some("/work"));
-        assert_eq!(event.pid, Some(42));
-        assert_eq!(event.inbox_socket.as_deref(), Some("/tmp/inbox.sock"));
-        assert!(!serde_json::to_string(&event).unwrap().contains("secret"));
-    }
-
-    #[test]
-    fn needs_a_session_id() {
-        for payload in [
-            json!({}),
-            json!({"session_id": ""}),
-            json!({"session_id": 7}),
-            json!({"cwd": "/work"}),
-        ] {
-            assert!(
-                to_event("Stop", &payload, envelope()).is_none(),
-                "{payload}"
-            );
-        }
-    }
-}
+mod tests;
