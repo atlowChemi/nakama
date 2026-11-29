@@ -3,6 +3,7 @@
 
 mod commands;
 mod ingest;
+mod installer;
 mod sessions;
 
 use tauri::Manager;
@@ -18,8 +19,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::app_info::<tauri::Wry>,
             sessions::list_sessions,
             sessions::get_session,
+            installer::installer_status,
+            installer::installer_preview,
+            installer::installer_confirm::<tauri::Wry>,
+            installer::installer_cancel,
         ])
-        .events(collect_events![sessions::SessionsChanged])
+        .events(collect_events![
+            sessions::SessionsChanged,
+            installer::ConnectionChanged,
+            installer::ConnectionMenuPicked,
+        ])
 }
 
 /// Starts the app, or returns at once if another Nakama is already running.
@@ -50,6 +59,16 @@ pub fn run() {
         .setup(move |app| {
             // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
+            let installer = installer::Installer::from_env().map(std::sync::Arc::new);
+            // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
+            // Disconnect item.
+            let state = installer
+                .as_ref()
+                .map_or(installer::ConnectionState::Error, |i| i.status().state);
+            if let Err(error) = installer::menu::install(app.handle(), state) {
+                tracing::warn!(%error, "could not set the app menu");
+            }
+            app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {
                 // The server has opened the database and brought it up to date.
                 // Resolves project folders (git worktrees) on a thread of its own, for the commands

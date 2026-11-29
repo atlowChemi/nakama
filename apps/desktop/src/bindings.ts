@@ -18,10 +18,29 @@ export const commands = {
 	 *  the database is unavailable or cannot be read.
 	 */
 	getSession: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary | null>("get_session", { key }, options),
+	/**  Whether Claude Code is connected to Nakama. Reads the files; writes nothing. */
+	installerStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionStatus>("installer_status", undefined, options),
+	/**
+	 *  Plans Connect or Disconnect for Claude Code and returns the preview. Writes nothing; the plan
+	 *  stays in the backend until [`installer_confirm`] or [`installer_cancel`].
+	 */
+	installerPreview: (action: ReviewAction, options?: InvokeOptions) => __TAURI_INVOKE<Review>("installer_preview", { action }, options),
+	/**
+	 *  Applies the preview `id` if no file changed since it was made; otherwise writes nothing and
+	 *  returns the new preview to show.
+	 */
+	installerConfirm: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ConfirmOutcome>("installer_confirm", { id }, options),
+	/**
+	 *  Drops the preview `id`. Runs off the main thread: it waits for a confirm in progress, which
+	 *  holds the preview while it writes.
+	 */
+	installerCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("installer_cancel", { id }, options),
 };
 
 /** Events */
 export const events = {
+	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
+	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
 };
 
@@ -80,6 +99,59 @@ options?: AttentionOption[];
  */
 multi_select?: boolean };
 
+/**  What a confirm did. */
+export type ConfirmOutcome = 
+/**  The plan was written. */
+{ outcome: "applied"; status: ConnectionStatus } | 
+/**  A file changed since the preview, so nothing was written: show this review instead. */
+{ outcome: "changed"; review: Review };
+
+/**  Sent after Connect or Disconnect changed the integration's state. */
+export type ConnectionChanged = {
+	status: ConnectionStatus,
+};
+
+/**  Sent when the user picks Connect or Disconnect in the app menu: the webview opens the review. */
+export type ConnectionMenuPicked = {
+	action: ReviewAction,
+};
+
+/**  Whether Claude Code is connected to Nakama. */
+export type ConnectionState = 
+/**  Nothing of Nakama's is installed. */
+"not_connected" | 
+/**  Nakama's entries and guard script are installed and current. */
+"connected" | 
+/**
+ *  Installed, but some entries are out of date or partly missing; the next launch repairs
+ *  them (INS-4).
+ */
+"needs_repair" | 
+/**  The files could not be checked; `message` says why. */
+"error";
+
+/**  The Claude Code integration's state, for Home and the app menu. */
+export type ConnectionStatus = {
+	/**  Whether Claude Code's config directory exists. */
+	installed: boolean,
+	state: ConnectionState,
+	/**  Why the state is `error`. */
+	message: string | null,
+};
+
+/**
+ *  Shown on a development build that edits the real home (no [`INSTALLER_HOME_ENV`]): what a
+ *  Connect or Disconnect from it touches. Paths are written with `~`.
+ */
+export type DevBuildWarning = {
+	/**  The real Claude Code settings file it edits. */
+	settings: string,
+	/**  The debug helper the hooks run (in `target/debug`). */
+	helper: string,
+	/**  Where Nakama's install records (markers) go: the support directory the released app uses. */
+	records: string,
+};
+
 /**
  *  The kind of an event, named as its body's `kind` tag. Not part of a batch: the store and the
  *  app use it to say what a session last did.
@@ -105,6 +177,41 @@ export type EventKind =
 "turn.finished" | 
 /**  `turn.failed`. */
 "turn.failed";
+
+/**  Whether a file is created, changed or removed. */
+export type FileChangeKind = "create" | "modify" | "delete";
+
+/**  What a file is for, as the review screen lists it. */
+export type FilePurpose = 
+/**  Claude Code's hook entries in `settings.json`. */
+"hooks" | 
+/**  The guard script the hooks run, `~/.nakama/bin/nakama-hook`. */
+"guard_script";
+
+/**  An installer command's error. */
+export type InstallerError = {
+	kind: InstallerErrorKind,
+	/**  What went wrong, in words, naming the file. */
+	message: string,
+	/**  The file it is about, with `~`. */
+	path: string | null,
+};
+
+/**  Why an installer command failed. */
+export type InstallerErrorKind = 
+/**  A file has comments or trailing commas (spec question Q37). */
+"not_strict_json" | "invalid_json" | "not_utf8" | 
+/**  A value Nakama edits has an unexpected shape. */
+"unexpected_shape" | "not_a_file" | "dangling_symlink" | 
+/**  An install marker cannot be read. */
+"marker" | "io" | 
+/**  The preview is no longer kept (a newer preview or a cancel replaced it): preview again. */
+"expired" | 
+/**  The home directory is unknown, so there is nothing to connect. */
+"unavailable" | "other";
+
+/**  Whether a diff line is unchanged, added or removed. */
+export type LineChange = "unchanged" | "added" | "removed";
 
 /**
  *  Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
@@ -162,6 +269,74 @@ name: string } |
 { kind: "unknown"; 
 /**  The process name, when it could be read. */
 process_name?: string | null };
+
+/**  A preview for the review screen. Confirm it with its `id`. */
+export type Review = {
+	/**  Opaque: names the plan kept in the backend. */
+	id: string,
+	action: ReviewAction,
+	/**  The integration's name, `Claude Code`. */
+	integration: string,
+	/**  Whether Claude Code's config directory exists. */
+	installed: boolean,
+	files: ReviewFile[],
+	/**  Added and removed lines over every file. */
+	added: number,
+	removed: number,
+	findings: ReviewFinding[],
+	/**
+	 *  Whether confirming would write nothing at all. A plan with no file change can still update
+	 *  Nakama's install markers (its entries are in the files but unrecorded, or recorded but gone
+	 *  from the files); such a plan is not empty and must still be confirmed.
+	 */
+	empty: boolean,
+	/**  Set on a development build pointed at the real home; `null` otherwise. */
+	dev_warning: DevBuildWarning | null,
+};
+
+/**  Which plan a review is for. */
+export type ReviewAction = "connect" | "disconnect";
+
+/**  One file a plan changes. */
+export type ReviewFile = {
+	/**  The path, with the home directory written as `~`. */
+	path: string,
+	/**  What the file is for, per target. */
+	purposes: FilePurpose[],
+	kind: FileChangeKind,
+	/**
+	 *  Where the file is copied before it is written, with `~`; `null` for a new file and for
+	 *  Nakama's own file when it is removed.
+	 */
+	backup: string | null,
+	added: number,
+	removed: number,
+	/**  The diff, with unchanged lines far from a change folded. */
+	rows: ReviewRow[],
+};
+
+/**  Something the plan found besides file changes. */
+export type ReviewFinding = 
+/**  The user removed one of Nakama's hook entries; Connect adds it back. */
+{ type: "removed_by_user"; entry: string } | 
+/**  One of Nakama's hook handlers sits in a hook group of the user's own and stays there. */
+{ type: "in_user_group"; entry: string };
+
+/**  One line of a diff, without its line ending. */
+export type ReviewLine = {
+	kind: LineChange,
+	/**  1-based line number before; `null` for an added line. */
+	old_line: number | null,
+	/**  1-based line number after; `null` for a removed line. */
+	new_line: number | null,
+	text: string,
+};
+
+/**
+ *  A row of a file's diff: a line, or a fold of unchanged lines (with the lines, so the screen
+ *  can unfold them).
+ */
+export type ReviewRow = { type: "line"; line: ReviewLine } | { type: "folded"; lines: ReviewLine[] };
 
 /**  The tool call a session is running. */
 export type RunningTool = {

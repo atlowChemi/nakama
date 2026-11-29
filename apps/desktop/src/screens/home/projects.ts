@@ -332,8 +332,8 @@ export function sessionHref(key: SessionKey): string {
 }
 
 /**
- * Whether an agent integration is connected to Nakama. Unknown until INS-3 adds onboarding and
- * Connect, which can tell; until then Home cannot know, and says so instead of promising sessions.
+ * Whether an agent integration is connected to Nakama, from the installer's status. Unknown until
+ * the backend answers (or when it cannot check); Home then says so instead of promising sessions.
  */
 export type ConnectionState = 'unknown' | 'connected' | 'none';
 
@@ -349,7 +349,7 @@ export interface EmptyState {
  * Code's wherever they run (terminal, IDE, Claude Desktop), so the copy names no launcher.
  */
 export function emptyState(hasSessions: boolean, connection: ConnectionState): EmptyState {
-  // TODO(INS-3, HOM-4): link "Nothing connected" to onboarding once Connect exists.
+  // ProjectsSection adds a Connect button here (INS-3); HOM-4 points it at onboarding instead.
   if (connection === 'none') {
     return {
       title: 'Nothing connected',

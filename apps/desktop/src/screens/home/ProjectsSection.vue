@@ -5,11 +5,16 @@ import { useProjects } from './useProjects';
 
 const props = withDefaults(
   defineProps<{
-    /** Whether Claude Code is connected to Nakama; unknown until INS-3 can tell. */
+    /** Whether Claude Code is connected to Nakama; unknown until the backend answers. */
     connection?: ConnectionState;
   }>(),
   { connection: 'unknown' },
 );
+
+const emit = defineEmits<{
+  /** The user asked to connect Claude Code (from the "Nothing connected" empty state). */
+  connect: [];
+}>();
 
 const { projects, empty, loading, error } = useProjects(() => props.connection);
 </script>
@@ -27,6 +32,16 @@ const { projects, empty, loading, error } = useProjects(() => props.connection);
       <p v-if="empty.note" class="projects-empty-note" data-test="projects-empty-note">
         {{ empty.note }}
       </p>
+      <!-- Temporary M1 entry point to the review screen, until onboarding (HOM-4, INS-6). -->
+      <button
+        v-if="connection === 'none'"
+        type="button"
+        class="btn btn-primary projects-empty-action"
+        data-test="connect-claude-code"
+        @click="emit('connect')"
+      >
+        Connect Claude Code
+      </button>
     </div>
   </section>
 </template>
@@ -61,6 +76,11 @@ const { projects, empty, loading, error } = useProjects(() => props.connection);
 .projects-empty-hint,
 .projects-error {
   color: var(--color-muted);
+}
+
+.projects-empty-action {
+  align-self: flex-start;
+  margin-top: 8px;
 }
 
 .projects-empty-note {

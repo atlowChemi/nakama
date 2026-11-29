@@ -325,9 +325,14 @@ fn one_repository_through_two_paths_has_one_key() {
         Some("app-feature")
     );
 
-    // A folder that no longer exists keeps the path as written.
+    // A folder that does not exist keeps the path as written, and says so.
     let gone = root.path().join("gone/app");
-    assert_eq!(resolve_folder(&gone).unwrap().key, gone);
+    let missing = resolve_folder(&gone).unwrap();
+    assert_eq!(
+        (missing.key, missing.path, missing.missing),
+        (gone.clone(), gone, true)
+    );
+    assert!(!main.missing && !linked.missing);
 }
 
 #[test]
@@ -338,10 +343,7 @@ fn a_folder_whose_symlinks_cannot_be_resolved_now_is_unreadable() {
     std::os::unix::fs::symlink(root.path().join("b"), root.path().join("a")).unwrap();
     std::os::unix::fs::symlink(root.path().join("a"), root.path().join("b")).unwrap();
     assert_eq!(group_key(&root.path().join("a/app")), Err(Unreadable));
-    assert_eq!(
-        group_key(Path::new("relative/app")),
-        Ok(PathBuf::from("relative/app"))
-    );
+    assert_eq!(resolve_folder(&root.path().join("a/app")), Err(Unreadable));
 }
 
 /// A plain folder `<root>/<name>` that exists.
@@ -529,20 +531,10 @@ fn retries_come_due_while_the_queue_is_busy() {
     assert!(worktrees.get(&flaky).is_some());
 }
 
-#[test]
-fn a_missing_folder_is_looked_at_again_later() {
-    // A folder on a volume not mounted yet: missing at first, then there, as a worktree.
-    let worktrees = Worktrees::start_with(resolve_folder, Duration::from_millis(20));
-    let changes = watched(&worktrees);
-    let root = TempDir::new().unwrap();
-    let folder = root.path().join("repos/app-feature");
-
-    assert_eq!(worktrees.get(&folder), None);
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(worktrees.get(&folder), None, "not kept as a plain folder");
-    // The volume mounts: the whole tree appears at once (built aside, then renamed into place), so
-    // a retry never sees it half made.
-    let staged = root.path().join("staged");
+/// Makes `<root>/repos/app-feature` appear whole, as a linked worktree of `<root>/repos/app`: built
+/// aside, then renamed into place, as a volume mounting would show it.
+fn mount_worktree(root: &Path) {
+    let staged = root.join("staged");
     let staged_main = main_repo(&staged);
     add_worktree(
         &staged_main,
@@ -551,13 +543,76 @@ fn a_missing_folder_is_looked_at_again_later() {
         "../app/.git/worktrees/app-feature",
         "ref: refs/heads/feature\n",
     );
-    fs::rename(staged.join("repos"), root.path().join("repos")).unwrap();
+    fs::rename(staged.join("repos"), root.join("repos")).unwrap();
+}
+
+#[test]
+fn a_missing_folder_is_shown_as_written_and_looked_at_again_later() {
+    // A folder on a volume not mounted yet: missing at first, then there, as a worktree.
+    let worktrees = Worktrees::start_with(resolve_folder, Duration::from_millis(20));
+    let changes = watched(&worktrees);
+    let root = TempDir::new().unwrap();
+    let folder = root.path().join("repos/app-feature");
+
+    assert_eq!(worktrees.get(&folder), None, "not resolved yet");
     assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
-    assert!(
-        worktrees
+    let waiting = worktrees.get(&folder).expect("shown as written meanwhile");
+    assert_eq!(
+        (waiting.key.as_path(), waiting.missing),
+        (folder.as_path(), true)
+    );
+
+    mount_worktree(root.path());
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    let mounted = worktrees.get(&folder).unwrap();
+    assert!(mounted.worktree.is_some() && !mounted.missing);
+}
+
+#[test]
+fn a_folder_that_appears_during_its_resolution_is_not_kept_as_plain() {
+    // The volume mounts while the folder is being resolved, after its absence was seen: the answer
+    // says "missing", so the folder is looked at again, never kept as a plain folder.
+    static ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    fn mounts_midway(folder: &Path) -> Result<Resolution, Unreadable> {
+        let resolution = resolve_folder(folder);
+        if let Some(root) = ROOT.lock().unwrap().take() {
+            mount_worktree(&root);
+        }
+        resolution
+    }
+    let root = TempDir::new().unwrap();
+    *ROOT.lock().unwrap() = Some(root.path().to_path_buf());
+    let worktrees = Worktrees::start_with(mounts_midway, Duration::from_millis(20));
+    let changes = watched(&worktrees);
+    let folder = root.path().join("repos/app-feature");
+
+    assert_eq!(worktrees.get(&folder), None);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        changes.recv_timeout(WAIT).expect("no further answer");
+        if worktrees
             .get(&folder)
             .is_some_and(|resolution| resolution.worktree.is_some())
-    );
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "kept as a plain folder");
+    }
+}
+
+#[test]
+fn relative_folders_never_touch_the_disk_through_the_resolver() {
+    // `src` exists relative to the test's working directory and `nowhere/at-all` does not; both
+    // are taken as written, at once and for good.
+    let worktrees = Worktrees::start();
+    let changes = watched(&worktrees);
+    for folder in [Path::new("src"), Path::new("nowhere/at-all")] {
+        assert_eq!(worktrees.get(folder), None);
+        assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+        let resolution = worktrees.get(folder).expect("known");
+        assert_eq!(resolution.key, folder);
+        assert!(!resolution.missing && resolution.worktree.is_none());
+    }
 }
 
 /// Waits until `calls` reaches `count`, for up to [`WAIT`].

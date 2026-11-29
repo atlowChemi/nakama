@@ -39,7 +39,12 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// How long a folder that does not exist waits before it is looked at again: it may be on a
 /// volume that is not mounted yet. Ten times [`RETRY_AFTER`].
-pub const MISSING_RETRY_AFTER: Duration = Duration::from_secs(300);
+pub const MISSING_RETRY_AFTER: Duration = missing_retry_after(RETRY_AFTER);
+
+/// The wait for a missing folder, for a given wait for an unreadable one.
+const fn missing_retry_after(retry_after: Duration) -> Duration {
+    retry_after.saturating_mul(10)
+}
 
 /// A read that failed for a reason that may pass (permissions, I/O errors, a volume not mounted
 /// yet): the answer is unknown, not "no", so it is not kept.
@@ -69,6 +74,9 @@ pub struct Resolution {
     pub path: PathBuf,
     /// Set when the folder is a linked worktree.
     pub worktree: Option<Worktree>,
+    /// The folder does not exist (yet): perhaps on a volume not mounted. `key` and `path` are the
+    /// folder as written, and the folder is looked at again later.
+    pub missing: bool,
 }
 
 /// A linked worktree, to tell its sessions apart from the rest of the repository's.
@@ -128,39 +136,58 @@ pub fn linked_worktree(folder: &Path) -> Result<Option<LinkedWorktree>, Unreadab
 ///
 /// # Errors
 ///
+/// Where Home puts `folder`: under its main worktree when it is a linked worktree, else on its own.
+///
+/// A relative folder is taken as written and never touches the disk (it would be resolved against
+/// the app's own working directory). Whether an absolute folder exists is asked first, by the
+/// same call that resolves its symlinks, so a folder that appears meanwhile (a volume mounting) is
+/// read whole by the calls after it and never kept as a plain folder: a missing folder is reported
+/// as [`Resolution::missing`].
+///
+/// # Errors
+///
 /// [`Unreadable`] when [`linked_worktree`] could not tell, or when resolving the folder's
 /// symlinks failed for a reason other than the folder being gone.
 pub fn resolve_folder(folder: &Path) -> Result<Resolution, Unreadable> {
-    let linked = linked_worktree(folder)?;
-    let path = linked
-        .as_ref()
-        .map_or_else(|| folder.to_path_buf(), |linked| linked.main.clone());
-    let key = group_key(&path)?;
-    let worktree = linked.map(|linked| Worktree {
-        name: folder
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-        branch: linked.branch,
-        git_dir: linked.git_dir,
-    });
+    let as_written = |missing| Resolution {
+        key: normalize(folder),
+        path: folder.to_path_buf(),
+        worktree: None,
+        missing,
+    };
+    if !folder.is_absolute() {
+        return Ok(as_written(false));
+    }
+    let Some(own_key) = group_key(folder)? else {
+        return Ok(as_written(true));
+    };
+    let Some(linked) = linked_worktree(folder)? else {
+        return Ok(Resolution {
+            key: own_key,
+            ..as_written(false)
+        });
+    };
+    let key = group_key(&linked.main)?.unwrap_or_else(|| normalize(&linked.main));
     Ok(Resolution {
         key,
-        path,
-        worktree,
+        path: linked.main,
+        worktree: Some(Worktree {
+            name: folder
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            branch: linked.branch,
+            git_dir: linked.git_dir,
+        }),
+        missing: false,
     })
 }
 
-/// What sessions in `folder` are grouped by: the folder with symlinks resolved. A folder that no
-/// longer exists keeps the path as written, for good; any other failure is [`Unreadable`], so it
-/// is tried again rather than kept. A relative folder is never resolved against the app's own
-/// working directory.
-fn group_key(folder: &Path) -> Result<PathBuf, Unreadable> {
-    if !folder.is_absolute() {
-        return Ok(normalize(folder));
-    }
+/// An absolute folder with its symlinks resolved, or `None` when it does not exist. Any other
+/// failure is [`Unreadable`], so it is tried again rather than kept.
+fn group_key(folder: &Path) -> Result<Option<PathBuf>, Unreadable> {
     match std::fs::canonicalize(folder) {
-        Ok(key) => Ok(key),
-        Err(error) if definitely_missing(&error) => Ok(normalize(folder)),
+        Ok(key) => Ok(Some(key)),
+        Err(error) if definitely_missing(&error) => Ok(None),
         Err(_) => Err(Unreadable),
     }
 }
@@ -264,10 +291,14 @@ fn normalize(path: &Path) -> PathBuf {
 enum Entry {
     /// A definite answer.
     Known(Resolution),
-    /// No answer yet, tried again from this instant: the folder could not be read
+    /// No definite answer yet, tried again from `due`: the folder could not be read
     /// ([`RETRY_AFTER`]), or it does not exist, perhaps on a volume not mounted yet
-    /// ([`MISSING_RETRY_AFTER`]). Until then Home places the session by its folder as written.
-    Waiting(Instant),
+    /// ([`MISSING_RETRY_AFTER`]). `meanwhile` is what lookups return until then: a missing folder
+    /// as written, or nothing.
+    Waiting {
+        due: Instant,
+        meanwhile: Option<Resolution>,
+    },
 }
 
 impl Entry {
@@ -275,7 +306,15 @@ impl Entry {
     const fn due(&self) -> Option<Instant> {
         match self {
             Self::Known(_) => None,
-            Self::Waiting(due) => Some(*due),
+            Self::Waiting { due, .. } => Some(*due),
+        }
+    }
+
+    /// What a lookup returns.
+    const fn shown(&self) -> Option<&Resolution> {
+        match self {
+            Self::Known(resolution) => Some(resolution),
+            Self::Waiting { meanwhile, .. } => meanwhile.as_ref(),
         }
     }
 }
@@ -304,6 +343,7 @@ struct Shared {
     state: Mutex<State>,
     notify: OnceLock<Notify>,
     retry_after: Duration,
+    missing_retry_after: Duration,
     resolve: Resolver,
 }
 
@@ -368,6 +408,7 @@ impl Worktrees {
                 state: Mutex::default(),
                 notify: OnceLock::new(),
                 retry_after: RETRY_AFTER,
+                missing_retry_after: MISSING_RETRY_AFTER,
                 resolve: resolve_folder,
             }),
             queue: None,
@@ -375,7 +416,8 @@ impl Worktrees {
         }
     }
 
-    /// [`Self::start`] with another resolver and retry delay. For tests.
+    /// [`Self::start`] with another resolver and retry delay (a missing folder waits ten times as
+    /// long). For tests.
     #[doc(hidden)]
     #[must_use]
     pub fn start_with(resolve: Resolver, retry_after: Duration) -> Self {
@@ -383,6 +425,7 @@ impl Worktrees {
             state: Mutex::default(),
             notify: OnceLock::new(),
             retry_after,
+            missing_retry_after: missing_retry_after(retry_after),
             resolve,
         });
         let (sender, receiver) = mpsc::channel::<PathBuf>();
@@ -413,22 +456,25 @@ impl Worktrees {
         let _ = self.shared.notify.set(Box::new(notify));
     }
 
-    /// What is known about `folder`, without waiting. A folder not resolved yet (or due for a
-    /// retry) is queued, and `None` returned until its answer arrives.
+    /// What is known about `folder`, without waiting: a missing folder comes back as written
+    /// ([`Resolution::missing`]) while it waits to be looked at again. A folder not resolved yet
+    /// (or due for a retry) is queued, and `None` returned until its answer arrives.
     #[must_use]
     pub fn get(&self, folder: &Path) -> Option<Resolution> {
-        let due = {
+        let (shown, due) = {
             let state = self.shared.lock();
             match state.entries.get(folder) {
                 Some(Entry::Known(resolution)) => return Some(resolution.clone()),
-                Some(Entry::Waiting(due)) => Instant::now() >= *due,
-                None => true,
+                Some(entry @ Entry::Waiting { due, .. }) => {
+                    (entry.shown().cloned(), Instant::now() >= *due)
+                }
+                None => (None, true),
             }
         };
         if due && let Some(queue) = &self.queue {
             enqueue(&self.shared, queue, folder);
         }
-        None
+        shown
     }
 
     /// Queues `folder` so its branch is read again (a worktree can switch branches), or so it is
@@ -436,7 +482,7 @@ impl Worktrees {
     pub fn refresh(&self, folder: &Path) {
         let wanted = match self.shared.lock().entries.get(folder) {
             Some(Entry::Known(resolution)) => resolution.worktree.is_some(),
-            Some(Entry::Waiting(due)) => Instant::now() >= *due,
+            Some(Entry::Waiting { due, .. }) => Instant::now() >= *due,
             None => true,
         };
         if wanted && let Some(queue) = &self.queue {
@@ -511,6 +557,10 @@ fn due_retries(shared: &Shared) -> Vec<PathBuf> {
     let mut due = Vec::new();
     let mut next = None;
     for (folder, entry) in &state.entries {
+        // Already queued or in flight: its run sets the next retry.
+        if state.pending.contains_key(folder) {
+            continue;
+        }
         match entry.due() {
             Some(at) if at <= now => due.push(folder.clone()),
             Some(at) => next = Some(next.map_or(at, |next: Instant| next.min(at))),
@@ -540,23 +590,22 @@ fn work(shared: &Shared, folder: &Path) {
             }
             Entry::Known(updated)
         }
-        Some(Entry::Waiting(_)) | None => match (shared.resolve)(folder) {
-            // A folder that does not exist may be on a volume not mounted yet: looked at again
-            // later rather than kept.
-            Ok(resolution)
-                if resolution.worktree.is_none() && matches!(folder.try_exists(), Ok(false)) =>
-            {
-                Entry::Waiting(Instant::now() + shared.retry_after * 10)
-            }
+        Some(Entry::Waiting { .. }) | None => match (shared.resolve)(folder) {
+            // A folder that does not exist may be on a volume not mounted yet: shown as written,
+            // and looked at again later rather than kept.
+            Ok(resolution) if resolution.missing => Entry::Waiting {
+                due: Instant::now() + shared.missing_retry_after,
+                meanwhile: Some(resolution),
+            },
             Ok(resolution) => Entry::Known(resolution),
-            Err(Unreadable) => Entry::Waiting(Instant::now() + shared.retry_after),
+            // Unreadable for now: whatever was shown stays shown.
+            Err(Unreadable) => Entry::Waiting {
+                due: Instant::now() + shared.retry_after,
+                meanwhile: previous.as_ref().and_then(Entry::shown).cloned(),
+            },
         },
     };
-    let changed = match (&previous, &next) {
-        (Some(Entry::Known(old)), Entry::Known(new)) => old != new,
-        (_, Entry::Known(_)) => true,
-        (_, Entry::Waiting(_)) => false,
-    };
+    let changed = previous.as_ref().and_then(Entry::shown) != next.shown();
     {
         let mut state = shared.lock();
         if let Some(due) = next.due() {
