@@ -139,7 +139,7 @@ fn unicode_around_edits_is_untouched() {
 
 #[test]
 fn deep_nesting_round_trips() {
-    let depth = 300;
+    let depth = 120;
     let mut original = String::new();
     for level in 0..depth {
         write!(original, "{{\n{}\"k\": ", "  ".repeat(level + 1)).unwrap();
@@ -161,16 +161,18 @@ fn deep_nesting_round_trips() {
     d.remove(&deepest.index(0), &marker).unwrap();
     assert_eq!(d.as_str(), original);
 
-    let too_deep = format!("{}{}", "[".repeat(513), "]".repeat(513));
-    let error = Document::parse(too_deep, Dialect::Json).unwrap_err();
-    assert_eq!(error.kind, ParseErrorKind::TooDeep);
-    assert!(
-        Document::parse(
-            format!("{}{}", "[".repeat(512), "]".repeat(512)),
-            Dialect::Json
-        )
-        .is_ok()
-    );
+    // The same limit as serde_json: whatever the editor accepts, `value` can read.
+    for levels in [127, 128, 129, 130] {
+        let nested = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        let ours = Document::parse(nested.as_str(), Dialect::Json);
+        let serde = serde_json::from_str::<Value>(&nested);
+        assert_eq!(ours.is_ok(), serde.is_ok(), "{levels} levels");
+        if let Err(error) = ours {
+            assert_eq!(error.kind, ParseErrorKind::TooDeep);
+        }
+    }
+    let at_limit = format!("{}{}", "[".repeat(127), "]".repeat(127));
+    assert!(Document::parse(at_limit, Dialect::Json).is_ok());
 }
 
 #[test]
@@ -217,10 +219,10 @@ fn replaced_status_line_comes_back_with_its_escapes() {
     let mut d = doc(&original);
     connect_settings(&mut d, &mut marker, false).unwrap();
     assert_ne!(d.raw(&command).unwrap().unwrap(), raw);
-    // A second wrap attempt must not overwrite the recorded original.
+    // Rewrapping Nakama's own value (a repair) keeps the recorded original.
     d.replace_keeping_original(&command, "x", &mut marker)
         .unwrap();
-    assert_eq!(marker.original(&command), Some(raw.as_str()));
+    assert_eq!(marker.replaced_at(&command).unwrap().original, raw);
     let mut d = doc(&original);
     connect_settings(&mut d, &mut marker, false).unwrap();
     disconnect_settings(&mut d, &marker).unwrap();
@@ -292,7 +294,7 @@ fn marker_format_is_stable() {
                 {"path": ["hooks", "New"], "interior": ""},
                 {"path": ["hooks", "Stop"], "interior": "\n    "},
             ],
-            "replaced": [{"path": ["cmd"], "raw": "\"a\\u0062\""}],
+            "replaced": [{"path": ["cmd"], "original": "\"a\\u0062\"", "written": "\"c\""}],
         })
     );
     assert_eq!(serde_json::to_string(&EditMarker::default()).unwrap(), "{}");
@@ -322,11 +324,35 @@ fn lone_surrogates_are_kept_and_skipped() {
         .unwrap();
     assert_eq!(removed, 1);
     assert_eq!(d.as_str(), original);
-    // The key `"\ud800"` decodes to U+FFFD, so that name counts as taken.
-    assert_eq!(
-        d.insert_member(&JsonPath::root(), "\u{fffd}", &0, &mut marker),
-        Err(EditError::AlreadyExists {
-            path: JsonPath::keys(["\u{fffd}"])
-        })
+    // The key `"\ud800"` shows as U+FFFD but is not that key: a real U+FFFD key is free, and once
+    // there, it is found without a duplicate-key error.
+    let replacement = JsonPath::keys(["\u{fffd}"]);
+    d.insert_member(&JsonPath::root(), "\u{fffd}", &2, &mut marker)
+        .unwrap();
+    assert_eq!(d.value(&replacement), Ok(Some(json!(2))));
+    assert!(d.remove(&replacement, &marker).unwrap());
+    assert_eq!(d.as_str(), original);
+    let both = doc("{\"\\ud800\": 1, \"\u{fffd}\": 2}");
+    assert_eq!(both.value(&replacement), Ok(Some(json!(2))));
+}
+
+/// A file that mixes line endings gets, at each edit, the one used on the line before it.
+#[test]
+fn mixed_line_endings_follow_the_edit_point() {
+    let original = "{\n  \"a\": [\r\n    1\r\n  ],\r\n  \"b\": {}\r\n}\r\n";
+    let bare_lf = |text: &str| text.matches('\n').count() - text.matches("\r\n").count();
+    let mut marker = EditMarker::default();
+    let mut d = doc(original);
+    d.append(&JsonPath::keys(["a"]), &json!({"x": [1]}), &mut marker)
+        .unwrap();
+    d.insert_member(&JsonPath::keys(["b"]), "y", &json!([2]), &mut marker)
+        .unwrap();
+    assert_eq!(bare_lf(d.as_str()), 1, "{:?}", d.as_str());
+    assert!(
+        d.as_str()
+            .contains("    1,\r\n    {\r\n      \"x\": [\r\n        1\r\n      ]\r\n    }\r\n  ]")
     );
+    d.remove(&JsonPath::keys(["b", "y"]), &marker).unwrap();
+    d.remove(&JsonPath::keys(["a"]).index(1), &marker).unwrap();
+    assert_eq!(d.as_str(), original);
 }

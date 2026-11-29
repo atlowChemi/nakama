@@ -7,7 +7,8 @@ use super::parse::{Kind, Node};
 pub(super) struct Style {
     /// One level of indentation: two or four spaces, a tab, …
     pub unit: String,
-    /// `"\n"` or `"\r\n"`.
+    /// `"\n"` or `"\r\n"`: the file's first. Edits use the one just before the line they anchor
+    /// to, so a file that mixes them keeps each part's own.
     pub newline: &'static str,
     /// Between a key and its value: `": "` in most files, `":"` in compact ones.
     pub colon: String,

@@ -192,6 +192,15 @@ pub fn disconnect_hooks(doc: &mut Document, marker: &EditMarker) -> Result<(), E
     doc.prune_created(marker)
 }
 
+/// The status line command wrapped by Nakama's forwarder.
+pub fn wrapped_statusline(cmd: &str) -> String {
+    format!(
+        "{} {}",
+        sh_quote(&format!("{HOME}{FORWARDER_TAIL}")),
+        sh_quote(cmd)
+    )
+}
+
 pub fn connect_statusline(doc: &mut Document, marker: &mut EditMarker) -> Result<(), EditError> {
     let forwarder = sh_quote(&format!("{HOME}{FORWARDER_TAIL}"));
     let line = JsonPath::keys(["statusLine"]);
@@ -207,7 +216,7 @@ pub fn connect_statusline(doc: &mut Document, marker: &mut EditMarker) -> Result
             if let Some(cmd) = value["command"].as_str()
                 && !is_wrapped(cmd)
             {
-                let wrapped = format!("{forwarder} {}", sh_quote(cmd));
+                let wrapped = wrapped_statusline(cmd);
                 doc.replace_keeping_original(&line.key("command"), &wrapped, marker)?;
             }
         }

@@ -6,6 +6,7 @@ mod formatting;
 mod fuzz;
 mod plan;
 mod strict;
+mod user_changes;
 
 use std::path::PathBuf;
 

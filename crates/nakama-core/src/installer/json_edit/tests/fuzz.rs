@@ -142,7 +142,7 @@ fn object(rng: &mut Rng, layout: &Layout, depth: usize, reserved: &[&str]) -> Ge
     let mut names: Vec<String> = reserved.iter().map(|&k| k.to_owned()).collect();
     for _ in 0..rng.below(5) {
         let key = *rng.pick(KEYS);
-        let name = super::super::parse::decode_string(key);
+        let (name, _) = super::super::parse::decode_string(key);
         if names.contains(&name) {
             continue;
         }

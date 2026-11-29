@@ -106,11 +106,14 @@ impl fmt::Display for JsonPath {
 /// - **`filled`**: the exact text inside each empty container Nakama put a first child into
 ///   (`""` for `[]`, `"\n    "` for an array written over two lines). Removing the last child
 ///   puts that text back. Without it `[]` and `[\n    ]` would come back the same.
-/// - **`replaced`**: the raw literal of each value Nakama replaced but does not own (the status line
-///   command it wraps), so it comes back with its escapes as written.
+/// - **`replaced`**: for each value Nakama replaced but does not own (the status line command it
+///   wraps), its `original` literal and the literal Nakama `written` in its place. The original
+///   comes back, escapes as written, only while the value still reads exactly as written;
+///   otherwise the user changed it and the caller unwraps the current value instead.
 ///
-/// Recording is idempotent: an entry for a path that is already recorded is ignored, so a second
-/// Connect or a repair keeps the original text.
+/// Recording is idempotent: `created` and `filled` ignore a path already recorded, so a second
+/// Connect or a repair keeps the original text; `replaced` keeps its original unless the value
+/// changed since Nakama wrote it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditMarker {
@@ -131,7 +134,10 @@ pub(super) struct Filled {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Replaced {
     pub path: JsonPath,
-    pub raw: String,
+    /// The value's literal before Nakama replaced it.
+    pub original: String,
+    /// The literal Nakama wrote in its place, to tell whether it changed since.
+    pub written: String,
 }
 
 impl EditMarker {
@@ -156,12 +162,22 @@ impl EditMarker {
         }
     }
 
-    pub(super) fn record_replaced(&mut self, path: JsonPath, raw: &str) {
-        if self.original(&path).is_none() {
-            self.replaced.push(Replaced {
+    /// Records that the value at `path`, `current` before the edit, now reads `written`. A record
+    /// whose written literal is still what was there keeps its original (Nakama rewrapping its own
+    /// value); otherwise `current` is a newer original.
+    pub(super) fn record_replaced(&mut self, path: JsonPath, current: &str, written: String) {
+        match self.replaced.iter_mut().find(|r| r.path == path) {
+            Some(record) => {
+                if record.written != current {
+                    current.clone_into(&mut record.original);
+                }
+                record.written = written;
+            }
+            None => self.replaced.push(Replaced {
                 path,
-                raw: raw.to_owned(),
-            });
+                original: current.to_owned(),
+                written,
+            }),
         }
     }
 
@@ -172,10 +188,7 @@ impl EditMarker {
             .map(|f| f.interior.as_str())
     }
 
-    pub(super) fn original(&self, path: &JsonPath) -> Option<&str> {
-        self.replaced
-            .iter()
-            .find(|r| &r.path == path)
-            .map(|r| r.raw.as_str())
+    pub(super) fn replaced_at(&self, path: &JsonPath) -> Option<&Replaced> {
+        self.replaced.iter().find(|r| &r.path == path)
     }
 }

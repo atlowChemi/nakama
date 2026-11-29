@@ -8,7 +8,8 @@
 use std::fmt;
 
 /// Containers nested deeper than this are refused, so a hostile file cannot overflow the stack.
-pub(crate) const MAX_DEPTH: usize = 512;
+/// The same limit as `serde_json`, so every file the editor accepts can also be read.
+pub(crate) const MAX_DEPTH: usize = 127;
 
 /// A value and where it sits in the text: `start..end` covers the value exactly, no whitespace.
 #[derive(Debug, Clone)]
@@ -30,6 +31,9 @@ pub(crate) enum Kind {
 #[derive(Debug, Clone)]
 pub(crate) struct Member {
     pub key: String,
+    /// The key holds a lone surrogate escape, which `key` shows as U+FFFD. Such a key never
+    /// matches a path step, so it cannot collide with a real U+FFFD key.
+    pub lossy: bool,
     pub key_start: usize,
     pub key_end: usize,
     pub value: Node,
@@ -81,7 +85,9 @@ pub enum ParseErrorKind {
     ControlCharacter,
     /// More text after the top-level value.
     TrailingContent,
-    /// Containers nested deeper than 512 levels.
+    /// A number too large for a 64-bit float (`1e400`), which `serde_json` cannot read.
+    NumberOutOfRange,
+    /// Containers nested deeper than 127 levels, `serde_json`'s limit.
     TooDeep,
 }
 
@@ -125,6 +131,7 @@ impl fmt::Display for ParseError {
             ParseErrorKind::UnexpectedEnd => "the file ends in the middle of a value",
             ParseErrorKind::UnexpectedCharacter => "an unexpected character",
             ParseErrorKind::InvalidNumber => "an invalid number",
+            ParseErrorKind::NumberOutOfRange => "a number too large to read",
             ParseErrorKind::InvalidLiteral => "an invalid literal",
             ParseErrorKind::InvalidEscape => "an invalid escape in a string",
             ParseErrorKind::ControlCharacter => "a raw control character in a string",
@@ -278,7 +285,7 @@ impl Parser<'_> {
             let key_start = self.i;
             self.string()?;
             let key_end = self.i;
-            let key = decode_string(&self.text[key_start + 1..key_end - 1]);
+            let (key, lossy) = decode_string(&self.text[key_start + 1..key_end - 1]);
             self.trivia()?;
             if self.peek() != Some(b':') {
                 return Err(self.fail(if self.peek().is_none() {
@@ -292,6 +299,7 @@ impl Parser<'_> {
             let value = self.value()?;
             members.push(Member {
                 key,
+                lossy,
                 key_start,
                 key_end,
                 value,
@@ -362,6 +370,7 @@ impl Parser<'_> {
     }
 
     fn number(&mut self) -> Result<(), Fail> {
+        let start = self.i;
         if self.peek() == Some(b'-') {
             self.i += 1;
         }
@@ -387,6 +396,13 @@ impl Parser<'_> {
                 return Err(self.fail(ParseErrorKind::InvalidNumber));
             }
         }
+        // `serde_json` reads every number as an integer or a finite `f64`.
+        if self.text[start..self.i]
+            .parse::<f64>()
+            .map_or(true, f64::is_infinite)
+        {
+            return Err((ParseErrorKind::NumberOutOfRange, start));
+        }
         Ok(())
     }
 
@@ -403,8 +419,10 @@ impl Parser<'_> {
 }
 
 /// Decodes the inside of a string literal the parser has already validated. A lone surrogate
-/// escape, which `JSON.parse` keeps but Rust strings cannot hold, becomes U+FFFD.
-pub(crate) fn decode_string(inner: &str) -> String {
+/// escape, which `JSON.parse` keeps but Rust strings cannot hold, becomes U+FFFD, and the second
+/// value says the result is lossy.
+pub(crate) fn decode_string(inner: &str) -> (String, bool) {
+    let mut lossy = false;
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {
@@ -432,13 +450,16 @@ pub(crate) fn decode_string(inner: &str) -> String {
                         }
                     }
                 }
-                out.push(char::from_u32(unit).unwrap_or('\u{fffd}'));
+                out.push(char::from_u32(unit).unwrap_or_else(|| {
+                    lossy = true;
+                    '\u{fffd}'
+                }));
             }
             Some(other) => out.push(other),
             None => {}
         }
     }
-    out
+    (out, lossy)
 }
 
 fn hex4(chars: &mut std::str::Chars<'_>) -> u32 {

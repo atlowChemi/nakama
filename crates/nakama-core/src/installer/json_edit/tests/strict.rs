@@ -32,7 +32,7 @@ fn comments_and_trailing_commas_are_refused_as_jsonc() {
 fn broken_json_is_refused_as_not_jsonc() {
     use ParseErrorKind::{
         ByteOrderMark, ControlCharacter, InvalidEscape, InvalidLiteral, InvalidNumber,
-        TrailingContent, UnexpectedCharacter, UnexpectedEnd,
+        NumberOutOfRange, TrailingContent, UnexpectedCharacter, UnexpectedEnd,
     };
     let cases = [
         ("\u{feff}{}", ByteOrderMark),
@@ -65,6 +65,8 @@ fn broken_json_is_refused_as_not_jsonc() {
         ("{} {}", TrailingContent),
         ("{}x", TrailingContent),
         ("/", UnexpectedCharacter),
+        ("[1e400]", NumberOutOfRange),
+        ("{\"a\": -1.5E309}", NumberOutOfRange),
     ];
     for (text, kind) in cases {
         let (got, _, _, jsonc) = refuse(text);
@@ -96,6 +98,7 @@ fn valid_json_is_accepted_like_serde_json() {
         "[\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\ud83d\\ude00\"]",
         "{\"a\":true,\"b\":false,\"c\":null}",
         "[\"é — ✓ 😀\"]",
+        "[1e-400, 1.7976931348623157e308, 18446744073709551616]",
     ];
     for text in cases {
         assert!(
@@ -105,4 +108,15 @@ fn valid_json_is_accepted_like_serde_json() {
         let parsed = Document::parse(text, Dialect::Json).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(parsed.as_str(), text);
     }
+}
+
+/// A number made of 400 digits is out of range as well, and the error points at its start.
+#[test]
+fn long_integers_out_of_range_are_refused() {
+    let text = format!("{{\"n\": 1{}}}", "0".repeat(400));
+    let (kind, line, column, jsonc) = refuse(&text);
+    assert_eq!(
+        (kind, line, column, jsonc),
+        (ParseErrorKind::NumberOutOfRange, 1, 7, false)
+    );
 }

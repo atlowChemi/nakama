@@ -13,7 +13,7 @@
 //!   child's indentation, or on the same line if the children are inline. Into an empty container
 //!   it goes on its own line, one indent unit in from the container's line, or inline when the
 //!   enclosing container is written on one line (a compact file). New values are rendered in the
-//!   file's own indent unit, line ending and separators.
+//!   file's own indent unit and separators, with the line ending used just before the edit.
 //! - **Remove** a child from the end of the previous sibling (its comma, the whitespace and the
 //!   child), or, for the first child, up to the next sibling. Removing the last child puts back the
 //!   container's original interior from the [`EditMarker`].
@@ -26,9 +26,15 @@
 //! entries removed; a container Nakama filled gets its original interior back, which may be the
 //! two-line empty form `JSON.stringify` would write as `[]` (spec question Q38).
 //!
+//! Disconnect never discards a change made after Connect: a replaced value comes back only while it
+//! still reads exactly as Nakama wrote it, and a key Nakama created is pruned only when Disconnect
+//! itself emptied it.
+//!
 //! Files must be strict JSON ([`Dialect::Json`]): a file with comments or trailing commas is
 //! refused with a [`ParseError`] whose [`ParseError::is_jsonc`] is true, and nothing is edited
-//! (Q37). JSONC, for OpenCode's config later, is a new [`Dialect`] whose parser skips comments and
+//! (Q37). The parser accepts what `serde_json` accepts, depth limit and number range included,
+//! with one exception: a lone surrogate escape is kept, as `JSON.parse` keeps it. Reading that one
+//! value gives [`EditError::Unreadable`]; nothing else is affected. JSONC, for OpenCode's config later, is a new [`Dialect`] whose parser skips comments and
 //! trailing commas; the splice itself works from value spans and stays as it is.
 //!
 //! This module edits text only. Reading and writing files, backups, locking and the entries
@@ -57,7 +63,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use parse::{Kind, Node};
-use style::{Layout, Style, line_indent, starts_line};
+use style::{Layout, Style, line_indent, line_start, starts_line};
 
 /// The syntax a file is parsed with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,6 +151,9 @@ pub struct Document {
     root: Node,
     style: Style,
     dialect: Dialect,
+    /// Containers this document emptied by removing their last child, for
+    /// [`prune_created`](Self::prune_created).
+    emptied: Vec<JsonPath>,
 }
 
 impl Document {
@@ -163,6 +172,7 @@ impl Document {
             root,
             style,
             dialect,
+            emptied: Vec::new(),
         })
     }
 
@@ -298,13 +308,18 @@ impl Document {
         } else {
             Layout::Inline
         };
-        let rendered = self.render(&src, layout)?;
+        let rendered = self.render(&src, layout, range.start)?;
         self.splice(range, &rendered)
     }
 
     /// Like [`replace`](Self::replace), for a value that is not Nakama's (a status line command it
-    /// wraps): records the value's raw literal first, so [`restore_original`](Self::restore_original)
-    /// can put it back as written. A path already recorded keeps its first literal.
+    /// wraps): records the value's raw literal and the literal Nakama wrote in its place, so
+    /// [`restore_original`](Self::restore_original) can put the original back as written.
+    ///
+    /// If the path is already recorded and its value is still the one Nakama wrote (a repair
+    /// rewrapping with a new path), the first original is kept. If the value changed since (the user
+    /// set a new status line, which Nakama now wraps again), the new value becomes the original, so a
+    /// later Disconnect gives back the user's newer command.
     ///
     /// # Errors
     ///
@@ -315,17 +330,23 @@ impl Document {
         value: &T,
         marker: &mut EditMarker,
     ) -> Result<(), EditError> {
-        let original = self
+        let current = self
             .raw(path)?
             .ok_or_else(|| EditError::NotFound { path: path.clone() })?
             .to_owned();
         self.replace(path, value)?;
-        marker.record_replaced(path.clone(), &original);
+        let written = self.raw(path)?.unwrap_or_default().to_owned();
+        marker.record_replaced(path.clone(), &current, written);
         Ok(())
     }
 
     /// Puts back the literal [`replace_keeping_original`](Self::replace_keeping_original) recorded
-    /// for `path`. Returns false, changing nothing, if none is recorded or `path` is missing.
+    /// for `path`, but only while the value there is still exactly the literal Nakama wrote.
+    ///
+    /// Returns false, changing nothing, if none is recorded, `path` is missing, or the value changed
+    /// since Nakama wrote it (the user edited the command inside the wrapper, or Claude Code rewrote
+    /// the file). The caller then removes only its own wrapper from the current value, so
+    /// Disconnect never discards a change made after Connect.
     ///
     /// # Errors
     ///
@@ -335,14 +356,17 @@ impl Document {
         path: &JsonPath,
         marker: &EditMarker,
     ) -> Result<bool, EditError> {
-        let Some(raw) = marker.original(path) else {
+        let Some(record) = marker.replaced_at(path) else {
             return Ok(false);
         };
         let Some(node) = self.lookup(path)? else {
             return Ok(false);
         };
+        if self.text[node.start..node.end] != record.written {
+            return Ok(false);
+        }
         let range = node.start..node.end;
-        self.splice(range, raw)?;
+        self.splice(range, &record.original)?;
         Ok(true)
     }
 
@@ -360,7 +384,10 @@ impl Document {
         };
         let index = match (&container.kind, last) {
             (Kind::Object(members), Segment::Key(key)) => {
-                let mut found = members.iter().enumerate().filter(|(_, m)| &m.key == key);
+                let mut found = members
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| !m.lossy && &m.key == key);
                 let Some((index, _)) = found.next() else {
                     return Ok(false);
                 };
@@ -373,6 +400,7 @@ impl Document {
             _ => return Ok(false),
         };
         let spans = container.child_spans();
+        let emptied = spans.len() == 1;
         let (range, with) = if index > 0 {
             (spans[index - 1].1..spans[index].1, "")
         } else if let Some(&(next_start, _)) = spans.get(1) {
@@ -384,6 +412,9 @@ impl Document {
             )
         };
         self.splice(range, with)?;
+        if emptied && !self.emptied.contains(&parent) {
+            self.emptied.push(parent);
+        }
         Ok(true)
     }
 
@@ -421,8 +452,14 @@ impl Document {
         Ok(hits.len())
     }
 
-    /// Removes the keys `marker` records as created that are empty containers again, deepest
-    /// first. A created key that holds anything else stays.
+    /// Removes the keys `marker` records as created that this document emptied, deepest first.
+    ///
+    /// A created key goes only when it is an empty container *and* an earlier
+    /// [`remove`](Self::remove) on this document took out its last child (Nakama's entry, or a
+    /// created key inside it pruned just before). A created key that holds anything else stays, and
+    /// so does one that was already empty before this Disconnect: the user may have written their
+    /// own empty `"hooks": {}` there, and Disconnect never discards a change made after Connect.
+    /// Run the whole Disconnect (removals, then this) on one document.
     ///
     /// # Errors
     ///
@@ -434,7 +471,7 @@ impl Document {
             let empty = self
                 .lookup(path)?
                 .is_some_and(|node| node.is_container() && node.child_spans().is_empty());
-            if empty {
+            if empty && self.emptied.contains(path) {
                 self.remove(path, marker)?;
             }
         }
@@ -447,7 +484,7 @@ impl Document {
         for (depth, segment) in path.segments().iter().enumerate() {
             node = match (&node.kind, segment) {
                 (Kind::Object(members), Segment::Key(key)) => {
-                    let mut found = members.iter().filter(|m| &m.key == key);
+                    let mut found = members.iter().filter(|m| !m.lossy && &m.key == key);
                     let Some(member) = found.next() else {
                         return Ok(None);
                     };
@@ -478,10 +515,23 @@ impl Document {
             .is_some_and(|n| self.text[n.start..n.end].contains('\n')))
     }
 
-    /// Renders `src` (compact JSON from `serde_json`) in this file's style.
-    fn render(&self, src: &str, layout: Layout<'_>) -> Result<String, EditError> {
+    /// Renders `src` (compact JSON from `serde_json`) in this file's style, with the line ending
+    /// used at byte `at`.
+    fn render(&self, src: &str, layout: Layout<'_>, at: usize) -> Result<String, EditError> {
         let node = parse::parse(src).map_err(EditError::Internal)?;
-        Ok(self.style.render(src, &node, layout))
+        let mut style = self.style.clone();
+        style.newline = self.newline_at(at);
+        Ok(style.render(src, &node, layout))
+    }
+
+    /// The line ending just before byte `pos`'s line, so a file that mixes CRLF and LF gets the one
+    /// used where the edit is. On the first line, the file's first line ending.
+    fn newline_at(&self, pos: usize) -> &'static str {
+        match line_start(&self.text, pos) {
+            0 => self.style.newline,
+            start if start >= 2 && self.text.as_bytes()[start - 2] == b'\r' => "\r\n",
+            _ => "\n",
+        }
     }
 
     /// Inserts a child (a member if `key` is given) after the last child of `container`.
@@ -517,12 +567,12 @@ impl Document {
         };
         let (start, end) = (node.start, node.end);
         let spans = node.child_spans();
-        let newline = self.style.newline;
 
         if let Some(&(last_start, last_end)) = spans.last() {
             let insert = if starts_line(&self.text, last_start) {
+                let newline = self.newline_at(last_start);
                 let indent = line_indent(&self.text, last_start).to_owned();
-                let child = self.render(src, Layout::Pretty { base: &indent })?;
+                let child = self.render(src, Layout::Pretty { base: &indent }, last_start)?;
                 format!(",{newline}{indent}{prefix}{child}")
             } else {
                 let sep = match spans.len() {
@@ -534,7 +584,7 @@ impl Document {
                 } else {
                     sep.to_owned()
                 };
-                let child = self.render(src, Layout::Inline)?;
+                let child = self.render(src, Layout::Inline, last_start)?;
                 format!("{sep}{prefix}{child}")
             };
             return self.splice(last_end..last_end, &insert);
@@ -542,6 +592,7 @@ impl Document {
 
         let interior = self.text[start + 1..end - 1].to_owned();
         let replacement = if self.is_multiline_parent(container)? {
+            let newline = self.newline_at(start);
             let indent = line_indent(&self.text, start).to_owned();
             let child_indent = format!("{indent}{}", self.style.unit);
             let child = self.render(
@@ -549,10 +600,11 @@ impl Document {
                 Layout::Pretty {
                     base: &child_indent,
                 },
+                start,
             )?;
             format!("{newline}{child_indent}{prefix}{child}{newline}{indent}")
         } else {
-            format!("{prefix}{}", self.render(src, Layout::Inline)?)
+            format!("{prefix}{}", self.render(src, Layout::Inline, start)?)
         };
         self.splice(start + 1..end - 1, &replacement)?;
         marker.record_filled(container.clone(), &interior);
