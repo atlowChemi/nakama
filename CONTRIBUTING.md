@@ -65,12 +65,12 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
 | Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
-| Type check     | `pnpm check`      | `vue-tsc` over the app's `.vue` and `.ts` files            |
+| Type check     | `pnpm check`      | `vue-tsc` over the app, `tsc` over `packages/schema-ts`    |
 | Test           | `pnpm test`       | `cargo test` and Vitest                                    |
 | Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
 | Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
 | Tauri CLI      | `pnpm tauri …`    | Any Tauri CLI command, run in `apps/desktop`               |
-| Generate types | `pnpm codegen`    | JSON Schema and TypeScript from Rust (arrives with SCH-3)  |
+| Generate types | `pnpm codegen`    | JSON Schema, TypeScript types and Tauri bindings from Rust |
 
 `verify`, `lint`, `format` and `test` are [pnpm pipelines](https://pnpm.io/cli/pipeline) defined in
 `pnpm-workspace.yaml`: their tasks (`lint:js`, `lint:rust`, …) run in parallel, Cargo tasks one at a
@@ -83,9 +83,14 @@ the Rust version pinned in `rust-toolchain.toml` (see
 Plain Cargo commands (`cargo test`, `cargo clippy`) work too; the Cargo workspace stays valid on its
 own.
 
-The app's typed Tauri commands have generated TypeScript bindings in `apps/desktop/src/bindings.ts`
-(tauri-specta). `pnpm test` fails when they are stale; until `pnpm codegen` arrives, rewrite them
-with `pnpm --filter @nakama/desktop bindings`.
+`pnpm codegen` writes every generated file from the Rust types:
+
+- `schema/batch.schema.json`: the JSON Schema for the wire contract (schemars, `nakama-schema`).
+- `packages/schema-ts/src/index.ts`: its TypeScript types, imported as `@nakama/schema-ts`
+  (specta).
+- `apps/desktop/src/bindings.ts`: the app's typed Tauri commands and events (tauri-specta).
+
+`pnpm test` fails when any of them is stale, and CI also regenerates them and fails on a diff.
 
 Conventions:
 

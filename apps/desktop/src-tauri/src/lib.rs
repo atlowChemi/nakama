@@ -39,7 +39,7 @@ mod tests {
     const BINDINGS_PATH: &str = "../src/bindings.ts";
 
     /// Fails when `apps/desktop/src/bindings.ts` no longer matches the commands. Run
-    /// `pnpm --filter @nakama/desktop bindings` to rewrite it.
+    /// `pnpm codegen` to rewrite it.
     #[test]
     fn committed_bindings_are_up_to_date() {
         let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join(BINDINGS_PATH);
@@ -61,7 +61,7 @@ mod tests {
         let committed = std::fs::read_to_string(&committed).unwrap_or_default();
         assert!(
             fresh == committed,
-            "apps/desktop/src/bindings.ts is stale: run `pnpm --filter @nakama/desktop bindings`"
+            "apps/desktop/src/bindings.ts is stale: run `pnpm codegen` and commit the result"
         );
     }
 }

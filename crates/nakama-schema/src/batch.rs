@@ -2,6 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use specta::Type;
 
 use crate::event::SessionEvent;
 
@@ -9,7 +10,7 @@ use crate::event::SessionEvent;
 ///
 /// There is no cap on the number of messages; only the framed line as a whole is capped, for
 /// memory protection ([`crate::limits::MAX_LINE_BYTES`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
 pub struct Batch {
     /// The messages, in the order the producer saw them.
     pub messages: Vec<Message>,
@@ -38,7 +39,7 @@ impl From<SessionEvent> for Batch {
 /// One message in a [`Batch`], tagged by `type`.
 ///
 /// Usage snapshots (PRD 10) and panel operations (PRD 12) join as further variants.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
     /// Something happened in an agent session.

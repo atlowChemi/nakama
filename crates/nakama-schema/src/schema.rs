@@ -45,7 +45,10 @@ fn strip_doc_links(value: &mut Value) {
 }
 
 /// ``[`crate::limits::MAX_LINE_BYTES`]`` becomes `` `MAX_LINE_BYTES` ``; other text is unchanged.
-fn plain_code(text: &str) -> String {
+///
+/// Also used on the generated TypeScript (`pnpm codegen`), so its doc comments read the same.
+#[must_use]
+pub fn plain_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("[`") {
