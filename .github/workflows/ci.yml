@@ -53,8 +53,9 @@ jobs:
 
   tauri-build:
     name: Tauri build
-    # Builds the whole app (Vite frontend and Rust) in debug, without bundling, so a change that
-    # breaks the app build fails here even when lint and tests pass. Runs alongside Verify.
+    # Builds the whole app (Vite frontend and Rust) in debug and packs it into a .dmg, so a change
+    # that breaks the app build or the bundle fails here even when lint and tests pass. The .dmg is
+    # uploaded to the run, to reproduce bugs with the exact build. Runs alongside Verify.
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -82,5 +83,20 @@ jobs:
             cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Build the app (debug, no bundle)
-        run: pnpm tauri build --debug --no-bundle --target aarch64-apple-darwin
+      # A debug build keeps the webview's developer tools. Signed ad hoc ("-"): no Developer ID or
+      # notarization until PKG-2, so a downloaded copy opens with right-click > Open. Tauri skips
+      # the Finder layout script in the .dmg step when CI is set, which GitHub Actions sets.
+      - name: Build the app (debug .dmg)
+        run: pnpm tauri build --debug --bundles dmg --target aarch64-apple-darwin
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+
+      - name: Upload the .dmg
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nakama-debug-${{ github.sha }}
+          path: target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          # A .dmg is already compressed.
+          compression-level: 0

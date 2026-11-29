@@ -48,6 +48,10 @@ reasoning, in a pull request of its own.
   admins included: it accepts only merges whose `Verify` check passed, and blocks force-pushes. CI
   also runs a debug `Tauri build` of the app. Run `pnpm verify` before pushing; it is what `Verify`
   runs.
+- **Every CI run has a debug `.dmg`** of the app as an artifact (`nakama-debug-<commit>`, kept 14
+  days), so a bug can be reproduced with the exact build. It includes the webview's developer
+  tools. It is signed ad hoc, not with a Developer ID yet, so open it with right-click › Open the
+  first time, or run `xattr -dr com.apple.quarantine /Applications/Nakama.app`.
 
 ## Tooling
 
