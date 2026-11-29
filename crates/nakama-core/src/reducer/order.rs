@@ -1,0 +1,113 @@
+//! Ordering keys and last-writer-wins facts (spec question Q3).
+
+use nakama_schema::{EventBody, SessionEvent, Timestamp};
+
+/// Where an event sits in its session's history: the producer's microsecond timestamp, then the
+/// hook precedence of its kind ([`precedence`]) to break ties.
+///
+/// Keys compare by timestamp first and precedence second. An event is *older* than another when
+/// its key is strictly smaller; two events with equal keys are not older than each other, so the
+/// one applied last wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OrderKey {
+    timestamp: Timestamp,
+    precedence: u8,
+}
+
+impl OrderKey {
+    /// The key of an event.
+    #[must_use]
+    pub const fn of(event: &SessionEvent) -> Self {
+        Self {
+            timestamp: event.timestamp,
+            precedence: precedence(&event.body),
+        }
+    }
+
+    /// The event's timestamp.
+    #[must_use]
+    pub const fn timestamp(self) -> Timestamp {
+        self.timestamp
+    }
+}
+
+/// Tie-break rank for events with the same timestamp: the order in which Claude Code fires the
+/// hooks behind them within a session.
+///
+/// | Rank | Kind                  | Hook                                   |
+/// | ---- | --------------------- | -------------------------------------- |
+/// | 0    | `session.started`     | `SessionStart`                         |
+/// | 1    | `turn.started`        | `UserPromptSubmit`                     |
+/// | 2    | `session.updated`     | facts only (plan, sub-agents, mode)    |
+/// | 3    | `tool.started`        | `PreToolUse`                           |
+/// | 4    | `attention.requested` | `PermissionRequest`, `AskUserQuestion` |
+/// | 5    | `attention.resolved`  | the answer                             |
+/// | 6    | `tool.finished`       | `PostToolUse`, `PostToolUseFailure`    |
+/// | 7    | `turn.failed`         | `StopFailure`                          |
+/// | 8    | `turn.finished`       | `Stop`                                 |
+/// | 9    | `session.ended`       | `SessionEnd`                           |
+///
+/// So `tool.started` sorts before the `attention.requested` it raises, and `tool.finished` before
+/// the `turn.finished` that follows it.
+#[must_use]
+pub const fn precedence(body: &EventBody) -> u8 {
+    match body {
+        EventBody::SessionStarted(_) => 0,
+        EventBody::TurnStarted(_) => 1,
+        EventBody::SessionUpdated(_) => 2,
+        EventBody::ToolStarted(_) => 3,
+        EventBody::AttentionRequested(_) => 4,
+        EventBody::AttentionResolved(_) => 5,
+        EventBody::ToolFinished(_) => 6,
+        EventBody::TurnFailed(_) => 7,
+        EventBody::TurnFinished(_) => 8,
+        EventBody::SessionEnded(_) => 9,
+    }
+}
+
+/// A session fact that events carry, such as its title or working directory.
+///
+/// Each fact is its own kind of state: it keeps the value from the newest event that carried it,
+/// whatever other events arrived since. A late event can still fill in a fact no newer event has
+/// set, but never overwrites a newer value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact<T> {
+    slot: Option<(T, OrderKey)>,
+}
+
+impl<T> Default for Fact<T> {
+    fn default() -> Self {
+        Self { slot: None }
+    }
+}
+
+impl<T> Fact<T> {
+    /// The current value, if any event has carried one.
+    #[must_use]
+    pub fn get(&self) -> Option<&T> {
+        self.slot.as_ref().map(|(value, _)| value)
+    }
+
+    /// When the event that set the current value happened.
+    #[must_use]
+    pub fn updated_at(&self) -> Option<Timestamp> {
+        self.slot.as_ref().map(|(_, key)| key.timestamp())
+    }
+
+    /// Sets the value unless a newer event already set one.
+    pub(crate) fn set(&mut self, value: T, at: OrderKey) {
+        if self.slot.as_ref().is_none_or(|(_, key)| at >= *key) {
+            self.slot = Some((value, at));
+        }
+    }
+
+    /// Sets the value if the event carried one.
+    pub(crate) fn set_some(&mut self, value: Option<&T>, at: OrderKey)
+    where
+        T: Clone,
+    {
+        if let Some(value) = value {
+            self.set(value.clone(), at);
+        }
+    }
+}
