@@ -13,9 +13,14 @@
     "format:js": "oxfmt --check",
     "format:rust": "cargo fmt --all --check",
     "format:fix": "oxfmt && cargo fmt --all",
+    "check": "pnpm --filter @nakama/desktop exec vue-tsc --build",
     "test": "pnpm pipeline test --full",
+    "test:js": "pnpm --filter @nakama/desktop exec vitest run",
     "test:rust": "cargo test --workspace --locked",
-    "verify": "pnpm pipeline verify --full"
+    "verify": "pnpm pipeline verify --full",
+    "dev": "pnpm tauri dev",
+    "build": "pnpm tauri build --target aarch64-apple-darwin",
+    "tauri": "pnpm --filter @nakama/desktop tauri"
   },
   "devDependencies": {
     "oxfmt": "0.80.0",

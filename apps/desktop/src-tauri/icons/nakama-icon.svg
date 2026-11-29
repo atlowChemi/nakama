@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    Nakama app icon, "the crook" (dark default), from the design canvas's Icon board, drawn there in
+    a 100 by 100 box. Placed on Apple's macOS icon grid: an 824 px tile centred on a 1024 px canvas.
+    Regenerate the bundle icons with: pnpm tauri icon src-tauri/icons/nakama-icon.svg
+  -->
+  <g transform="translate(82.8333 82.8333) scale(8.583333)">
+    <rect x="2" y="2" width="96" height="96" rx="22" fill="#171A21"/>
+    <circle cx="30" cy="72" r="10" fill="#E9EBEF"/>
+    <circle cx="47" cy="77" r="8.5" fill="#E9EBEF"/>
+    <circle cx="26.5" cy="71" r="1.8" fill="#171A21"/>
+    <circle cx="33.5" cy="71" r="1.8" fill="#171A21"/>
+    <circle cx="44" cy="76" r="1.6" fill="#171A21"/>
+    <circle cx="50" cy="76" r="1.6" fill="#171A21"/>
+    <path d="M66 88 V40 A16 16 0 0 0 34 40 V44" stroke="#E9EBEF" stroke-width="6.5" fill="none" stroke-linecap="round"/>
+    <circle cx="50" cy="46" r="10" fill="#F5B44A"/>
+    <circle cx="46.5" cy="45" r="1.9" fill="#171A21"/>
+    <circle cx="53.5" cy="45" r="1.9" fill="#171A21"/>
+    <path d="M46 50.5 Q50 48.5 54 50.5" stroke="#171A21" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -4,5 +4,13 @@
   "singleQuote": true,
   "sortImports": true,
   "sortPackageJson": true,
-  "ignorePatterns": ["pnpm-lock.yaml", "Cargo.lock", "target", "dist", "coverage", ".pnpm"]
+  "ignorePatterns": [
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+    "target",
+    "dist",
+    "coverage",
+    ".pnpm",
+    "apps/desktop/src/bindings.ts"
+  ]
 }
