@@ -10,7 +10,11 @@
 //!    schema rule.
 //!
 //! Nothing is rejected for its size (spec question Q30): the line cap lives in [`crate::framing`].
+//!
+//! Unknown properties are allowed, so a newer producer can add an optional field without breaking
+//! an older app; unknown tag values (`type`, `kind` and enum values) are rejected.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -28,6 +32,10 @@ use crate::{OLDEST_SUPPORTED_SCHEMA_VERSION, SCHEMA_VERSION, is_supported_schema
 /// This does not check the line's size; [`crate::framing`] rejects an over-cap line before it is
 /// read into memory.
 ///
+/// Unknown properties are allowed, so a newer producer can add optional fields; unknown tag and
+/// enum values are rejected. After the schema check, the original bytes (not the parsed value) are
+/// deserialized, so a duplicate key, such as two `kind`s in one body, is still rejected.
+///
 /// # Errors
 ///
 /// Returns [`ValidationError::Json`] if the bytes are not JSON,
@@ -43,18 +51,18 @@ pub fn validate_batch(bytes: &[u8]) -> Result<Batch, ValidationError> {
         for error in validator.iter_errors(&value) {
             collect(&error, &mut violations);
         }
-        let mut seen = Vec::with_capacity(violations.len());
-        violations.retain(|violation| {
-            let new = !seen.contains(violation);
-            if new {
-                seen.push(violation.clone());
-            }
-            new
-        });
+        let mut seen = HashSet::with_capacity(violations.len());
+        violations.retain(|violation| seen.insert(violation.clone()));
         return Err(ValidationError::Schema(violations));
     }
-    serde_json::from_value(value).map_err(ValidationError::Deserialize)
+    // The parsed value keeps only the last of two duplicate keys; serde on the original bytes
+    // rejects them.
+    serde_json::from_slice(bytes).map_err(ValidationError::Deserialize)
 }
+
+/// How many violations [`ValidationError`]'s `Display` lists before summarizing the rest. This
+/// only shortens the report: every violation is still in [`ValidationError::Schema`].
+pub const MAX_DISPLAYED_VIOLATIONS: usize = 20;
 
 /// The validator for [`batch_schema`], compiled once.
 fn validator() -> &'static Validator {
@@ -67,12 +75,14 @@ fn validator() -> &'static Validator {
 
 /// Rejects the first message whose `schema_version` is an integer the app does not accept. A
 /// missing or non-integer version is left to the schema check.
+///
+/// An integral float such as `2.0` counts as an integer, as it does in JSON Schema.
 fn check_versions(batch: &Value) -> Result<(), ValidationError> {
     let Some(messages) = batch.get("messages").and_then(Value::as_array) else {
         return Ok(());
     };
     for (index, message) in messages.iter().enumerate() {
-        let Some(version) = message.get("schema_version").and_then(Value::as_u64) else {
+        let Some(version) = message.get("schema_version").and_then(as_version) else {
             continue;
         };
         if !u32::try_from(version).is_ok_and(is_supported_schema_version) {
@@ -83,6 +93,23 @@ fn check_versions(batch: &Value) -> Result<(), ValidationError> {
         }
     }
     Ok(())
+}
+
+/// A JSON number that is a non-negative integer, including an integral float such as `2.0`.
+/// Floats beyond `u64::MAX` saturate.
+#[allow(
+    clippy::float_cmp,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an exact integral check on a non-negative float, then a saturating cast"
+)]
+fn as_version(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|number| *number >= 0.0 && number.fract() == 0.0)
+            .map(|number| number as u64)
+    })
 }
 
 /// Why a batch was rejected.
@@ -97,10 +124,11 @@ pub enum ValidationError {
         /// The version the producer wrote.
         version: u64,
     },
-    /// The JSON does not match the schema. Holds at least one violation.
+    /// The JSON does not match the schema. Holds every violation, at least one; `Display` lists
+    /// the first [`MAX_DISPLAYED_VIOLATIONS`].
     Schema(Vec<Violation>),
-    /// The JSON matches the schema, but serde rejected it, for example a number too large for its
-    /// field.
+    /// The JSON matches the schema, but serde rejected it: a number too large for its field, or a
+    /// duplicate key.
     Deserialize(serde_json::Error),
 }
 
@@ -129,11 +157,17 @@ impl fmt::Display for ValidationError {
             }
             Self::Schema(violations) => {
                 write!(formatter, "batch does not match the schema: ")?;
-                for (index, violation) in violations.iter().enumerate() {
+                for (index, violation) in
+                    violations.iter().take(MAX_DISPLAYED_VIOLATIONS).enumerate()
+                {
                     if index > 0 {
                         write!(formatter, "; ")?;
                     }
                     write!(formatter, "{violation}")?;
+                }
+                let hidden = violations.len().saturating_sub(MAX_DISPLAYED_VIOLATIONS);
+                if hidden > 0 {
+                    write!(formatter, "; and {hidden} more")?;
                 }
                 Ok(())
             }
@@ -152,7 +186,7 @@ impl std::error::Error for ValidationError {
 }
 
 /// One place where a batch breaks the schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Violation {
     /// JSON Pointer to the failing value, such as `/messages/0/body/kind`. Empty for the whole
     /// batch.

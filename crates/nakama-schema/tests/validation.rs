@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use nakama_schema::framing::{BatchReader, FrameError, decode_batch, encode_batch};
 use nakama_schema::limits::MAX_LINE_BYTES;
 use nakama_schema::{
-    AttentionOption, AttentionRequest, AttentionRequested, Batch, EventBody, Plan, PlanStep,
-    PlanStepStatus, QuestionOrigin, SCHEMA_VERSION, SessionUpdated, ValidationError, Violation,
-    batch_schema, validate_batch,
+    AttentionOption, AttentionRequest, AttentionRequested, Batch, EventBody,
+    MAX_DISPLAYED_VIOLATIONS, Plan, PlanStep, PlanStepStatus, QuestionOrigin, SCHEMA_VERSION,
+    SessionUpdated, ValidationError, Violation, batch_schema, validate_batch,
 };
 use serde_json::{Value, json};
 
@@ -377,7 +377,9 @@ fn framing_validates_each_line() {
 #[test]
 fn validating_a_typical_batch_is_fast() {
     // PRD 02 AC-6: a typical batch (10 events) validates in well under 1 ms. The threshold is
-    // generous, and higher for unoptimized test builds, to catch regressions rather than tune.
+    // generous, to catch regressions rather than tune. CI runs `cargo test` in debug only, so CI
+    // checks AC-6 at the debug threshold (5 ms); the 1 ms release threshold is checked locally
+    // with `cargo test --release -p nakama-schema`.
     let line = encode_batch(&every_kind()).expect("encodes");
     assert_eq!(every_kind().messages.len(), 10);
     validate_batch(&line).expect("valid"); // compiles the validator once
@@ -518,4 +520,61 @@ fn the_schema_covers_every_wire_type_and_nests_the_body() {
     );
     let bodies: Vec<&str> = common::bodies().iter().map(EventBody::kind).collect();
     assert_eq!(kinds, bodies, "the schema and the Rust enum agree");
+}
+
+#[test]
+fn a_float_version_counts_as_an_integer() {
+    let mut event = one_event();
+    event["schema_version"] = json!(2.0);
+    assert!(matches!(
+        validate_batch(&batch_of(&[event])),
+        Err(ValidationError::UnsupportedVersion { version: 2, .. })
+    ));
+}
+
+#[test]
+fn a_duplicate_key_is_rejected() {
+    // The parsed value would keep the last `kind`; serde on the raw bytes rejects the duplicate.
+    let event = serde_json::to_string(&one_event()).expect("serializes");
+    let duplicated = event.replacen(
+        "\"kind\":\"turn.started\"",
+        "\"kind\":\"tool.started\",\"kind\":\"turn.started\"",
+        1,
+    );
+    assert_ne!(duplicated, event);
+    let line = format!("{{\"messages\":[{duplicated}]}}");
+    assert!(matches!(
+        validate_batch(line.as_bytes()),
+        Err(ValidationError::Deserialize(_))
+    ));
+}
+
+#[test]
+fn many_violations_are_all_kept_and_briefly_displayed() {
+    // Thousands of bad values are reported in linear time; the message lists the first few.
+    let count = 10_000;
+    let mut event = one_event();
+    event["body"] = json!({
+        "kind": "session.updated",
+        "plan": { "steps": vec![json!({ "content": "Step", "status": "maybe" }); count] }
+    });
+    let line = batch_of(&[event]);
+    let start = Instant::now();
+    let error = validate_batch(&line).expect_err("rejected");
+    let elapsed = start.elapsed();
+    let ValidationError::Schema(found) = &error else {
+        panic!("expected schema violations, got {error:?}");
+    };
+    assert_eq!(found.len(), count);
+    assert_eq!(
+        found[count - 1].path,
+        format!("/messages/0/body/plan/steps/{}/status", count - 1)
+    );
+    let text = error.to_string();
+    assert_eq!(text.matches("(const)").count(), MAX_DISPLAYED_VIOLATIONS);
+    assert!(
+        text.ends_with(&format!("; and {} more", count - MAX_DISPLAYED_VIOLATIONS)),
+        "{text}"
+    );
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
 }

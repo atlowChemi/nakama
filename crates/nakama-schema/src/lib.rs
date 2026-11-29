@@ -27,7 +27,7 @@ pub use event::{
     ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished, TurnStarted,
 };
 pub use schema::batch_schema;
-pub use validate::{ValidationError, Violation, validate_batch};
+pub use validate::{MAX_DISPLAYED_VIOLATIONS, ValidationError, Violation, validate_batch};
 
 /// The schema version producers write into every [`SessionEvent`].
 ///
