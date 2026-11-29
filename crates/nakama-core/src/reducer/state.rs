@@ -523,6 +523,13 @@ impl SessionState {
         self.last_event.1
     }
 
+    /// The newest event's order key (timestamp, then hook precedence): of two states of one
+    /// session, the one with the greater key has seen the newer event.
+    #[must_use]
+    pub const fn last_event_key(&self) -> OrderKey {
+        self.last_event.0
+    }
+
     /// Facts the events carried.
     #[must_use]
     pub const fn facts(&self) -> &SessionFacts {

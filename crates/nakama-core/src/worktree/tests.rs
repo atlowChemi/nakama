@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-use super::{LinkedWorktree, Resolution, Unreadable, Worktrees, linked_worktree, resolve_folder};
+use super::{
+    LinkedWorktree, RESOLVER_THREADS, Resolution, Unreadable, Worktrees, group_key,
+    linked_worktree, resolve_folder,
+};
 
 /// Long enough for the resolver thread on a loaded machine; tests only wait this long on failure.
 const WAIT: Duration = Duration::from_secs(10);
@@ -55,6 +58,14 @@ fn sibling(root: &Path, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
         &format!("ref: refs/heads/{branch}\n"),
     );
     (main, folder, git_dir)
+}
+
+/// Replaces `path` whole, as git does (write elsewhere, then rename), so a reader never sees it
+/// half written.
+fn replace(path: &Path, text: &str) {
+    let staged = path.with_extension("lock");
+    fs::write(&staged, text).unwrap();
+    fs::rename(&staged, path).unwrap();
 }
 
 fn mkfifo(path: &Path) {
@@ -129,8 +140,41 @@ fn plain_folders_main_worktrees_and_relative_paths_are_their_own_project() {
     assert_eq!(linked_worktree(&plain), Ok(None));
     assert_eq!(linked_worktree(&main), Ok(None));
     assert_eq!(linked_worktree(&root.path().join("missing")), Ok(None));
-    // Only absolute folders are looked up, never one relative to the app's own directory.
-    assert_eq!(linked_worktree(Path::new("repos/app-feature")), Ok(None));
+}
+
+#[test]
+fn a_relative_folder_is_never_looked_up_in_the_apps_own_directory() {
+    // A real worktree, reachable by a path relative to the test's working directory (the crate
+    // directory, where cargo runs tests): without the absolute-path check it would resolve.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if std::env::current_dir().ok().as_deref() != Some(manifest) {
+        eprintln!("not run from the crate directory; skipping");
+        return;
+    }
+    let root = TempDir::new_in(manifest).unwrap();
+    let main = main_repo(root.path());
+    let folder = root.path().join("repos/app-feature");
+    add_worktree(
+        &main,
+        "app-feature",
+        &folder,
+        "../app/.git/worktrees/app-feature",
+        "ref: refs/heads/feature\n",
+    );
+    let relative = folder.strip_prefix(manifest).unwrap();
+    assert!(relative.is_relative() && relative.join(".git").is_file());
+
+    assert!(
+        linked_worktree(&folder).unwrap().is_some(),
+        "absolute: a worktree"
+    );
+    assert_eq!(linked_worktree(relative), Ok(None));
+    let resolution = resolve_folder(relative).unwrap();
+    assert_eq!(
+        resolution.key, relative,
+        "not resolved against the working directory"
+    );
+    assert_eq!(resolution.worktree, None);
 }
 
 #[test]
@@ -253,9 +297,23 @@ fn one_repository_through_two_paths_has_one_key() {
         Some("app-feature")
     );
 
-    // A folder that cannot be canonicalized keeps the path as written.
+    // A folder that no longer exists keeps the path as written.
     let gone = root.path().join("gone/app");
     assert_eq!(resolve_folder(&gone).unwrap().key, gone);
+}
+
+#[test]
+fn a_folder_whose_symlinks_cannot_be_resolved_now_is_unreadable() {
+    // A symlink loop makes `canonicalize` fail with something other than "not found": that is not
+    // kept as the folder's key, it is retried.
+    let root = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(root.path().join("b"), root.path().join("a")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("a"), root.path().join("b")).unwrap();
+    assert_eq!(group_key(&root.path().join("a/app")), Err(Unreadable));
+    assert_eq!(
+        group_key(Path::new("relative/app")),
+        Ok(PathBuf::from("relative/app"))
+    );
 }
 
 /// Receives each folder [`Worktrees`] reports as changed.
@@ -313,7 +371,7 @@ fn a_hung_resolution_blocks_no_caller_and_is_queued_once() {
 }
 
 #[test]
-fn an_unreadable_folder_is_retried_not_kept() {
+fn an_unreadable_folder_is_retried_without_being_asked_again() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     fn flaky(folder: &Path) -> Result<Resolution, Unreadable> {
         if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -322,17 +380,61 @@ fn an_unreadable_folder_is_retried_not_kept() {
             resolve_folder(folder)
         }
     }
-    let worktrees = Worktrees::start_with(flaky, Duration::ZERO);
+    let worktrees = Worktrees::start_with(flaky, Duration::from_millis(50));
     let changes = watched(&worktrees);
     let folder = Path::new("/nonexistent/app");
 
-    assert_eq!(worktrees.get(folder), None);
-    wait_for_calls(&CALLS, 1);
-    // The failure reported no change; the next lookup tries again and gets an answer.
-    assert!(changes.recv_timeout(Duration::from_millis(100)).is_err());
+    // One lookup only, as for an idle session listed once: the retry still happens.
     assert_eq!(worktrees.get(folder), None);
     assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
     assert!(worktrees.get(folder).is_some());
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_hung_folder_holds_one_thread_and_the_rest_resolve() {
+    static HUNG_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static RELEASE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    fn hangs_on_one(folder: &Path) -> Result<Resolution, Unreadable> {
+        if folder == Path::new("/hung/app") {
+            HUNG_CALLS.fetch_add(1, Ordering::SeqCst);
+            while !*RELEASE.lock().unwrap() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        resolve_folder(folder)
+    }
+    let worktrees = Worktrees::start_with(hangs_on_one, Duration::from_secs(60));
+    let changes = watched(&worktrees);
+    let hung = Path::new("/hung/app");
+
+    assert_eq!(worktrees.get(hung), None);
+    wait_for_calls(&HUNG_CALLS, 1);
+    // Asked for again while in flight: it does not take another thread.
+    for _ in 0..10 {
+        assert_eq!(worktrees.get(hung), None);
+        worktrees.refresh(hung);
+    }
+    let mut expected: Vec<PathBuf> = (0..RESOLVER_THREADS * 3)
+        .map(|index| PathBuf::from(format!("/nonexistent/app-{index}")))
+        .collect();
+    for folder in &expected {
+        assert_eq!(worktrees.get(folder), None);
+    }
+    let mut resolved: Vec<PathBuf> = (0..expected.len())
+        .map(|_| {
+            changes
+                .recv_timeout(WAIT)
+                .expect("the others are not held up")
+        })
+        .collect();
+    resolved.sort();
+    expected.sort();
+    assert_eq!(resolved, expected);
+    assert_eq!(HUNG_CALLS.load(Ordering::SeqCst), 1, "in flight once");
+
+    *RELEASE.lock().unwrap() = true;
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), hung);
 }
 
 #[test]
@@ -375,7 +477,7 @@ fn refresh_reports_a_branch_switch_and_nothing_else() {
     worktrees.refresh(&folder);
     assert!(changes.recv_timeout(Duration::from_millis(200)).is_err());
 
-    write(&git_dir.join("HEAD"), "ref: refs/heads/two\n");
+    replace(&git_dir.join("HEAD"), "ref: refs/heads/two\n");
     worktrees.refresh(&folder);
     assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
     let branch = worktrees

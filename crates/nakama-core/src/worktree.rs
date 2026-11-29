@@ -21,7 +21,7 @@
 //! the read. A slow or stuck mount still can, so resolution never runs on a caller's thread:
 //! [`Worktrees`] resolves folders on a thread of its own and tells the app when an answer changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
@@ -124,13 +124,14 @@ pub fn linked_worktree(folder: &Path) -> Result<Option<LinkedWorktree>, Unreadab
 ///
 /// # Errors
 ///
-/// [`Unreadable`] when [`linked_worktree`] could not tell.
+/// [`Unreadable`] when [`linked_worktree`] could not tell, or when resolving the folder's
+/// symlinks failed for a reason other than the folder being gone.
 pub fn resolve_folder(folder: &Path) -> Result<Resolution, Unreadable> {
     let linked = linked_worktree(folder)?;
     let path = linked
         .as_ref()
         .map_or_else(|| folder.to_path_buf(), |linked| linked.main.clone());
-    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| normalize(&path));
+    let key = group_key(&path)?;
     let worktree = linked.map(|linked| Worktree {
         name: folder
             .file_name()
@@ -143,6 +144,21 @@ pub fn resolve_folder(folder: &Path) -> Result<Resolution, Unreadable> {
         path,
         worktree,
     })
+}
+
+/// What sessions in `folder` are grouped by: the folder with symlinks resolved. A folder that no
+/// longer exists keeps the path as written, for good; any other failure is [`Unreadable`], so it
+/// is tried again rather than kept. A relative folder is never resolved against the app's own
+/// working directory.
+fn group_key(folder: &Path) -> Result<PathBuf, Unreadable> {
+    if !folder.is_absolute() {
+        return Ok(normalize(folder));
+    }
+    match std::fs::canonicalize(folder) {
+        Ok(key) => Ok(key),
+        Err(error) if definitely_missing(&error) => Ok(normalize(folder)),
+        Err(_) => Err(Unreadable),
+    }
 }
 
 /// The branch `HEAD` names in `git_dir` (`ref: refs/heads/<branch>`).
@@ -251,17 +267,26 @@ enum Entry {
 /// Called with a folder whose answer changed.
 type Notify = Box<dyn Fn(&Path) + Send + Sync>;
 
+/// How a folder is resolved: [`resolve_folder`], or a stand-in in tests.
+pub type Resolver = fn(&Path) -> Result<Resolution, Unreadable>;
+
+/// How many folders are resolved at once. A folder on a stuck mount holds one thread until the
+/// mount answers; the others keep resolving the rest.
+pub const RESOLVER_THREADS: usize = 3;
+
 #[derive(Default)]
 struct State {
     entries: HashMap<PathBuf, Entry>,
-    /// Folders waiting for the resolver thread, so each is queued once.
-    queued: HashSet<PathBuf>,
+    /// Folders queued or being resolved, each at most once. `true` when it was asked for again
+    /// while being resolved, so it is queued once more when that finishes.
+    pending: HashMap<PathBuf, bool>,
 }
 
 struct Shared {
     state: Mutex<State>,
     notify: OnceLock<Notify>,
     retry_after: Duration,
+    resolve: Resolver,
 }
 
 impl Shared {
@@ -271,18 +296,26 @@ impl Shared {
     }
 }
 
-/// Resolves project folders ([`resolve_folder`]) on a thread of its own and keeps the answers.
+/// Resolves project folders ([`resolve_folder`]) on threads of their own and keeps the answers.
 ///
 /// Callers never wait on the disk: [`Self::get`] returns what is known and queues a folder it has
 /// not resolved yet, and [`Self::refresh`] queues a branch re-read. When an answer arrives or
-/// changes, the resolver thread calls the [`Self::on_change`] callback, so the app can send the
-/// affected sessions again. The resolver thread is the only writer, so an older answer can never
-/// replace a newer one. Definite answers are kept until the app restarts; a folder that could not
-/// be read is tried again after [`RETRY_AFTER`].
+/// changes, a resolver thread calls the [`Self::on_change`] callback, so the app can send the
+/// affected sessions again.
+///
+/// - [`RESOLVER_THREADS`] threads share the queue, and a folder is queued or in flight at most
+///   once: a folder on a stuck mount holds one thread, never more, and the rest go on.
+/// - A folder is only ever written by the one thread working on it, so an older answer can never
+///   replace a newer one.
+/// - Definite answers are kept until the app restarts. A folder that could not be read is tried
+///   again [`RETRY_AFTER`] later, by the resolver threads themselves, without waiting for a
+///   caller to ask.
 pub struct Worktrees {
     shared: Arc<Shared>,
     /// `None` for [`Self::inert`].
     queue: Option<Sender<PathBuf>>,
+    /// The resolver threads hold it weakly and stop within a tick of this value being dropped.
+    _alive: Arc<()>,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -302,7 +335,7 @@ impl Default for Worktrees {
 }
 
 impl Worktrees {
-    /// Starts the resolver thread.
+    /// Starts the resolver threads.
     #[must_use]
     pub fn start() -> Self {
         Self::start_with(resolve_folder, RETRY_AFTER)
@@ -316,39 +349,46 @@ impl Worktrees {
                 state: Mutex::default(),
                 notify: OnceLock::new(),
                 retry_after: RETRY_AFTER,
+                resolve: resolve_folder,
             }),
             queue: None,
+            _alive: Arc::new(()),
         }
     }
 
-    /// [`Self::start`] with another resolver and retry delay, for tests.
-    fn start_with(
-        resolve: fn(&Path) -> Result<Resolution, Unreadable>,
-        retry_after: Duration,
-    ) -> Self {
+    /// [`Self::start`] with another resolver and retry delay. For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn start_with(resolve: Resolver, retry_after: Duration) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             notify: OnceLock::new(),
             retry_after,
+            resolve,
         });
         let (sender, receiver) = mpsc::channel::<PathBuf>();
-        let worker = Arc::clone(&shared);
-        // Ends when the last sender, held by this value, is dropped.
-        std::thread::Builder::new()
-            .name("nakama-worktrees".to_owned())
-            .spawn(move || {
-                for folder in receiver {
-                    work(&worker, &folder, resolve);
-                }
-            })
-            .expect("spawn the worktree resolver thread");
+        let receiver = Arc::new(Mutex::new(receiver));
+        let alive = Arc::new(());
+        // Idle threads wake this often to retry unreadable folders that came due.
+        let tick = retry_after.clamp(Duration::from_millis(10), Duration::from_secs(5));
+        for index in 0..RESOLVER_THREADS {
+            let worker = Arc::clone(&shared);
+            let receiver = Arc::clone(&receiver);
+            let retry = sender.clone();
+            let alive = Arc::downgrade(&alive);
+            std::thread::Builder::new()
+                .name(format!("nakama-worktrees-{index}"))
+                .spawn(move || resolver_thread(&worker, &receiver, &retry, tick, &alive))
+                .expect("spawn a worktree resolver thread");
+        }
         Self {
             shared,
             queue: Some(sender),
+            _alive: alive,
         }
     }
 
-    /// Sets what to call, on the resolver thread, with a folder whose answer arrived or changed.
+    /// Sets what to call, on a resolver thread, with a folder whose answer arrived or changed.
     /// Only the first call has an effect.
     pub fn on_change(&self, notify: impl Fn(&Path) + Send + Sync + 'static) {
         let _ = self.shared.notify.set(Box::new(notify));
@@ -366,8 +406,8 @@ impl Worktrees {
                 None => true,
             }
         };
-        if due {
-            self.enqueue(folder);
+        if due && let Some(queue) = &self.queue {
+            enqueue(&self.shared, queue, folder);
         }
         None
     }
@@ -380,32 +420,73 @@ impl Worktrees {
             Some(Entry::Unreadable(at)) => at.elapsed() >= self.shared.retry_after,
             None => true,
         };
-        if wanted {
-            self.enqueue(folder);
-        }
-    }
-
-    fn enqueue(&self, folder: &Path) {
-        let Some(queue) = &self.queue else {
-            return;
-        };
-        if !self.shared.lock().queued.insert(folder.to_path_buf()) {
-            return;
-        }
-        if queue.send(folder.to_path_buf()).is_err() {
-            self.shared.lock().queued.remove(folder);
+        if wanted && let Some(queue) = &self.queue {
+            enqueue(&self.shared, queue, folder);
         }
     }
 }
 
-/// Handles one queued folder on the resolver thread: re-reads a known worktree's branch, or
-/// resolves an unknown folder, then stores the answer and reports a change.
-fn work(shared: &Shared, folder: &Path, resolve: fn(&Path) -> Result<Resolution, Unreadable>) {
-    let previous = {
+/// Queues `folder` unless it is queued or in flight already; then it is only marked to be done
+/// once more when the current run ends.
+fn enqueue(shared: &Shared, queue: &Sender<PathBuf>, folder: &Path) {
+    {
         let mut state = shared.lock();
-        state.queued.remove(folder);
-        state.entries.get(folder).cloned()
-    };
+        if let Some(again) = state.pending.get_mut(folder) {
+            *again = true;
+            return;
+        }
+        state.pending.insert(folder.to_path_buf(), false);
+    }
+    if queue.send(folder.to_path_buf()).is_err() {
+        shared.lock().pending.remove(folder);
+    }
+}
+
+/// One resolver thread: takes folders off the shared queue, and when idle for `tick`, queues the
+/// unreadable folders whose retry came due. Ends once `alive`'s [`Worktrees`] is dropped.
+fn resolver_thread(
+    shared: &Shared,
+    receiver: &Mutex<mpsc::Receiver<PathBuf>>,
+    retry: &Sender<PathBuf>,
+    tick: Duration,
+    alive: &std::sync::Weak<()>,
+) {
+    while alive.strong_count() > 0 {
+        let next = receiver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv_timeout(tick);
+        match next {
+            Ok(folder) => {
+                work(shared, &folder);
+                let again = shared.lock().pending.remove(&folder) == Some(true);
+                if again {
+                    enqueue(shared, retry, &folder);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let due: Vec<PathBuf> = shared
+                    .lock()
+                    .entries
+                    .iter()
+                    .filter(|(_, entry)| {
+                        matches!(entry, Entry::Unreadable(at) if at.elapsed() >= shared.retry_after)
+                    })
+                    .map(|(folder, _)| folder.clone())
+                    .collect();
+                for folder in due {
+                    enqueue(shared, retry, &folder);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Handles one queued folder: re-reads a known worktree's branch, or resolves an unknown folder,
+/// then stores the answer and reports a change.
+fn work(shared: &Shared, folder: &Path) {
+    let previous = shared.lock().entries.get(folder).cloned();
     let next = match &previous {
         Some(Entry::Known(resolution)) => {
             let Some(worktree) = &resolution.worktree else {
@@ -421,7 +502,7 @@ fn work(shared: &Shared, folder: &Path, resolve: fn(&Path) -> Result<Resolution,
             }
             Entry::Known(updated)
         }
-        Some(Entry::Unreadable(_)) | None => match resolve(folder) {
+        Some(Entry::Unreadable(_)) | None => match (shared.resolve)(folder) {
             Ok(resolution) => Entry::Known(resolution),
             Err(Unreadable) => Entry::Unreadable(Instant::now()),
         },

@@ -17,7 +17,7 @@ use tauri::test::mock_app;
 use tempfile::TempDir;
 use tokio::time::Instant;
 
-use super::coalesce::{self, INTERVAL};
+use super::coalesce::{self, Change, INTERVAL};
 use super::*;
 use crate::ingest;
 
@@ -130,6 +130,11 @@ fn coalesce_in_virtual_time(
     changes: Vec<Vec<SessionState>>,
     gap: Duration,
 ) -> Vec<(Duration, SessionsChanged)> {
+    coalesce_messages(changes.into_iter().map(Change::Committed).collect(), gap)
+}
+
+/// [`coalesce_in_virtual_time`] with any messages; sessions are indexed under their `cwd`.
+fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, SessionsChanged)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
@@ -143,6 +148,7 @@ fn coalesce_in_virtual_time(
             receiver,
             INTERVAL,
             |state: &SessionState| SessionSummary::from(state),
+            |state: &SessionState| state.facts().cwd.get().map(PathBuf::from),
             move |changed| {
                 emitted.send((start.elapsed(), changed)).unwrap();
             },
@@ -556,12 +562,41 @@ fn a_session_in_a_linked_worktree_carries_its_main_worktree_once_resolved() {
     assert_eq!(older.map(|older| older.key), Some(project.key));
 }
 
+/// A resolver held at a gate until the test opens it, so a test can tell "before the folder was
+/// resolved" from "after" without racing the resolver threads. Each test has its own gate.
+macro_rules! gated_resolver {
+    ($name:ident, $gate:ident) => {
+        static $gate: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+        fn $name(
+            folder: &Path,
+        ) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+            while !*$gate.lock().unwrap() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            nakama_core::worktree::resolve_folder(folder)
+        }
+    };
+}
+
+/// Replaces `path` whole, as git does (write elsewhere, then rename), so a reader never sees it
+/// half written.
+fn replace(path: &Path, text: &str) {
+    let staged = path.with_extension("lock");
+    std::fs::write(&staged, text).unwrap();
+    std::fs::rename(&staged, path).unwrap();
+}
+
 #[test]
 fn list_never_waits_and_rereads_branches() {
+    gated_resolver!(resolve, GATE);
     let dir = TempDir::new().unwrap();
     let (_, folder, head) = linked_worktree(dir.path(), "one");
     let path = stored(dir.path(), &[start_event(Some(&folder), &folder)]);
-    let (worktrees, resolved) = resolving();
+    let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
+    let (sender, resolved) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
     let reader = SessionReader::open(&path, worktrees);
     let branch = |reader: &SessionReader| {
         async_runtime::block_on(reader.list()).unwrap()[0]
@@ -571,16 +606,19 @@ fn list_never_waits_and_rereads_branches() {
             .and_then(|worktree| worktree.branch.clone())
     };
 
-    assert_eq!(
-        branch(&reader),
-        None,
-        "listed before the folder is resolved"
+    // The resolver is held: listing returns at once, without the folder.
+    let started = std::time::Instant::now();
+    assert_eq!(branch(&reader), None);
+    assert!(
+        started.elapsed() < RESOLVE_WAIT,
+        "list waited for the resolver"
     );
+    *GATE.lock().unwrap() = true;
     resolved.recv_timeout(RESOLVE_WAIT).unwrap();
     assert_eq!(branch(&reader).as_deref(), Some("one"));
 
     // `git switch` in an idle worktree: listing queues a re-read, and the next list shows it.
-    std::fs::write(&head, "ref: refs/heads/two\n").unwrap();
+    replace(&head, "ref: refs/heads/two\n");
     branch(&reader);
     resolved.recv_timeout(RESOLVE_WAIT).unwrap();
     assert_eq!(branch(&reader).as_deref(), Some("two"));
@@ -588,36 +626,135 @@ fn list_never_waits_and_rereads_branches() {
 
 #[test]
 fn a_resolved_folder_sends_its_sessions_again() {
+    gated_resolver!(resolve, GATE);
     let dir = TempDir::new().unwrap();
     let (main, folder, _) = linked_worktree(dir.path(), "feature");
     let event = start_event(Some(&folder), &folder);
     let path = stored(dir.path(), std::slice::from_ref(&event));
-    let reader = SessionReader::open(&path, Arc::new(Worktrees::start()));
+    let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
+    let reader = SessionReader::open(&path, worktrees);
     let (emitted, received) = std_mpsc::channel();
     let mut on_change = changes(&reader, move |changed| {
         let _ = emitted.send(changed);
     });
 
     // What the store thread does after a commit: hand over the changed state, at once.
-    let started = std::time::Instant::now();
     on_change(vec![nakama_core::reducer::reduce(None, &event)]);
-    assert!(
-        started.elapsed() < Duration::from_millis(100),
-        "the store thread waited"
+    let first = received.recv_timeout(RESOLVE_WAIT).expect("sent at once");
+    assert_eq!(
+        first.sessions[0].project, None,
+        "sent before the folder resolved"
     );
 
-    let mut projects = Vec::new();
-    while projects.last().is_none_or(Option::is_none) {
-        let changed = received
-            .recv_timeout(RESOLVE_WAIT)
-            .expect("never sent again");
-        projects.extend(changed.sessions.into_iter().map(|summary| summary.project));
-    }
-    assert_eq!(
-        projects.first(),
-        Some(&None),
-        "first sent before the folder was resolved"
-    );
-    let project = projects.last().cloned().flatten().unwrap();
+    *GATE.lock().unwrap() = true;
+    let again = received.recv_timeout(RESOLVE_WAIT).expect("sent again");
+    assert_eq!(again.sessions.len(), 1);
+    let project = again.sessions[0].project.clone().unwrap();
     assert_eq!(project.path, main.display().to_string());
+}
+
+#[test]
+fn a_session_only_listed_is_sent_again_when_its_folder_resolves() {
+    gated_resolver!(resolve, GATE);
+    let dir = TempDir::new().unwrap();
+    let (main, folder, _) = linked_worktree(dir.path(), "feature");
+    let path = stored(dir.path(), &[start_event(Some(&folder), &folder)]);
+    let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
+    let reader = SessionReader::open(&path, worktrees);
+    let (emitted, received) = std_mpsc::channel();
+    let _on_change = changes(&reader, move |changed| {
+        let _ = emitted.send(changed);
+    });
+
+    // An idle session: nothing is committed, the UI only lists it.
+    let listed = async_runtime::block_on(reader.list()).unwrap();
+    assert_eq!(listed[0].project, None);
+    *GATE.lock().unwrap() = true;
+    let again = received.recv_timeout(RESOLVE_WAIT).expect("sent again");
+    assert_eq!(again.sessions[0].key, key(0));
+    assert_eq!(
+        again.sessions[0]
+            .project
+            .as_ref()
+            .map(|project| project.path.clone()),
+        Some(main.display().to_string())
+    );
+}
+
+/// Session 0's state after its first event, and after its first `count` events.
+fn session_zero(count: usize) -> (SessionState, SessionState) {
+    let events: Vec<_> = (0..count * SESSIONS).map(scripted).collect();
+    let (changes, _) = commit_each(&events);
+    let of_zero =
+        |change: &Vec<SessionState>| change.iter().find(|state| *state.key() == key(0)).cloned();
+    let older = changes.iter().find_map(of_zero).unwrap();
+    let newer = changes.iter().rev().find_map(of_zero).unwrap();
+    assert!(newer.last_event_key() > older.last_event_key());
+    (older, newer)
+}
+
+#[test]
+fn an_older_state_never_replaces_a_newer_one() {
+    let (older, newer) = session_zero(3);
+    let newest = |events: &[(Duration, SessionsChanged)]| {
+        apply_all(events.iter().map(|(_, event)| event))
+            .remove(&key(0))
+            .unwrap()
+    };
+    let newer_summary = SessionSummary::from(&newer);
+
+    // Newer then older within one interval, after another session's event opened it.
+    let (opener, _) = commit_each(&[scripted(1)]);
+    let opener = opener.into_iter().flatten().next().unwrap();
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![opener]),
+            Change::Committed(vec![newer.clone()]),
+            Change::Committed(vec![older.clone()]),
+        ],
+        Duration::ZERO,
+    );
+    assert_eq!(newest(&emitted), newer_summary);
+
+    // A state read for a command before a newer commit, arriving after it, then the folder
+    // resolving: what is sent again is the newer state.
+    let folder = PathBuf::from(newer.facts().cwd.get().unwrap());
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![newer]),
+            Change::Seen(vec![older]),
+            Change::Resolved(folder),
+        ],
+        Duration::from_millis(1),
+    );
+    assert_eq!(emitted.len(), 2, "the commit, then the resend");
+    assert_eq!(newest(&emitted), newer_summary);
+}
+
+#[test]
+fn a_resolved_folder_resends_only_its_sessions() {
+    let events: Vec<_> = (0..SESSIONS).map(scripted).collect();
+    let (changes, _) = commit_each(&events);
+    let states: Vec<SessionState> = changes.into_iter().flatten().collect();
+    // Sessions 0, 3 and 6 are in `/work/project-0`; one of them was only listed.
+    let (committed, listed): (Vec<_>, Vec<_>) =
+        states.into_iter().partition(|state| *state.key() != key(6));
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(committed),
+            Change::Seen(listed),
+            Change::Resolved(PathBuf::from("/work/project-0")),
+            Change::Resolved(PathBuf::from("/work/nowhere")),
+        ],
+        Duration::from_millis(1),
+    );
+    let mut resent: Vec<_> = emitted[1]
+        .1
+        .sessions
+        .iter()
+        .map(|summary| summary.key.id.clone())
+        .collect();
+    resent.sort();
+    assert_eq!(resent, ["s0", "s3", "s6"]);
+    assert_eq!(emitted.len(), 2);
 }

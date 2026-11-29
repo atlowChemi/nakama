@@ -38,8 +38,9 @@ workstreams and agent panels.
   folder that is a linked git worktree (a sibling such as `~/repos/app-feature`, or a Claude Code
   worktree under `<repo>/.claude/worktrees/<name>`) belongs to its repository's main worktree, so
   one repository is one card; its rows show the worktree's branch (or name, when detached). The
-  backend resolves this from the folder's `.git` file without running `git`, on a thread of its
-  own so a slow disk never delays ingest or Home, and sends the session again once it knows.
+  backend resolves this from the folder's `.git` file without running `git`, on a few threads of
+  its own so a slow disk never delays ingest, Home or other folders, and sends the session again
+  once it knows.
   Folders are compared with symlinks resolved, so one repository reached through two paths is
   one card. Submodules, bare repositories and malformed files fall back to the folder itself; a
   folder that cannot be read right now is tried again later. Cards are ordered by name, then

@@ -22,11 +22,13 @@
 
 pub mod coalesce;
 
+use coalesce::Change;
+
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nakama_core::reducer::{SessionFacts, SessionState, Status};
 use nakama_core::store::{Store, StoreError};
@@ -297,6 +299,9 @@ impl From<StoreError> for SessionsError {
 pub struct SessionReader {
     store: Option<Arc<Mutex<Store>>>,
     worktrees: Arc<Worktrees>,
+    /// Where the states a command read are reported, once [`changes`] has started: so a session
+    /// that has not changed since the app started is still sent again when its folder resolves.
+    seen: Arc<OnceLock<mpsc::WeakUnboundedSender<Change>>>,
 }
 
 impl SessionReader {
@@ -310,6 +315,7 @@ impl SessionReader {
             Ok(store) => Self {
                 store: Some(Arc::new(Mutex::new(store))),
                 worktrees,
+                seen: Arc::default(),
             },
             Err(error) => {
                 tracing::error!(%error, "the session database could not be opened for reading");
@@ -323,6 +329,7 @@ impl SessionReader {
         Self {
             store: None,
             worktrees: Arc::default(),
+            seen: Arc::default(),
         }
     }
 
@@ -357,19 +364,30 @@ impl SessionReader {
     async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
         let states = self.states().await?;
         refresh_worktrees(&states, &self.worktrees);
-        Ok(states
+        let summaries = states
             .iter()
             .map(|state| SessionSummary::resolved(state, &self.worktrees))
-            .collect())
+            .collect();
+        self.report_seen(states);
+        Ok(summaries)
     }
 
     /// One session, or `None` when there is no session with that key.
     async fn get(&self, key: SessionKey) -> Result<Option<SessionSummary>, SessionsError> {
         let state = self.read(move |store| store.session(&key)).await?;
         refresh_worktrees(&state, &self.worktrees);
-        Ok(state
+        let summary = state
             .as_ref()
-            .map(|state| SessionSummary::resolved(state, &self.worktrees)))
+            .map(|state| SessionSummary::resolved(state, &self.worktrees));
+        self.report_seen(state.into_iter().collect());
+        Ok(summary)
+    }
+
+    /// Hands states a command read to the change events, if they have started.
+    fn report_seen(&self, states: Vec<SessionState>) {
+        if let Some(seen) = self.seen.get().and_then(mpsc::WeakUnboundedSender::upgrade) {
+            let _ = seen.send(Change::Seen(states));
+        }
     }
 }
 
@@ -400,10 +418,10 @@ pub async fn get_session(
 /// The callback only queues the changes, so the store thread never waits on the UI. The task ends
 /// once the callback is dropped (the server stopped), after emitting what was still queued.
 ///
-/// Project folders are resolved on the reader's [`Worktrees`] thread, never on the store thread:
+/// Project folders are resolved on the reader's [`Worktrees`] threads, never on the store thread:
 /// the callback only queues each changed session's folder. When a folder's answer arrives or its
-/// worktree's branch changes, its sessions are read again (through `reader`) and sent with the
-/// next event.
+/// worktree's branch changes, the sessions in it are sent again with the next event, from the
+/// newest states the task keeps (see [`coalesce`]); the store is not read.
 pub fn changes(
     reader: &SessionReader,
     emit: impl FnMut(SessionsChanged) + Send + 'static,
@@ -412,36 +430,27 @@ pub fn changes(
     let worktrees = Arc::clone(&reader.worktrees);
     let cache = Arc::clone(&worktrees);
     let summarize = move |state: &SessionState| SessionSummary::resolved(state, &cache);
-    async_runtime::spawn(coalesce::run(receiver, coalesce::INTERVAL, summarize, emit));
+    let folder = |state: &SessionState| project_folder(state.facts()).map(PathBuf::from);
+    async_runtime::spawn(coalesce::run(
+        receiver,
+        coalesce::INTERVAL,
+        summarize,
+        folder,
+        emit,
+    ));
 
     // Weak, so the task still ends once the callback below is dropped.
-    let resend = sender.downgrade();
-    let reader = reader.clone();
+    let _ = reader.seen.set(sender.downgrade());
+    let resolved = sender.downgrade();
     worktrees.on_change(move |folder| {
-        let (Some(resend), folder, reader) =
-            (resend.upgrade(), folder.to_path_buf(), reader.clone())
-        else {
-            return;
-        };
-        async_runtime::spawn(async move {
-            let Ok(states) = reader.states().await else {
-                return;
-            };
-            let affected: Vec<_> = states
-                .into_iter()
-                .filter(|state| {
-                    project_folder(state.facts()).is_some_and(|f| Path::new(f) == folder)
-                })
-                .collect();
-            if !affected.is_empty() {
-                let _ = resend.send(affected);
-            }
-        });
+        if let Some(resolved) = resolved.upgrade() {
+            let _ = resolved.send(Change::Resolved(folder.to_path_buf()));
+        }
     });
 
     move |changed| {
         refresh_worktrees(&changed, &worktrees);
         // Fails only once the task is gone, when nobody is listening any more.
-        let _ = sender.send(changed);
+        let _ = sender.send(Change::Committed(changed));
     }
 }
