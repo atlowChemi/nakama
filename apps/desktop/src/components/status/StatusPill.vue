@@ -9,7 +9,7 @@ const appearance = useStatusAppearance(props);
 
 <template>
   <span class="pill" :class="`pill--${appearance.tone}`">
-    <StatusDot :status="status" :unread="unread" />{{ appearance.label }}
+    <StatusDot :status="status" :unread="unread" decorative />{{ appearance.label }}
   </span>
 </template>
 

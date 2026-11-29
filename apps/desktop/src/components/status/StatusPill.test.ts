@@ -60,21 +60,42 @@ describe('StatusPill', () => {
 });
 
 describe('StatusDot', () => {
-  it('is an image named by its label when it stands alone', () => {
-    const wrapper = mount(StatusDot, { props: { status: 'needs_you', label: 'Needs you' } });
+  it.each(CASES)(
+    'is an image named $label by default, so a dot-only row still says its status',
+    ({ status, unread, label }) => {
+      const wrapper = mount(StatusDot, { props: { status, unread } });
+
+      expect(wrapper.attributes('role')).toBe('img');
+      expect(wrapper.attributes('aria-label')).toBe(label);
+      expect(wrapper.attributes('aria-hidden')).toBeUndefined();
+    },
+  );
+
+  it('takes a label of its own', () => {
+    const wrapper = mount(StatusDot, { props: { status: 'working', label: 'Working on tests' } });
 
     expect(wrapper.attributes('role')).toBe('img');
-    expect(wrapper.attributes('aria-label')).toBe('Needs you');
-    expect(wrapper.attributes('aria-hidden')).toBeUndefined();
+    expect(wrapper.attributes('aria-label')).toBe('Working on tests');
   });
 
-  it('has no axe violations in either theme, labelled or not', async () => {
+  it('is hidden from assistive technology when decorative', () => {
+    const wrapper = mount(StatusDot, {
+      props: { status: 'needs_you', label: 'Needs you', decorative: true },
+    });
+
+    expect(wrapper.attributes('aria-hidden')).toBe('true');
+    expect(wrapper.attributes('role')).toBeUndefined();
+    expect(wrapper.attributes('aria-label')).toBeUndefined();
+  });
+
+  it('has no axe violations in either theme, labelled or decorative', async () => {
     const wrapper = mount(
       {
         render: () =>
           h('p', [
-            h(StatusDot, { status: 'working', label: 'Working' }),
-            h(StatusDot, { status: 'idle' }),
+            h(StatusDot, { status: 'working' }),
+            h(StatusDot, { status: 'ended', label: 'Ended an hour ago' }),
+            h(StatusDot, { status: 'idle', decorative: true }),
             ' Idle',
           ]),
       },

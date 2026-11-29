@@ -9,8 +9,8 @@ const D = 24 * H;
 
 describe('elapsed time formats', () => {
   it.each([
-    [0, '0s', '0 seconds'],
-    [999, '0s', '0 seconds'],
+    [0, 'just now', 'just now'],
+    [999, 'just now', 'just now'],
     [1 * S, '1s', '1 second'],
     [40 * S, '40s', '40 seconds'],
     [59 * S + 999, '59s', '59 seconds'],
@@ -34,8 +34,16 @@ describe('elapsed time formats', () => {
     expect(formatLong(parts, true)).toBe('2 minutes ago');
   });
 
-  it('counts a time in the future, or no time at all, as 0s', () => {
-    expect(formatShort(elapsedParts(-5 * S))).toBe('0s');
-    expect(formatShort(elapsedParts(Number.NaN))).toBe('0s');
+  it('says "just now" without "ago" under a second', () => {
+    const parts = elapsedParts(500);
+    expect(formatShort(parts, true)).toBe('just now');
+    expect(formatLong(parts, true)).toBe('just now');
+  });
+
+  it('counts a time in the future, or no time at all, as just now', () => {
+    for (const ms of [-5 * S, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(formatShort(elapsedParts(ms), true)).toBe('just now');
+      expect(formatLong(elapsedParts(ms), true)).toBe('just now');
+    }
   });
 });

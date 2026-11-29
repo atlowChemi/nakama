@@ -1,23 +1,30 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+
 import { type StatusProps, useStatusAppearance } from './status';
 
 const props = defineProps<
   StatusProps & {
-    /** Names the dot for assistive technology when no label is shown beside it. */
+    /** What assistive technology reads; the status's label ("Needs you") by default. */
     label?: string;
+    /** Hides the dot from assistive technology, for when its label is shown beside it. */
+    decorative?: boolean;
   }
 >();
 
 const appearance = useStatusAppearance(props);
+const name = computed(() =>
+  props.decorative ? undefined : (props.label ?? appearance.value.label),
+);
 </script>
 
 <template>
   <span
     class="dot"
     :class="[`dot--${appearance.shape}`, `dot-tone--${appearance.tone}`]"
-    :role="label ? 'img' : undefined"
-    :aria-label="label"
-    :aria-hidden="label ? undefined : 'true'"
+    :role="name ? 'img' : undefined"
+    :aria-label="name"
+    :aria-hidden="name ? undefined : 'true'"
     :data-shape="appearance.shape"
   ></span>
 </template>

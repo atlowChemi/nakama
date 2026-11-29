@@ -62,6 +62,25 @@ describe('RelativeTime', () => {
     expect(spoken(wrapper)).toBe('30 seconds ago');
   });
 
+  it('shows "just now", with no datetime, when the instant is not a number', () => {
+    const wrapper = mount(RelativeTime, { props: { sinceUs: Number.NaN, ago: true } });
+
+    expect(visible(wrapper)).toBe('just now');
+    expect(spoken(wrapper)).toBe('just now');
+    expect(wrapper.attributes('datetime')).toBeUndefined();
+  });
+
+  it('shows "just now" for an instant under a second ago or in the future', async () => {
+    const wrapper = mount(RelativeTime, { props: { sinceUs: before(-3000), ago: true } });
+    expect(visible(wrapper)).toBe('just now');
+
+    await wrapper.setProps({ sinceUs: before(400) });
+    expect(visible(wrapper)).toBe('just now');
+
+    await tick(TICK_MS);
+    expect(visible(wrapper)).toBe('1s ago');
+  });
+
   it('follows a new instant', async () => {
     const wrapper = mount(RelativeTime, { props: { sinceUs: before(2 * 60 * 60_000) } });
     await wrapper.setProps({ sinceUs: before(5000) });

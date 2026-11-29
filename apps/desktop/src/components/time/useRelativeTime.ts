@@ -8,8 +8,8 @@ export interface RelativeTime {
   readonly short: ComputedRef<string>;
   /** Spoken text, such as "4 minutes" or "4 minutes ago". */
   readonly long: ComputedRef<string>;
-  /** The instant as an ISO 8601 string, for `<time datetime>`. */
-  readonly iso: ComputedRef<string>;
+  /** The instant as an ISO 8601 string, for `<time datetime>`; undefined when it is not a time. */
+  readonly iso: ComputedRef<string | undefined>;
 }
 
 /**
@@ -27,6 +27,8 @@ export function useRelativeTime(
   return {
     short: computed(() => formatShort(parts.value, toValue(ago))),
     long: computed(() => formatLong(parts.value, toValue(ago))),
-    iso: computed(() => new Date(sinceMs.value).toISOString()),
+    iso: computed(() =>
+      Number.isFinite(sinceMs.value) ? new Date(sinceMs.value).toISOString() : undefined,
+    ),
   };
 }

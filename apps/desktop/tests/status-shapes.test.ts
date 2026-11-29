@@ -148,17 +148,40 @@ describe('status dot shapes', () => {
   });
 });
 
+const pillSource = readFileSync(
+  new URL('../src/components/status/StatusPill.vue', import.meta.url),
+  'utf8',
+);
+const pillRules = parseRules(/<style scoped>([\s\S]*?)<\/style>/.exec(pillSource)?.[1] ?? '');
+
+/** The classes that rules setting a color select on. */
+function coloredClasses(selected: Rule[]): Set<string> {
+  return classNames(
+    selected.filter((rule) => rule.declarations.some((d) => d.startsWith('color:'))),
+  );
+}
+
+describe('status tones', () => {
+  // A tone without its rules would render an uncolored pill or dot.
+  it('each have a dot color rule and a pill color rule', () => {
+    const dotColored = coloredClasses(rules);
+    const pillColored = coloredClasses(pillRules);
+    const missing: string[] = [];
+    for (const { tone } of Object.values(STATUS_APPEARANCE)) {
+      if (!dotColored.has(`dot-tone--${tone}`)) missing.push(`.dot-tone--${tone}`);
+      if (!pillColored.has(`pill--${tone}`)) missing.push(`.pill--${tone}`);
+    }
+
+    expect(missing).toEqual([]);
+  });
+});
+
 describe('StatusPill styles', () => {
   // Vue gives a child component's root element the parent's scope attribute, so a pill rule whose
   // class the dot also carries would style the dot too (it once hid the Needs you dot).
   it('share no class name with the dot inside the pill', () => {
-    const pillSource = readFileSync(
-      new URL('../src/components/status/StatusPill.vue', import.meta.url),
-      'utf8',
-    );
-    const pillCss = /<style scoped>([\s\S]*?)<\/style>/.exec(pillSource)?.[1] ?? '';
     const dotClasses = classNames(rules);
-    const shared = [...classNames(parseRules(pillCss))].filter((name) => dotClasses.has(name));
+    const shared = [...classNames(pillRules)].filter((name) => dotClasses.has(name));
 
     expect(shared).toEqual([]);
   });

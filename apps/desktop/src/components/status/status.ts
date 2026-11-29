@@ -18,12 +18,14 @@ export type DisplayStatus = SessionStatus | 'unread';
 /** The dot's shape. Each status has its own, so status never relies on hue (PRD 06 FR-13). */
 export type DotShape = 'solid' | 'spinning-ring' | 'ring' | 'ring-dot' | 'dash';
 
+/** The color set a status uses: `pill--<tone>` on a pill, `dot-tone--<tone>` on a dot. */
+export type StatusTone = 'needs-you' | 'working' | 'idle' | 'unread' | 'ended';
+
 export interface StatusAppearance {
   /** The label a pill shows, as written on the design boards. */
   readonly label: string;
   readonly shape: DotShape;
-  /** The CSS modifier for the status's colors (`pill--<tone>`, `dot-tone--<tone>`). */
-  readonly tone: string;
+  readonly tone: StatusTone;
 }
 
 /**
