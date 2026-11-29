@@ -135,9 +135,14 @@ fn mid_turn(more: impl IntoIterator<Item = SessionEvent>) -> Vec<SessionEvent> {
 type Case = (&'static str, Vec<SessionEvent>, Status);
 
 fn check(cases: Vec<Case>) {
-    for (name, events, expected) in cases {
-        assert_eq!(run(&events).status(), expected, "{name}");
-    }
+    let failures: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(name, events, expected)| {
+            let actual = run(&events).status();
+            (actual != expected).then(|| format!("{name}: expected {expected:?}, got {actual:?}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// FR-8: Idle to Working on a prompt or a tool call, and back on turn finished or failed.
@@ -258,6 +263,16 @@ fn needs_you_transitions() {
             "resolving another tool call does not answer a permission",
             mid_turn([at(40, permission(Some("a"))), at(50, resolved(Some("b")))]),
             Status::NeedsYou,
+        ),
+        (
+            "limit (Q7): one attention at a time, so answering the newer hides the older",
+            mid_turn([
+                at(35, tool_started(Some("b"))),
+                at(40, permission(Some("a"))),
+                at(45, permission(Some("b"))),
+                at(50, tool_finished(Some("b"))),
+            ]),
+            Status::Working,
         ),
         (
             "turn finished closes a pending permission",
@@ -425,15 +440,6 @@ fn older_events_are_ignored_per_kind_of_state() {
             Status::Working,
         ),
         (
-            "late session ended does not undo a newer prompt",
-            vec![
-                at(10, session_started()),
-                at(30, prompt()),
-                at(20, session_ended()),
-            ],
-            Status::Working,
-        ),
-        (
             "late permission for its tool call still applies",
             mid_turn([
                 at(50, tool_started(Some("b"))),
@@ -478,6 +484,112 @@ fn older_events_are_ignored_per_kind_of_state() {
             "tie: turn finished sorts before session ended",
             mid_turn([at(50, session_ended()), at(50, turn_finished())]),
             Status::Ended,
+        ),
+    ];
+    check(cases);
+}
+
+/// The start of a turn that ends with an end-of-turn question on tool call `wrap`.
+fn asks_at_end(more: impl IntoIterator<Item = SessionEvent>) -> Vec<SessionEvent> {
+    let mut events = vec![
+        at(2, prompt()),
+        at(3, tool_started(Some("wrap"))),
+        at(4, end_of_turn_question()),
+        at(5, tool_finished(Some("wrap"))),
+    ];
+    events.extend(more);
+    events
+}
+
+/// FR-12: late arrivals around end-of-turn questions and turn boundaries.
+#[test]
+fn late_arrivals_around_turn_boundaries() {
+    let cases: Vec<Case> = vec![
+        (
+            "late turn finished after a newer resolve of the question is Idle",
+            asks_at_end([at(7, resolved(Some("wrap"))), at(6, turn_finished())]),
+            Status::Idle,
+        ),
+        (
+            "late question after a late, older turn start is closed by it",
+            asks_at_end([
+                at(6, turn_finished()),
+                at(9, turn_finished()),
+                at(7, prompt()),
+            ])
+            .into_iter()
+            .filter(|event| event.timestamp != Timestamp::from_micros(4))
+            .chain([at(4, end_of_turn_question())])
+            .collect(),
+            Status::Idle,
+        ),
+        (
+            "late question older than its own resolve is closed",
+            mid_turn([
+                at(60, turn_finished()),
+                at(70, resolved(Some("wrap"))),
+                at(40, end_of_turn_question()),
+            ]),
+            Status::Idle,
+        ),
+        (
+            "prompt in the same microsecond as the turn finished closes the question",
+            asks_at_end([
+                at(6, turn_finished()),
+                at(6, prompt()),
+                at(7, tool_started(Some("b"))),
+            ]),
+            Status::Working,
+        ),
+    ];
+    check(cases);
+}
+
+/// FR-8: Ended has no way out except a newer `session.started`.
+#[test]
+fn ended_is_terminal_until_a_newer_session_start() {
+    let cases: Vec<Case> = vec![
+        (
+            "prompt after the end does not reopen",
+            vec![
+                at(10, session_started()),
+                at(20, session_ended()),
+                at(30, prompt()),
+            ],
+            Status::Ended,
+        ),
+        (
+            "late session end older than a prompt still ends",
+            vec![
+                at(10, session_started()),
+                at(30, prompt()),
+                at(20, session_ended()),
+            ],
+            Status::Ended,
+        ),
+        (
+            "tool call after the end does not reopen",
+            mid_turn([at(40, session_ended()), at(50, tool_started(Some("b")))]),
+            Status::Ended,
+        ),
+        (
+            "late session start older than the end does not reopen",
+            vec![
+                at(20, session_ended()),
+                at(30, prompt()),
+                at(10, session_started()),
+            ],
+            Status::Ended,
+        ),
+        (
+            "resumed session then a prompt is Working",
+            vec![
+                at(10, session_started()),
+                at(20, session_ended()),
+                at(30, session_started()),
+                at(40, prompt()),
+            ],
+            Status::Working,
         ),
     ];
     check(cases);
@@ -671,64 +783,190 @@ impl Rng {
     }
 }
 
-/// Random events over few timestamps and tool calls, so ties and reordering are common.
-fn random_events(rng: &mut Rng) -> Vec<SessionEvent> {
-    const IDS: [Option<&str>; 4] = [None, Some("a"), Some("b"), Some("wrap")];
-    let len = 1 + rng.below(30);
-    (0..len)
-        .map(|_| {
-            let id = IDS[rng.below(IDS.len())];
-            let body = match rng.below(12) {
-                0 => session_started(),
-                1 => session_ended(),
-                2 => prompt(),
-                3 => tool_started(id),
-                4 => tool_finished(id),
-                5 => permission(id),
-                6 => question(QuestionOrigin::AskUserQuestion, id),
-                7 => end_of_turn_question(),
-                8 => resolved(id),
-                9 => turn_finished(),
-                10 => turn_failed(),
-                _ => EventBody::SessionUpdated(SessionUpdated {
-                    title: Some(format!("title {}", rng.below(3))),
-                    ..SessionUpdated::default()
-                }),
-            };
-            at(rng.below(20) as u64, body)
-        })
-        .collect()
+/// Builds a well-formed session trace: events in the order the hooks fire, with strictly
+/// increasing timestamps.
+struct Trace<'r> {
+    rng: &'r mut Rng,
+    now: u64,
+    calls: usize,
+    events: Vec<SessionEvent>,
+    /// The status the trace should end in, when it is clear from how it ends.
+    expected: Option<Status>,
 }
 
+impl Trace<'_> {
+    fn push(&mut self, body: EventBody) {
+        self.now += 1 + self.rng.below(3) as u64;
+        self.events.push(at(self.now, body));
+    }
+
+    fn new_call(&mut self) -> String {
+        self.calls += 1;
+        format!("call-{}", self.calls)
+    }
+
+    /// One tool call, sometimes asking for permission or asking a question.
+    fn tool_call(&mut self) {
+        let id = self.new_call();
+        let id = Some(id.as_str());
+        match self.rng.below(6) {
+            0 | 1 => {
+                self.push(tool_started(id));
+                self.push(tool_finished(id));
+            }
+            2 => {
+                // Allowed after asking.
+                self.push(tool_started(id));
+                self.push(permission(id));
+                self.push(tool_finished(id));
+            }
+            3 => {
+                // Asked through a hook that cannot name the call, then resolved.
+                self.push(tool_started(id));
+                self.push(permission(None));
+                self.push(resolved(None));
+                self.push(tool_finished(id));
+            }
+            4 => {
+                // `AskUserQuestion` reports the question instead of `tool.started`.
+                self.push(question(QuestionOrigin::AskUserQuestion, id));
+                self.push(tool_finished(id));
+            }
+            _ => {
+                // Two calls in parallel; the first asks for permission.
+                let other = self.new_call();
+                let other = Some(other.as_str());
+                self.push(tool_started(id));
+                self.push(tool_started(other));
+                self.push(permission(id));
+                self.push(resolved(id));
+                self.push(tool_finished(id));
+                self.push(tool_finished(other));
+            }
+        }
+    }
+
+    fn turn(&mut self) {
+        self.push(prompt());
+        for _ in 0..self.rng.below(4) {
+            self.tool_call();
+        }
+        if self.rng.below(5) == 0 {
+            self.push(EventBody::SessionUpdated(SessionUpdated {
+                title: Some(format!("title {}", self.now)),
+                ..SessionUpdated::default()
+            }));
+        }
+        match self.rng.below(10) {
+            0..=4 => {
+                self.push(turn_finished());
+                self.expected = Some(Status::Idle);
+            }
+            5 | 6 => {
+                self.push(tool_started(Some("wrap")));
+                self.push(end_of_turn_question());
+                self.push(tool_finished(Some("wrap")));
+                self.push(turn_finished());
+                self.expected = Some(Status::NeedsYou);
+            }
+            7 | 8 => {
+                self.push(turn_failed());
+                self.expected = Some(Status::Idle);
+            }
+            _ => {
+                // Still mid-turn, waiting on a permission.
+                let id = self.new_call();
+                self.push(tool_started(Some(&id)));
+                self.push(permission(Some(&id)));
+                self.expected = Some(Status::NeedsYou);
+            }
+        }
+    }
+
+    fn session(rng: &mut Rng) -> (Vec<SessionEvent>, Option<Status>) {
+        let mut trace = Trace {
+            rng,
+            now: 0,
+            calls: 0,
+            events: Vec::new(),
+            expected: None,
+        };
+        if trace.rng.below(5) != 0 {
+            trace.push(session_started());
+            trace.expected = Some(Status::Idle);
+        }
+        for _ in 0..=trace.rng.below(3) {
+            trace.turn();
+        }
+        if trace.rng.below(4) == 0 {
+            trace.push(session_ended());
+            trace.expected = Some(Status::Ended);
+            if trace.rng.below(2) == 0 {
+                trace.push(session_started());
+                trace.turn();
+            }
+        }
+        (trace.events, trace.expected)
+    }
+}
+
+/// Everything about a session that must not depend on the order its events arrive in: all of
+/// the state except [`SessionState::status_since`].
+fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
+    (
+        state.status(),
+        state.attention(),
+        state.error(),
+        state.running_tool(),
+        state.facts(),
+        state.first_event_at(),
+        state.last_event_at(),
+    )
+}
+
+/// FR-12 and FR-6: delivering a well-formed trace shuffled, with some events delivered twice,
+/// gives the same state as delivering it in order, and the in-order state is the one the trace
+/// ends in.
+///
+/// Traces have strictly increasing timestamps. Ties are excluded on purpose: events in the same
+/// microsecond are ordered by hook precedence, which is right within a turn but not across turns
+/// (a `turn.started` in the same microsecond as the previous `turn.finished` sorts before it, so
+/// the session reads Idle until the next tool event). That is an accepted limit of Q3's rule.
 #[test]
-fn replaying_the_same_events_gives_the_same_state() {
+fn delivery_order_does_not_change_the_state() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    for _ in 0..500 {
-        let events = random_events(&mut rng);
-        let applied = run(&events);
-        assert_eq!(run(&events), applied, "replay differs for {events:#?}");
+    let mut failures = Vec::new();
+    let mut first = String::new();
+    for case in 0..3_000 {
+        let (events, expected) = Trace::session(&mut rng);
+        let in_order = run(&events);
+        if let Some(expected) = expected {
+            assert_eq!(in_order.status(), expected, "case {case}: {events:#?}");
+        }
 
-        // Applying the rest of the events to a saved state equals replaying all of them.
-        for split in 1..events.len() {
-            let saved = run(&events[..split]);
-            let resumed = events[split..]
-                .iter()
-                .fold(saved, |state, event| reduce(Some(state), event));
-            assert_eq!(resumed, applied, "split at {split} differs for {events:#?}");
+        let mut delivery = events.clone();
+        for _ in 0..rng.below(4) {
+            let duplicate = delivery[rng.below(delivery.len())].clone();
+            delivery.push(duplicate);
+        }
+        for i in (1..delivery.len()).rev() {
+            delivery.swap(i, rng.below(i + 1));
+        }
+        let shuffled = run(&delivery);
+        if observable(&shuffled) != observable(&in_order) {
+            if failures.is_empty() {
+                first = format!(
+                    "case {case}: in order {:?}, shuffled {:?}\nevents {events:#?}\ndelivered {delivery:#?}",
+                    observable(&in_order),
+                    observable(&shuffled),
+                );
+            }
+            failures.push(case);
         }
     }
-}
-
-#[test]
-fn an_event_applied_twice_in_a_row_changes_nothing() {
-    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
-    for _ in 0..500 {
-        let mut state: Option<SessionState> = None;
-        for event in &random_events(&mut rng) {
-            let once = reduce(state, event);
-            let twice = reduce(Some(once.clone()), event);
-            assert_eq!(twice, once, "re-applying {event:#?} changed the state");
-            state = Some(once);
-        }
-    }
+    assert!(
+        failures.is_empty(),
+        "{} of 3000 cases differ; first: {first}",
+        failures.len()
+    );
 }

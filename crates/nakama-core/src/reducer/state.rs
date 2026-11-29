@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use nakama_schema::{
-    AttentionRequest, AttentionRequested, EventBody, Plan, ReportingTool, SessionEvent, SessionKey,
-    SubagentState, Timestamp, ToolStarted,
+    AttentionRequest, EventBody, Plan, ReportingTool, SessionEvent, SessionKey, SubagentState,
+    Timestamp,
 };
 
 use super::is_end_of_turn;
@@ -186,62 +186,245 @@ impl SessionFacts {
     }
 }
 
-/// What an event that may close an attention is.
-#[derive(Clone, Copy)]
-enum Resolver<'a> {
-    Tool(Option<&'a str>),
-    Resolved(Option<&'a str>),
+/// Raises `slot` to `at` if `at` is newer.
+fn bump(slot: &mut Option<OrderKey>, at: OrderKey) {
+    *slot = (*slot).max(Some(at));
 }
 
-/// The newest keys applied per kind of state (module docs, "Ordering").
+/// The newest keys of one tool call's events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Clock {
-    /// Newest status event of any kind.
-    status: Option<OrderKey>,
-    /// Newest turn start: `turn.started`, `turn.failed`, `session.started`, `session.ended`.
-    turn_start: Option<OrderKey>,
-    /// Newest turn boundary: the turn starts plus `turn.finished`.
-    boundary: Option<OrderKey>,
-    /// Newest event per tool call since the last boundary.
-    calls: BTreeMap<String, OrderKey>,
+struct Call {
+    started: Option<OrderKey>,
+    finished: Option<OrderKey>,
+    resolved: Option<OrderKey>,
 }
 
-impl Clock {
-    fn older_than_status(&self, at: OrderKey) -> bool {
-        self.status.is_some_and(|key| at < key)
+impl Call {
+    /// Forgets keys older than `boundary`; whether the call is now empty.
+    fn forget_before(&mut self, boundary: OrderKey) -> bool {
+        for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
+            slot.take_if(|key| *key < boundary);
+        }
+        self.started.is_none() && self.finished.is_none() && self.resolved.is_none()
+    }
+}
+
+/// The newest key applied for each kind of state (module docs, "Ordering"). Every event raises
+/// the marks of its kind whenever it is newer, however late it arrives; the status, attention,
+/// running tool and error marker are all derived from these marks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Marks {
+    session_started: Option<OrderKey>,
+    session_ended: Option<OrderKey>,
+    turn_started: Option<OrderKey>,
+    turn_finished: Option<OrderKey>,
+    /// The newest `turn.failed`, with its error.
+    turn_failed: Option<TurnError>,
+    turn_failed_key: Option<OrderKey>,
+    /// Newest event that means a turn is running: `turn.started`, `tool.*`, and
+    /// `attention.requested` other than an end-of-turn question.
+    activity: Option<OrderKey>,
+    /// Newest `tool.started` or `tool.finished`, of any call.
+    tool_any: Option<OrderKey>,
+    /// Newest `tool.finished`, of any call.
+    tool_finished_any: Option<OrderKey>,
+    /// Newest `tool.*` without a `tool_use_id`.
+    tool_unknown: Option<OrderKey>,
+    /// Newest `tool.started` without a `tool_use_id`.
+    tool_started_unknown: Option<OrderKey>,
+    /// Newest `tool.finished` without a `tool_use_id`.
+    tool_finished_unknown: Option<OrderKey>,
+    /// Newest `attention.resolved`, of any call.
+    resolved_any: Option<OrderKey>,
+    /// Newest `attention.resolved` without a `tool_use_id`.
+    resolved_unknown: Option<OrderKey>,
+    /// Tool calls with an event since the newest turn start ([`Marks::turn_start`]).
+    calls: BTreeMap<String, Call>,
+    /// The newest `attention.requested`, open or not.
+    attention: Option<Attention>,
+    /// The newest `tool.started`, running or not.
+    tool: Option<RunningTool>,
+}
+
+impl Marks {
+    /// Newest turn start: `session.started`, `session.ended`, `turn.started` or `turn.failed`.
+    /// Everything older belongs to an earlier turn.
+    fn turn_start(&self) -> Option<OrderKey> {
+        self.session_started
+            .max(self.session_ended)
+            .max(self.turn_started)
+            .max(self.turn_failed_key)
     }
 
-    fn older_than_call(&self, id: Option<&str>, at: OrderKey) -> bool {
-        match id {
-            None => self.older_than_status(at),
-            Some(id) => {
-                self.boundary.is_some_and(|key| at < key)
-                    || self.calls.get(id).is_some_and(|key| at < *key)
+    /// Newest event that leaves the session Idle: `session.started`, `turn.finished` or
+    /// `turn.failed`.
+    fn turn_end(&self) -> Option<OrderKey> {
+        self.session_started
+            .max(self.turn_finished)
+            .max(self.turn_failed_key)
+    }
+
+    fn ended(&self) -> bool {
+        self.session_ended > self.session_started
+    }
+
+    fn running(&self) -> bool {
+        self.activity > self.turn_end()
+    }
+
+    fn call(&self, id: Option<&str>) -> Option<&Call> {
+        id.and_then(|id| self.calls.get(id))
+    }
+
+    /// The newest attention, unless an event newer than it closed it (module docs, "Status").
+    fn open_attention(&self) -> Option<&Attention> {
+        let attention = self.attention.as_ref()?;
+        let newer = |mark: Option<OrderKey>| mark > Some(attention.key);
+        let id = attention.tool_use_id.as_deref();
+        let call = self.call(id);
+        let resolved = match id {
+            None => newer(self.resolved_any),
+            Some(_) => newer(self.resolved_unknown) || newer(call.and_then(|call| call.resolved)),
+        };
+        let closed = newer(self.turn_start())
+            || resolved
+            || if attention.is_end_of_turn() {
+                // A new tool call other than the question's own: the agent went on working.
+                newer(self.tool_started_unknown)
+                    || self
+                        .calls
+                        .iter()
+                        .any(|(other, call)| Some(other.as_str()) != id && newer(call.started))
+            } else {
+                newer(self.turn_finished)
+                    || match id {
+                        None => newer(self.tool_any),
+                        Some(_) => {
+                            newer(self.tool_unknown)
+                                || call
+                                    .is_some_and(|call| newer(call.started) || newer(call.finished))
+                        }
+                    }
+            };
+        (!closed).then_some(attention)
+    }
+
+    /// The newest tool call, unless it finished or its turn ended.
+    fn running_tool(&self) -> Option<&RunningTool> {
+        let tool = self.tool.as_ref()?;
+        let newer = |mark: Option<OrderKey>| mark > Some(tool.key);
+        let id = tool.tool_use_id.as_deref();
+        let finished = match id {
+            None => newer(self.tool_finished_any),
+            Some(_) => {
+                newer(self.tool_finished_unknown)
+                    || newer(self.call(id).and_then(|call| call.finished))
             }
+        };
+        let closed = finished || newer(self.turn_start()) || newer(self.turn_finished);
+        (!closed).then_some(tool)
+    }
+
+    /// The newest failure, while it is the newest turn end and nothing ran since.
+    fn error(&self) -> Option<&TurnError> {
+        let failed = self.turn_failed_key?;
+        (Some(failed) == self.turn_end() && self.activity < Some(failed))
+            .then_some(self.turn_failed.as_ref())
+            .flatten()
+    }
+
+    fn status(&self) -> Status {
+        if self.ended() {
+            Status::Ended
+        } else if self.open_attention().is_some() {
+            Status::NeedsYou
+        } else if self.running() {
+            Status::Working
+        } else {
+            Status::Idle
         }
     }
 
-    fn older_than_turn_start(&self, at: OrderKey) -> bool {
-        self.turn_start.is_some_and(|key| at < key)
+    fn call_mut(&mut self, id: &str) -> &mut Call {
+        self.calls.entry(id.to_owned()).or_default()
     }
 
-    fn record(&mut self, id: Option<&str>, at: OrderKey) {
-        self.status = self.status.max(Some(at));
-        if let Some(id) = id {
-            let key = self.calls.entry(id.to_owned()).or_insert(at);
-            *key = (*key).max(at);
+    fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
+        match &event.body {
+            EventBody::SessionStarted(_) => bump(&mut self.session_started, at),
+            EventBody::SessionEnded(_) => bump(&mut self.session_ended, at),
+            EventBody::TurnStarted(_) => {
+                bump(&mut self.turn_started, at);
+                bump(&mut self.activity, at);
+            }
+            EventBody::TurnFinished(_) => bump(&mut self.turn_finished, at),
+            EventBody::TurnFailed(body) => {
+                if Some(at) >= self.turn_failed_key {
+                    self.turn_failed_key = Some(at);
+                    self.turn_failed = Some(TurnError {
+                        message: body.error.clone(),
+                        at: event.timestamp,
+                    });
+                }
+            }
+            EventBody::ToolStarted(body) => {
+                bump(&mut self.activity, at);
+                bump(&mut self.tool_any, at);
+                match body.tool_use_id.as_deref() {
+                    None => {
+                        bump(&mut self.tool_unknown, at);
+                        bump(&mut self.tool_started_unknown, at);
+                    }
+                    Some(id) => bump(&mut self.call_mut(id).started, at),
+                }
+                if self.tool.as_ref().is_none_or(|tool| at >= tool.key) {
+                    self.tool = Some(RunningTool {
+                        tool_use_id: body.tool_use_id.clone(),
+                        tool_name: body.tool_name.clone(),
+                        summary: body.summary.clone(),
+                        key: at,
+                    });
+                }
+            }
+            EventBody::ToolFinished(body) => {
+                bump(&mut self.activity, at);
+                bump(&mut self.tool_any, at);
+                bump(&mut self.tool_finished_any, at);
+                match body.tool_use_id.as_deref() {
+                    None => {
+                        bump(&mut self.tool_unknown, at);
+                        bump(&mut self.tool_finished_unknown, at);
+                    }
+                    Some(id) => bump(&mut self.call_mut(id).finished, at),
+                }
+            }
+            EventBody::AttentionRequested(body) => {
+                if !is_end_of_turn(&body.request) {
+                    bump(&mut self.activity, at);
+                }
+                if self.attention.as_ref().is_none_or(|open| at >= open.key) {
+                    self.attention = Some(Attention {
+                        request: body.request.clone(),
+                        tool_use_id: body.tool_use_id.clone(),
+                        key: at,
+                    });
+                }
+            }
+            EventBody::AttentionResolved(body) => {
+                bump(&mut self.resolved_any, at);
+                match body.tool_use_id.as_deref() {
+                    None => bump(&mut self.resolved_unknown, at),
+                    Some(id) => bump(&mut self.call_mut(id).resolved, at),
+                }
+            }
+            EventBody::SessionUpdated(_) => {}
         }
-    }
 
-    fn turn_start(&mut self, at: OrderKey) {
-        self.turn_start = Some(at);
-        self.turn_end(at);
-    }
-
-    fn turn_end(&mut self, at: OrderKey) {
-        self.status = Some(at);
-        self.boundary = Some(at);
-        self.calls.clear();
+        // Anything older than the newest turn start is settled by it, so tool calls only need
+        // keys from the current turn.
+        if let Some(boundary) = self.turn_start() {
+            self.calls.retain(|_, call| !call.forget_before(boundary));
+        }
     }
 }
 
@@ -251,15 +434,10 @@ pub struct SessionState {
     key: SessionKey,
     status: Status,
     status_since: Timestamp,
-    attention: Option<Attention>,
-    error: Option<TurnError>,
-    running_tool: Option<RunningTool>,
     first_event_at: Timestamp,
     last_event_at: Timestamp,
     facts: SessionFacts,
-    ended: bool,
-    turn_running: bool,
-    clock: Clock,
+    marks: Marks,
 }
 
 impl SessionState {
@@ -275,28 +453,41 @@ impl SessionState {
         self.status
     }
 
-    /// When the status last changed: the timestamp of the event that changed it.
+    /// When the status last changed: the timestamp of the event that changed it. This one
+    /// depends on the order events arrived in.
     #[must_use]
     pub const fn status_since(&self) -> Timestamp {
         self.status_since
     }
 
-    /// Why the session needs the user, while it is [`Status::NeedsYou`].
+    /// Why the session needs the user. `Some` exactly while it is [`Status::NeedsYou`].
     #[must_use]
-    pub const fn attention(&self) -> Option<&Attention> {
-        self.attention.as_ref()
+    pub fn attention(&self) -> Option<&Attention> {
+        if self.status == Status::NeedsYou {
+            self.marks.open_attention()
+        } else {
+            None
+        }
     }
 
-    /// The error of the last turn, if it failed and nothing ran since.
+    /// The error of the last turn, if it failed and nothing ran since (FR-11).
     #[must_use]
-    pub const fn error(&self) -> Option<&TurnError> {
-        self.error.as_ref()
+    pub fn error(&self) -> Option<&TurnError> {
+        if self.status == Status::Ended {
+            None
+        } else {
+            self.marks.error()
+        }
     }
 
-    /// The tool call running now, if any.
+    /// The newest tool call, while it runs.
     #[must_use]
-    pub const fn running_tool(&self) -> Option<&RunningTool> {
-        self.running_tool.as_ref()
+    pub fn running_tool(&self) -> Option<&RunningTool> {
+        if self.status == Status::Ended {
+            None
+        } else {
+            self.marks.running_tool()
+        }
     }
 
     /// The earliest timestamp among the events applied.
@@ -323,189 +514,27 @@ impl SessionState {
             key: event.session.clone(),
             status: Status::Idle,
             status_since: event.timestamp,
-            attention: None,
-            error: None,
-            running_tool: None,
             first_event_at: event.timestamp,
             last_event_at: event.timestamp,
             facts: SessionFacts::default(),
-            ended: false,
-            turn_running: false,
-            clock: Clock::default(),
+            marks: Marks::default(),
         }
     }
 
-    /// Applies one event. Events too old for a kind of state leave it unchanged.
+    /// Applies one event. A late event still raises the marks it is newer than, and changes
+    /// nothing a newer event already settled.
     pub fn apply(&mut self, event: &SessionEvent) {
         debug_assert_eq!(event.session, self.key, "event applied to another session");
         let at = OrderKey::of(event);
         self.first_event_at = self.first_event_at.min(event.timestamp);
         self.last_event_at = self.last_event_at.max(event.timestamp);
         self.facts.apply(event, at);
+        self.marks.apply(event, at);
 
-        match &event.body {
-            EventBody::SessionStarted(_) => {
-                if !self.clock.older_than_status(at) {
-                    self.clock.turn_start(at);
-                    self.end_turn();
-                    self.attention = None;
-                    self.error = None;
-                    self.ended = false;
-                }
-            }
-            EventBody::SessionEnded(_) => {
-                if !self.clock.older_than_status(at) {
-                    self.clock.turn_start(at);
-                    self.end_turn();
-                    self.attention = None;
-                    self.ended = true;
-                }
-            }
-            EventBody::TurnStarted(_) => {
-                if !self.clock.older_than_status(at) {
-                    self.clock.turn_start(at);
-                    self.running_tool = None;
-                    self.attention = None;
-                    self.start_activity();
-                }
-            }
-            EventBody::TurnFinished(_) => {
-                if !self.clock.older_than_status(at) {
-                    self.clock.turn_end(at);
-                    self.end_turn();
-                    self.attention
-                        .take_if(|attention| !attention.is_end_of_turn());
-                    self.ended = false;
-                }
-            }
-            EventBody::TurnFailed(body) => {
-                if !self.clock.older_than_status(at) {
-                    self.clock.turn_start(at);
-                    self.end_turn();
-                    self.attention = None;
-                    self.error = Some(TurnError {
-                        message: body.error.clone(),
-                        at: event.timestamp,
-                    });
-                    self.ended = false;
-                }
-            }
-            EventBody::ToolStarted(body) => self.tool_started(body, at),
-            EventBody::ToolFinished(body) => {
-                let id = body.tool_use_id.as_deref();
-                if !self.clock.older_than_call(id, at) {
-                    self.clock.record(id, at);
-                    self.resolve(Resolver::Tool(id), at);
-                    self.start_activity();
-                    self.running_tool.take_if(|tool| {
-                        at >= tool.key && same_call(tool.tool_use_id.as_deref(), id)
-                    });
-                }
-            }
-            EventBody::AttentionRequested(body) => self.attention_requested(body, at),
-            EventBody::AttentionResolved(body) => {
-                let id = body.tool_use_id.as_deref();
-                if !self.clock.older_than_call(id, at) {
-                    self.clock.record(id, at);
-                    self.resolve(Resolver::Resolved(id), at);
-                }
-            }
-            EventBody::SessionUpdated(_) => {}
-        }
-
-        self.refresh_status(event.timestamp);
-    }
-
-    fn tool_started(&mut self, body: &ToolStarted, at: OrderKey) {
-        let id = body.tool_use_id.as_deref();
-        if self.clock.older_than_call(id, at) {
-            return;
-        }
-        self.clock.record(id, at);
-        self.resolve(Resolver::Tool(id), at);
-        self.start_activity();
-        if self.running_tool.as_ref().is_none_or(|tool| at >= tool.key) {
-            self.running_tool = Some(RunningTool {
-                tool_use_id: body.tool_use_id.clone(),
-                tool_name: body.tool_name.clone(),
-                summary: body.summary.clone(),
-                key: at,
-            });
-        }
-    }
-
-    fn attention_requested(&mut self, body: &AttentionRequested, at: OrderKey) {
-        let id = body.tool_use_id.as_deref();
-        let end_of_turn = is_end_of_turn(&body.request);
-        let older = if end_of_turn {
-            self.clock.older_than_turn_start(at)
-        } else {
-            self.clock.older_than_call(id, at)
-        };
-        if older {
-            return;
-        }
-        self.clock.record(id, at);
-        if !end_of_turn {
-            self.start_activity();
-        }
-        if self.attention.as_ref().is_none_or(|open| at >= open.key) {
-            self.attention = Some(Attention {
-                request: body.request.clone(),
-                tool_use_id: body.tool_use_id.clone(),
-                key: at,
-            });
-        }
-    }
-
-    fn refresh_status(&mut self, at: Timestamp) {
-        let status = if self.ended {
-            Status::Ended
-        } else if self.attention.is_some() {
-            Status::NeedsYou
-        } else if self.turn_running {
-            Status::Working
-        } else {
-            Status::Idle
-        };
+        let status = self.marks.status();
         if status != self.status {
             self.status = status;
-            self.status_since = at;
+            self.status_since = event.timestamp;
         }
-    }
-
-    /// A prompt or tool activity: the turn is running and the last error no longer applies.
-    fn start_activity(&mut self) {
-        self.turn_running = true;
-        self.error = None;
-        self.ended = false;
-    }
-
-    fn end_turn(&mut self) {
-        self.turn_running = false;
-        self.running_tool = None;
-    }
-
-    /// Closes the open attention if `resolver`, applied at `at`, settles it.
-    fn resolve(&mut self, resolver: Resolver<'_>, at: OrderKey) {
-        self.attention.take_if(|attention| {
-            if attention.key >= at {
-                return false;
-            }
-            match resolver {
-                Resolver::Tool(id) => {
-                    !attention.is_end_of_turn() && same_call(attention.tool_use_id.as_deref(), id)
-                }
-                Resolver::Resolved(id) => same_call(attention.tool_use_id.as_deref(), id),
-            }
-        });
-    }
-}
-
-/// Whether two events belong to the same tool call. An event without an id matches any call.
-fn same_call(a: Option<&str>, b: Option<&str>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a == b,
-        _ => true,
     }
 }
