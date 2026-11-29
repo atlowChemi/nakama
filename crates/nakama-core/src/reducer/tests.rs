@@ -1156,3 +1156,50 @@ fn last_event_kind_is_the_newest_events_kind() {
     let ended = run(&mid_turn([at(40, session_ended())]));
     assert_eq!(ended.last_event_kind(), EventKind::SessionEnded);
 }
+
+fn cwds(state: &SessionState) -> Vec<&str> {
+    state.facts().cwds.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn the_folders_worked_in_are_kept_oldest_first_whatever_the_arrival_order() {
+    let project = Some("/scratch/s1");
+    let events = [
+        in_folder(10, session_started(), project, "/scratch/s1"),
+        in_folder(20, tool_started(Some("a")), project, "/repos/app/src"),
+        in_folder(30, tool_started(Some("b")), project, "/repos/other"),
+        in_folder(40, tool_started(Some("c")), project, "/repos/app/src"),
+        in_folder(50, tool_started(Some("d")), project, "/scratch/s1"),
+    ];
+    for order in every_order(&events) {
+        assert_eq!(
+            cwds(&run(&order)),
+            ["/scratch/s1", "/repos/app/src", "/repos/other"]
+        );
+    }
+}
+
+#[test]
+fn only_the_oldest_folders_worked_in_are_kept() {
+    use super::FirstSeen;
+    let cap = FirstSeen::<String>::CAP;
+    let events: Vec<_> = (0..cap + 4)
+        .map(|index| {
+            in_folder(
+                10 * (index as u64 + 1),
+                tool_started(None),
+                None,
+                &format!("/repos/r{index:02}"),
+            )
+        })
+        .collect();
+    let oldest: Vec<_> = (0..cap)
+        .map(|index| format!("/repos/r{index:02}"))
+        .collect();
+    let forward = run(&events);
+    let mut backward_events = events.clone();
+    backward_events.reverse();
+    let backward = run(&backward_events);
+    assert_eq!(cwds(&forward), oldest);
+    assert_eq!(cwds(&backward), oldest);
+}

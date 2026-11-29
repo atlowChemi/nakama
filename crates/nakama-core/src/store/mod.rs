@@ -20,11 +20,13 @@
 //! The store owns one SQLite connection and is not `Sync`; the ingest server (ING-3) serializes
 //! access to it.
 
+mod folders;
 mod migrations;
 
 #[cfg(test)]
 mod tests;
 
+pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use migrations::latest_version;
 
 use std::collections::HashMap;
@@ -54,7 +56,8 @@ pub const DATABASE_FILE: &str = "nakama.db";
 ///
 /// - 2: `last_event` (ING-4).
 /// - 3: the `project_dir` and `start_cwd` facts.
-pub const STATE_FORMAT: i64 = 3;
+/// - 4: the `cwds` fact.
+pub const STATE_FORMAT: i64 = 4;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

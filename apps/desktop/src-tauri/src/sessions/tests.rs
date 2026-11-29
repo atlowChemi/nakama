@@ -133,8 +133,8 @@ fn coalesce_in_virtual_time(
     coalesce_messages(changes.into_iter().map(Change::Committed).collect(), gap)
 }
 
-/// [`coalesce_in_virtual_time`] with any messages; sessions are indexed under their project
-/// folder, as in the app.
+/// [`coalesce_in_virtual_time`] with any messages; sessions are indexed under their folders, as
+/// in the app.
 fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, SessionsChanged)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -149,7 +149,7 @@ fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, Sess
             receiver,
             INTERVAL,
             |state: &SessionState| SessionSummary::from(state),
-            |state: &SessionState| project_folder(state.facts()).map(PathBuf::from),
+            folders,
             move |changed| {
                 emitted.send((start.elapsed(), changed)).unwrap();
             },
@@ -863,7 +863,7 @@ fn get_reports_its_session_before_queueing_its_folder() {
 #[test]
 fn a_session_resumed_in_another_folder_is_resent_for_its_new_folder() {
     // `claude --resume <id>` from another folder: the newer `session.started` moves the project
-    // folder (and the session out of the old folder's index).
+    // folder.
     let resumed = |folder: &str, micros: u64, state: Option<SessionState>| {
         let mut event = start_event(Some(Path::new(folder)), Path::new(folder));
         event.id = format!("e-{micros}");
@@ -888,6 +888,188 @@ fn a_session_resumed_in_another_folder_is_resent_for_its_new_folder() {
         .iter()
         .map(|(_, event)| event.sessions[0].project_dir.clone().unwrap())
         .collect();
-    // The old folder resends nothing; the new one resends the session.
-    assert_eq!(folders, ["/work/a", "/work/b", "/work/b"]);
+    // Both resend the session, which shows its new folder: the old one is still a folder it
+    // worked in, which takes the project folder's place if that is in no repository.
+    assert_eq!(folders, ["/work/a", "/work/b", "/work/b", "/work/b"]);
+}
+
+/// Event `id` of session 0 at `micros`, working in `cwd`, with `project` as its project folder
+/// when it starts the session.
+fn worked_in(id: &str, micros: u64, project: Option<&Path>, cwd: &Path) -> SessionEvent {
+    let mut event = start_event(project, cwd);
+    event.id = id.to_owned();
+    event.timestamp = Timestamp::from_micros(micros);
+    if project.is_none() {
+        event.body = EventBody::ToolStarted(ToolStarted {
+            tool_use_id: Some(id.to_owned()),
+            tool_name: "Bash".to_owned(),
+            summary: None,
+        });
+    }
+    event
+}
+
+/// A main worktree at `<root>/<name>`, with a `.git` directory.
+fn repository(root: &Path, name: &str) -> PathBuf {
+    let main = root.join(name);
+    std::fs::create_dir_all(main.join(".git")).unwrap();
+    std::fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    main
+}
+
+/// Waits until `worktrees` has an answer for every folder.
+fn resolve_all(worktrees: &Worktrees, folders: &[&Path]) {
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    while !folders.iter().all(|folder| worktrees.get(folder).is_some()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the folders never resolved"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Every order of `items`.
+fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let mut rest = items.to_vec();
+        rest.remove(index);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, item.clone());
+            all.push(tail);
+        }
+    }
+    all
+}
+
+#[test]
+fn a_project_folder_in_no_repository_gives_way_to_the_first_repository_worked_in() {
+    // A Claude Desktop session: its project folder is a per-session folder outside any
+    // repository. It first works in a subfolder of a linked worktree of `app`, later in `other`,
+    // and back in its own folder.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (main, worktree, _) = linked_worktree(dir.path(), "feature");
+    let inside = worktree.join("services/api");
+    std::fs::create_dir_all(&inside).unwrap();
+    let other = repository(dir.path(), "repos/other");
+    let events = [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        worked_in("e2", 2_000, None, &inside),
+        worked_in("e3", 3_000, None, &other),
+        worked_in("e4", 4_000, None, &scratch),
+    ];
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &inside, &other, &main]);
+    let key_of = |folder: &Path| worktrees.get(folder).unwrap().key.display().to_string();
+    let (scratch_key, app_key) = (key_of(&scratch), key_of(&main));
+
+    for order in permutations(&events) {
+        let mut state = None;
+        let mut joined = false;
+        for event in &order {
+            let next = nakama_core::reducer::reduce(state, event);
+            let project = SessionSummary::resolved(&next, &worktrees).project;
+            if let Some(project) = &project {
+                let in_repository = project.key != scratch_key;
+                assert!(
+                    in_repository || !joined,
+                    "went back to its own folder: {:?}",
+                    order.iter().map(|event| &event.id).collect::<Vec<_>>()
+                );
+                joined |= in_repository;
+            }
+            state = Some(next);
+        }
+        let project = SessionSummary::resolved(&state.unwrap(), &worktrees)
+            .project
+            .unwrap();
+        let ids: Vec<_> = order.iter().map(|event| event.id.as_str()).collect();
+        assert_eq!(project.key, app_key, "{ids:?}");
+        assert_eq!(project.path, main.display().to_string(), "{ids:?}");
+        assert_eq!(
+            project.worktree.map(|worktree| worktree.name).as_deref(),
+            Some("app-feature"),
+            "{ids:?}"
+        );
+    }
+}
+
+#[test]
+fn a_project_folder_in_a_repository_is_never_replaced() {
+    let dir = TempDir::new().unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let other = repository(dir.path(), "repos/other");
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&app), &other),
+        worked_in("e2", 2_000, None, &other),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&app, &other]);
+    let project = SessionSummary::resolved(&state.unwrap(), &worktrees)
+        .project
+        .unwrap();
+    assert_eq!(
+        project.key,
+        worktrees.get(&app).unwrap().key.display().to_string()
+    );
+}
+
+#[test]
+fn an_older_helpers_session_in_a_worktree_subfolder_joins_its_repository() {
+    // No `project_dir`, and the first cwd is a folder inside the worktree.
+    let dir = TempDir::new().unwrap();
+    let (main, worktree, _) = linked_worktree(dir.path(), "feature");
+    let inside = worktree.join("services/api");
+    std::fs::create_dir_all(&inside).unwrap();
+    let state = started_in(None, &inside);
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&inside, &main]);
+    let project = SessionSummary::resolved(&state, &worktrees)
+        .project
+        .unwrap();
+    assert_eq!(
+        project.key,
+        worktrees.get(&main).unwrap().key.display().to_string()
+    );
+    assert_eq!(project.path, main.display().to_string());
+    assert_eq!(
+        project.worktree,
+        Some(Worktree {
+            name: "app-feature".to_owned(),
+            branch: Some("feature".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_folder_the_session_worked_in_resolving_sends_it_again() {
+    let scratch = PathBuf::from("/scratch/session-1");
+    let repo = PathBuf::from("/repos/app/src");
+    let mut state =
+        nakama_core::reducer::reduce(None, &worked_in("e1", 1_000, Some(&scratch), &scratch));
+    state = nakama_core::reducer::reduce(Some(state), &worked_in("e2", 2_000, None, &repo));
+    assert_eq!(folders(&state), [scratch, repo.clone()]);
+
+    let emitted = coalesce_messages(
+        vec![
+            Change::Committed(vec![state]),
+            Change::Resolved(repo),
+            Change::Resolved(PathBuf::from("/repos/unrelated")),
+        ],
+        INTERVAL * 2,
+    );
+    assert_eq!(
+        emitted.len(),
+        2,
+        "sent, then sent again for the folder it worked in"
+    );
 }

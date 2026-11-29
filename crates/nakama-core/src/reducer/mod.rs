@@ -81,7 +81,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use order::{Fact, OrderKey, StartFact, precedence};
+pub use order::{Fact, FirstSeen, OrderKey, StartFact, precedence};
 pub use state::{Attention, RunningTool, SessionFacts, SessionState, Status, Subagent, TurnError};
 
 use nakama_schema::{QuestionOrigin, SessionEvent};

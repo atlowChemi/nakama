@@ -1,31 +1,42 @@
 //! Which repository a project folder belongs to, for grouping on Home (PRD 07 FR-5).
 //!
-//! A linked git worktree (`git worktree add ../app-feature`, or a Claude Code worktree under
-//! `<repo>/.claude/worktrees/<name>`) is its own folder, but it belongs to its repository's main
-//! worktree. [`linked_worktree`] tells them apart by reading a few small files, without running
-//! `git`:
+//! A session's folder may be a repository's root, a folder inside one, a linked git worktree
+//! (`git worktree add ../app-feature`, or a Claude Code worktree under
+//! `<repo>/.claude/worktrees/<name>`), or a folder inside a linked worktree. All of them belong to
+//! the repository's main worktree. [`resolve_folder`] finds it by reading a few small files,
+//! without running `git`:
 //!
-//! 1. `<folder>/.git` is a *file* holding `gitdir: <path>`, the worktree's own git directory.
-//! 2. `<path>/commondir` names the git directory it shares with the main worktree.
-//! 3. That common directory is a `.git` directory, and its parent is the main worktree.
+//! 1. From the folder, walk up to the nearest folder that has a `.git`, as git does. The walk
+//!    never looks at the home directory or above it, never crosses onto another volume, and goes
+//!    at most [`MAX_WALK_UP`] folders up. A `.git` that is neither a directory nor a regular file
+//!    (a FIFO) is passed over, as git passes it over.
+//! 2. A `.git` *directory* makes that folder a main worktree. A `.git` *file* holds
+//!    `gitdir: <path>`, the worktree's own git directory, and [`linked_worktree`] goes on:
+//! 3. `<path>/commondir` names the git directory it shares with the main worktree.
+//! 4. That common directory is a `.git` directory, and its parent is the main worktree.
 //!
-//! Anything else is not a linked worktree, and the folder stands for itself: no `.git` (a plain
-//! folder), a `.git` directory (a main worktree), a `.git` file whose git directory has no
-//! `commondir` (a submodule, whose `.git` points into `.git/modules/`, or a repository made with
-//! `--separate-git-dir`), a common directory not named `.git` (a bare repository, or the worktrees
-//! of a `--separate-git-dir` repository, which therefore each keep their own card), and a missing
-//! or malformed file. These files are the user's own, and what they say only decides which card a
+//! A `.git` file whose git directory has no `commondir` (a submodule, whose `.git` points into
+//! `.git/modules/`, or a repository made with `--separate-git-dir`), or whose common directory is
+//! not named `.git` (a bare repository, or the worktrees of a `--separate-git-dir` repository),
+//! makes its folder a repository of its own. A malformed `.git` file, or one whose git directory
+//! is gone, stops the walk as it stops git: the folder stands for itself. So does a folder in no
+//! repository. These files are the user's own, and what they say only decides which card a
 //! session shows on and the label on its row: nothing in them is ever run.
+//!
+//! When the disk says nothing (the folder is gone, or in no repository), a path with
+//! `/.claude/worktrees/<name>` in it still belongs to the folder before `/.claude/worktrees/`: a
+//! Claude Code worktree that was deleted keeps its card ([`claude_code_worktree`]).
 //!
 //! Every file is opened non-blocking and read only if it is a regular file, so a FIFO cannot hang
 //! the read. A slow or stuck mount still can, so resolution never runs on a caller's thread:
-//! [`Worktrees`] resolves folders on a thread of its own and tells the app when an answer changes.
+//! [`Worktrees`] resolves folders on threads of its own, tells the app when an answer changes,
+//! and remembers definite answers ([`Memory`]) so a folder that was deleted since keeps its card.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -33,6 +44,10 @@ use std::time::{Duration, Instant};
 
 /// The longest a `.git`, `commondir` or `HEAD` file is read: each holds one short line.
 const MAX_FILE_BYTES: u64 = 4096;
+
+/// How many folders up from a project folder its repository's root is looked for. Deeper
+/// folders than this stand for themselves.
+pub const MAX_WALK_UP: usize = 40;
 
 /// How long a folder that could not be read waits before it is tried again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -65,18 +80,24 @@ pub struct LinkedWorktree {
 /// Where Home puts a project folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
-    /// What sessions are grouped by: the main worktree, or the folder itself, with symlinks
-    /// resolved (`fs::canonicalize`; the path as written when that fails), so one repository
-    /// reached through two paths is one card.
+    /// What sessions are grouped by: the repository's main worktree, or the folder itself when it
+    /// is in no repository, with symlinks resolved (`fs::canonicalize`; the path as written when
+    /// that fails), so one repository reached through two paths is one card.
     pub key: PathBuf,
-    /// The same folder as written, to show: the main worktree as the worktree's git files name
-    /// it, or the folder as the agent reported it.
+    /// The same folder, to show: the main worktree as the worktree's git files name it, the
+    /// repository's root as the folder was written, or the folder as the agent reported it.
     pub path: PathBuf,
-    /// Set when the folder is a linked worktree.
+    /// Set when the folder is in a linked worktree (or was, as far as the path or a saved answer
+    /// tells).
     pub worktree: Option<Worktree>,
-    /// The folder does not exist (yet): perhaps on a volume not mounted. `key` and `path` are the
-    /// folder as written, and the folder is looked at again later.
+    /// The folder does not exist (yet): perhaps on a volume not mounted, or deleted. `key` and
+    /// `path` are the best answer without it (a saved answer, the Claude Code worktree path, or
+    /// the folder as written), and the folder is looked at again later.
     pub missing: bool,
+    /// Whether the folder is in a git repository: one was found on disk, or the path or a saved
+    /// answer says so. A session whose project folder is in none is placed by the first folder it
+    /// worked in that is.
+    pub repository: bool,
 }
 
 /// A linked worktree, to tell its sessions apart from the rest of the repository's.
@@ -86,12 +107,15 @@ pub struct Worktree {
     pub name: String,
     /// The branch checked out in it, when `HEAD` names one.
     pub branch: Option<String>,
-    git_dir: PathBuf,
+    /// Where its `HEAD` is read again; `None` when the worktree is known only from its path or a
+    /// saved answer.
+    git_dir: Option<PathBuf>,
 }
 
-/// Whether `folder` is a linked git worktree, and of which main worktree (module documentation).
-/// Reads at most four small files and never runs `git`. `Ok(None)` is a definite "no"; a read that
-/// failed for a reason that may pass is [`Unreadable`].
+/// Whether `folder` is itself a linked git worktree, and of which main worktree (module
+/// documentation). Reads at most four small files and never runs `git`, nor looks at the
+/// folder's parents. `Ok(None)` is a definite "no"; a read that failed for a reason that may pass
+/// is [`Unreadable`].
 ///
 /// # Errors
 ///
@@ -100,15 +124,23 @@ pub fn linked_worktree(folder: &Path) -> Result<Option<LinkedWorktree>, Unreadab
     if !folder.is_absolute() {
         return Ok(None);
     }
-    let Some(line) = read_line(&folder.join(".git"))? else {
+    let Some(git_dir) = git_file_target(folder)? else {
         return Ok(None);
     };
-    let Some(git_dir) = line
-        .strip_prefix("gitdir:")
-        .and_then(|path| resolve(folder, path.trim()))
-    else {
-        return Ok(None);
-    };
+    linked_through(folder, git_dir)
+}
+
+/// The git directory `<folder>/.git` names when it is a regular file holding `gitdir: <path>`.
+/// `None` when it is missing, not a regular file, or malformed.
+fn git_file_target(folder: &Path) -> Result<Option<PathBuf>, Unreadable> {
+    Ok(read_line(&folder.join(".git"))?.and_then(|line| {
+        line.strip_prefix("gitdir:")
+            .and_then(|path| resolve(folder, path.trim()))
+    }))
+}
+
+/// Whether `folder`, whose `.git` file names `git_dir`, is a linked worktree.
+fn linked_through(folder: &Path, git_dir: PathBuf) -> Result<Option<LinkedWorktree>, Unreadable> {
     // A submodule's git directory has no `commondir`: it shares nothing.
     let Some(common) =
         read_line(&git_dir.join("commondir"))?.and_then(|common| resolve(&git_dir, &common))
@@ -132,54 +164,248 @@ pub fn linked_worktree(folder: &Path) -> Result<Option<LinkedWorktree>, Unreadab
     }))
 }
 
-/// Where Home puts `folder`: under its main worktree when it is a linked worktree, else on its own.
+/// Where the walk up from a folder stops looking for its repository's root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bounds {
+    /// The home directory, with symlinks resolved: the walk never looks at it or above it, unless
+    /// it starts there (a dotfiles repository at home would otherwise take every folder in it).
+    pub home: Option<PathBuf>,
+    /// How many folders up the walk goes at most ([`MAX_WALK_UP`]).
+    pub max_depth: usize,
+}
+
+impl Bounds {
+    /// The user's home directory and [`MAX_WALK_UP`]. The home directory is read once.
+    #[must_use]
+    pub fn from_env() -> Self {
+        static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let home = HOME.get_or_init(|| {
+            std::env::home_dir().map(|home| std::fs::canonicalize(&home).unwrap_or(home))
+        });
+        Self {
+            home: home.clone(),
+            max_depth: MAX_WALK_UP,
+        }
+    }
+}
+
+/// Where Home puts `folder` (module documentation), within the user's home directory and
+/// [`MAX_WALK_UP`] ([`Bounds::from_env`]).
 ///
 /// # Errors
 ///
-/// Where Home puts `folder`: under its main worktree when it is a linked worktree, else on its own.
+/// As [`resolve_folder_within`].
+pub fn resolve_folder(folder: &Path) -> Result<Resolution, Unreadable> {
+    resolve_folder_within(folder, &Bounds::from_env())
+}
+
+/// Where Home puts `folder`: under its repository's main worktree when it is in a repository,
+/// else on its own (module documentation). The walk up stays within `bounds`.
 ///
 /// A relative folder is taken as written and never touches the disk (it would be resolved against
 /// the app's own working directory). Whether an absolute folder exists is asked first, by the
 /// same call that resolves its symlinks, so a folder that appears meanwhile (a volume mounting) is
 /// read whole by the calls after it and never kept as a plain folder: a missing folder is reported
-/// as [`Resolution::missing`].
+/// as [`Resolution::missing`], placed by its path alone ([`claude_code_worktree`]).
 ///
 /// # Errors
 ///
-/// [`Unreadable`] when [`linked_worktree`] could not tell, or when resolving the folder's
-/// symlinks failed for a reason other than the folder being gone.
-pub fn resolve_folder(folder: &Path) -> Result<Resolution, Unreadable> {
+/// [`Unreadable`] when a file on the way could not be read for a reason other than its absence,
+/// or when resolving the folder's symlinks failed for a reason other than the folder being gone.
+pub fn resolve_folder_within(folder: &Path, bounds: &Bounds) -> Result<Resolution, Unreadable> {
     let as_written = |missing| Resolution {
         key: normalize(folder),
         path: folder.to_path_buf(),
         worktree: None,
         missing,
+        repository: false,
     };
     if !folder.is_absolute() {
         return Ok(as_written(false));
     }
-    let Some(own_key) = group_key(folder)? else {
-        return Ok(as_written(true));
+    let Some(canonical) = group_key(folder)? else {
+        let by_path = claude_code_worktree(folder, bounds)?;
+        return Ok(by_path.map_or_else(
+            || as_written(true),
+            |resolution| Resolution {
+                missing: true,
+                ..resolution
+            },
+        ));
     };
-    let Some(linked) = linked_worktree(folder)? else {
-        return Ok(Resolution {
-            key: own_key,
+    let Some(root) = find_root(&canonical, bounds)? else {
+        // In no repository on disk: the path may still say which one it belonged to.
+        return Ok(claude_code_worktree(folder, bounds)?.unwrap_or(Resolution {
+            key: canonical,
             ..as_written(false)
-        });
+        }));
     };
-    let key = group_key(&linked.main)?.unwrap_or_else(|| normalize(&linked.main));
-    Ok(Resolution {
-        key,
-        path: linked.main,
+    match root {
+        Root::Main(root) => Ok(Resolution {
+            path: shown_root(folder, &canonical, &root),
+            key: root,
+            worktree: None,
+            missing: false,
+            repository: true,
+        }),
+        Root::Linked(root, linked) => Ok(Resolution {
+            key: group_key(&linked.main)?.unwrap_or_else(|| normalize(&linked.main)),
+            path: linked.main,
+            worktree: Some(Worktree {
+                name: root
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                branch: linked.branch,
+                git_dir: Some(linked.git_dir),
+            }),
+            missing: false,
+            repository: true,
+        }),
+        Root::Broken => Ok(claude_code_worktree(folder, bounds)?.unwrap_or(Resolution {
+            key: canonical,
+            ..as_written(false)
+        })),
+    }
+}
+
+/// The nearest folder with a `.git`, from a folder up.
+enum Root {
+    /// The repository's main worktree (a `.git` directory), or a repository of its own (a
+    /// submodule, a bare repository's worktree).
+    Main(PathBuf),
+    /// A linked worktree, at this folder.
+    Linked(PathBuf, LinkedWorktree),
+    /// A `.git` file that is malformed or names a git directory that is gone: git stops there
+    /// and finds no repository.
+    Broken,
+}
+
+/// Walks up from `start` (absolute, symlinks resolved) to the nearest folder with a `.git`, as
+/// git does, within `bounds` and on `start`'s volume. `None` when there is none.
+fn find_root(start: &Path, bounds: &Bounds) -> Result<Option<Root>, Unreadable> {
+    let Some(volume) = device(start)? else {
+        return Ok(None);
+    };
+    let mut dir = start;
+    for depth in 0..=bounds.max_depth {
+        match dot_git(dir)? {
+            DotGit::Directory => return Ok(Some(Root::Main(dir.to_path_buf()))),
+            DotGit::File => {
+                let Some(git_dir) = git_file_target(dir)?.filter(|git_dir| {
+                    // Unreadable reads as "there": the read after it says so for good.
+                    is_dir(git_dir).unwrap_or(true)
+                }) else {
+                    return Ok(Some(Root::Broken));
+                };
+                return Ok(Some(match linked_through(dir, git_dir)? {
+                    Some(linked) => Root::Linked(dir.to_path_buf(), linked),
+                    None => Root::Main(dir.to_path_buf()),
+                }));
+            }
+            DotGit::None => {}
+        }
+        let Some(parent) = dir.parent() else {
+            break;
+        };
+        let at_home = |path: &Path| bounds.home.as_deref() == Some(path);
+        if depth == bounds.max_depth || at_home(dir) || at_home(parent) {
+            break;
+        }
+        // Another volume mounted here: git does not cross it either.
+        if device(parent)? != Some(volume) {
+            break;
+        }
+        dir = parent;
+    }
+    Ok(None)
+}
+
+/// What `<dir>/.git` is, by `stat` alone: nothing is opened.
+enum DotGit {
+    Directory,
+    File,
+    /// Missing, or something git passes over (a FIFO, a socket).
+    None,
+}
+
+fn dot_git(dir: &Path) -> Result<DotGit, Unreadable> {
+    match dir.join(".git").metadata() {
+        Ok(metadata) if metadata.is_dir() => Ok(DotGit::Directory),
+        Ok(metadata) if metadata.is_file() => Ok(DotGit::File),
+        Ok(_) => Ok(DotGit::None),
+        Err(error) if definitely_missing(&error) => Ok(DotGit::None),
+        Err(_) => Err(Unreadable),
+    }
+}
+
+/// The volume `path` is on; `None` when it is gone.
+fn device(path: &Path) -> Result<Option<u64>, Unreadable> {
+    match path.metadata() {
+        Ok(metadata) => Ok(Some(metadata.dev())),
+        Err(error) if definitely_missing(&error) => Ok(None),
+        Err(_) => Err(Unreadable),
+    }
+}
+
+/// The repository root `root` (a parent of `canonical`, the folder with symlinks resolved), as
+/// `folder` was written: the folder with as many components taken off as lie between the root
+/// and the folder, when the written path ends with them; else the root itself.
+fn shown_root(folder: &Path, canonical: &Path, root: &Path) -> PathBuf {
+    let written = normalize(folder);
+    let Ok(below) = canonical.strip_prefix(root) else {
+        return root.to_path_buf();
+    };
+    if !written.ends_with(below) {
+        return root.to_path_buf();
+    }
+    let mut shown = written.as_path();
+    for _ in below.components() {
+        let Some(parent) = shown.parent() else {
+            return root.to_path_buf();
+        };
+        shown = parent;
+    }
+    shown.to_path_buf()
+}
+
+/// Where a folder under a Claude Code worktree (`<repo>/.claude/worktrees/<name>`, at any depth)
+/// belongs by its path alone: to `<repo>`, as that resolves (it may itself be in a worktree),
+/// with `<name>` as the worktree. For when the disk cannot tell: the worktree was deleted, or its
+/// git files were. The innermost such worktree wins. `None` for any other path.
+///
+/// # Errors
+///
+/// [`Unreadable`] when `<repo>` could not be resolved now.
+pub fn claude_code_worktree(
+    folder: &Path,
+    bounds: &Bounds,
+) -> Result<Option<Resolution>, Unreadable> {
+    let folder = normalize(folder);
+    let parts: Vec<Component<'_>> = folder.components().collect();
+    let Some(at) = parts.windows(3).rposition(|window| {
+        window[0].as_os_str() == ".claude"
+            && window[1].as_os_str() == "worktrees"
+            && matches!(window[2], Component::Normal(_))
+    }) else {
+        return Ok(None);
+    };
+    let repo: PathBuf = parts[..at].iter().collect();
+    if !repo.is_absolute() || repo.parent().is_none() {
+        return Ok(None);
+    }
+    let name = parts[at + 2].as_os_str().to_string_lossy().into_owned();
+    let repo = resolve_folder_within(&repo, bounds)?;
+    Ok(Some(Resolution {
+        key: repo.key,
+        path: repo.path,
         worktree: Some(Worktree {
-            name: folder
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-            branch: linked.branch,
-            git_dir: linked.git_dir,
+            name,
+            branch: None,
+            git_dir: None,
         }),
         missing: false,
-    })
+        repository: true,
+    }))
 }
 
 /// An absolute folder with its symlinks resolved, or `None` when it does not exist. Any other
@@ -286,6 +512,60 @@ fn normalize(path: &Path) -> PathBuf {
     normal
 }
 
+/// A folder's answer, as [`Memory`] keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// [`Resolution::key`].
+    pub key: PathBuf,
+    /// [`Resolution::path`].
+    pub path: PathBuf,
+    /// The worktree's name, when the folder was in a linked worktree.
+    pub worktree: Option<String>,
+    /// [`Resolution::repository`].
+    pub repository: bool,
+}
+
+impl From<&Resolution> for Saved {
+    fn from(resolution: &Resolution) -> Self {
+        Self {
+            key: resolution.key.clone(),
+            path: resolution.path.clone(),
+            worktree: resolution
+                .worktree
+                .as_ref()
+                .map(|worktree| worktree.name.clone()),
+            repository: resolution.repository,
+        }
+    }
+}
+
+impl Saved {
+    /// The answer to show for a folder that is gone.
+    fn shown_missing(self) -> Resolution {
+        Resolution {
+            key: self.key,
+            path: self.path,
+            worktree: self.worktree.map(|name| Worktree {
+                name,
+                branch: None,
+                git_dir: None,
+            }),
+            missing: true,
+            repository: self.repository,
+        }
+    }
+}
+
+/// Where [`Worktrees`] keeps folders' definite answers across restarts, so a folder deleted since
+/// (a worktree removed after its session) keeps its card. Called on resolver threads only, never
+/// on a caller's; a failure is the implementation's to log, and reads as nothing saved.
+pub trait Memory: Send + Sync {
+    /// The answer saved for `folder`, if any.
+    fn recall(&self, folder: &Path) -> Option<Saved>;
+    /// Saves `folder`'s answer, replacing any saved before.
+    fn remember(&self, folder: &Path, saved: &Saved);
+}
+
 /// What is known about a folder.
 #[derive(Debug, Clone)]
 enum Entry {
@@ -345,6 +625,7 @@ struct Shared {
     retry_after: Duration,
     missing_retry_after: Duration,
     resolve: Resolver,
+    memory: Option<Box<dyn Memory>>,
 }
 
 impl Shared {
@@ -369,6 +650,10 @@ impl Shared {
 ///   again [`RETRY_AFTER`] later, and one that does not exist (perhaps on a volume not mounted
 ///   yet) [`MISSING_RETRY_AFTER`] later, by the resolver threads themselves, without waiting for
 ///   a caller to ask.
+/// - With a [`Memory`] ([`Self::start_remembering`]), definite answers for absolute folders are
+///   saved too. A folder that does not exist, or cannot be read now, shows its saved answer
+///   when that places it in a repository, ahead of what its path alone says; a definite answer
+///   from the disk replaces the saved one.
 pub struct Worktrees {
     shared: Arc<Shared>,
     /// `None` for [`Self::inert`].
@@ -400,6 +685,12 @@ impl Worktrees {
         Self::start_with(resolve_folder, RETRY_AFTER)
     }
 
+    /// [`Self::start`], saving definite answers in `memory` and falling back on them (see above).
+    #[must_use]
+    pub fn start_remembering(memory: impl Memory + 'static) -> Self {
+        Self::start_with_memory(resolve_folder, RETRY_AFTER, Some(Box::new(memory)))
+    }
+
     /// Resolves nothing and never touches the disk: every folder stays unknown.
     #[must_use]
     pub fn inert() -> Self {
@@ -410,6 +701,7 @@ impl Worktrees {
                 retry_after: RETRY_AFTER,
                 missing_retry_after: MISSING_RETRY_AFTER,
                 resolve: resolve_folder,
+                memory: None,
             }),
             queue: None,
             _alive: Arc::new(()),
@@ -421,12 +713,24 @@ impl Worktrees {
     #[doc(hidden)]
     #[must_use]
     pub fn start_with(resolve: Resolver, retry_after: Duration) -> Self {
+        Self::start_with_memory(resolve, retry_after, None)
+    }
+
+    /// [`Self::start_with`], with a [`Memory`]. For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn start_with_memory(
+        resolve: Resolver,
+        retry_after: Duration,
+        memory: Option<Box<dyn Memory>>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             notify: OnceLock::new(),
             retry_after,
             missing_retry_after: missing_retry_after(retry_after),
             resolve,
+            memory,
         });
         let (sender, receiver) = mpsc::channel::<PathBuf>();
         let receiver = Arc::new(Mutex::new(receiver));
@@ -577,11 +881,15 @@ fn work(shared: &Shared, folder: &Path) {
     let previous = shared.lock().entries.get(folder).cloned();
     let next = match &previous {
         Some(Entry::Known(resolution)) => {
-            let Some(worktree) = &resolution.worktree else {
+            let Some(git_dir) = resolution
+                .worktree
+                .as_ref()
+                .and_then(|worktree| worktree.git_dir.as_ref())
+            else {
                 return;
             };
             // A branch that cannot be read now keeps the one shown.
-            let Ok(branch) = branch(&worktree.git_dir) else {
+            let Ok(branch) = branch(git_dir) else {
                 return;
             };
             let mut updated = resolution.clone();
@@ -591,17 +899,24 @@ fn work(shared: &Shared, folder: &Path) {
             Entry::Known(updated)
         }
         Some(Entry::Waiting { .. }) | None => match (shared.resolve)(folder) {
-            // A folder that does not exist may be on a volume not mounted yet: shown as written,
-            // and looked at again later rather than kept.
+            // A folder that does not exist may be on a volume not mounted yet, or deleted: shown
+            // by its saved answer, else by its path, and looked at again later rather than kept.
             Ok(resolution) if resolution.missing => Entry::Waiting {
                 due: Instant::now() + shared.missing_retry_after,
-                meanwhile: Some(resolution),
+                meanwhile: Some(saved(shared, folder).unwrap_or(resolution)),
             },
-            Ok(resolution) => Entry::Known(resolution),
-            // Unreadable for now: whatever was shown stays shown.
+            Ok(resolution) => {
+                remember(shared, folder, &resolution);
+                Entry::Known(resolution)
+            }
+            // Unreadable for now: whatever was shown stays shown, else the saved answer.
             Err(Unreadable) => Entry::Waiting {
                 due: Instant::now() + shared.retry_after,
-                meanwhile: previous.as_ref().and_then(Entry::shown).cloned(),
+                meanwhile: previous
+                    .as_ref()
+                    .and_then(Entry::shown)
+                    .cloned()
+                    .or_else(|| saved(shared, folder)),
             },
         },
     };
@@ -615,6 +930,30 @@ fn work(shared: &Shared, folder: &Path) {
     }
     if changed && let Some(notify) = shared.notify.get() {
         notify(folder);
+    }
+}
+
+/// The saved answer for `folder`, when it places the folder in a repository.
+fn saved(shared: &Shared, folder: &Path) -> Option<Resolution> {
+    shared
+        .memory
+        .as_ref()?
+        .recall(folder)
+        .filter(|saved| saved.repository)
+        .map(Saved::shown_missing)
+}
+
+/// Saves a definite answer for an absolute folder, unless the same one is saved already.
+fn remember(shared: &Shared, folder: &Path, resolution: &Resolution) {
+    let Some(memory) = &shared.memory else {
+        return;
+    };
+    if !folder.is_absolute() {
+        return;
+    }
+    let answer = Saved::from(resolution);
+    if memory.recall(folder).as_ref() != Some(&answer) {
+        memory.remember(folder, &answer);
     }
 }
 

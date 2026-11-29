@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use super::{
-    LinkedWorktree, RESOLVER_THREADS, Resolution, Unreadable, Worktrees, group_key,
-    linked_worktree, resolve_folder,
+    Bounds, LinkedWorktree, Memory, RESOLVER_THREADS, Resolution, Saved, Unreadable, Worktrees,
+    group_key, linked_worktree, resolve_folder, resolve_folder_within,
 };
+use crate::store::FolderMemory;
 
 /// Long enough for the resolver thread on a loaded machine; tests only wait this long on failure.
 const WAIT: Duration = Duration::from_secs(10);
@@ -706,4 +707,402 @@ fn worktrees_made_by_git_resolve() {
     let nested = resolve_folder(&main.join(".claude/worktrees/x")).unwrap();
     assert_eq!(nested.key, key);
     assert_eq!(nested.worktree.and_then(|worktree| worktree.branch), None);
+
+    // Folders inside each, as git finds them.
+    for (folder, name) in [
+        (
+            root.path().join("repos/app-feature/services/api"),
+            "app-feature",
+        ),
+        (main.join(".claude/worktrees/x/services/api"), "x"),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        let inside = resolve_folder(&folder).unwrap();
+        assert_eq!(inside.key, key, "{}", folder.display());
+        assert_eq!(worktree_name(&inside), Some(name));
+    }
+    let docs = main.join("docs/design");
+    fs::create_dir_all(&docs).unwrap();
+    let inside = resolve_folder(&docs).unwrap();
+    assert_eq!(
+        (inside.key, inside.path, inside.worktree),
+        (key, main, None)
+    );
+}
+
+fn worktree_name(resolution: &Resolution) -> Option<&str> {
+    resolution
+        .worktree
+        .as_ref()
+        .map(|worktree| worktree.name.as_str())
+}
+
+/// No home directory in the way, and room to walk up.
+fn unbounded() -> Bounds {
+    Bounds {
+        home: None,
+        max_depth: super::MAX_WALK_UP,
+    }
+}
+
+#[test]
+fn a_subfolder_of_the_main_checkout_belongs_to_it() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let folder = existing(&main, "docs/design/x");
+
+    let resolution = resolve_folder_within(&folder, &unbounded()).unwrap();
+    assert_eq!(resolution.key, group_key(&main).unwrap().unwrap());
+    assert_eq!(resolution.path, main, "the root, as the folder was written");
+    assert_eq!(resolution.worktree, None);
+    assert!(resolution.repository && !resolution.missing);
+
+    // Through a symlinked parent, the root is still shown as written.
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(root.path().join("repos"), &link).unwrap();
+    let via_link = resolve_folder_within(&link.join("app/docs/design/x"), &unbounded()).unwrap();
+    assert_eq!(via_link.key, resolution.key);
+    assert_eq!(via_link.path, link.join("app"));
+}
+
+#[test]
+fn a_subfolder_of_a_sibling_worktree_belongs_to_the_main_worktree() {
+    let root = TempDir::new().unwrap();
+    let (main, folder, _) = sibling(root.path(), "feature/login");
+    let inside = existing(&folder, "services/api");
+
+    let resolution = resolve_folder_within(&inside, &unbounded()).unwrap();
+    assert_eq!(resolution.key, group_key(&main).unwrap().unwrap());
+    assert_eq!(resolution.path, main);
+    assert_eq!(worktree_name(&resolution), Some("app-feature"));
+    assert_eq!(
+        resolution.worktree.unwrap().branch.as_deref(),
+        Some("feature/login")
+    );
+}
+
+/// A Claude Code worktree `<main>/.claude/worktrees/x` with a relative `gitdir`.
+fn claude_worktree(main: &Path) -> PathBuf {
+    let folder = main.join(".claude/worktrees/x");
+    add_worktree(
+        main,
+        "x",
+        &folder,
+        "../../../.git/worktrees/x",
+        "ref: refs/heads/x-branch\n",
+    );
+    folder
+}
+
+#[test]
+fn a_subfolder_of_a_claude_code_worktree_belongs_to_its_repository() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let folder = claude_worktree(&main);
+    let inside = existing(&folder, "services/api");
+
+    let resolution = resolve_folder_within(&inside, &unbounded()).unwrap();
+    assert_eq!(resolution.key, group_key(&main).unwrap().unwrap());
+    assert_eq!(worktree_name(&resolution), Some("x"));
+    assert_eq!(
+        resolution.worktree.unwrap().branch.as_deref(),
+        Some("x-branch")
+    );
+}
+
+#[test]
+fn a_deleted_claude_code_worktree_belongs_to_its_repository_by_its_path() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let key = group_key(&main).unwrap().unwrap();
+    for folder in [
+        main.join(".claude/worktrees/x"),
+        main.join(".claude/worktrees/x/services/api"),
+    ] {
+        let resolution = resolve_folder_within(&folder, &unbounded()).unwrap();
+        assert_eq!(resolution.key, key, "{}", folder.display());
+        assert_eq!(resolution.path, main);
+        assert_eq!(worktree_name(&resolution), Some("x"));
+        assert!(resolution.missing && resolution.repository);
+    }
+
+    // Still there, but its git files are gone (`git worktree prune`): the path still tells.
+    let pruned = claude_worktree(&main);
+    fs::remove_dir_all(main.join(".git/worktrees/x")).unwrap();
+    let resolution = resolve_folder_within(&pruned, &unbounded()).unwrap();
+    assert_eq!(
+        (resolution.key.as_path(), worktree_name(&resolution)),
+        (key.as_path(), Some("x"))
+    );
+    assert!(!resolution.missing);
+
+    // The repository itself is gone: grouped under where it was.
+    let gone = root.path().join("repos/gone/.claude/worktrees/y/src");
+    let resolution = resolve_folder_within(&gone, &unbounded()).unwrap();
+    assert_eq!(resolution.key, root.path().join("repos/gone"));
+    assert_eq!(worktree_name(&resolution), Some("y"));
+
+    // Not a worktree path: as written.
+    for path in [
+        ".claude/worktrees",
+        ".claude/worktrees-x/y",
+        "claude/worktrees/x",
+    ] {
+        let folder = root.path().join("repos/other").join(path);
+        let resolution = resolve_folder_within(&folder, &unbounded()).unwrap();
+        assert_eq!(resolution.key, folder, "{path}");
+        assert!(!resolution.repository);
+    }
+}
+
+#[test]
+fn the_walk_up_stops_at_the_depth_cap() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let deep = existing(&main, "a/b/c/d");
+    let at = |max_depth| {
+        resolve_folder_within(
+            &deep,
+            &Bounds {
+                home: None,
+                max_depth,
+            },
+        )
+        .unwrap()
+    };
+    let short = at(3);
+    assert_eq!(
+        short.key,
+        group_key(&deep).unwrap().unwrap(),
+        "four up: not reached"
+    );
+    assert!(!short.repository);
+    let enough = at(4);
+    assert_eq!(enough.key, group_key(&main).unwrap().unwrap());
+    assert!(enough.repository);
+}
+
+#[test]
+fn the_walk_up_never_looks_at_the_home_directory_or_above() {
+    // A dotfiles repository at home, and one above it: neither takes the folders below home.
+    let root = TempDir::new().unwrap();
+    let above = root.path().join("users");
+    write(&above.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let home = above.join("someone");
+    write(&home.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let folder = existing(&home, "notes/today");
+    let bounds = Bounds {
+        home: Some(group_key(&home).unwrap().unwrap()),
+        max_depth: super::MAX_WALK_UP,
+    };
+
+    let resolution = resolve_folder_within(&folder, &bounds).unwrap();
+    assert_eq!(resolution.key, group_key(&folder).unwrap().unwrap());
+    assert!(!resolution.repository);
+
+    // A session at home itself is in the dotfiles repository.
+    let at_home = resolve_folder_within(&home, &bounds).unwrap();
+    assert_eq!(at_home.key, bounds.home.clone().unwrap());
+    assert!(at_home.repository);
+
+    // A repository below home is found as usual.
+    let main = main_repo(&home);
+    let inside = existing(&main, "src");
+    assert_eq!(
+        resolve_folder_within(&inside, &bounds).unwrap().key,
+        group_key(&main).unwrap().unwrap()
+    );
+}
+
+/// Runs `resolve_folder_within` on another thread and fails if it does not return within
+/// [`WAIT`].
+fn resolve_within_wait(folder: &Path) -> Result<Resolution, Unreadable> {
+    let (sender, receiver) = mpsc::channel();
+    let folder = folder.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(resolve_folder_within(&folder, &unbounded()));
+    });
+    receiver.recv_timeout(WAIT).expect("resolution hung")
+}
+
+#[test]
+fn a_fifo_in_an_ancestors_git_is_passed_over_without_hanging() {
+    // `<main>/pkg/.git` is a FIFO: git passes over it and finds `<main>`. Opening it for reading
+    // would block until a writer appears; it is only ever looked at with `stat`.
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    mkfifo(&main.join("pkg/.git"));
+    let folder = existing(&main, "pkg/src");
+    let resolution = resolve_within_wait(&folder).unwrap();
+    assert_eq!(resolution.key, group_key(&main).unwrap().unwrap());
+
+    // With no repository above it, the folder stands for itself.
+    let lonely = root.path().join("lonely");
+    mkfifo(&lonely.join(".git"));
+    let inside = existing(&lonely, "src");
+    let resolution = resolve_within_wait(&inside).unwrap();
+    assert!(!resolution.repository);
+}
+
+/// Folders' answers kept in memory, as the app's [`FolderMemory`] keeps them on disk.
+#[derive(Default)]
+struct Remembered(std::sync::Mutex<std::collections::HashMap<PathBuf, Saved>>);
+
+impl Memory for Remembered {
+    fn recall(&self, folder: &Path) -> Option<Saved> {
+        self.0.lock().unwrap().get(folder).cloned()
+    }
+    fn remember(&self, folder: &Path, saved: &Saved) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(folder.to_path_buf(), saved.clone());
+    }
+}
+
+/// Waits until `worktrees` shows `folder` with an answer `done` accepts.
+fn wait_until(
+    worktrees: &Worktrees,
+    folder: &Path,
+    done: impl Fn(&Resolution) -> bool,
+) -> Resolution {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(resolution) = worktrees.get(folder).filter(|resolution| done(resolution)) {
+            return resolution;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no such answer for {}",
+            folder.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_deleted_sibling_worktree_keeps_its_saved_answer_across_a_reopen() {
+    let root = TempDir::new().unwrap();
+    let (main, folder, git_dir) = sibling(root.path(), "feature");
+    let inside = existing(&folder, "services/api");
+    let key = group_key(&main).unwrap().unwrap();
+    let database = root.path().join("data/folders.db");
+    let remembering = || {
+        Worktrees::start_with_memory(
+            resolve_folder,
+            Duration::from_millis(20),
+            Some(Box::new(FolderMemory::at(database.clone()))),
+        )
+    };
+
+    let worktrees = remembering();
+    for folder in [&folder, &inside] {
+        let resolution = wait_until(&worktrees, folder, |_| true);
+        assert_eq!(resolution.key, key);
+    }
+    drop(worktrees);
+
+    // The worktree is removed (`git worktree remove`), then the app restarts.
+    fs::remove_dir_all(&folder).unwrap();
+    fs::remove_dir_all(&git_dir).unwrap();
+    let worktrees = remembering();
+    for folder in [&folder, &inside] {
+        let resolution = wait_until(&worktrees, folder, |_| true);
+        assert_eq!(resolution.key, key, "{}", folder.display());
+        assert_eq!(resolution.path, main);
+        assert_eq!(worktree_name(&resolution), Some("app-feature"));
+        assert!(resolution.missing && resolution.repository);
+    }
+
+    // The folder comes back as a plain folder: the disk's definite answer wins, and is saved.
+    fs::create_dir_all(&folder).unwrap();
+    let own = group_key(&folder).unwrap().unwrap();
+    let plain = wait_until(&worktrees, &folder, |resolution| !resolution.missing);
+    assert_eq!(
+        (plain.key.as_path(), plain.repository),
+        (own.as_path(), false)
+    );
+    drop(worktrees);
+    let saved = FolderMemory::at(database.clone()).recall(&folder).unwrap();
+    assert_eq!((saved.key, saved.repository), (own, false));
+}
+
+#[test]
+fn a_saved_answer_comes_before_the_path_and_never_before_the_disk() {
+    let root = TempDir::new().unwrap();
+    let main = main_repo(root.path());
+    let other = main_repo(&root.path().join("elsewhere"));
+    let folder = main.join(".claude/worktrees/x");
+    // Saved: the folder was in another repository (a worktree moved by hand).
+    let memory = Remembered::default();
+    memory.remember(
+        &folder,
+        &Saved {
+            key: other.clone(),
+            path: other.clone(),
+            worktree: Some("x".to_owned()),
+            repository: true,
+        },
+    );
+    let worktrees = Worktrees::start_with_memory(
+        resolve_folder,
+        Duration::from_millis(20),
+        Some(Box::new(memory)),
+    );
+    let missing = wait_until(&worktrees, &folder, |_| true);
+    assert_eq!(
+        (missing.key.as_path(), missing.missing),
+        (other.as_path(), true)
+    );
+
+    // It exists again, as a worktree of `main`: the disk wins.
+    claude_worktree(&main);
+    let resolved = wait_until(&worktrees, &folder, |resolution| !resolution.missing);
+    assert_eq!(resolved.key, group_key(&main).unwrap().unwrap());
+}
+
+#[test]
+fn saved_answers_survive_a_reopen_and_skip_paths_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = TempDir::new().unwrap();
+    let database = root.path().join("data/folders.db");
+    let folder = Path::new("/repos/app-feature/src");
+    let saved = Saved {
+        key: PathBuf::from("/repos/app"),
+        path: PathBuf::from("/repos/app"),
+        worktree: Some("app-feature".to_owned()),
+        repository: true,
+    };
+    FolderMemory::at(database.clone()).remember(folder, &saved);
+    let reopened = FolderMemory::at(database.clone());
+    assert_eq!(reopened.recall(folder), Some(saved.clone()));
+    let replaced = Saved {
+        worktree: None,
+        ..saved
+    };
+    reopened.remember(folder, &replaced);
+    assert_eq!(reopened.recall(folder), Some(replaced.clone()));
+
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/repos/\xff"));
+    reopened.remember(odd, &replaced);
+    assert_eq!(reopened.recall(odd), None);
+    assert_eq!(
+        fs::metadata(root.path().join("data"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    // A database this build cannot read is left alone: nothing is recalled.
+    let newer = root.path().join("newer.db");
+    rusqlite::Connection::open(&newer)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let refused = FolderMemory::at(newer);
+    assert_eq!(refused.recall(folder), None);
+    refused.remember(folder, &replaced);
+    assert_eq!(refused.recall(folder), None);
 }

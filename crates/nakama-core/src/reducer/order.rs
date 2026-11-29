@@ -161,3 +161,49 @@ impl<T: Clone> StartFact<T> {
         self.first.set_first(value.clone(), at);
     }
 }
+
+/// The distinct values a session's events carried, such as the folders it worked in, each with
+/// the oldest event that carried it, oldest first.
+///
+/// Only the [`FirstSeen::CAP`] oldest are kept. Which ones those are, and their order, is the same
+/// whatever order the events arrive in: values are ordered by their oldest event, then by value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstSeen<T> {
+    values: Vec<(T, OrderKey)>,
+}
+
+impl<T> Default for FirstSeen<T> {
+    fn default() -> Self {
+        Self { values: Vec::new() }
+    }
+}
+
+impl<T: Clone + Ord> FirstSeen<T> {
+    /// How many values are kept.
+    pub const CAP: usize = 16;
+
+    /// The values, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.values.iter().map(|(value, _)| value)
+    }
+
+    /// Records the value an event carried, if any.
+    pub(crate) fn add(&mut self, value: Option<&T>, at: OrderKey) {
+        let Some(value) = value else {
+            return;
+        };
+        if let Some(index) = self.values.iter().position(|(seen, _)| seen == value) {
+            if self.values[index].1 <= at {
+                return;
+            }
+            self.values.remove(index);
+        }
+        let index = self
+            .values
+            .partition_point(|(seen, key)| (*key, seen) < (at, value));
+        if index < Self::CAP {
+            self.values.insert(index, (value.clone(), at));
+            self.values.truncate(Self::CAP);
+        }
+    }
+}

@@ -9,7 +9,9 @@
 //! an event goes out, so an event always carries each session's newest state and the newest
 //! answer about its project folder. A session is sent again when its folder's answer arrives
 //! ([`Change::Resolved`]), from that kept state, without reading the store; a folder → sessions
-//! index finds them.
+//! index finds them. A session is indexed under every folder its place depends on: its project
+//! folder, and the folders it worked in, one of which takes the project folder's place when that
+//! is in no repository.
 //!
 //! Time comes from [`tokio::time`], so tests run it in virtual time with a paused clock.
 
@@ -42,13 +44,13 @@ pub enum Change {
 
 /// Emits the changes from `changes` through `emit`, at most one event per `interval`, until the
 /// sending side is dropped and everything it sent has been emitted. Each session's summary is
-/// built through `summarize` when its event goes out; `folder` names the project folder a state's
+/// built through `summarize` when its event goes out; `folder` names the folders a state's
 /// session is indexed under.
 pub async fn run(
     mut changes: UnboundedReceiver<Change>,
     interval: Duration,
     summarize: impl Fn(&SessionState) -> SessionSummary,
-    folder: impl Fn(&SessionState) -> Option<PathBuf>,
+    folder: impl Fn(&SessionState) -> Vec<PathBuf>,
     mut emit: impl FnMut(SessionsChanged),
 ) {
     let mut sessions = Sessions::default();
@@ -82,14 +84,14 @@ pub async fn run(
 struct Sessions {
     states: HashMap<SessionKey, SessionState>,
     by_folder: HashMap<PathBuf, HashSet<SessionKey>>,
-    folder_of: HashMap<SessionKey, PathBuf>,
+    folder_of: HashMap<SessionKey, Vec<PathBuf>>,
     /// Sessions to send, in the order they first changed since the last event.
     pending: Vec<SessionKey>,
     queued: HashSet<SessionKey>,
 }
 
 impl Sessions {
-    fn apply(&mut self, change: Change, folder: impl Fn(&SessionState) -> Option<PathBuf>) {
+    fn apply(&mut self, change: Change, folder: impl Fn(&SessionState) -> Vec<PathBuf>) {
         match change {
             Change::Committed(states) => {
                 for state in states {
@@ -124,7 +126,7 @@ impl Sessions {
     fn keep(
         &mut self,
         state: SessionState,
-        folder: impl Fn(&SessionState) -> Option<PathBuf>,
+        folder: impl Fn(&SessionState) -> Vec<PathBuf>,
         only_if_new: bool,
     ) -> bool {
         let key = state.key().clone();
@@ -133,20 +135,23 @@ impl Sessions {
         {
             return false;
         }
-        if let Some(old) = self.folder_of.remove(&key)
-            && let Some(keys) = self.by_folder.get_mut(&old)
-        {
-            keys.remove(&key);
-            if keys.is_empty() {
-                self.by_folder.remove(&old);
+        for old in self.folder_of.remove(&key).into_iter().flatten() {
+            if let Some(keys) = self.by_folder.get_mut(&old) {
+                keys.remove(&key);
+                if keys.is_empty() {
+                    self.by_folder.remove(&old);
+                }
             }
         }
-        if let Some(path) = folder(&state) {
+        let paths = folder(&state);
+        for path in &paths {
             self.by_folder
                 .entry(path.clone())
                 .or_default()
                 .insert(key.clone());
-            self.folder_of.insert(key.clone(), path);
+        }
+        if !paths.is_empty() {
+            self.folder_of.insert(key.clone(), paths);
         }
         self.states.insert(key, state);
         true

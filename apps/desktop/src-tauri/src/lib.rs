@@ -71,9 +71,16 @@ pub fn run() {
             app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {
                 // The server has opened the database and brought it up to date.
-                // Resolves project folders (git worktrees) on a thread of its own, for the commands
-                // and the change events alike.
-                let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::start());
+                // Resolves project folders (git repositories and worktrees) on threads of their own,
+                // for the commands and the change events alike, and keeps their answers next to
+                // the database (opened on first use, on those threads), so a folder deleted since
+                // keeps its card.
+                let memory = nakama_core::store::FolderMemory::at(
+                    database_path.with_file_name(nakama_core::store::FOLDERS_FILE),
+                );
+                let worktrees = std::sync::Arc::new(
+                    nakama_core::worktree::Worktrees::start_remembering(memory),
+                );
                 let reader = sessions::SessionReader::open(&database_path, worktrees);
                 let handle = app.handle().clone();
                 let on_change = sessions::changes(&reader, move |changed: sessions::SessionsChanged| {

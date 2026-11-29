@@ -9,7 +9,7 @@ use nakama_schema::{
 use serde::{Deserialize, Serialize};
 
 use super::is_end_of_turn;
-use super::order::{Fact, OrderKey, StartFact};
+use super::order::{Fact, FirstSeen, OrderKey, StartFact};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -102,6 +102,10 @@ pub struct SessionFacts {
     /// The working directory where the session started: Home's grouping key when no producer
     /// sent a project folder (older helpers, other agents). Never follows `cd`.
     pub start_cwd: StartFact<String>,
+    /// Every working directory the session's events reported, each from its oldest event, oldest
+    /// first: a session whose project folder is in no repository is placed by the first of them
+    /// that is (PRD 07 FR-5).
+    pub cwds: FirstSeen<String>,
     /// The session that started this one.
     pub parent_session: Fact<SessionKey>,
     /// Path of the session's inbox socket.
@@ -144,6 +148,7 @@ impl SessionFacts {
             .set_some(event.project_dir.as_ref(), at, starts_session);
         self.start_cwd
             .set_some(event.cwd.as_ref(), at, starts_session);
+        self.cwds.add(event.cwd.as_ref(), at);
         self.parent_session
             .set_some(event.parent_session.as_ref(), at);
         self.inbox_socket.set_some(event.inbox_socket.as_ref(), at);
