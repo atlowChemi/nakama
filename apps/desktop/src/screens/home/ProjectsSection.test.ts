@@ -9,6 +9,9 @@ import type { ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
 
 let listed: SessionSummary[] = [];
+
+/** A Claude Code session key. */
+const key = (id: string) => ({ source: 'claude-code' as const, id });
 let listCalls = 0;
 let wrapper: VueWrapper | null = null;
 
@@ -379,7 +382,6 @@ describe('ProjectsSection', () => {
   });
 
   describe('sessions started from another one', () => {
-    const key = (id: string) => ({ source: 'claude-code' as const, id });
     const alpha = `${HOME}/work/alpha`;
 
     function linked(): SessionSummary[] {

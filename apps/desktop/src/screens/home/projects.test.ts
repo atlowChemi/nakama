@@ -509,6 +509,10 @@ const shape = (node: SessionNode): Shape =>
 
 const key = (id: string) => ({ source: 'claude-code' as const, id });
 
+/** An ended session, started from `parent` if given. */
+const ended = (id: string, since: number, parent: string | null = null) =>
+  summary(id, { status: 'ended', status_since: since, parent: parent ? key(parent) : null });
+
 describe('groupProjects nesting', () => {
   it('nests a session under the session that started it when both are in one card', () => {
     const sessions = [
@@ -569,8 +573,6 @@ describe('groupProjects nesting', () => {
   });
 
   it('counts an ended row with its ended children as one of the ended rows it shows', () => {
-    const ended = (id: string, since: number, parent: string | null = null) =>
-      summary(id, { status: 'ended', status_since: since, parent: parent ? key(parent) : null });
     const sessions = [
       ended('e1', 100),
       ended('e1-child', 90, 'e1'),
