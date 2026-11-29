@@ -1,7 +1,8 @@
 //! Runs the built `nakama` binary in hook mode (PRD 04 AC-3, AC-4).
 //!
 //! Every run clears the environment and points `HOME` and `NAKAMA_SOCKET` at a temporary
-//! directory, so no test touches the user's real `~/.nakama` or `~/.claude`.
+//! directory, so no test touches the user's real `~/.nakama` or `~/.claude`. `NAKAMA_SOCKET` is
+//! honoured only by debug builds, which is what `cargo test` builds.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixListener;
@@ -144,6 +145,9 @@ fn no_socket_exits_quickly() {
     warm_up();
     let dir = TempDir::new();
     // The default path, `$HOME/.nakama/nakama.sock`, does not exist in the temporary home.
+    // AC-3 says "under 50 ms"; this checks the fastest of three runs, so one run delayed by a busy
+    // CI machine (scheduling, not the helper) does not fail the build. A helper that is slow on
+    // this path is slow on every run and still fails.
     let mut fastest = Duration::MAX;
     for _ in 0..3 {
         let (output, elapsed) = run(helper(&["hook", "Stop"], &dir.0, None), PAYLOAD.as_bytes());
@@ -152,6 +156,27 @@ fn no_socket_exits_quickly() {
     }
     println!("no socket: fastest of 3 runs {fastest:?}");
     assert!(fastest < NO_SOCKET_BUDGET, "took {fastest:?}");
+}
+
+#[test]
+fn default_socket_path_receives_one_batch() {
+    let home = TempDir::new();
+    let nakama_dir = home.0.join(".nakama");
+    std::fs::create_dir(&nakama_dir).unwrap();
+    let received = reading_listener(&nakama_dir.join("nakama.sock"));
+    // No `NAKAMA_SOCKET`: the helper must find `$HOME/.nakama/nakama.sock` itself (Q6).
+    let (output, _) = run(helper(&["hook", "Stop"], &home.0, None), PAYLOAD.as_bytes());
+    assert_silent_success(&output);
+
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let batches: Vec<_> = BatchReader::new(bytes.as_slice())
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(batches.len(), 1);
+    let [Message::SessionEvent(event)] = batches[0].messages.as_slice() else {
+        panic!("expected one message: {batches:?}");
+    };
+    assert_eq!(event.session.id, "session-1");
 }
 
 #[test]

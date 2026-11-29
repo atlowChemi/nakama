@@ -15,10 +15,12 @@ use nakama_schema::framing::encode_batch;
 
 use crate::timeout::run_with_timeout;
 
-/// Environment variable that overrides the socket path.
+/// Environment variable that overrides the socket path, in debug builds only.
 ///
-/// For tests and development builds only: tests point the helper at a socket in a temporary
-/// directory, so they never touch the user's `~/.nakama`. Nakama's installer never sets it.
+/// Tests (`cargo test` builds the debug binary) point the helper at a socket in a temporary
+/// directory, so they never touch the user's `~/.nakama`. Release builds ignore it, so a variable
+/// a developer exported can never send real sessions' events anywhere else.
+#[cfg(debug_assertions)]
 pub const SOCKET_PATH_ENV: &str = "NAKAMA_SOCKET";
 
 /// Longest the helper waits to connect to the socket.
@@ -27,10 +29,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 /// Longest the helper spends writing one batch, from the first byte to the last.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// The socket to send to: [`SOCKET_PATH_ENV`] if set, otherwise `~/.nakama/nakama.sock`.
+/// The socket to send to: `~/.nakama/nakama.sock` (spec question Q6), or, in debug builds only,
+/// `NAKAMA_SOCKET` if set.
 ///
-/// `None` when neither the override nor `HOME` is set.
+/// `None` when `HOME` is not set and there is no override.
 pub fn socket_path() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os(SOCKET_PATH_ENV).filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
