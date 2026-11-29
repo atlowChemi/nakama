@@ -90,9 +90,11 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   its `tool.finished` the session it started and the title from `tool_input.title`. The session is
   read only from Desktop's sentence for a started session, `Started session "<title>"
   (session_id: local_<uuid>, name: …). …` (as a string, or in `text` content blocks, bare or
-  under `content`): the text must begin with `Started session "`, and the id is taken right after
-  the last `" (session_id: `, which follows the echoed title, so a title containing
-  `session_id: …` can neither supply nor hide it. The id is a canonical `local_<uuid>` followed by
+  under `content`): the text must begin with `Started session "`, and the id is taken only from
+  the parenthesis right after the echoed title, found by matching the call's full
+  `tool_input.title`, so neither a title nor the session's `name` containing `session_id: …` can
+  supply or hide it. When the echo does not match the title, only a sentence with a single
+  `" (session_id: ` is read. The id is a canonical `local_<uuid>` followed by
   `,` or `)`. Nothing else of the call is read: its prompt, background and the rest of its output
   are skipped while parsing. A failed call (`PostToolUseFailure`), an error result (`isError` or
   `is_error` true), a proposal (`Proposed "…" (task_id: …)`), a response naming no session or

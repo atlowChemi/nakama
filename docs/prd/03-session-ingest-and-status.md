@@ -77,11 +77,13 @@ without polling.
   already running when Nakama was connected. The link is saved with the event that completes it
   and rebuilt by replay; the newest starting call wins, and a session is never its own parent.
   Processes a session starts from its shell inherit its host session id, so only the host
-  session's own sessions are linked: the one that reported the id first (the oldest event
-  carrying it) and those started there by `/clear` (`session.started` source `clear`). Any other
-  session reporting the id is nested: its host session id and host title are ignored, and its
-  producer's `parent_session` stands. A session whose start was never seen is not taken for a
-  `/clear` successor, and a session resumed under another host id leaves the old one. The backend
+  session's own sessions are linked: its owner, the session that reported the id first over all
+  history (it stays the owner after it moves to another host session, so a nested session is
+  never promoted), and the sessions Desktop started there under a new session id
+  (`session.started` source `clear` or `resume`, such as after Desktop restarts). Any other
+  session reporting the id (`startup`, `compact`, or a start never seen) is nested: its host
+  session id and host title are ignored, and its producer's `parent_session` stands. A session
+  resumed under another host id belongs to that one from then on. The backend
   recomputes every session of a host session whenever one of these inputs changes, so the result
   does not depend on arrival order. A session's title is its custom title (Claude Code's
   `session_title`), else its host title (Claude Desktop's, unless it is nested), else the title
@@ -147,7 +149,11 @@ without polling.
   launching app.
 - **AC-11** A child session is linked to its parent whether the child's events or the parent's
   starting call arrive first, and the link survives a restart and a rebuild from events. A
-  nested session that inherited the host session id is never linked, in any arrival order. The
+  nested session that inherited the host session id and started with `startup` is not linked,
+  and every arrival order of the same events gives the same links. Known limits (spec, "Hook data
+  only"): a nested session whose first event is seen before any of its host session's owner
+  (Nakama connected while both ran) is taken for the owner until an older event of the owner
+  arrives, and a `claude -p --resume` run from a session's shell passes for a successor. The
   title follows FR-13b's order.
 
 ## Out of scope
