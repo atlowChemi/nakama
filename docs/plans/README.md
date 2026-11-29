@@ -42,7 +42,7 @@ the hook config.
 prompt. The session appears under its project on Home as Working, turns Idle when the turn ends, and
 Ended when the session exits. Disconnect restores the settings file byte for byte.
 
-Tasks: FND-P1, FND-D1, FND-1, FND-2, FND-3, FND-4, SCH-1, SCH-2, SCH-3, ING-1, ING-2, ING-3, ING-4,
+Tasks: FND-P1, FND-D1, FND-1, FND-2, FND-3, FND-4, FND-5, SCH-1, SCH-2, SCH-3, ING-1, ING-2, ING-3, ING-4,
 HKH-1, HKH-2, INS-P1, INS-1, INS-2, INS-3, SHL-1, HOM-1.
 
 Deliberately not in M1: permissions and questions, liveness through kqueue (M1 relies on
@@ -60,6 +60,7 @@ flowchart LR
   SCH2 --> SCH3["SCH-3 TS codegen + drift"]
   FND2 --> SCH3
   FND3 --> SCH3
+  SCH3 --> FND5["FND-5 tsrs type-aware lint"]
   SCH1 --> ING1["ING-1 reducer"]
   ING1 --> ING2["ING-2 SQLite"]
   ING2 --> ING3["ING-3 socket server"]
@@ -88,7 +89,7 @@ Home gains counts and Needs you cards (read-only). The installer repairs itself 
 settings.
 
 Tasks: ING-P1, ING-5, ING-6, ING-7, ING-8, HKH-P1, HKH-P2, HKH-3, HKH-4, HKH-5, HKH-6, INS-4, INS-5,
-INS-8, SHL-2, SHL-P1, SHL-3, SHL-4, SHL-D1, SHL-D2, SHL-5, HOM-2, HOM-3, HOM-4, HOM-5.
+INS-8, SHL-8, SHL-2, SHL-P1, SHL-3, SHL-4, SHL-D1, SHL-D2, SHL-5, HOM-2, HOM-3, HOM-4, HOM-5.
 
 ### M3 · Read and reply
 

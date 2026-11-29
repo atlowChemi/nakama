@@ -130,7 +130,29 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
 - **Stage:** M5
 - **Blocked by:** SHL-2
 - **Build:** Automated axe checks for every screen in both themes, run in CI against fixture data, and
-  a keyboard-path test per screen.
+  a keyboard-path test per screen, using SHL-8's Storybook and WebKit runner.
 - **Touches:** `apps/desktop/tests/a11y/**`, CI
 - **Tests:** The checks themselves.
 - **Done when:** PRD 06 AC-7 passes for every existing screen.
+
+### SHL-8 · Component workbench: Storybook with WebKit tests
+
+- **Issue:** [#154](https://github.com/atlowChemi/nakama/issues/154)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** SHL-1
+- **Build:** Storybook 10 with the Vue 3 and Vite framework, with stories for the SHL-1 status and
+  time components in both themes (a toolbar switch using FND-4's theme mechanism).
+  `@storybook/addon-vitest` runs every story as a Vitest test in browser mode through Playwright's
+  **WebKit**, the engine behind the app's WKWebView. `@storybook/addon-a11y` runs axe on every story
+  with `a11y: { test: 'error' }`, replacing the happy-dom axe helper for components. Screenshot tests
+  of the status shapes replace SHL-1's declaration-based grayscale check. CI installs and caches
+  Playwright's WebKit. From then on every new component ships with a story (`CONTRIBUTING.md`,
+  `AGENTS.md`). Best landed before SHL-2 and HOM-2, so their components arrive with stories.
+- **Touches:** `apps/desktop/.storybook/**`, `apps/desktop/src/**/*.stories.ts`,
+  `apps/desktop/vitest.config.ts`, `apps/desktop/package.json`, `pnpm-workspace.yaml`,
+  `.github/workflows/ci.yml`, `CONTRIBUTING.md`, `AGENTS.md`
+- **Tests:** A story with a deliberate axe violation fails `pnpm test` (checked once, reverted); the
+  status shapes' screenshots differ in grayscale; every story passes in WebKit in both themes.
+- **Done when:** `pnpm verify` runs the story tests in WebKit locally and in CI, and the SHL-1
+  components have stories.
