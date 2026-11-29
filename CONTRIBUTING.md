@@ -89,7 +89,8 @@ error in a `.ts` file fails `pnpm lint`, and the type-aware rules (such as
 without type information: its other rules run, but the type check and the type-aware rules do not,
 so a floating promise there passes. Keep async logic in `.ts` composables. `pnpm check` runs
 `vue-tsc` over the whole app, which type-checks templates and props. Write tsconfigs to TypeScript
-7's rules: no `baseUrl` or other option TypeScript 6 deprecated.
+7's rules: no `baseUrl` or other option TypeScript 6 deprecated. Every project's tsconfig extends
+the root `tsconfig.base.json`, which holds the shared target and strictness flags; change them there.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see
