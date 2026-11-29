@@ -634,7 +634,7 @@ describe('groupProjects nesting', () => {
     expect(card?.rows.map(shape)).toEqual(['e1', 'e2', 'e3']);
     // hidden: 1 + 8; e4: 1 + 1 + 4.
     expect(card?.hiddenEnded).toBe(15);
-    expect(card?.sessions.length + (card?.hiddenEnded ?? 0)).toBe(sessions.length);
+    expect((card?.sessions.length ?? 0) + (card?.hiddenEnded ?? 0)).toBe(sessions.length);
   });
 
   it('never loses a session whose parents form a cycle, nor nests one under itself', () => {
