@@ -93,3 +93,25 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Tests:** A contrast test over every text and background token pair (at least 4.5:1, both themes);
   a test that the built app references no remote font or script URL.
 - **Done when:** Tokens are used by the skeleton window and both tests pass in CI.
+
+### FND-5 · Type-aware linting and type checking with tsrs
+
+- **Issue:** [#153](https://github.com/atlowChemi/nakama/issues/153)
+- **Kind:** task
+- **Stage:** M1
+- **Blocked by:** SCH-3
+- **Build:** Replace `tsc --noEmit` with Oxlint's type-aware mode on the tsrs backend (the Oxc
+  project's Rust port of the TypeScript 7.1 checker): add `tsrs` as a pinned dev dependency, turn on
+  `typeAware` and `typeCheck` in `.oxlintrc.json`, and enable the type-aware rules (at least the
+  promise rules, such as `no-floating-promises` and `no-misused-promises`, plus the rest of the
+  recommended set). Move every tsconfig to TypeScript 7 rules. Drop `tsc --noEmit` from `check`, with
+  no side-by-side period: this is a local project, so tsrs replaces it outright. `vue-tsc` stays only
+  for `.vue` templates, which Oxlint does not read, until Vue's TypeScript 7 support is stable
+  (ADR 0001). Use tsrs as Vitest's typecheck checker if its output matches `tsc`'s; otherwise keep
+  Vitest's default and say why.
+- **Touches:** `.oxlintrc.json`, `package.json`, `pnpm-workspace.yaml`, `**/tsconfig*.json`,
+  `docs/adr/0001-ui-framework.md`, `CONTRIBUTING.md`
+- **Tests:** A deliberate type error in a `.ts` file fails `pnpm lint`; a deliberate floating promise
+  fails `pnpm lint`; both are checked once and reverted, and recorded in the PR.
+- **Done when:** `pnpm verify` and CI pass with no `tsc --noEmit` step, and type errors in `.ts`
+  files are reported by `pnpm lint`.
