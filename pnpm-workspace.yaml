@@ -9,8 +9,10 @@ includeWorkspaceRoot: true
 cargo:
   enabled: true
 
-# Each task is a root script. `outputs: []` makes a task cacheable (it produces no files); tasks
-# whose script does not exist yet (check, test:js until the app lands) are skipped.
+# Each task is a root script; packages have no scripts of these names, so their copies are
+# skipped. `outputs: []` makes a task cacheable (it produces no files). The root task's cache key
+# covers files under `apps/` and `packages/` too, so editing a package's test re-runs `test:js`
+# (one `vitest run` over every package; see vitest.config.ts).
 tasks:
   lint:js:
     outputs: []

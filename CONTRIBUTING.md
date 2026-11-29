@@ -66,7 +66,7 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
 | Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
 | Type check     | `pnpm check`      | `vue-tsc` over the app, `tsc` over `packages/schema-ts`    |
-| Test           | `pnpm test`       | `cargo test`, Vitest, and the schema's type tests          |
+| Test           | `pnpm test`       | `cargo test`, and one `vitest run` over every package      |
 | Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
 | Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
 | Tauri CLI      | `pnpm tauri …`    | Any Tauri CLI command, run in `apps/desktop`               |
@@ -75,6 +75,11 @@ pnpm is the single entry point for both JavaScript and Rust.
 `verify`, `lint`, `format` and `test` are [pnpm pipelines](https://pnpm.io/cli/pipeline) defined in
 `pnpm-workspace.yaml`: their tasks (`lint:js`, `lint:rust`, …) run in parallel, Cargo tasks one at a
 time, and unchanged results come from pnpm's cache. Run a single task with `pnpm run lint:rust`.
+
+`test:js` is one `vitest run` at the root: every folder under `apps/` and `packages/` is a
+[Vitest project](https://vitest.dev/guide/projects) with its own config and name (`desktop`, and
+`schema-ts`, which only type-checks its `*.test-d.ts` files). A new package joins automatically;
+give it a Vite or Vitest config with a `test.name`. Run one project with `pnpm exec vitest run --project desktop`.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see

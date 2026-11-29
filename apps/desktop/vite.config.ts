@@ -18,6 +18,7 @@ export default defineConfig({
     assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
   },
   test: {
+    name: 'desktop',
     environment: 'happy-dom',
   },
 });

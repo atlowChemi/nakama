@@ -191,6 +191,9 @@ importers:
       oxlint:
         specifier: 1.95.0
         version: 1.95.0
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.4)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4))
 
   apps/desktop:
     dependencies:

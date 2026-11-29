@@ -16,7 +16,7 @@
     "check": "pnpm --filter @nakama/desktop exec vue-tsc --build && pnpm --filter @nakama/schema-ts exec tsc --noEmit",
     "codegen": "NAKAMA_UPDATE_CODEGEN=1 cargo test -p nakama-schema --test codegen --locked && pnpm --filter @nakama/desktop bindings",
     "test": "pnpm pipeline test --full",
-    "test:js": "pnpm --filter @nakama/desktop exec vitest run && pnpm --filter @nakama/schema-ts run test",
+    "test:js": "vitest run",
     "test:rust": "cargo test --workspace --locked",
     "verify": "pnpm pipeline verify --full",
     "dev": "pnpm tauri dev",
@@ -25,7 +25,8 @@
   },
   "devDependencies": {
     "oxfmt": "0.80.0",
-    "oxlint": "1.95.0"
+    "oxlint": "1.95.0",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=24",
