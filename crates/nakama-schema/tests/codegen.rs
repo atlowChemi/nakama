@@ -48,8 +48,8 @@ fn json_schema() -> String {
 
 /// Real serde output as a TypeScript module: one batch per event kind, each with every envelope
 /// field set, plus a batch of minimal envelopes covering the other tools and the permission request.
-/// `pnpm check` type-checks it against the generated types, so a generator change that no longer
-/// fits what Rust sends fails there.
+/// The schema-ts type tests in `pnpm test` type-check it against the generated types, so a generator
+/// change that no longer fits what Rust sends fails there.
 fn samples() -> String {
     let mut batches: Vec<Batch> = common::bodies()
         .into_iter()
@@ -103,7 +103,7 @@ fn samples() -> String {
     let json = serde_json::to_string_pretty(&batches).expect("the samples serialize");
     format!(
         "{HEADER}\n\
-         // Real serde output from the Rust samples; `pnpm check` type-checks it against the types.\n\
+         // Real serde output from the Rust samples; `pnpm test` type-checks it against the types.\n\
          \n\
          import type {{ Batch }} from '../src/index.ts';\n\
          \n\

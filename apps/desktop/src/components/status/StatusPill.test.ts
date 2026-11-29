@@ -2,7 +2,7 @@ import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 import { h } from 'vue';
 
-import { axeViolations } from '../../test-utils/axe';
+import { axeViolations, rootElement } from '../../test-utils/axe';
 import { type SessionStatus } from './status';
 import StatusDot from './StatusDot.vue';
 import StatusPill from './StatusPill.vue';
@@ -55,7 +55,7 @@ describe('StatusPill', () => {
       { attachTo: document.body },
     );
 
-    expect(await axeViolations(wrapper.element)).toEqual([]);
+    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
   });
 });
 
@@ -102,6 +102,6 @@ describe('StatusDot', () => {
       { attachTo: document.body },
     );
 
-    expect(await axeViolations(wrapper.element)).toEqual([]);
+    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
   });
 });

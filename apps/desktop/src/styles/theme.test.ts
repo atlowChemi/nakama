@@ -3,18 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 type ThemeModule = typeof import('./theme');
 
 const root = document.documentElement;
-let listener: ((event: MediaQueryListEvent) => void) | undefined;
+let media: MediaQueryList;
 let theme: ThemeModule;
 
 beforeEach(async () => {
-  listener = undefined;
-  const media = {
-    matches: false,
-    addEventListener: (_: string, fn: (event: MediaQueryListEvent) => void) => {
-      listener = fn;
-    },
-  };
-  vi.spyOn(window, 'matchMedia').mockReturnValue(media as unknown as MediaQueryList);
+  // A real (happy-dom) media query list, pinned to light, whose change events the tests dispatch.
+  media = window.matchMedia('(prefers-color-scheme: dark)');
+  vi.spyOn(media, 'matches', 'get').mockReturnValue(false);
+  vi.spyOn(window, 'matchMedia').mockReturnValue(media);
   // The theme state lives at module level, so each test gets a fresh copy.
   vi.resetModules();
   theme = await import('./theme');
@@ -43,7 +39,7 @@ describe('useTheme', () => {
     expect(system.value).toBe('light');
     expect(shown.value).toBe('light');
 
-    listener?.({ matches: true } as MediaQueryListEvent);
+    media.dispatchEvent(new MediaQueryListEvent('change', { matches: true }));
     expect(system.value).toBe('dark');
     expect(shown.value).toBe('dark');
 

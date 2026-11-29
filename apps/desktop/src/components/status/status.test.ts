@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type DisplayStatus, displayStatus, STATUS_APPEARANCE, type SessionStatus } from './status';
+import { displayStatus, STATUS_APPEARANCE, type SessionStatus } from './status';
 
 const STATUSES: SessionStatus[] = ['needs_you', 'working', 'idle', 'ended'];
 
@@ -21,13 +21,10 @@ describe('displayStatus', () => {
 });
 
 describe('STATUS_APPEARANCE', () => {
-  const entries = Object.entries(STATUS_APPEARANCE) as [
-    DisplayStatus,
-    (typeof STATUS_APPEARANCE)[DisplayStatus],
-  ][];
+  const appearances = Object.values(STATUS_APPEARANCE);
 
   const distinct = (key: 'shape' | 'label' | 'tone'): number =>
-    new Set(entries.map(([, appearance]) => appearance[key])).size;
+    new Set(appearances.map((appearance) => appearance[key])).size;
 
   it('gives every status its own dot shape, label and tone', () => {
     expect([distinct('shape'), distinct('label'), distinct('tone')]).toEqual([5, 5, 5]);

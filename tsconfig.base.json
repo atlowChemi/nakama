@@ -1,0 +1,11 @@
+{
+  // The strictness and target every TypeScript project in the repo shares, on top of its own base
+  // (@vue/tsconfig for apps/desktop). Projects extend it; nothing type-checks it on its own.
+  "compilerOptions": {
+    "target": "ES2024",
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  }
+}

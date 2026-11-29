@@ -35,9 +35,10 @@ options below, with the maintainer's sign-off.
   site/                    Docs site (PRD 18)
   ```
 
-- **FR-3 Scripts.** Root scripts: `dev`, `build`, `lint` (oxlint, clippy with `-D warnings`),
-  `lint:fix`, `format` (oxfmt `--check`, `cargo fmt --check`), `format:fix`, `test` (Vitest,
-  `cargo test --workspace`), `codegen` (PRD 02), `check` (TypeScript type check).
+- **FR-3 Scripts.** Root scripts: `dev`, `build`, `lint` (oxlint with type-aware rules and the
+  TypeScript type check of `.ts` files on tsrs, clippy with `-D warnings`), `lint:fix`, `format`
+  (oxfmt `--check`, `cargo fmt --check`), `format:fix`, `test` (Vitest, `cargo test --workspace`),
+  `codegen` (PRD 02), `check` (`vue-tsc` over the whole app, `.vue` and `.ts` files).
 - **FR-4 Conventions.** oxlint and oxfmt configured with denied warnings; rustfmt and clippy
   configured at the workspace root; plain CSS only (no Tailwind, no CSS-in-JS).
 - **FR-5 CI.** GitHub Actions on macOS runners for every pull request: install, lint, format check,
