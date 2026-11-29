@@ -66,7 +66,7 @@ pnpm is the single entry point for both JavaScript and Rust.
 | Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
 | Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
 | Type check     | `pnpm check`      | `vue-tsc` over the app, `tsc` over `packages/schema-ts`    |
-| Test           | `pnpm test`       | `cargo test` and Vitest                                    |
+| Test           | `pnpm test`       | `cargo test`, Vitest, and the schema's type tests          |
 | Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
 | Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
 | Tauri CLI      | `pnpm tauri …`    | Any Tauri CLI command, run in `apps/desktop`               |
@@ -93,6 +93,10 @@ own.
 - `apps/desktop/src/bindings.ts`: the app's typed Tauri commands and events (tauri-specta).
 
 `pnpm test` fails when any of them is stale, and CI also regenerates them and fails on a diff.
+
+Changing the wire contract also means updating `packages/schema-ts/tests/contract.test-d.ts` on
+purpose. It pins every wire type exactly, and `pnpm codegen` never edits it, so `pnpm test` fails
+until the change is written there by hand and can be reviewed.
 
 Conventions:
 

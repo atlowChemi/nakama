@@ -1,0 +1,231 @@
+// The wire contract, pinned by hand (PRD 02 AC-4). `pnpm codegen` rewrites the generated types on
+// its own, so this test is what makes a contract change deliberate: it fails until it is edited to
+// match. Every check is exact (`toEqualTypeOf`), so an added, removed or retyped field fails too.
+//
+// `field?: T | null` is an optional field that also accepts `null` on input; `field?: T` does not.
+// Bodies and messages are intersections (`{ kind } & Body`), compared structurally with `.branded`.
+
+import { describe, expectTypeOf, test } from 'vitest';
+
+import type {
+  AttentionOption,
+  AttentionRequest,
+  Batch,
+  EventBody,
+  Message,
+  Plan,
+  PlanStep,
+  PlanStepStatus,
+  QuestionOrigin,
+  ReportingTool,
+  SessionEvent,
+  SessionKey,
+  Source,
+  SubagentActivity,
+  SubagentState,
+  Timestamp,
+  ToolOutcome,
+} from '../src/index.ts';
+
+/** The body of one event kind. */
+type Body<K extends EventBody['kind']> = Extract<EventBody, { kind: K }>;
+
+describe('batch and messages', () => {
+  test('a batch is a list of messages', () => {
+    expectTypeOf<Batch>().toEqualTypeOf<{ messages: Message[] }>();
+  });
+
+  test('messages are tagged by type', () => {
+    expectTypeOf<Message['type']>().toEqualTypeOf<'session_event'>();
+    expectTypeOf<Extract<Message, { type: 'session_event' }>>().branded.toEqualTypeOf<
+      { type: 'session_event' } & SessionEvent
+    >();
+  });
+});
+
+describe('session event envelope', () => {
+  test('has every envelope field and the nested body', () => {
+    expectTypeOf<SessionEvent>().toEqualTypeOf<{
+      schema_version: number;
+      id: string;
+      timestamp_us: Timestamp;
+      session: SessionKey;
+      tool: ReportingTool;
+      pid?: number | null;
+      cwd?: string | null;
+      parent_session?: SessionKey | null;
+      inbox_socket?: string | null;
+      body: EventBody;
+    }>();
+  });
+
+  test('timestamps are plain numbers, not bigint', () => {
+    expectTypeOf<Timestamp>().toEqualTypeOf<number>();
+  });
+
+  test('a session key is a source and an id', () => {
+    expectTypeOf<SessionKey>().toEqualTypeOf<{ source: Source; id: string }>();
+    expectTypeOf<Source>().toEqualTypeOf<'claude-code' | 'opencode'>();
+  });
+
+  test('the reporting tool is tagged by kind', () => {
+    expectTypeOf<ReportingTool>().toEqualTypeOf<
+      | { kind: 'claude_code' }
+      | { kind: 'claude_code_background_job' }
+      | { kind: 'other_agent'; name: string }
+      | { kind: 'unknown'; process_name?: string | null }
+    >();
+  });
+});
+
+describe('event bodies', () => {
+  test('the kinds are exactly these ten', () => {
+    expectTypeOf<EventBody['kind']>().toEqualTypeOf<
+      | 'session.started'
+      | 'session.updated'
+      | 'session.ended'
+      | 'turn.started'
+      | 'tool.started'
+      | 'tool.finished'
+      | 'attention.requested'
+      | 'attention.resolved'
+      | 'turn.finished'
+      | 'turn.failed'
+    >();
+  });
+
+  test('session.started', () => {
+    expectTypeOf<Body<'session.started'>>().branded.toEqualTypeOf<{
+      kind: 'session.started';
+      title?: string | null;
+      transcript_path?: string | null;
+      permission_mode?: string | null;
+      effort?: string | null;
+    }>();
+  });
+
+  test('session.updated', () => {
+    expectTypeOf<Body<'session.updated'>>().branded.toEqualTypeOf<{
+      kind: 'session.updated';
+      title?: string | null;
+      transcript_path?: string | null;
+      permission_mode?: string | null;
+      effort?: string | null;
+      plan?: Plan | null;
+      subagent?: SubagentActivity | null;
+    }>();
+  });
+
+  test('session.ended', () => {
+    expectTypeOf<Body<'session.ended'>>().branded.toEqualTypeOf<{
+      kind: 'session.ended';
+      reason?: string | null;
+    }>();
+  });
+
+  test('turn.started', () => {
+    expectTypeOf<Body<'turn.started'>>().branded.toEqualTypeOf<{
+      kind: 'turn.started';
+      prompt_id?: string | null;
+      prompt_preview?: string | null;
+      title?: string | null;
+      permission_mode?: string | null;
+      effort?: string | null;
+    }>();
+  });
+
+  test('tool.started', () => {
+    expectTypeOf<Body<'tool.started'>>().branded.toEqualTypeOf<{
+      kind: 'tool.started';
+      tool_use_id?: string | null;
+      tool_name: string;
+      summary?: string | null;
+    }>();
+  });
+
+  test('tool.finished', () => {
+    expectTypeOf<Body<'tool.finished'>>().branded.toEqualTypeOf<{
+      kind: 'tool.finished';
+      tool_use_id?: string | null;
+      tool_name: string;
+      outcome: ToolOutcome;
+    }>();
+  });
+
+  test('attention.requested', () => {
+    expectTypeOf<Body<'attention.requested'>>().branded.toEqualTypeOf<{
+      kind: 'attention.requested';
+      tool_use_id?: string | null;
+      request: AttentionRequest;
+    }>();
+  });
+
+  test('attention.resolved', () => {
+    expectTypeOf<Body<'attention.resolved'>>().branded.toEqualTypeOf<{
+      kind: 'attention.resolved';
+      tool_use_id?: string | null;
+    }>();
+  });
+
+  test('turn.finished', () => {
+    expectTypeOf<Body<'turn.finished'>>().branded.toEqualTypeOf<{
+      kind: 'turn.finished';
+      last_message_preview?: string | null;
+    }>();
+  });
+
+  test('turn.failed', () => {
+    expectTypeOf<Body<'turn.failed'>>().branded.toEqualTypeOf<{
+      kind: 'turn.failed';
+      error?: string | null;
+    }>();
+  });
+});
+
+describe('types inside bodies', () => {
+  test('a plan is its steps, each with a status', () => {
+    expectTypeOf<Plan>().toEqualTypeOf<{ steps: PlanStep[] }>();
+    expectTypeOf<PlanStep>().toEqualTypeOf<{ content: string; status: PlanStepStatus }>();
+    expectTypeOf<PlanStepStatus>().toEqualTypeOf<'pending' | 'in_progress' | 'completed'>();
+  });
+
+  test('a sub-agent starts or stops', () => {
+    expectTypeOf<SubagentActivity>().toEqualTypeOf<{
+      agent_id: string;
+      agent_type?: string | null;
+      state: SubagentState;
+    }>();
+    expectTypeOf<SubagentState>().toEqualTypeOf<'started' | 'stopped'>();
+  });
+
+  test('a tool call succeeds or fails', () => {
+    expectTypeOf<ToolOutcome>().toEqualTypeOf<'succeeded' | 'failed'>();
+  });
+
+  test('an attention request is a permission or a question, tagged by type', () => {
+    // `options` and `multi_select` are always sent; they are optional because serde defaults them
+    // on input. Neither accepts `null`.
+    expectTypeOf<AttentionRequest>().toEqualTypeOf<
+      | {
+          type: 'permission';
+          tool_name?: string | null;
+          summary?: string | null;
+          message?: string | null;
+        }
+      | {
+          type: 'question';
+          origin: QuestionOrigin;
+          question: string;
+          options?: AttentionOption[];
+          multi_select?: boolean;
+        }
+    >();
+    expectTypeOf<QuestionOrigin>().toEqualTypeOf<
+      'ask_user_question' | 'end_of_turn' | 'mcp_elicitation'
+    >();
+    expectTypeOf<AttentionOption>().toEqualTypeOf<{
+      label: string;
+      description?: string | null;
+    }>();
+  });
+});
