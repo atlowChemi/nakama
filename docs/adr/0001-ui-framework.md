@@ -21,15 +21,26 @@ Vue 3 with TypeScript, using single-file components and the Composition API.
   ticking times and status changes do not re-render whole screens.
 - **Plain CSS fits naturally.** Component styles go in `<style scoped>` blocks using the design
   tokens as CSS custom properties; no CSS-in-JS or utility framework.
-- **Type checking** of `.vue` files uses `vue-tsc` in the `check` script, alongside the generated
-  types in `packages/schema-ts` and the tauri-specta bindings.
+- **Type checking** (FND-5) is split by file type:
+  - `.ts` files are type-checked by oxlint itself (`options.typeAware` and `options.typeCheck` in
+    `.oxlintrc.json`), on tsrs, the Oxc project's Rust port of the TypeScript 7.1 checker. Type
+    errors fail `pnpm lint` like any other lint error, and the type-aware rules (for example
+    `no-floating-promises` and `no-misused-promises`) run on the same types. Every tsconfig follows
+    TypeScript 7's rules (no `baseUrl` and no other option TypeScript 6 deprecated). There is no
+    separate `tsc --noEmit`.
+  - `.vue` files are not read by oxlint or tsrs, so `vue-tsc --build` in the `check` script still
+    type-checks templates and props. That is the only reason the app keeps the `typescript` package
+    (6.x, a peer of `vue-tsc`). It stays until Vue's TypeScript 7 support is stable; a `*.vue`
+    module declaration (`src/vue-shim.d.ts`) lets tsrs accept `.vue` imports in the meantime, and
+    `vue-tsc` ignores it because it resolves the real files.
+  - The schema-ts type tests (`*.test-d.ts`) run on tsrs too, as Vitest's `typecheck.checker`.
 - **Lint and format coverage** (measured in FND-1 with oxlint 1.95.0 and oxfmt 0.80.0):
   - oxfmt formats the whole single-file component: `<script>`, `<template>` and `<style>`.
   - oxlint lints only the `<script>` block. Its Vue plugin has 13 rules, all about script-level APIs
     (props, emits, compiler macros); it does not lint templates, so for example a `v-for` without a
     `:key` passes.
   - Consequences: keep logic in plain `.ts` composables, which are fully linted; keep templates thin;
-    rely on `vue-tsc` (FND-3) to type-check templates; and review template conventions in code
+    rely on `vue-tsc` (FND-3, FND-5) to type-check templates; and review template conventions in code
     review. Adding ESLint with `eslint-plugin-vue` only for templates is possible later, but would
     add a second linter against the oxlint convention, so it needs its own decision.
 - **Testing** uses Vitest with Vue Test Utils for components, and the same axe checks as every

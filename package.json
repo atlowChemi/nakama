@@ -13,7 +13,7 @@
     "format:js": "oxfmt --check",
     "format:rust": "cargo fmt --all --check",
     "format:fix": "oxfmt && cargo fmt --all",
-    "check": "pnpm --filter @nakama/desktop exec vue-tsc --build && pnpm --filter @nakama/schema-ts exec tsc --noEmit",
+    "check": "pnpm --filter @nakama/desktop exec vue-tsc --build",
     "codegen": "NAKAMA_UPDATE_CODEGEN=1 cargo test -p nakama-schema --test codegen --locked && pnpm --filter @nakama/desktop bindings",
     "test": "pnpm pipeline test --full",
     "test:js": "vitest run",
@@ -26,6 +26,7 @@
   "devDependencies": {
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
+    "tsrs": "7.1.0-beta.tsrs5",
     "vitest": "5.1.2"
   },
   "engines": {

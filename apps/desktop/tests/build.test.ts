@@ -60,8 +60,8 @@ describe('built app', () => {
 
   it('bundles Inter and JetBrains Mono as local font files', async () => {
     const fonts = files.filter((file) => file.endsWith('.woff2'));
-    expect(fonts.some((file) => /inter-latin-wght-normal/.test(file))).toBe(true);
-    expect(fonts.some((file) => /jetbrains-mono-latin-wght-normal/.test(file))).toBe(true);
+    expect(fonts.some((file) => file.includes('inter-latin-wght-normal'))).toBe(true);
+    expect(fonts.some((file) => file.includes('jetbrains-mono-latin-wght-normal'))).toBe(true);
 
     const css = files.filter((file) => file.endsWith('.css'));
     const content = (await readAll(css)).join('\n');

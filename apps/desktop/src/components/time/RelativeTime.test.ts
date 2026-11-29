@@ -2,7 +2,7 @@ import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 
-import { axeViolations } from '../../test-utils/axe';
+import { axeViolations, rootElement } from '../../test-utils/axe';
 import RelativeTime from './RelativeTime.vue';
 import { TICK_MS } from './useNow';
 import { useRelativeTime } from './useRelativeTime';
@@ -51,7 +51,7 @@ describe('RelativeTime', () => {
   it('marks the instant up as a time element', () => {
     const wrapper = mount(RelativeTime, { props: { sinceUs: before(4 * 60_000) } });
 
-    expect(wrapper.element.tagName).toBe('TIME');
+    expect(rootElement(wrapper).tagName).toBe('TIME');
     expect(wrapper.attributes('datetime')).toBe('2026-11-29T11:56:00.000Z');
   });
 
@@ -142,6 +142,6 @@ describe('RelativeTime', () => {
       { attachTo: document.body },
     );
 
-    expect(await axeViolations(wrapper.element)).toEqual([]);
+    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
   });
 });

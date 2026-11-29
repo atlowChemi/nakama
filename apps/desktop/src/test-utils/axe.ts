@@ -3,6 +3,16 @@ import axe from 'axe-core';
 export type Theme = 'light' | 'dark';
 
 /**
+ * A mounted wrapper's root element. Vue Test Utils types `wrapper.element` as `any` (it is the
+ * component's `$el`), so this checks that it is an element before tests use it as one.
+ */
+export function rootElement(wrapper: { readonly element: unknown }): Element {
+  const { element } = wrapper;
+  if (!(element instanceof Element)) throw new TypeError('the component has no root element');
+  return element;
+}
+
+/**
  * Runs axe over a mounted element in both themes (PRD 06 AC-7) and returns the violations, each
  * tagged with the theme it was found in. Mount with `attachTo: document.body` first.
  *
