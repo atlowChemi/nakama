@@ -1,0 +1,97 @@
+/*
+ * Design tokens, taken from the `t` palettes of the design canvas boards (Main, Agents, Summary,
+ * Stats, Usage, Settings, InstallDiff). Every color is written once as light-dark(light, dark).
+ *
+ * Theme: light and dark follow the Mac (prefers-color-scheme) through `color-scheme`. Setting
+ * data-theme="light" or data-theme="dark" on <html> forces one; see theme.ts.
+ *
+ * Color carries meaning only: amber = needs you, blue = working, gray (idle) = idle.
+ * Text pairs are checked for 4.5:1 contrast in tests/tokens.test.ts. --color-subtle is not used on the
+ * tinted status backgrounds (amber-bg, blue-bg, idle-bg); it falls just under 4.5:1 there.
+ */
+
+:root {
+  color-scheme: light dark;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+:root {
+  /* Surfaces */
+  --color-bg: light-dark(#f5f6f8, #0e1014);
+  --color-side: light-dark(#eceef2, #12151b);
+  --color-surface: light-dark(#ffffff, #171a21);
+  --color-surface-2: light-dark(#e3e6ec, #20242d);
+  --color-border: light-dark(#e1e4ea, #272c36);
+  --color-track: light-dark(#e4e7ec, #272c36);
+  --color-code-bg: light-dark(#f3f4f7, #0e1014);
+
+  /* Text */
+  --color-text: light-dark(#14171c, #e9ebef);
+  --color-muted: light-dark(#4f5866, #a3aab7);
+  /* Light subtle is one step darker than the boards' #5f6877, which is 4.499:1 on surface-2. */
+  --color-subtle: light-dark(#5e6776, #8c94a3);
+
+  /* Status: amber = needs you, blue = working, idle = gray */
+  --color-amber: light-dark(#8f4405, #f5b44a);
+  --color-amber-bg: light-dark(#fdf0da, rgba(245, 180, 74, 0.12));
+  --color-amber-border: light-dark(#efc787, rgba(245, 180, 74, 0.38));
+  --color-blue: light-dark(#1d4ed8, #7db4ff);
+  --color-blue-bg: light-dark(#e5edfd, rgba(125, 180, 255, 0.12));
+  --color-idle-bg: light-dark(#eef0f3, rgba(163, 170, 183, 0.1));
+
+  /* Buttons */
+  --color-primary-bg: light-dark(#14171c, #e9ebef);
+  --color-primary-text: light-dark(#ffffff, #0e1014);
+  --color-btn-bg: light-dark(#f1f3f6, #20242d);
+
+  /* Focus ring: neutral, so it never reads as a status color */
+  --color-focus-ring: var(--color-text);
+
+  /* Fonts (bundled, see fonts.css) */
+  --font-sans: 'Inter Variable', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  /* Type scale */
+  --text-2xs: 11px; /* overlines, axis labels, kbd */
+  --text-xs: 12px; /* meta, pills, captions */
+  --text-code: 12.5px; /* diffs and code blocks */
+  --text-sm: 13px; /* secondary text, buttons */
+  --text-base: 14px; /* body */
+  --text-md: 15px; /* section headings, brand */
+  --text-lg: 17px; /* card titles */
+  --text-xl: 20px; /* small figures */
+  --text-2xl: 24px; /* page titles */
+  --text-3xl: 28px; /* big figures */
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-heading: 650;
+  --weight-bold: 700;
+
+  --leading-body: 1.45;
+  --leading-code: 1.6;
+
+  --tracking-tight: -0.02em;
+  --tracking-snug: -0.01em;
+  --tracking-wide: 0.06em;
+
+  /* Shape */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+
+  /* Motion */
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}

@@ -6,6 +6,14 @@
     "suspicious": "warn",
     "perf": "warn"
   },
+  "rules": {
+    "import/no-unassigned-import": [
+      "error",
+      {
+        "allow": ["**/*.css"]
+      }
+    ]
+  },
   "env": {
     "builtin": true,
     "browser": true
