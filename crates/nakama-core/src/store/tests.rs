@@ -400,6 +400,29 @@ fn migrations_run_on_an_empty_database() {
 }
 
 #[test]
+fn a_new_database_uses_incremental_auto_vacuum() {
+    // auto_vacuum is fixed when the file is created, so ING-6 can only shrink the file with
+    // incremental_vacuum if the store set it up front.
+    let (_dir, path) = temp_db();
+    let store = Store::open(&path).expect("open");
+    let pragma = |name: &str| -> i64 {
+        store
+            .conn
+            .pragma_query_value(None, name, |row| row.get(0))
+            .expect(name)
+    };
+    assert_eq!(pragma("auto_vacuum"), 2, "INCREMENTAL");
+    assert_eq!(pragma("wal_autocheckpoint"), 1000, "the default");
+    drop(store);
+    let reopened = Store::open(&path).expect("reopen");
+    let mode: i64 = reopened
+        .conn
+        .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+        .expect("auto_vacuum");
+    assert_eq!(mode, 2, "kept after reopening");
+}
+
+#[test]
 fn reopening_a_current_database_keeps_its_data() {
     let (_dir, path) = temp_db();
     let mut store = Store::open(&path).expect("open");

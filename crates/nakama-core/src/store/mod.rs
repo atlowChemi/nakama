@@ -75,6 +75,10 @@ impl Store {
             create_private_dir(dir)?;
         }
         let conn = Connection::open(path)?;
+        // Must come before anything writes the new file: SQLite fixes auto_vacuum when it
+        // creates the database, and later needs a full VACUUM to change it.
+        set_auto_vacuum(&conn)?;
+        // WAL with the default wal_autocheckpoint (1,000 pages).
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
@@ -86,7 +90,9 @@ impl Store {
     ///
     /// When SQLite cannot create it or a migration fails.
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        Self::init(Connection::open_in_memory()?)
+        let conn = Connection::open_in_memory()?;
+        set_auto_vacuum(&conn)?;
+        Self::init(conn)
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
@@ -282,6 +288,14 @@ fn save_session(conn: &Connection, state: &SessionState) -> Result<(), StoreErro
             serde_json::to_string(state)?,
         ],
     )?;
+    Ok(())
+}
+
+/// Creates new databases with `auto_vacuum = INCREMENTAL`, so pages freed by retention (ING-6)
+/// can be returned to the file system with `PRAGMA incremental_vacuum`. On an existing database
+/// this changes nothing: its mode was fixed when it was created.
+fn set_auto_vacuum(conn: &Connection) -> Result<(), StoreError> {
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     Ok(())
 }
 
