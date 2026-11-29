@@ -1,0 +1,107 @@
+//! Schema migrations, tracked in SQLite's `user_version`.
+//!
+//! Migration `n` (1-based) moves the database from version `n - 1` to `n`. Each one runs in its
+//! own transaction together with the version bump, so a failed migration leaves the database at
+//! the previous version. Migrations are only ever appended: never edit one that has shipped.
+//!
+//! A change to the stored session state's shape (the reducer's serde form) needs a migration too,
+//! one that rebuilds `sessions` from `events` ([`super::Store::rebuild`]). Migrations are SQL only
+//! today; the first such change adds a Rust step to this runner.
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use super::StoreError;
+
+/// Version 1: the event log, the session table and store settings.
+const V1: &str = "
+CREATE TABLE events (
+    -- Arrival order. AUTOINCREMENT never reuses a number, even after retention deletes the
+    -- newest rows, so replaying by seq always follows arrival order.
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- The producer's event id (deduplication, PRD 03 FR-5).
+    id           TEXT    NOT NULL UNIQUE,
+    source       TEXT    NOT NULL,
+    session_id   TEXT    NOT NULL,
+    timestamp_us INTEGER NOT NULL,
+    kind         TEXT    NOT NULL,
+    -- The whole event as JSON, in the wire format (nakama_schema::SessionEvent).
+    event        TEXT    NOT NULL
+) STRICT;
+
+CREATE INDEX events_by_session ON events (source, session_id, seq);
+CREATE INDEX events_by_time ON events (timestamp_us);
+
+-- Append-only: rows may be deleted by retention (PRD 03 FR-7), never changed.
+CREATE TRIGGER events_are_append_only BEFORE UPDATE ON events
+BEGIN
+    SELECT RAISE(ABORT, 'events are append-only');
+END;
+
+CREATE TABLE sessions (
+    source            TEXT    NOT NULL,
+    session_id        TEXT    NOT NULL,
+    status            TEXT    NOT NULL,
+    status_since_us   INTEGER NOT NULL,
+    first_event_at_us INTEGER NOT NULL,
+    last_event_at_us  INTEGER NOT NULL,
+    -- The reducer's state as JSON (nakama_core::reducer::SessionState).
+    state             TEXT    NOT NULL,
+    PRIMARY KEY (source, session_id)
+) STRICT, WITHOUT ROWID;
+
+-- Store settings, such as the format the session states were written in (`state_format`).
+CREATE TABLE meta (
+    key   TEXT    NOT NULL PRIMARY KEY,
+    value INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
+/// The store's migrations, oldest first.
+pub(super) const MIGRATIONS: &[&str] = &[V1];
+
+/// The database version this build writes: the number of migrations.
+#[must_use]
+pub fn latest_version() -> u32 {
+    u32::try_from(MIGRATIONS.len()).unwrap_or(u32::MAX)
+}
+
+/// The database's version (`user_version`); 0 for a new database.
+pub(super) fn version(conn: &Connection) -> Result<u32, StoreError> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    // A negative user_version was not written by Nakama; treat it as newer than anything known.
+    Ok(u32::try_from(version).unwrap_or(u32::MAX))
+}
+
+/// Brings the database up to the last of `migrations`. A database newer than that is refused,
+/// since this build cannot know what changed.
+///
+/// Each step re-reads the version inside its write transaction, so when two connections open a
+/// new database at once, the second skips the steps the first already applied.
+pub(super) fn run(conn: &mut Connection, migrations: &[&str]) -> Result<(), StoreError> {
+    let latest = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
+    // Read without a lock first, so opening a current database never waits for a writer.
+    let current = version(conn)?;
+    check_not_newer(current, latest)?;
+    for (version, sql) in (1..=latest)
+        .zip(migrations)
+        .filter(|(version, _)| *version > current)
+    {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let applied = self::version(&tx)?;
+        check_not_newer(applied, latest)?;
+        if applied >= version {
+            continue;
+        }
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn check_not_newer(found: u32, supported: u32) -> Result<(), StoreError> {
+    if found > supported {
+        return Err(StoreError::NewerDatabase { found, supported });
+    }
+    Ok(())
+}

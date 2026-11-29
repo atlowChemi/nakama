@@ -6,12 +6,14 @@ use nakama_schema::{
     AttentionRequest, EventBody, Plan, ReportingTool, SessionEvent, SessionKey, SubagentState,
     Timestamp,
 };
+use serde::{Deserialize, Serialize};
 
 use super::is_end_of_turn;
 use super::order::{Fact, OrderKey};
 
 /// A session's status (spec: Data model and schema › Session status).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     /// Turn finished, nothing blocked.
     Idle,
@@ -24,7 +26,7 @@ pub enum Status {
 }
 
 /// Why a session needs the user, and since when (FR-13).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attention {
     /// The permission (tool and summary) or question (with options) the session waits on.
     pub request: AttentionRequest,
@@ -48,7 +50,7 @@ impl Attention {
 }
 
 /// The error marker a failed turn leaves on an Idle session (FR-11).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnError {
     /// The error, as the agent reported it.
     pub message: Option<String>,
@@ -57,7 +59,7 @@ pub struct TurnError {
 }
 
 /// The tool call a session is running.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningTool {
     /// The agent's id for the call.
     pub tool_use_id: Option<String>,
@@ -77,7 +79,7 @@ impl RunningTool {
 }
 
 /// A sub-agent of a session, as last reported.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagent {
     /// The sub-agent's type, as the agent names it.
     pub agent_type: Option<String>,
@@ -87,7 +89,7 @@ pub struct Subagent {
 
 /// Facts about a session that events carry. Each keeps the value from the newest event that
 /// carried it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionFacts {
     /// The tool whose hooks report the session (spec question Q28).
     pub tool: Fact<ReportingTool>,
@@ -192,7 +194,7 @@ fn bump(slot: &mut Option<OrderKey>, at: OrderKey) {
 }
 
 /// The newest keys of one tool call's events.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Call {
     started: Option<OrderKey>,
     finished: Option<OrderKey>,
@@ -212,7 +214,7 @@ impl Call {
 /// The newest key applied for each kind of state (module docs, "Ordering"). Every event raises
 /// the marks of its kind whenever it is newer, however late it arrives; the status, attention,
 /// running tool and error marker are all derived from these marks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Marks {
     session_started: Option<OrderKey>,
     session_ended: Option<OrderKey>,
@@ -429,7 +431,7 @@ impl Marks {
 }
 
 /// A session's current state, built by applying its events with [`super::reduce`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionState {
     key: SessionKey,
     status: Status,

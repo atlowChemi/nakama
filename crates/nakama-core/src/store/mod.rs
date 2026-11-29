@@ -1,0 +1,478 @@
+//! The SQLite store (PRD 03 FR-4a to FR-6): an append-only `events` log and a `sessions` table
+//! with each session's current reducer state.
+//!
+//! [`Store::append`] stores an event, drops it if its id is already stored (FR-5), applies the
+//! [reducer](crate::reducer) and saves the session's new state, all in one transaction: either
+//! the event and its effect are both saved, or neither is.
+//!
+//! Session state can always be rebuilt from the events (FR-6). Replay applies the events in the
+//! order they were stored, which is the order they were first applied in, so it reproduces the
+//! stored state exactly, including [`SessionState::status_since`], the one field that depends on
+//! arrival order.
+//!
+//! The `sessions` table stores the reducer's state in its serde form, tagged with
+//! [`STATE_FORMAT`]. When the store opens a database whose sessions were written in another format,
+//! it rebuilds them from the events, which are the source of truth.
+//!
+//! Nothing is rejected for its size (spec question Q30): an event is stored whole, however long
+//! its fields are.
+//!
+//! The store owns one SQLite connection and is not `Sync`; the ingest server (ING-3) serializes
+//! access to it.
+
+mod migrations;
+
+#[cfg(test)]
+mod tests;
+
+pub use migrations::latest_version;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use nakama_schema::{SessionEvent, SessionKey, Source, Timestamp};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use crate::reducer::{SessionState, Status, reduce};
+
+/// Nakama's support directory, relative to the home directory (spec question Q6): the database,
+/// backups and logs live here.
+pub const DATA_DIR: &str = "Library/Application Support/dev.atlow.nakama";
+
+/// The database's file name inside [`DATA_DIR`].
+pub const DATABASE_FILE: &str = "nakama.db";
+
+/// The version of the serde form of [`SessionState`] stored in `sessions.state`.
+///
+/// Bump it whenever that form changes (a field of the reducer's state added, renamed or retyped),
+/// and regenerate the golden file `store/fixtures/day.sessions.golden` (see the store tests). The
+/// store then rebuilds `sessions` from `events` the first time it opens an older database.
+pub const STATE_FORMAT: i64 = 1;
+
+/// How long a statement waits for a lock held by another connection before failing.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Nakama's support directory, `~/Library/Application Support/dev.atlow.nakama`. `None` when the
+/// home directory is unknown.
+#[must_use]
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(DATA_DIR))
+}
+
+/// Where the database lives by default: [`DATABASE_FILE`] in [`data_dir`].
+#[must_use]
+pub fn default_path() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join(DATABASE_FILE))
+}
+
+/// The event log and current session state, in one SQLite database.
+#[derive(Debug)]
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens the database at `path`, creating it and any missing parent directories (mode 0700,
+    /// so only the user can read Nakama's data), and brings its schema up to date.
+    ///
+    /// # Errors
+    ///
+    /// When the directory or database cannot be created or opened, when a migration fails, or
+    /// when the database was written by a newer Nakama ([`StoreError::NewerDatabase`]).
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            create_private_dir(dir)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // Must come before anything writes the new file: SQLite fixes auto_vacuum when it
+        // creates the database, and later needs a full VACUUM to change it.
+        set_auto_vacuum(&conn)?;
+        // WAL with the default wal_autocheckpoint (1,000 pages). WAL is a property of the file,
+        // so it is only switched on once; asking again would wait for another writer's lock.
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            let mode = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| {
+                row.get::<_, String>(0)
+            })?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                return Err(StoreError::JournalMode(mode));
+            }
+        }
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Self::init(conn)
+    }
+
+    /// Opens a new database in memory, for tests and tools.
+    ///
+    /// # Errors
+    ///
+    /// When SQLite cannot create it or a migration fails.
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory()?;
+        set_auto_vacuum(&conn)?;
+        Self::init(conn)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self, StoreError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        migrations::run(&mut conn, migrations::MIGRATIONS)?;
+        let mut store = Self { conn };
+        store.check_state_format()?;
+        Ok(store)
+    }
+
+    /// Rebuilds `sessions` when they were written in another [`STATE_FORMAT`], or by a build that
+    /// did not record one.
+    fn check_state_format(&mut self) -> Result<(), StoreError> {
+        // Read without a lock first, so opening a current database never waits for a writer.
+        if state_format(&self.conn)? == Some(STATE_FORMAT) {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if state_format(&tx)? != Some(STATE_FORMAT) {
+            rebuild_in(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores one event and applies it to its session, in one transaction.
+    ///
+    /// Returns the session's new state, or `None` when an event with the same id is already
+    /// stored: a duplicate is neither stored nor applied again (FR-5).
+    ///
+    /// # Errors
+    ///
+    /// On a database or serialization error. Nothing is saved then.
+    pub fn append(&mut self, event: &SessionEvent) -> Result<Option<SessionState>, StoreError> {
+        let tx = self.write()?;
+        let state = append_in(&tx, event)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    /// Stores and applies several events in one transaction, such as the events of one batch.
+    ///
+    /// Returns the new state of each session the events changed, once per session, in the order
+    /// the sessions were first changed. Duplicates are skipped as in [`Store::append`].
+    ///
+    /// # Errors
+    ///
+    /// On a database or serialization error. None of the events are saved then.
+    pub fn append_all<'a>(
+        &mut self,
+        events: impl IntoIterator<Item = &'a SessionEvent>,
+    ) -> Result<Vec<SessionState>, StoreError> {
+        let tx = self.write()?;
+        let mut changed: Vec<SessionState> = Vec::new();
+        let mut index: HashMap<SessionKey, usize> = HashMap::new();
+        for event in events {
+            if let Some(state) = append_in(&tx, event)? {
+                if let Some(&at) = index.get(state.key()) {
+                    changed[at] = state;
+                } else {
+                    index.insert(state.key().clone(), changed.len());
+                    changed.push(state);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// The stored state of one session.
+    ///
+    /// # Errors
+    ///
+    /// On a database error, or when the stored state cannot be read.
+    pub fn session(&self, key: &SessionKey) -> Result<Option<SessionState>, StoreError> {
+        load_session(&self.conn, key)
+    }
+
+    /// The stored state of every session, most recently active first.
+    ///
+    /// # Errors
+    ///
+    /// On a database error, or when a stored state cannot be read.
+    pub fn sessions(&self) -> Result<Vec<SessionState>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT state FROM sessions ORDER BY last_event_at_us DESC, source, session_id",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|state| Ok(serde_json::from_str(&state?)?))
+            .collect()
+    }
+
+    /// One session's stored events, in the order they were stored.
+    ///
+    /// # Errors
+    ///
+    /// On a database error, or when a stored event cannot be read.
+    pub fn events(&self, key: &SessionKey) -> Result<Vec<SessionEvent>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT event FROM events WHERE source = ?1 AND session_id = ?2 ORDER BY seq",
+        )?;
+        let rows = statement.query_map(params![source_name(key.source), key.id], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.map(|event| Ok(serde_json::from_str(&event?)?))
+            .collect()
+    }
+
+    /// Every session's state rebuilt from the stored events, without writing anything (FR-6).
+    /// Ordered like [`Store::sessions`], and equal to it.
+    ///
+    /// # Errors
+    ///
+    /// On a database error, or when a stored event cannot be read.
+    pub fn replay(&self) -> Result<Vec<SessionState>, StoreError> {
+        replay_in(&self.conn)
+    }
+
+    /// Replaces the `sessions` table with the state replayed from the stored events, in one
+    /// transaction that holds the write lock from the replay to the save. For a change of
+    /// [`STATE_FORMAT`], and for recovery.
+    ///
+    /// # Errors
+    ///
+    /// On a database or serialization error. Nothing changes then.
+    pub fn rebuild(&mut self) -> Result<(), StoreError> {
+        let tx = self.write()?;
+        rebuild_in(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A write transaction that takes the write lock up front, so it waits for another writer
+    /// (up to the busy timeout) instead of failing when it first writes.
+    fn write(&mut self) -> Result<Transaction<'_>, StoreError> {
+        Ok(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+}
+
+/// Every session's state rebuilt from the stored events, ordered like [`Store::sessions`].
+fn replay_in(conn: &Connection) -> Result<Vec<SessionState>, StoreError> {
+    let mut sessions: HashMap<SessionKey, SessionState> = HashMap::new();
+    let mut statement = conn.prepare("SELECT event FROM events ORDER BY seq")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let event: SessionEvent = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let state = sessions.remove(&event.session);
+        sessions.insert(event.session.clone(), reduce(state, &event));
+    }
+    let mut sessions: Vec<_> = sessions.into_values().collect();
+    sessions.sort_by(|a, b| {
+        b.last_event_at()
+            .cmp(&a.last_event_at())
+            .then_with(|| source_name(a.key().source).cmp(source_name(b.key().source)))
+            .then_with(|| a.key().id.cmp(&b.key().id))
+    });
+    Ok(sessions)
+}
+
+/// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`].
+fn rebuild_in(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let sessions = replay_in(tx)?;
+    tx.execute("DELETE FROM sessions", [])?;
+    for state in &sessions {
+        save_session(tx, state)?;
+    }
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('state_format', ?1)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [STATE_FORMAT],
+    )?;
+    Ok(())
+}
+
+/// The [`STATE_FORMAT`] the stored sessions were written in, if one was recorded.
+fn state_format(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'state_format'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Stores `event` unless its id is stored already, then applies it and saves the session.
+fn append_in(
+    tx: &Transaction<'_>,
+    event: &SessionEvent,
+) -> Result<Option<SessionState>, StoreError> {
+    let inserted = tx.execute(
+        "INSERT INTO events (id, source, session_id, timestamp_us, kind, event)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO NOTHING",
+        params![
+            event.id,
+            source_name(event.session.source),
+            event.session.id,
+            micros(event.timestamp),
+            event.body.kind(),
+            serde_json::to_string(event)?,
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let state = reduce(load_session(tx, &event.session)?, event);
+    save_session(tx, &state)?;
+    Ok(Some(state))
+}
+
+fn load_session(conn: &Connection, key: &SessionKey) -> Result<Option<SessionState>, StoreError> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM sessions WHERE source = ?1 AND session_id = ?2",
+            params![source_name(key.source), key.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(state
+        .map(|state| serde_json::from_str(&state))
+        .transpose()?)
+}
+
+fn save_session(conn: &Connection, state: &SessionState) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO sessions
+             (source, session_id, status, status_since_us, first_event_at_us, last_event_at_us,
+              state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (source, session_id) DO UPDATE SET
+             status = excluded.status,
+             status_since_us = excluded.status_since_us,
+             first_event_at_us = excluded.first_event_at_us,
+             last_event_at_us = excluded.last_event_at_us,
+             state = excluded.state",
+        params![
+            source_name(state.key().source),
+            state.key().id,
+            status_name(state.status()),
+            micros(state.status_since()),
+            micros(state.first_event_at()),
+            micros(state.last_event_at()),
+            serde_json::to_string(state)?,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Creates new databases with `auto_vacuum = INCREMENTAL`, so pages freed by retention (ING-6)
+/// can be returned to the file system with `PRAGMA incremental_vacuum`. An existing database
+/// keeps the mode it was created with.
+fn set_auto_vacuum(conn: &Connection) -> Result<(), StoreError> {
+    // Only a database with no pages yet can take it; skipping the others also keeps opening an
+    // existing database free of locks.
+    let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    if pages == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    Ok(())
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// A timestamp as an SQLite integer. Microseconds since 1970 fit an `i64` for the next 290,000
+/// years; a larger value is stored as `i64::MAX` in the indexed columns, and kept exactly in the
+/// event's JSON.
+fn micros(timestamp: Timestamp) -> i64 {
+    i64::try_from(timestamp.as_micros()).unwrap_or(i64::MAX)
+}
+
+/// The source as written on the wire (`claude-code`, `opencode`).
+const fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::ClaudeCode => "claude-code",
+        Source::OpenCode => "opencode",
+    }
+}
+
+/// The status as stored in the `status` column, matching its serde form.
+const fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Idle => "idle",
+        Status::Working => "working",
+        Status::NeedsYou => "needs_you",
+        Status::Ended => "ended",
+    }
+}
+
+/// Why the store failed.
+#[derive(Debug)]
+pub enum StoreError {
+    /// SQLite failed.
+    Sqlite(rusqlite::Error),
+    /// An event or session state could not be written or read as JSON.
+    Json(serde_json::Error),
+    /// The data directory could not be created.
+    Io(std::io::Error),
+    /// SQLite would not switch the database to WAL; the mode it reported instead.
+    JournalMode(String),
+    /// The database was written by a newer Nakama, with a schema this build does not know.
+    NewerDatabase {
+        /// The database's version.
+        found: u32,
+        /// The newest version this build knows.
+        supported: u32,
+    },
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(error) => write!(f, "database error: {error}"),
+            Self::Json(error) => write!(f, "stored JSON error: {error}"),
+            Self::Io(error) => write!(f, "data directory error: {error}"),
+            Self::JournalMode(mode) => write!(f, "the database is in {mode} mode, not WAL"),
+            Self::NewerDatabase { found, supported } => write!(
+                f,
+                "the database is version {found}, newer than this build supports ({supported})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite(error) => Some(error),
+            Self::Json(error) => Some(error),
+            Self::Io(error) => Some(error),
+            Self::JournalMode(_) | Self::NewerDatabase { .. } => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl From<serde_json::Error> for StoreError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
