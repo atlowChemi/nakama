@@ -14,6 +14,7 @@ import {
   startedFromText,
   worktreeLabel,
 } from './projects';
+import { vTruncatedTitle } from './truncatedTitle';
 
 const props = defineProps<{ node: SessionNode }>();
 
@@ -29,19 +30,21 @@ const worktree = computed(() => worktreeLabel(session.value));
     <a class="row" :href="href" data-test="session-row">
       <StatusPill class="row-status" :status="session.status" />
       <span class="row-text">
-        <!-- Titles that may be cut off with an ellipsis carry their full text on hover. -->
-        <span class="row-title" :title="title" data-test="session-title">{{ title }}</span>
+        <!-- Text cut off with an ellipsis shows in full on hover. -->
+        <span v-truncated-title="title" class="row-title" data-test="session-title">{{
+          title
+        }}</span>
         <span v-if="node.parentTitle" class="visually-hidden" data-test="session-parent"
           >{{ startedFromText(node.parentTitle) }}.</span
         >
         <span
           v-if="node.startedFrom"
           class="row-origin"
-          :title="startedFromText(node.startedFrom)"
+          v-truncated-title="startedFromText(node.startedFrom)"
           data-test="session-started-from"
           >{{ startedFromText(node.startedFrom) }}</span
         >
-        <span class="row-meta" :title="meta" data-test="session-meta-line">
+        <span v-truncated-title="meta" class="row-meta" data-test="session-meta-line">
           <span
             v-if="worktree"
             class="row-worktree mono"

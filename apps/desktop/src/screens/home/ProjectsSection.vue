@@ -82,6 +82,8 @@ const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
 .projects-grid.is-masonry {
   grid-auto-rows: var(--masonry-row);
   row-gap: 0;
+  /* Each span includes the gap below its card; the last card in a column needs none. */
+  margin-block-end: calc(-1 * var(--masonry-gap));
 }
 
 .projects-empty {

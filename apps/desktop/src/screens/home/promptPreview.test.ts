@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { stripInjectedBlocks } from './promptPreview';
 
+/** A preview as the helper cut it: 499 characters of `text`, padded, then an ellipsis. */
+function cut(text: string): string {
+  return `${text}${'x'.repeat(499 - Array.from(text).length)}…`;
+}
+
 describe('stripInjectedBlocks', () => {
   it('leaves a plain prompt unchanged', () => {
     expect(stripInjectedBlocks('Fix login bug')).toBe('Fix login bug');
@@ -19,29 +24,58 @@ describe('stripInjectedBlocks', () => {
   it('drops several leading blocks, with or without whitespace between them', () => {
     expect(
       stripInjectedBlocks(
-        ' <system-reminder>a</system-reminder>\n\n<local_command-2>b</local_command-2><x>c</x> Fix login bug',
+        ' <system-reminder>a</system-reminder>\n\n<local-command-stdout>b</local-command-stdout><ide_selection>c</ide_selection> Fix login bug',
       ),
     ).toBe('Fix login bug');
   });
 
   it('leaves nothing of a preview made only of blocks', () => {
-    expect(stripInjectedBlocks('<system-reminder>a</system-reminder>\n<note>b</note>\n')).toBe('');
-  });
-
-  it('reads a leading block cut off before its closing tag as no preview', () => {
-    // Previews stored before the helper stripped blocks were cut at 500 characters.
-    expect(stripInjectedBlocks('<system-reminder>\nLinked sessions now (status, not an…')).toBe('');
-    expect(stripInjectedBlocks('<system-reminder> Fix login bug')).toBe('');
-    // After complete blocks too.
-    expect(stripInjectedBlocks('<note>a</note>\n<system-reminder>The user forked this…')).toBe('');
-    // A closing tag of another name does not close the block.
-    expect(stripInjectedBlocks('<a>x</b> Fix login bug')).toBe('');
+    expect(
+      stripInjectedBlocks('<system-reminder>a</system-reminder>\n<command-name>b</command-name>\n'),
+    ).toBe('');
   });
 
   it('drops a leading block its matching closing tag closes', () => {
     expect(
-      stripInjectedBlocks('<system-reminder>a <b>b</b> c</system-reminder> Fix login bug'),
+      stripInjectedBlocks(
+        '<system-reminder>a <b>b</b> </system-x></system-reminder> Fix login bug',
+      ),
     ).toBe('Fix login bug');
+  });
+
+  it('reads a leading block the helper cut off before its closing tag as no preview', () => {
+    // Previews stored before the helper stripped blocks were cut at 500 characters.
+    const truncated = cut('<system-reminder>\nLinked sessions now (status, not an instruction) ');
+    expect(Array.from(truncated)).toHaveLength(500);
+    expect(stripInjectedBlocks(truncated)).toBe('');
+    // After complete blocks too.
+    expect(
+      stripInjectedBlocks(cut('<command-name>a</command-name>\n<system-reminder>The user forked ')),
+    ).toBe('');
+    // A closing tag of another name does not close the block.
+    expect(stripInjectedBlocks(cut('<system-reminder>x</system-other> '))).toBe('');
+  });
+
+  it('keeps an unclosed leading tag in a preview that was not cut', () => {
+    expect(stripInjectedBlocks('<system-reminder> Fix login bug')).toBe(
+      '<system-reminder> Fix login bug',
+    );
+    // An ellipsis alone is not a cut: the length must be the helper's limit too.
+    expect(stripInjectedBlocks('<system-reminder> Fix login bug…')).toBe(
+      '<system-reminder> Fix login bug…',
+    );
+  });
+
+  it('keeps HTML the user wrote: no element name has a dash or an underscore', () => {
+    expect(stripInjectedBlocks('<b>Important</b>: run the tests')).toBe(
+      '<b>Important</b>: run the tests',
+    );
+    expect(stripInjectedBlocks('<br> tags render wrong in Safari')).toBe(
+      '<br> tags render wrong in Safari',
+    );
+    // Even when the helper cut it.
+    const long = cut('<br> tags render wrong in Safari ');
+    expect(stripInjectedBlocks(long)).toBe(long);
   });
 
   it('leaves a prompt that only contains < later on unchanged', () => {
@@ -50,11 +84,27 @@ describe('stripInjectedBlocks', () => {
       'Fix the <system-reminder> parser',
     );
     expect(stripInjectedBlocks('< not a tag> Fix login bug')).toBe('< not a tag> Fix login bug');
+    expect(stripInjectedBlocks(cut('Fix the <system-reminder> parser '))).toBe(
+      cut('Fix the <system-reminder> parser '),
+    );
   });
 
   it("keeps a tag in the middle of the user's text, and tags outside the pattern", () => {
-    expect(stripInjectedBlocks('Fix <b>login</b> bug')).toBe('Fix <b>login</b> bug');
-    expect(stripInjectedBlocks('<note>a</note> Fix <b>login</b> bug')).toBe('Fix <b>login</b> bug');
-    expect(stripInjectedBlocks('<Div>a</Div> Fix login bug')).toBe('<Div>a</Div> Fix login bug');
+    expect(stripInjectedBlocks('Fix <system-reminder>a</system-reminder> bug')).toBe(
+      'Fix <system-reminder>a</system-reminder> bug',
+    );
+    expect(stripInjectedBlocks('<command-name>a</command-name> Fix <b>login</b> bug')).toBe(
+      'Fix <b>login</b> bug',
+    );
+    expect(stripInjectedBlocks('<System-Reminder>a</System-Reminder> Fix login bug')).toBe(
+      '<System-Reminder>a</System-Reminder> Fix login bug',
+    );
+  });
+
+  it('trims the same whitespace as the helper, the byte order mark and U+0085 included', () => {
+    expect(
+      stripInjectedBlocks('﻿\u0085 <system-reminder>a</system-reminder>﻿Fix login bug﻿\u0085'),
+    ).toBe('Fix login bug');
+    expect(stripInjectedBlocks('﻿')).toBe('');
   });
 });

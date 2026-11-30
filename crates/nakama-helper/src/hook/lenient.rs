@@ -67,14 +67,33 @@ where
 
 /// `text` without the blocks an app or another session injects ahead of the user's words, such as
 /// `<system-reminder>…</system-reminder>`: each leading `<tag>…</tag>` whose tag is made of
-/// `[a-z0-9_-]`, several in a row with whitespace between them. Stops at the first thing that is
-/// not such a block (an unclosed tag, other text), so a tag in the user's own text is kept.
+/// `[a-z0-9_-]` and contains `-` or `_` (as every harness tag does, and no HTML element), several
+/// in a row with whitespace between them, and the whitespace around what remains
+/// ([`is_space`]). Stops at the first thing that is not such a block (an unclosed tag, an HTML tag
+/// such as `<b>`, other text), so the user's own text is kept.
+///
+/// Home strips stored previews the same way (`promptPreview.ts`); keep the two in step.
 pub fn strip_leading_blocks(text: &str) -> &str {
-    let mut rest = text.trim_start();
+    let mut rest = text.trim_start_matches(is_space);
     while let Some(after) = strip_block(rest) {
-        rest = after.trim_start();
+        rest = after.trim_start_matches(is_space);
     }
-    rest
+    rest.trim_end_matches(is_space)
+}
+
+/// Whitespace around injected blocks: Unicode white space and the byte order mark, as JavaScript's
+/// `\s` with U+0085 added, so the helper and Home agree.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// Whether `tag` names an injected block: `[a-z0-9_-]+` with a `-` or `_`.
+fn is_block_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+        && tag.bytes().any(|b| matches!(b, b'_' | b'-'))
 }
 
 /// The text after one `<tag>…</tag>` block at the start of `text`, or `None` when it starts with
@@ -83,17 +102,19 @@ fn strip_block(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('<')?;
     let end = inner.find('>')?;
     let tag = &inner[..end];
-    let valid = !tag.is_empty()
-        && tag
-            .bytes()
-            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
-    if !valid {
+    if !is_block_tag(tag) {
         return None;
     }
-    let body = &inner[end + 1..];
-    let close = format!("</{tag}>");
-    let at = body.find(&close)?;
-    Some(&body[at + close.len()..])
+    let mut body = &inner[end + 1..];
+    // The first `</tag>`, found without building the closing tag.
+    loop {
+        let at = body.find("</")?;
+        let after = &body[at + 2..];
+        if let Some(rest) = after.strip_prefix(tag).and_then(|r| r.strip_prefix('>')) {
+            return Some(rest);
+        }
+        body = after;
+    }
 }
 
 /// What ends a line for [`first_line`]: carriage return and line feed (so `\r` alone, as in
@@ -436,34 +457,61 @@ mod tests {
         );
         // Several blocks, with whitespace or nothing between them.
         assert_eq!(
-            preview(" <system-reminder>a</system-reminder>\n\n<local_command-2>b</local_command-2><x>c</x>  Fix login bug ")
+            preview(" <system-reminder>a</system-reminder>\n\n<local-command-stdout>b</local-command-stdout><ide_selection>c</ide_selection>  Fix login bug ")
                 .as_deref(),
             Some("Fix login bug")
         );
         // Only blocks: no preview.
         assert_eq!(
-            preview("<system-reminder>a</system-reminder>\n<note>b</note>\n"),
+            preview("<system-reminder>a</system-reminder>\n<command-name>b</command-name>\n"),
             None
         );
-        // An unclosed tag is kept as it is.
+        // The first closing tag of the same name closes a block, whatever it holds.
+        assert_eq!(
+            preview("<system-reminder>a <b>b</b> </system-x></system-reminder> Fix login bug")
+                .as_deref(),
+            Some("Fix login bug")
+        );
+        // An unclosed tag is kept as it is: the helper sees the whole prompt.
         assert_eq!(
             preview("<system-reminder> Fix login bug").as_deref(),
             Some("<system-reminder> Fix login bug")
         );
-        // So is a block after the user's text, and a tag the pattern does not cover.
-        assert_eq!(
-            preview("Fix <b>login</b> bug").as_deref(),
-            Some("Fix <b>login</b> bug")
-        );
-        assert_eq!(
-            preview("<Div>a</Div> Fix login bug").as_deref(),
-            Some("<Div>a</Div> Fix login bug")
-        );
         // A closing tag of another name does not close the block.
         assert_eq!(
-            preview("<a>x</b> Fix login bug").as_deref(),
-            Some("<a>x</b> Fix login bug")
+            preview("<system-reminder>x</system-other> Fix login bug").as_deref(),
+            Some("<system-reminder>x</system-other> Fix login bug")
         );
+        // HTML the user wrote: no element name has `-` or `_`.
+        assert_eq!(
+            preview("<b>Important</b>: run the tests").as_deref(),
+            Some("<b>Important</b>: run the tests")
+        );
+        assert_eq!(
+            preview("<br> tags render wrong in Safari").as_deref(),
+            Some("<br> tags render wrong in Safari")
+        );
+        // A block after the user's text, and a tag the pattern does not cover.
+        assert_eq!(
+            preview("Fix <system-reminder>a</system-reminder> bug").as_deref(),
+            Some("Fix <system-reminder>a</system-reminder> bug")
+        );
+        assert_eq!(
+            preview("<System-Reminder>a</System-Reminder> Fix login bug").as_deref(),
+            Some("<System-Reminder>a</System-Reminder> Fix login bug")
+        );
+    }
+
+    #[test]
+    fn injected_blocks_and_the_byte_order_mark_are_trimmed_like_on_home() {
+        // JavaScript's `\s` includes U+FEFF and Rust's white space includes U+0085: both go.
+        assert_eq!(
+            strip_leading_blocks(
+                "\u{feff}\u{85} <system-reminder>a</system-reminder>\u{feff}Fix login bug\u{feff}\u{85}"
+            ),
+            "Fix login bug"
+        );
+        assert_eq!(strip_leading_blocks("\u{feff}"), "");
     }
 
     #[test]

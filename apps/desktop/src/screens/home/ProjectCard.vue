@@ -10,9 +10,7 @@ defineProps<{ project: Project }>();
   <article class="project" data-test="project">
     <header class="project-head">
       <div class="project-names">
-        <h3 class="project-name" :title="project.name" data-test="project-name">
-          {{ project.name }}
-        </h3>
+        <h3 class="project-name" data-test="project-name">{{ project.name }}</h3>
         <span
           v-if="project.path"
           class="project-path"

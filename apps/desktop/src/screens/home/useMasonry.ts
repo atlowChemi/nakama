@@ -9,8 +9,11 @@ import { onScopeDispose, type Ref, ref, watch } from 'vue';
  * placement), so Tab and screen-reader order are unchanged.
  */
 
-/** The height of one grid row in masonry mode. Small, so an item wastes at most this much. */
-export const MASONRY_ROW_PX = 4;
+/**
+ * The height of one grid row in masonry mode: 1 px, so the space below an item is exactly the gap,
+ * as across.
+ */
+export const MASONRY_ROW_PX = 1;
 
 /** The space between items, across and down. */
 export const MASONRY_GAP_PX = 12;
@@ -53,8 +56,12 @@ function entryHeight(entry: ResizeObserverEntry): number | null {
 /**
  * Lays out `grid`'s children as masonry. A `ResizeObserver` reports each child's height whenever
  * it changes (rows added or removed, text wrapping, a window resize, a column-count change), and
- * a `MutationObserver` notices children added or removed. Spans are written once per animation
- * frame, all reads before all writes, so the layout is never forced twice. Call in a component's
+ * a `MutationObserver` notices children added or removed. Spans are written all at once, all reads
+ * before all writes, so the layout is never forced twice: at once when the ResizeObserver reports
+ * (it runs after layout and before paint, so a card that grew is never painted over the next
+ * one), else in the next animation frame (new items, and the first layout, before first paint).
+ * Writing a span inside the ResizeObserver callback cannot loop: items are `align-self: start`, so
+ * a span never changes an item's height. Call in a component's
  * setup: the observers stop when it unmounts. Nothing animates.
  */
 export function useMasonry(grid: Readonly<Ref<HTMLElement | null>>): Masonry {
@@ -111,7 +118,9 @@ export function useMasonry(grid: Readonly<Ref<HTMLElement | null>>): Masonry {
         if (height === null) heights.delete(entry.target);
         else heights.set(entry.target, height);
       }
-      schedule();
+      // Now, not in a frame: this runs before paint, and a frame would paint the old spans first.
+      if (frame !== null) cancelAnimationFrame(frame);
+      layout();
     });
     mutations = new MutationObserver((records) => {
       for (const record of records) {
