@@ -44,8 +44,12 @@ impl Intake for Fake {
         self.launchers.get(&pid).cloned()
     }
 
-    fn ignores(&self, folders: &[&str], launcher: Option<&Launcher>) -> bool {
-        self.ignore.hides(folders.iter().copied(), launcher)
+    fn ignores_folders(&self, folders: &[&str]) -> bool {
+        self.ignore.hides(folders.iter().copied(), None)
+    }
+
+    fn ignores_launcher(&self, launcher: &Launcher) -> bool {
+        self.ignore.hides_launcher(launcher)
     }
 }
 
@@ -333,4 +337,19 @@ fn a_change_to_the_list_applies_to_the_next_event() {
         .append_all_with(&[prompt("e3", "s1", 3_000, Some(10))], &mut intake)
         .unwrap();
     assert_eq!(stored_events(&store), 2);
+}
+
+#[test]
+fn an_ignored_folder_never_looks_up_the_launcher() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut intake = Fake::default()
+        .with_launcher(10, "Terminal")
+        .ignoring(&["/work"], &[]);
+    for (id, micros) in [("e1", 1_000), ("e2", 2_000)] {
+        store
+            .append_all_with(&[start(id, "s1", micros, 10)], &mut intake)
+            .unwrap();
+    }
+    assert!(intake.asked.is_empty(), "{:?}", intake.asked);
+    assert_eq!(stored_events(&store), 0);
 }

@@ -1,6 +1,6 @@
 //! The ignore list's typed commands (PRD 03 FR-18): read it, and replace it with an effect at once.
 //!
-//! Settings (INS-7, M5) will edit it on screen. Until then the commands are its whole interface,
+//! Settings (INS-7b, M5) will edit it on screen. Until then the commands are its whole interface,
 //! called from the Web Inspector of a debug build (see `docs/ignore-list.md`), or the list is
 //! written to its file before launch.
 
@@ -50,7 +50,8 @@ impl From<IgnoreList> for ignore::IgnoreList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IgnoreListError {
-    /// An entry is not valid: a folder that is not absolute and does not start with `~/`.
+    /// An entry is not valid: a folder that is not absolute and does not start with `~/`, or one
+    /// that would ignore everything (`/`) or the whole home folder (`~`).
     Invalid {
         /// Which entry, and why.
         message: String,
@@ -67,9 +68,9 @@ impl From<ignore::IgnoreError> for IgnoreListError {
         let message = error.to_string();
         match error {
             ignore::IgnoreError::Io(_) => Self::Storage { message },
-            ignore::IgnoreError::NotAbsolute(_) | ignore::IgnoreError::NoHome(_) => {
-                Self::Invalid { message }
-            }
+            ignore::IgnoreError::NotAbsolute(_)
+            | ignore::IgnoreError::NoHome(_)
+            | ignore::IgnoreError::TooBroad(_) => Self::Invalid { message },
         }
     }
 }

@@ -15,14 +15,19 @@
 //! a session that matches only through its repository's folder, or through a symlink the agent
 //! reported unresolved, is stored and hidden. A session stored before its folder was added keeps
 //! its stored events, hidden, until retention removes them; it shows again if the entry is
-//! removed. Removing an entry never brings back events that were dropped.
+//! removed. Removing an entry never brings back events that were dropped, so such a session comes
+//! back with the status it had when it was hidden, until a later event, its process's end or
+//! staleness ends it. TODO(ING-6): end the stored sessions an added entry hides, with a synthetic
+//! `session.ended` (reason `ignored`) that the ignore check lets through.
 //!
 //! # Matching
 //!
 //! - Folder entries are prefixes by whole path components: `/a/b` matches `/a/b` and `/a/b/c`,
 //!   never `/a/bc`. A trailing slash, `.` components and repeated slashes make no difference,
 //!   and `..` is resolved by name.
-//! - `~` and `~/…` expand to the home directory. Entries must be absolute after that.
+//! - `~/…` expands to the home directory. Entries must be absolute after that. An entry that
+//!   would ignore everything (`/`, or one resolving to it) or the whole home folder (`~`) is
+//!   refused.
 //! - Each folder entry also matches through its symlinks resolved, as far as the path exists
 //!   (`/tmp/x` matches `/private/tmp/x`), so a session reported under either path matches.
 //! - On macOS, where volumes ignore case by default, folders match whatever their case.
@@ -33,10 +38,11 @@
 //! The list is a JSON file next to the database, [`IGNORE_FILE`], which [`Ignore::set`] rewrites.
 //! Nothing is in it until the user adds something. Changes through [`Ignore::set`] take effect at
 //! once: the ingest store and the UI bridge read the current list for every event and summary.
-//! A change made by editing the file takes effect at the next launch.
+//! A change made by editing the file takes effect at the next launch; an invalid entry there is
+//! logged and left out, and a file that is not a valid list is moved aside, never overwritten.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -86,7 +92,11 @@ pub enum IgnoreError {
     NotAbsolute(String),
     /// A folder entry starts with `~`, and the home directory is unknown.
     NoHome(String),
-    /// The file could not be written. The list in effect did not change.
+    /// A folder entry would ignore every session, or every session in the home folder: `/` (or
+    /// what resolves to it), `~` itself.
+    TooBroad(String),
+    /// The file could not be written, or could not be read at launch and is left as it is. The
+    /// list in effect did not change.
     Io(std::io::Error),
 }
 
@@ -102,6 +112,10 @@ impl std::fmt::Display for IgnoreError {
             Self::NoHome(entry) => {
                 write!(f, "{entry:?} needs the home directory, which is unknown")
             }
+            Self::TooBroad(entry) => write!(
+                f,
+                "{entry:?} would ignore every session (or every one in the home folder)"
+            ),
             Self::Io(error) => write!(f, "the ignore list could not be saved: {error}"),
         }
     }
@@ -111,7 +125,7 @@ impl std::error::Error for IgnoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::NotAbsolute(_) | Self::NoHome(_) => None,
+            Self::NotAbsolute(_) | Self::NoHome(_) | Self::TooBroad(_) => None,
         }
     }
 }
@@ -133,7 +147,8 @@ impl Matcher {
     ///
     /// # Errors
     ///
-    /// When a folder entry is not absolute, or needs an unknown home directory.
+    /// The first invalid folder entry: not absolute, needing an unknown home directory, or too
+    /// broad ([`IgnoreError::TooBroad`]).
     pub fn new(list: &IgnoreList, home: Option<&Path>) -> Result<Self, IgnoreError> {
         Self::with(list, home, cfg!(target_os = "macos"), resolve_symlinks)
     }
@@ -149,27 +164,69 @@ impl Matcher {
         ignore_case: bool,
         resolve: impl Fn(&Path) -> Option<PathBuf>,
     ) -> Result<Self, IgnoreError> {
-        let list = list.tidied();
+        let (matcher, _, mut invalid) = Self::build(list, home, ignore_case, resolve);
+        if invalid.is_empty() {
+            Ok(matcher)
+        } else {
+            Err(invalid.swap_remove(0))
+        }
+    }
+
+    /// Matches the valid entries of `list`, as [`Self::new`], leaving the invalid ones out.
+    /// Returns the list kept, and why each entry left out is invalid. Reads the disk.
+    #[must_use]
+    pub fn lenient(list: &IgnoreList, home: Option<&Path>) -> (Self, IgnoreList, Vec<IgnoreError>) {
+        Self::build(list, home, cfg!(target_os = "macos"), resolve_symlinks)
+    }
+
+    fn build(
+        list: &IgnoreList,
+        home: Option<&Path>,
+        ignore_case: bool,
+        resolve: impl Fn(&Path) -> Option<PathBuf>,
+    ) -> (Self, IgnoreList, Vec<IgnoreError>) {
+        let mut kept = list.tidied();
         let mut matcher = Self {
             folders: Vec::new(),
-            launchers: list
+            launchers: kept
                 .launchers
                 .iter()
                 .map(|name| name.to_lowercase())
                 .collect(),
             ignore_case,
         };
-        for entry in &list.folders {
-            let path = expand(entry, home)?;
-            let written = matcher.components(&path);
-            let resolved = resolve(&path).map(|path| matcher.components(&path));
-            for components in std::iter::once(written).chain(resolved) {
-                if !matcher.folders.contains(&components) {
-                    matcher.folders.push(components);
+        let home_components = home.map(|home| matcher.components(home));
+        let mut invalid = Vec::new();
+        kept.folders.retain(|entry| {
+            let prefixes = expand(entry, home).and_then(|path| {
+                let written = matcher.components(&path);
+                let resolved = resolve(&path).map(|path| matcher.components(&path));
+                let prefixes: Vec<_> = std::iter::once(written).chain(resolved).collect();
+                let too_broad = |components: &Vec<String>| {
+                    components.is_empty() || Some(components) == home_components.as_ref()
+                };
+                if prefixes.iter().any(too_broad) {
+                    Err(IgnoreError::TooBroad(entry.clone()))
+                } else {
+                    Ok(prefixes)
+                }
+            });
+            match prefixes {
+                Ok(prefixes) => {
+                    for components in prefixes {
+                        if !matcher.folders.contains(&components) {
+                            matcher.folders.push(components);
+                        }
+                    }
+                    true
+                }
+                Err(error) => {
+                    invalid.push(error);
+                    false
                 }
             }
-        }
-        Ok(matcher)
+        });
+        (matcher, kept, invalid)
     }
 
     /// Whether the list is empty: nothing is ever hidden.
@@ -278,6 +335,10 @@ pub struct Ignore {
     path: Option<PathBuf>,
     home: Option<PathBuf>,
     current: RwLock<(IgnoreList, Arc<Matcher>)>,
+    /// Held while a list is saved and put in effect, so two changes never interleave.
+    saving: Mutex<()>,
+    /// Why the file must not be overwritten: it could not be read at launch.
+    keep_file: Option<String>,
 }
 
 impl Default for Ignore {
@@ -295,42 +356,57 @@ impl Ignore {
             path: None,
             home,
             current: RwLock::default(),
+            saving: Mutex::new(()),
+            keep_file: None,
         }
     }
 
-    /// The list saved at `path`, with `~` meaning `home`. A missing file is an empty list; one
-    /// that cannot be read or matched is logged and read as empty (it is replaced on the next
-    /// [`Self::set`]). Reads the disk.
+    /// The list saved at `path`, with `~` meaning `home`. Reads the disk.
+    ///
+    /// - A missing file is an empty list.
+    /// - Invalid entries are logged and left out; the others are in effect.
+    /// - A file that is not a valid list is logged and moved aside to `<file>.invalid` (replacing
+    ///   an older one), so nothing is lost when the list is next saved; nothing is ignored.
+    /// - A file that cannot be read is logged and left alone: nothing is ignored, and
+    ///   [`Self::set`] refuses to overwrite it.
     #[must_use]
     pub fn load(path: PathBuf, home: Option<PathBuf>) -> Self {
-        let ignore = Self {
-            path: Some(path),
-            home,
-            current: RwLock::default(),
-        };
-        let Some(path) = &ignore.path else {
-            return ignore;
-        };
-        let list = match std::fs::read(path) {
+        let mut ignore = Self::in_memory(home);
+        let list = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<IgnoreList>(&bytes) {
-                Ok(list) => list,
+                Ok(list) => Some(list),
                 Err(error) => {
-                    tracing::warn!(%error, path = %path.display(), "the ignore list is not valid JSON: nothing is ignored");
-                    return ignore;
+                    let aside = invalid_copy(&path);
+                    match std::fs::rename(&path, &aside) {
+                        Ok(()) => tracing::warn!(
+                            %error,
+                            path = %path.display(),
+                            moved_to = %aside.display(),
+                            "the ignore list is not valid: it was moved aside and nothing is ignored"
+                        ),
+                        Err(rename) => {
+                            tracing::warn!(%error, %rename, path = %path.display(), "the ignore list is not valid and could not be moved aside: nothing is ignored");
+                            ignore.keep_file = Some(format!("it is not valid ({error})"));
+                        }
+                    }
+                    None
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ignore,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "the ignore list could not be read: nothing is ignored");
-                return ignore;
+                ignore.keep_file = Some(format!("it could not be read ({error})"));
+                None
             }
         };
-        match Matcher::new(&list, ignore.home.as_deref()) {
-            Ok(matcher) => *ignore.write() = (list.tidied(), Arc::new(matcher)),
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "the ignore list has an invalid entry: nothing is ignored");
+        if let Some(list) = list {
+            let (matcher, kept, invalid) = Matcher::lenient(&list, ignore.home.as_deref());
+            for error in &invalid {
+                tracing::warn!(%error, path = %path.display(), "an ignore list entry is left out");
             }
+            *ignore.write() = (kept, Arc::new(matcher));
         }
+        ignore.path = Some(path);
         ignore
     }
 
@@ -351,11 +427,19 @@ impl Ignore {
     ///
     /// # Errors
     ///
-    /// When an entry is invalid or the file cannot be written; the list in effect is unchanged.
+    /// When an entry is invalid, or the file cannot be written or must not be overwritten
+    /// ([`Self::load`]); the list in effect is unchanged.
     pub fn set(&self, list: &IgnoreList) -> Result<IgnoreList, IgnoreError> {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let list = list.tidied();
         let matcher = Matcher::new(&list, self.home.as_deref())?;
         if let Some(path) = &self.path {
+            if let Some(reason) = &self.keep_file {
+                return Err(IgnoreError::Io(std::io::Error::other(format!(
+                    "{} is left as it is because {reason}: fix or remove it, then restart Nakama",
+                    path.display()
+                ))));
+            }
             save(path, &list).map_err(IgnoreError::Io)?;
         }
         *self.write() = (list.clone(), Arc::new(matcher));
@@ -370,6 +454,13 @@ impl Ignore {
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, (IgnoreList, Arc<Matcher>)> {
         self.current.write().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Where [`Ignore::load`] moves a file that is not a valid list: `ignore.json.invalid`.
+fn invalid_copy(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".invalid");
+    path.with_file_name(name)
 }
 
 /// Writes `list` to `path` through a temporary file and a rename, so a crash never leaves half a

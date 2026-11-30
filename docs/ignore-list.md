@@ -23,13 +23,18 @@ question Q47 records this choice.) Some cases are hidden but still stored:
   its events are stored, and it is hidden.
 
 Removing an entry shows the sessions it hid that are still stored, and the next events of any
-session it matched. Events dropped while it was listed are gone.
+session it matched. Events dropped while it was listed are gone, so a stored session comes back
+with the status it had when it was hidden: one that was working then still shows as working, until
+its next event, its process's end or staleness ends it. (Ending such sessions when an entry is
+added is planned with retention's synthetic ends.)
 
 ## How entries match
 
 - **Folders** are prefixes by whole path components: `~/agents` matches `~/agents` and
   `~/agents/run-1`, never `~/agents-old`.
-- `~` is your home folder. Every other entry must be absolute.
+- `~/` starts a path in your home folder. Every other entry must be absolute.
+- An entry that would ignore every session (`/`, or a path that resolves to it) or every one in
+  your home folder (`~`) is refused.
 - A trailing slash, `.` and repeated slashes make no difference.
 - Symlinks in an entry are resolved, so `/tmp/x` also matches `/private/tmp/x`.
 - Case is ignored, as macOS volumes ignore it by default.
@@ -40,7 +45,7 @@ Nothing is in the list until you add something.
 
 ## Adding a folder today
 
-Settings will edit the list on screen (INS-7, M5). Until then, change it from the Web Inspector of
+Settings will edit the list on screen (INS-7b, M5). Until then, change it from the Web Inspector of
 a debug build (`pnpm tauri dev`). The change takes effect at once, with no restart.
 
 1. Open the Nakama window, right-click anywhere and choose **Inspect Element**.
@@ -78,5 +83,8 @@ sets it):
 }
 ```
 
-Edit it while Nakama is not running; the file is read at launch. A file that is not valid JSON, or
-has an invalid entry, is logged and nothing is ignored until it is fixed or the list is set again.
+Edit it while Nakama is not running; the file is read at launch. An invalid entry is logged and
+left out; the others apply. A file that is not a valid list is logged and moved aside to
+`ignore.json.invalid`, so your text is kept, and nothing is ignored until the list is set again. A
+file that cannot be read at all is left alone: nothing is ignored, and `set_ignore_list` refuses
+to overwrite it until you fix or remove it and restart Nakama.

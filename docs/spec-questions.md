@@ -404,7 +404,9 @@ All answered.
 - **Proposal:** Option 2, the more private default without deleting anything on an edit. Matching
   at arrival uses the folder as reported and the launcher, without reading the disk, so a session
   matched only through its repository or a symlink is stored and hidden. What was stored before
-  an entry was added stays hidden until retention removes it. Implemented in ING-7
+  an entry was added stays hidden until retention removes it; ending those sessions when the
+  entry is added (a synthetic `session.ended`, reason `ignored`) comes with retention's synthetic
+  ends. Implemented in ING-7
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 

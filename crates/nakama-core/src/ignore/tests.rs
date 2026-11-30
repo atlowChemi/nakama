@@ -73,10 +73,45 @@ fn tilde_is_the_home_directory() {
     assert!(matcher.hides_folder("/Users/me/Library/Application Support/Agent App/agent/task-1"));
     assert!(!matcher.hides_folder("/Users/me/Library/Application Support/Agent App"));
     assert!(!matcher.hides_folder("/Users/other/Library/Application Support/Agent App/agent/x"));
+}
 
-    let home = folders(&["~"], false);
-    assert!(home.hides_folder("/Users/me/code"));
-    assert!(!home.hides_folder("/opt/code"));
+#[test]
+fn entries_that_would_ignore_everything_are_refused() {
+    for entry in [
+        "/",
+        "/..",
+        "//",
+        "/a/..",
+        "~",
+        "~/",
+        "/Users/me",
+        "/Users/me/x/..",
+    ] {
+        let result = Matcher::with(&list(&[entry], &[]), Some(Path::new(HOME)), false, |_| None);
+        assert!(
+            matches!(result, Err(IgnoreError::TooBroad(_))),
+            "{entry}: {result:?}"
+        );
+    }
+    // Through a symlink to the root.
+    let result = Matcher::with(&list(&["/link"], &[]), None, false, |_| {
+        Some(PathBuf::from("/"))
+    });
+    assert!(matches!(result, Err(IgnoreError::TooBroad(_))));
+    // A folder inside the home folder is fine.
+    assert!(folders(&["~/x"], false).hides_folder("/Users/me/x/y"));
+}
+
+#[test]
+fn a_lenient_match_leaves_out_only_the_invalid_entries() {
+    let (matcher, kept, invalid) = Matcher::lenient(
+        &list(&["/a", "relative", "/", "/b"], &["App"]),
+        Some(Path::new(HOME)),
+    );
+    assert_eq!(kept, list(&["/a", "/b"], &["App"]));
+    assert_eq!(invalid.len(), 2);
+    assert!(matcher.hides_folder("/a/x") && matcher.hides_folder("/b/x"));
+    assert!(!matcher.hides_folder("/c"));
 }
 
 #[test]
@@ -105,8 +140,8 @@ fn blank_entries_and_repeats_are_dropped() {
 
 #[test]
 fn relative_and_blank_session_folders_never_match() {
-    let matcher = folders(&["/"], false);
-    assert!(matcher.hides_folder("/anything"));
+    let matcher = folders(&["/a"], false);
+    assert!(matcher.hides_folder("/a/anything"));
     assert!(!matcher.hides_folder(""));
     assert!(!matcher.hides_folder("relative/path"));
 }
@@ -223,15 +258,74 @@ fn an_invalid_list_changes_nothing() {
 }
 
 #[test]
-fn an_unreadable_file_ignores_nothing() {
+fn a_file_that_is_not_a_list_is_moved_aside_not_overwritten() {
     let (_dir, path) = temp_file();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{not json").unwrap();
     let ignore = Ignore::load(path.clone(), None);
     assert!(ignore.matcher().is_empty());
-    // Fixed by the next set.
+    let aside = path.with_file_name("ignore.json.invalid");
+    assert_eq!(std::fs::read(&aside).unwrap(), b"{not json");
     ignore.set(&list(&["/a"], &[])).unwrap();
     assert_eq!(Ignore::load(path, None).list(), list(&["/a"], &[]));
+    assert_eq!(
+        std::fs::read(&aside).unwrap(),
+        b"{not json",
+        "the user's text is kept"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_never_overwritten() {
+    let (_dir, path) = temp_file();
+    // A folder where the file should be: reading it fails, and so would a careless save.
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("keep"), b"x").unwrap();
+    let ignore = Ignore::load(path.clone(), None);
+    assert!(ignore.matcher().is_empty());
+    let error = ignore.set(&list(&["/a"], &[])).unwrap_err();
+    assert!(matches!(error, IgnoreError::Io(_)), "{error}");
+    assert!(ignore.matcher().is_empty());
+    assert!(path.join("keep").exists());
+}
+
+#[test]
+fn one_invalid_entry_in_the_file_leaves_the_others_in_effect() {
+    let (_dir, path) = temp_file();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        br#"{"folders": ["/a", "relative", "/"], "launchers": ["App"]}"#,
+    )
+    .unwrap();
+    let ignore = Ignore::load(path, None);
+    assert_eq!(ignore.list(), list(&["/a"], &["App"]));
+    assert!(ignore.matcher().hides_folder("/a/b"));
+}
+
+#[test]
+fn concurrent_changes_never_interleave() {
+    let (_dir, path) = temp_file();
+    let ignore = std::sync::Arc::new(Ignore::load(path.clone(), None));
+    let threads: Vec<_> = (0..8)
+        .map(|thread| {
+            let ignore = std::sync::Arc::clone(&ignore);
+            std::thread::spawn(move || {
+                for round in 0..25 {
+                    ignore
+                        .set(&list(&[&format!("/t{thread}/r{round}")], &[]))
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    // The file and the list in effect are the same, whole list.
+    let saved = Ignore::load(path, None).list();
+    assert_eq!(saved, ignore.list());
+    assert_eq!(saved.folders.len(), 1);
 }
 
 #[test]

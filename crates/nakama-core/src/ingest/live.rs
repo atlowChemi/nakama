@@ -6,22 +6,29 @@ use std::sync::Arc;
 use nakama_schema::Timestamp;
 
 use crate::ignore::Ignore;
-use crate::launcher::{self, Launcher};
+use crate::launcher::{Launcher, LauncherCache};
 use crate::store::Intake;
 
 /// Resolves each new agent process's launching app from the process table
-/// ([`launcher::of_process`]) and drops the events of sessions the ignore list matches when they
-/// arrive ([`crate::ignore`]). The list is read for every event, so a change takes effect at once.
-#[derive(Debug, Clone)]
+/// ([`crate::launcher::of_process`]) and drops the events of sessions the ignore list matches when
+/// they arrive ([`crate::ignore`]): by folder first, which costs nothing, then by launcher. The
+/// list is read for every event, so a change takes effect at once.
+#[derive(Debug)]
 pub struct LiveIntake {
     ignore: Arc<Ignore>,
+    /// Each process's launcher, so the events of a session dropped for its launcher (whose
+    /// launcher is never stored) do not walk the process table each time.
+    launchers: LauncherCache,
 }
 
 impl LiveIntake {
     /// An intake that ignores what `ignore` lists.
     #[must_use]
-    pub const fn new(ignore: Arc<Ignore>) -> Self {
-        Self { ignore }
+    pub fn new(ignore: Arc<Ignore>) -> Self {
+        Self {
+            ignore,
+            launchers: LauncherCache::default(),
+        }
     }
 }
 
@@ -31,12 +38,15 @@ impl Intake for LiveIntake {
     }
 
     fn launcher(&mut self, pid: u32, seen_at: Timestamp) -> Option<Launcher> {
-        launcher::of_process(pid, seen_at)
+        self.launchers.of_process(pid, seen_at)
     }
 
-    fn ignores(&self, folders: &[&str], launcher: Option<&Launcher>) -> bool {
-        self.ignore
-            .matcher()
-            .hides(folders.iter().copied(), launcher)
+    fn ignores_folders(&self, folders: &[&str]) -> bool {
+        let matcher = self.ignore.matcher();
+        folders.iter().any(|folder| matcher.hides_folder(folder))
+    }
+
+    fn ignores_launcher(&self, launcher: &Launcher) -> bool {
+        self.ignore.matcher().hides_launcher(launcher)
     }
 }

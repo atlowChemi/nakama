@@ -251,7 +251,10 @@ export type IgnoreList = {
 
 /**  Why the ignore list was not changed. The list in effect is unchanged. */
 export type IgnoreListError = 
-/**  An entry is not valid: a folder that is not absolute and does not start with `~/`. */
+/**
+ *  An entry is not valid: a folder that is not absolute and does not start with `~/`, or one
+ *  that would ignore everything (`/`) or the whole home folder (`~`).
+ */
 { kind: "invalid"; 
 /**  Which entry, and why. */
 message: string } | 

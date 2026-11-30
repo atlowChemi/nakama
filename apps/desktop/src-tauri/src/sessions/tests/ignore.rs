@@ -1,8 +1,9 @@
 //! Ignored sessions never leave the bridge (PRD 03 FR-18, AC-9), the list applies live, and
 //! summaries carry the launching app (FR-17, AC-10).
 
-use nakama_core::ignore::{Ignore, IgnoreList};
+use nakama_core::ignore::{Ignore, IgnoreList, Matcher};
 use nakama_core::launcher::{Launcher, LauncherKind};
+use nakama_core::reducer::Launch;
 use nakama_core::store::Intake;
 
 use super::*;
@@ -37,6 +38,21 @@ fn keys(summaries: &[SessionSummary]) -> Vec<SessionKey> {
         .iter()
         .map(|summary| summary.key.clone())
         .collect()
+}
+
+/// Collects change events until the sessions hidden and the sessions sent so far satisfy `done`.
+/// Resolver resends may land in between, so no one event is expected to hold everything.
+fn collect_until(
+    received: &std_mpsc::Receiver<SessionsChanged>,
+    done: impl Fn(&HashSet<SessionKey>, &HashSet<SessionKey>) -> bool,
+) -> (HashSet<SessionKey>, HashSet<SessionKey>) {
+    let (mut hidden, mut sent) = (HashSet::new(), HashSet::new());
+    while !done(&hidden, &sent) {
+        let changed = received.recv_timeout(RESOLVE_WAIT).expect("a change event");
+        hidden.extend(changed.hidden);
+        sent.extend(changed.sessions.into_iter().map(|summary| summary.key));
+    }
+    (hidden, sent)
 }
 
 /// Waits for the first change event that `found` accepts, skipping the others (the resolver's
@@ -139,9 +155,10 @@ fn a_changed_list_sends_every_session_again() {
 
     ignore.set(&list(&[&first])).unwrap();
     async_runtime::block_on(reader.refilter()).unwrap();
-    let hidden = next_matching(&received, |changed| !changed.hidden.is_empty());
-    assert_eq!(hidden.hidden, [key(0)]);
-    assert!(keys(&hidden.sessions).contains(&key(1)));
+    let (hidden, _) = collect_until(&received, |hidden, sent| {
+        hidden.contains(&key(0)) && sent.contains(&key(1))
+    });
+    assert!(!hidden.contains(&key(1)));
     assert_eq!(
         keys(&async_runtime::block_on(reader.list()).unwrap()),
         [key(1)]
@@ -149,10 +166,7 @@ fn a_changed_list_sends_every_session_again() {
 
     ignore.set(&IgnoreList::default()).unwrap();
     async_runtime::block_on(reader.refilter()).unwrap();
-    let shown = next_matching(&received, |changed| {
-        keys(&changed.sessions).contains(&key(0))
-    });
-    assert!(shown.hidden.is_empty());
+    collect_until(&received, |_, sent| sent.contains(&key(0)));
     assert_eq!(async_runtime::block_on(reader.list()).unwrap().len(), 2);
 }
 
@@ -172,8 +186,8 @@ impl Intake for LaunchedFrom {
         })
     }
 
-    fn ignores(&self, _folders: &[&str], launcher: Option<&Launcher>) -> bool {
-        launcher.is_some_and(|launcher| Some(launcher.name.as_str()) == self.1)
+    fn ignores_launcher(&self, launcher: &Launcher) -> bool {
+        Some(launcher.name.as_str()) == self.1
     }
 }
 
@@ -222,4 +236,82 @@ fn a_launcher_on_the_list_is_never_stored() {
         .unwrap();
     assert!(changed.is_empty());
     assert!(store.sessions().unwrap().is_empty());
+}
+
+#[test]
+fn a_stored_session_is_hidden_by_its_launcher() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("nakama.db");
+    let mut store = Store::open(&path).unwrap();
+    let event = SessionEvent {
+        pid: Some(4242),
+        ..start_event(None, Path::new("/work"))
+    };
+    // Stored before the launcher was ignored.
+    store
+        .append_all_with(
+            std::slice::from_ref(&event),
+            &mut LaunchedFrom("Agent App", None),
+        )
+        .unwrap();
+    drop(store);
+    let ignore = Arc::new(Ignore::in_memory(None));
+    let reader =
+        SessionReader::open(&path, Arc::new(Worktrees::start())).with_ignore(Arc::clone(&ignore));
+    assert_eq!(async_runtime::block_on(reader.list()).unwrap().len(), 1);
+    ignore
+        .set(&IgnoreList {
+            folders: Vec::new(),
+            launchers: vec!["agent app".to_owned()],
+        })
+        .unwrap();
+    assert!(async_runtime::block_on(reader.list()).unwrap().is_empty());
+    assert!(
+        async_runtime::block_on(reader.get(key(0)))
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A matcher for these folders and launchers, resolving no symlinks and keeping case.
+fn exact(folders: &[&str], launchers: &[&str]) -> Matcher {
+    let list = IgnoreList {
+        folders: folders.iter().map(|&folder| folder.to_owned()).collect(),
+        launchers: launchers.iter().map(|&name| name.to_owned()).collect(),
+    };
+    Matcher::with(&list, None, false, |_| None).unwrap()
+}
+
+#[test]
+fn each_folder_and_the_launcher_can_hide_a_session_alone() {
+    // Started in /cwd with project folder /project, on the card of /key, written /path.
+    let mut state = started_in(Some(Path::new("/project")), Path::new("/cwd"));
+    state.set_launch(Some(Launch {
+        pid: 4242,
+        launcher: Some(Launcher {
+            kind: LauncherKind::Other,
+            name: "Agent App".to_owned(),
+        }),
+    }));
+    let mut summary = SessionSummary::from(&state);
+    summary.project = Some(ProjectLocation {
+        key: "/key".to_owned(),
+        path: "/path".to_owned(),
+        worktree: None,
+    });
+    for (by, matcher) in [
+        ("project folder", exact(&["/project"], &[])),
+        ("start folder", exact(&["/cwd"], &[])),
+        ("repository key", exact(&["/key"], &[])),
+        ("repository path", exact(&["/path"], &[])),
+        ("launcher", exact(&[], &["Agent App"])),
+    ] {
+        assert!(hidden(&state, &summary, &matcher), "hidden by its {by}");
+    }
+    assert!(!hidden(
+        &state,
+        &summary,
+        &exact(&["/other"], &["Terminal"])
+    ));
+    assert!(!hidden(&state, &summary, &Matcher::default()));
 }

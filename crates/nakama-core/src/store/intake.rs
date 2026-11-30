@@ -26,10 +26,16 @@ pub trait Intake: std::fmt::Debug {
         None
     }
 
-    /// Whether a session with these project folders or this launcher is ignored
-    /// ([`crate::ignore::Matcher::hides`]): its event is then dropped.
-    fn ignores(&self, folders: &[&str], launcher: Option<&Launcher>) -> bool {
-        let _ = (folders, launcher);
+    /// Whether a session in one of these project folders is ignored: its event is then dropped,
+    /// before its launcher is looked up.
+    fn ignores_folders(&self, folders: &[&str]) -> bool {
+        let _ = folders;
+        false
+    }
+
+    /// Whether a session launched by `launcher` is ignored: its event is then dropped.
+    fn ignores_launcher(&self, launcher: &Launcher) -> bool {
+        let _ = launcher;
         false
     }
 }
@@ -62,15 +68,13 @@ pub(super) fn launch(
     }
 }
 
-/// Whether `event`'s session is ignored, by its project folder and its launcher. The project folder
-/// is the one the event or the stored session reports (`project_dir`, else where it started); the
-/// event's working directory stands in only when neither has one, since it follows `cd`.
-pub(super) fn ignored(
-    before: Option<&SessionState>,
-    event: &SessionEvent,
-    launch: Option<&Launch>,
-    intake: &dyn Intake,
-) -> bool {
+/// The project folders an event's session is matched by: the one the event or the stored session
+/// reports (`project_dir`, else where it started). The event's working directory stands in only
+/// when neither has one, since it follows `cd`.
+pub(super) fn folders<'a>(
+    before: Option<&'a SessionState>,
+    event: &'a SessionEvent,
+) -> Vec<&'a str> {
     let facts = before.map(SessionState::facts);
     let mut folders: Vec<&str> = [
         event.project_dir.as_ref(),
@@ -86,8 +90,7 @@ pub(super) fn ignored(
     {
         folders.push(cwd);
     }
-    let launcher = launch.and_then(|launch| launch.launcher.as_ref());
-    intake.ignores(&folders, launcher)
+    folders
 }
 
 /// The launch each stored session has, by source name and session id, so a replay keeps it.

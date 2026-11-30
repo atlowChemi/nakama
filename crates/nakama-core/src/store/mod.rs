@@ -381,8 +381,14 @@ fn append_in(
     intake: &mut dyn Intake,
 ) -> Result<Vec<SessionState>, StoreError> {
     let before = load_session(tx, &event.session)?;
+    // The folders first: they cost nothing, while a launcher may mean walking the process table.
+    if intake.ignores_folders(&intake::folders(before.as_ref(), event)) {
+        return Ok(Vec::new());
+    }
     let launch = intake::launch(before.as_ref(), event, intake);
-    if intake::ignored(before.as_ref(), event, launch.as_ref(), intake) {
+    if let Some(launcher) = launch.as_ref().and_then(|launch| launch.launcher.as_ref())
+        && intake.ignores_launcher(launcher)
+    {
         return Ok(Vec::new());
     }
     let inserted = tx.execute(
