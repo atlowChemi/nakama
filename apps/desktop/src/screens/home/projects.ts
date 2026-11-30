@@ -6,6 +6,7 @@ import type {
   SessionStatus,
   SessionSummary,
 } from '../../bindings';
+import { stripInjectedBlocks } from './promptPreview';
 
 /**
  * The Projects section's model (PRD 07 FR-5): sessions grouped by project folder, each project
@@ -428,7 +429,8 @@ export function sessionTitle(session: SessionSummary): string {
   // A blank title or prompt counts as none.
   const title = session.title?.trim();
   if (title) return title;
-  const prompt = session.last_prompt_preview?.trim();
+  // Blocks an app injected ahead of the prompt are not the user's words.
+  const prompt = stripInjectedBlocks(session.last_prompt_preview ?? '');
   if (prompt) return prompt;
   return UNTITLED;
 }

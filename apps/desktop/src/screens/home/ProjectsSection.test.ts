@@ -44,6 +44,15 @@ function rowTexts(view: VueWrapper): { title: string; meta: string; time: string
   }));
 }
 
+/** The project cards in DOM order, each with its name and the grid rows it spans. */
+function gridCards(view: VueWrapper): { name: string; span: string }[] {
+  const grid = view.find('[data-test="projects-grid"]').element;
+  return Array.from(grid.children, (card) => ({
+    name: card.querySelector('[data-test="project-name"]')?.textContent?.trim() ?? '',
+    span: card instanceof HTMLElement ? card.style.getPropertyValue('grid-row-end') : '',
+  }));
+}
+
 describe('ProjectsSection', () => {
   beforeEach(() => {
     listed = fixture();
@@ -463,6 +472,213 @@ describe('ProjectsSection', () => {
       listed = linked();
       mockBackend();
       const view = await render();
+      vi.useRealTimers();
+
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    });
+  });
+
+  describe('masonry layout', () => {
+    /** A ResizeObserver that reports the heights a test gives it. */
+    class FakeResizeObserver {
+      static latest: FakeResizeObserver | null = null;
+      readonly observed = new Set<Element>();
+
+      constructor(private readonly callback: ResizeObserverCallback) {
+        FakeResizeObserver.latest = this;
+      }
+
+      observe(target: Element): void {
+        this.observed.add(target);
+      }
+
+      unobserve(target: Element): void {
+        this.observed.delete(target);
+      }
+
+      disconnect(): void {
+        this.observed.clear();
+      }
+
+      /** Reports every observed element at the height `heightOf` gives it. */
+      report(heightOf: (target: Element) => number): void {
+        const entries = [...this.observed].map((target) => {
+          const blockSize = heightOf(target);
+          const size = { blockSize, inlineSize: 400 };
+          return {
+            target,
+            borderBoxSize: [size],
+            contentBoxSize: [size],
+            devicePixelContentBoxSize: [size],
+            contentRect: new DOMRect(0, 0, 400, blockSize),
+          };
+        });
+        this.callback(entries, this);
+      }
+    }
+
+    /** Animation frames run only when a test asks, so it sees the layout before and after. */
+    let frames: FrameRequestCallback[] = [];
+    function runFrames(): void {
+      const due = frames;
+      frames = [];
+      for (const callback of due) callback(0);
+    }
+
+    function observer(): FakeResizeObserver {
+      const latest = FakeResizeObserver.latest;
+      if (!latest) throw new Error('no ResizeObserver was created');
+      return latest;
+    }
+
+    /** Each card's height, by project name. */
+    let heights: Record<string, number> = {};
+    const heightOf = (card: Element): number =>
+      heights[card.querySelector('[data-test="project-name"]')?.textContent?.trim() ?? ''] ?? 0;
+
+    beforeEach(() => {
+      FakeResizeObserver.latest = null;
+      frames = [];
+      heights = { alpha: 300, beta: 120, gamma: 60, 'No project folder': 90 };
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('spans each card over the rows its height and the gap need', async () => {
+      mockBackend();
+      const view = await render();
+      const grid = view.find('[data-test="projects-grid"]');
+
+      // Before the first measurement the grid is an ordinary one, so cards cannot overlap.
+      expect(grid.classes()).not.toContain('is-masonry');
+      expect(gridCards(view).map((card) => card.span)).toEqual(['', '', '', '']);
+
+      observer().report(heightOf);
+      // Spans are written once, in the next animation frame.
+      expect(gridCards(view).map((card) => card.span)).toEqual(['', '', '', '']);
+      runFrames();
+      await flushPromises();
+
+      expect(grid.classes()).toContain('is-masonry');
+      // 4 px rows and a 12 px gap: ceil((height + 12) / 4).
+      expect(gridCards(view)).toEqual([
+        { name: 'alpha', span: 'span 78' },
+        { name: 'beta', span: 'span 33' },
+        { name: 'gamma', span: 'span 18' },
+        { name: 'No project folder', span: 'span 26' },
+      ]);
+    });
+
+    it('updates a span when a card changes height, and observes cards as they come', async () => {
+      mockBackend();
+      const view = await render();
+      observer().report(heightOf);
+      runFrames();
+
+      // A row wraps or is added: the card grows.
+      heights.gamma = 200;
+      observer().report(heightOf);
+      runFrames();
+      expect(gridCards(view).find((card) => card.name === 'gamma')?.span).toBe('span 53');
+
+      // A new project's card is observed and laid out too.
+      heights.delta = 44;
+      await events.sessionsChanged.emit({
+        sessions: [...listed, summary('new', { ...folder('/srv/delta'), title: 'Fix login bug' })],
+      });
+      await flushPromises();
+      observer().report(heightOf);
+      runFrames();
+      expect(gridCards(view).find((card) => card.name === 'delta')?.span).toBe('span 14');
+      expect(observer().observed.size).toBe(5);
+    });
+
+    it('keeps the cards in alphabetical DOM order, so Tab and screen readers follow it', async () => {
+      // Uneven heights: a masonry library that moved cards to the shortest column would reorder.
+      heights = { alpha: 40, beta: 400, gamma: 40, 'No project folder': 40 };
+      mockBackend();
+      const view = await render();
+      observer().report(heightOf);
+      runFrames();
+
+      expect(gridCards(view).map((card) => card.name)).toEqual([
+        'alpha',
+        'beta',
+        'gamma',
+        'No project folder',
+      ]);
+      // Only spans are set: no card is placed on a given row or column, or reordered.
+      for (const card of view.findAll('[data-test="project"]')) {
+        const element = card.element;
+        if (!(element instanceof HTMLElement)) throw new TypeError('a card is not an element');
+        const style = element.style;
+        expect(style.getPropertyValue('grid-row-start')).toBe('');
+        expect(style.getPropertyValue('grid-column')).toBe('');
+        expect(style.getPropertyValue('order')).toBe('');
+      }
+    });
+
+    it('has no accessibility violations in either theme once laid out', async () => {
+      mockBackend();
+      const view = await render();
+      observer().report(heightOf);
+      runFrames();
+      vi.useRealTimers();
+
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    });
+  });
+
+  describe('text cut off with an ellipsis', () => {
+    const longPath = `${HOME}/work/${'a-very-long-folder-name-'.repeat(4)}app`;
+    const longTitle = `Fix login bug ${'and the session timeout '.repeat(6)}`.trim();
+    const longCommand = `pnpm test ${'--filter app '.repeat(10)}`.trim();
+
+    function long(): SessionSummary[] {
+      return [
+        summary('long', {
+          ...folder(longPath),
+          title: longTitle,
+          status: 'working',
+          running_tool: { tool_name: 'Bash', summary: longCommand, since: agoUs(5) },
+        }),
+      ];
+    }
+
+    it('shows the full text on hover', async () => {
+      listed = long();
+      mockBackend();
+      const view = await render();
+
+      const name = view.find('[data-test="project-name"]');
+      expect(name.attributes('title')).toBe(name.text());
+      expect(name.text()).toBe('a-very-long-folder-name-'.repeat(4) + 'app');
+      const path = view.find('[data-test="project-path"]');
+      expect(path.attributes('title')).toBe(path.text());
+      const title = view.find('[data-test="session-title"]');
+      expect(title.attributes('title')).toBe(longTitle);
+      expect(title.text()).toBe(longTitle);
+      const meta = view.find('[data-test="session-meta-line"]');
+      expect(meta.attributes('title')).toBe(`Bash · ${longCommand}`);
+      expect(view.find('[data-test="session-meta"]').text()).toBe(`Bash · ${longCommand}`);
+    });
+
+    it('names the row once: the tooltips add nothing to its accessible name', async () => {
+      listed = long();
+      mockBackend();
+      const view = await render();
+      const row = view.find('[data-test="session-row"]');
+      // The link's name comes from its text; a descendant's title never adds to it.
+      expect(row.attributes('aria-label')).toBeUndefined();
+      expect(row.attributes('title')).toBeUndefined();
       vi.useRealTimers();
 
       expect(await axeViolations(rootElement(view))).toEqual([]);

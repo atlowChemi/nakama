@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue';
+
 import ProjectCard from './ProjectCard.vue';
 import { type ConnectionState, sessionsErrorText } from './projects';
+import { MASONRY_STYLE, useMasonry } from './useMasonry';
 import { useProjects } from './useProjects';
 
 const props = withDefaults(
@@ -17,13 +20,21 @@ const emit = defineEmits<{
 }>();
 
 const { projects, empty, loading, error } = useProjects(() => props.connection);
+const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
 </script>
 
 <template>
   <section class="projects" aria-labelledby="projects-heading" :aria-busy="loading">
     <h2 id="projects-heading">Projects</h2>
     <p v-if="error" class="projects-error" role="alert">{{ sessionsErrorText(error) }}</p>
-    <div v-if="projects.length > 0" class="projects-grid">
+    <div
+      v-if="projects.length > 0"
+      ref="grid"
+      class="projects-grid"
+      :class="{ 'is-masonry': masonry }"
+      :style="MASONRY_STYLE"
+      data-test="projects-grid"
+    >
       <ProjectCard v-for="project in projects" :key="project.id" :project />
     </div>
     <div v-else-if="!loading && !error" class="projects-empty" data-test="projects-empty">
@@ -53,11 +64,24 @@ const { projects, empty, loading, error } = useProjects(() => props.connection);
   gap: 12px;
 }
 
-/* Cards wrap to one column in a narrow window; min() keeps a card from forcing a sideways scroll. */
+/*
+ * Cards wrap to one column in a narrow window; min() keeps a card from forcing a sideways scroll.
+ * Each card is only as tall as its content (align-items: start), so useMasonry measures that.
+ */
 .projects-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
-  gap: 12px;
+  align-items: start;
+  gap: var(--masonry-gap);
+}
+
+/*
+ * Masonry once every card is measured: small rows and no row gap, each card spanning its height
+ * plus the gap (useMasonry), so the next card in a column starts right below it.
+ */
+.projects-grid.is-masonry {
+  grid-auto-rows: var(--masonry-row);
+  row-gap: 0;
 }
 
 .projects-empty {
