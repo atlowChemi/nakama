@@ -31,11 +31,18 @@ const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
 const AGENT_TOOLS = new Set(['Task', 'Agent']);
 
 /**
- * A shell command that runs tests: a test runner, or a package manager's or build tool's `test`
- * (`cargo test`, `pnpm test`, `go test ./...`, `npm run test:unit`).
+ * A shell command that runs tests: a test runner (`vitest`, `pytest`, `cargo nextest`), or a
+ * package manager's or build tool's `test` task (`cargo test`, `pnpm test`, `go test ./...`,
+ * `npm run test:unit`). A bare `test`, such as the shell builtin (`test -f x`) or a folder named
+ * `test` (`ls test`), is not one.
  */
-const TEST_COMMAND =
-  /(?:^|[\s/;&|(])(?:test|tests|vitest|jest|pytest|mocha|rspec|nextest|playwright\s+test)(?:$|[\s:;&|)])/i;
+const TEST_COMMAND = new RegExp(
+  [
+    String.raw`\b(?:vitest|jest|pytest|mocha|rspec|nextest|playwright\s+test)\b`,
+    String.raw`\b(?:cargo|go|npm|pnpm|yarn|bun|deno|dotnet|make|gradlew?|mvn|swift|zig|mix|rake|tox|nox)\s+(?:-\S+\s+)*(?:run\s+)?test(?:s|:\S*)?(?=$|[\s;&|)])`,
+  ].join('|'),
+  'i',
+);
 
 /** How many activities the Working card's sub-line names, most common first. */
 export const MAX_ACTIVITIES = 2;
@@ -57,7 +64,8 @@ export function activityOf(session: SessionSummary): Activity {
 
 /**
  * The Working card's sub-line: the {@link MAX_ACTIVITIES} most common activities with their counts,
- * such as "2 running tests · 1 editing"; "Nothing running" without a working session.
+ * such as "2 sessions running tests · 1 session editing"; "Nothing running" without a working
+ * session.
  */
 export function activityLine(working: readonly SessionSummary[]): string {
   return activityParts(working).join(' · ');
@@ -77,7 +85,7 @@ export function activityParts(working: readonly SessionSummary[]): string[] {
         countB - countA || ACTIVITY_ORDER.indexOf(a) - ACTIVITY_ORDER.indexOf(b),
     )
     .slice(0, MAX_ACTIVITIES)
-    .map(([activity, count]) => `${count} ${activity}`);
+    .map(([activity, count]) => `${plural(count, 'session', 'sessions')} ${activity}`);
 }
 
 export interface HomeSummary {
@@ -88,7 +96,7 @@ export interface HomeSummary {
   };
   readonly working: {
     readonly count: number;
-    /** What the working sessions are doing, such as "2 running tests" and "1 editing". */
+    /** What the working sessions are doing, such as "2 sessions running tests". */
     readonly activities: readonly string[];
   };
   readonly idle: {
@@ -168,9 +176,9 @@ export function homeSummary(
   };
 }
 
-/** "7 ended today", the Idle card's sub-line. */
+/** "7 ended today", the Idle card's sub-line; "None ended today" for none. */
 export function endedTodayText(count: number): string {
-  return `${count} ended today`;
+  return count === 0 ? 'None ended today' : `${count} ended today`;
 }
 
 /** Local midnight of the day `nowMs` falls on, in epoch microseconds. */
