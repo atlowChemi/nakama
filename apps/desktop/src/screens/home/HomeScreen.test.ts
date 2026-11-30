@@ -112,7 +112,7 @@ describe('HomeScreen header and counts', () => {
     expect(card(view, 'working')).toEqual({
       label: 'Working',
       figure: '3',
-      sub: '1 running tests · 1 editing',
+      sub: '1 session running tests · 1 session editing',
     });
     expect(card(view, 'idle')).toEqual({ label: 'Idle', figure: '3', sub: '1 ended today' });
     // The longest wait is spoken in full.
@@ -162,7 +162,7 @@ describe('HomeScreen header and counts', () => {
 
     expect(line(view)).toBe('2 sessions need you · 3 working · 3 idle, across 4 projects');
     expect(card(view, 'needs-you').sub).toBe('longest 4m');
-    expect(card(view, 'working').sub).toBe('2 running tests · 1 editing');
+    expect(card(view, 'working').sub).toBe('2 sessions running tests · 1 session editing');
 
     vi.advanceTimersByTime(60_000);
     await flushPromises();
@@ -209,6 +209,23 @@ describe('HomeScreen header and counts', () => {
     });
     await flushPromises();
     expect(card(view, 'idle')).toEqual({ label: 'Idle', figure: '2', sub: '2 ended today' });
+  });
+
+  it('starts "ended today" again at local midnight, live', async () => {
+    // The next local midnight, as the app computes it.
+    const midnightMs = dayStartUs(NOW_MS + 24 * 60 * 60 * 1000) / 1000;
+    vi.setSystemTime(midnightMs - 30_000);
+    listed = [
+      summary('live', { status: 'idle', status_since: (midnightMs - 120_000) * 1000 }),
+      summary('late', { status: 'ended', status_since: (midnightMs - 60_000) * 1000 }),
+    ];
+    mockBackend();
+    const view = await render();
+    expect(card(view, 'idle').sub).toBe('1 ended today');
+
+    vi.advanceTimersByTime(60_000);
+    await flushPromises();
+    expect(card(view, 'idle').sub).toBe('None ended today');
   });
 
   it('shows no counts while the sessions cannot be read', async () => {

@@ -78,9 +78,11 @@ workstreams and agent panels.
   - **Ended sessions.** Home is for what is happening now: a session leaves Home one hour after it
     ended (when it became Ended), whether its row is top-level or nested under a parent, and a
     project card leaves with its last session. A session whose parent has left still names it
-    ("Started from …"). Sessions leave live as the hour passes, without a reload; while the pointer
-    or keyboard focus is in Projects they wait, so rows never move under it (FR-8), and go when it
-    leaves. The store and the Agents list (PRD 08) keep every session.
+    ("Started from …"). Sessions leave live as the hour passes, without a reload. So that rows do
+    not move under the user (FR-8), they wait while the pointer or keyboard focus is in Projects,
+    the window is in front, and the pointer moved or focus changed in the last 45 seconds; they
+    never wait more than 45 seconds past their hour. The store and the Agents list (PRD 08) keep
+    every session.
   - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
     event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the

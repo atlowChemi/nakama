@@ -30,6 +30,13 @@ describe('activityOf', () => {
     ['Bash', 'pnpm exec vitest run', 'running tests'],
     ['Bash', 'python -m pytest -q', 'running tests'],
     ['Bash', 'cd app && cargo nextest run', 'running tests'],
+    ['Bash', 'pnpm --silent test', 'running tests'],
+    ['Bash', './gradlew test', 'running tests'],
+    ['Bash', 'test -f Cargo.toml && echo yes', 'running commands'],
+    ['Bash', '[ -d test ] || mkdir test', 'running commands'],
+    ['Bash', 'ls test', 'running commands'],
+    ['Bash', 'cat tests/fixture.json', 'running commands'],
+    ['Bash', 'git commit -m "add test"', 'running commands'],
     ['Bash', 'pnpm build', 'running commands'],
     ['Bash', 'cat contest.txt', 'running commands'],
     ['Bash', 'ls tests_old', 'running commands'],
@@ -60,13 +67,13 @@ describe('activityLine', () => {
         running('d', 'Read'),
         running('e', null),
       ]),
-    ).toBe('2 running tests · 1 editing');
+    ).toBe('2 sessions running tests · 1 session editing');
   });
 
   it('breaks ties in a fixed order, not by the order sessions arrive in', () => {
     const sessions = [running('a', null), running('b', 'Read'), running('c', 'Edit')];
-    expect(activityLine(sessions)).toBe('1 editing · 1 reading');
-    expect(activityLine(sessions.toReversed())).toBe('1 editing · 1 reading');
+    expect(activityLine(sessions)).toBe('1 session editing · 1 session reading');
+    expect(activityLine(sessions.toReversed())).toBe('1 session editing · 1 session reading');
   });
 
   it('says so when nothing runs', () => {
@@ -97,15 +104,19 @@ describe('summaryLine', () => {
 
 describe('homeSummary', () => {
   it('counts the fixture exactly (PRD 07 AC-1)', () => {
-    expect(homeSummary(fixture(), today)).toEqual({
+    // Midnight fixed three hours ago, so the result does not depend on the time zone.
+    const sinceThreeHours = { dayStartUs: agoUs(3 * 3600) };
+    expect(homeSummary(fixture(), sinceThreeHours)).toEqual({
       needsYou: { count: 2, longestSinceUs: agoUs(720) },
-      working: { count: 3, activities: ['1 running tests', '1 editing'] },
-      // b-ended ended 30 minutes before noon UTC: today, unless local midnight fell in between.
-      idle: { count: 3, endedToday: agoUs(1800) >= today.dayStartUs ? 1 : 0 },
+      working: { count: 3, activities: ['1 session running tests', '1 session editing'] },
+      // b-ended ended 30 minutes ago, after midnight.
+      idle: { count: 3, endedToday: 1 },
       // alpha, beta, gamma and the sessions without a project folder.
       projects: 4,
       line: '2 sessions need you · 3 working · 3 idle, across 4 projects',
     });
+    // With midnight 15 minutes ago, b-ended ended yesterday.
+    expect(homeSummary(fixture(), { dayStartUs: agoUs(900) }).idle.endedToday).toBe(0);
   });
 
   it('measures the longest wait from the request, else from entering Needs you', () => {
@@ -162,4 +173,6 @@ describe('dayStartUs', () => {
 
 it('writes ended today as on the boards', () => {
   expect(endedTodayText(7)).toBe('7 ended today');
+  expect(endedTodayText(1)).toBe('1 ended today');
+  expect(endedTodayText(0)).toBe('None ended today');
 });
