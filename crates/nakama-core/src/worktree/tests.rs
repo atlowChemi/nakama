@@ -1461,8 +1461,8 @@ fn a_folder_not_looked_at_in_time_reads_as_unreadable_and_is_reported() {
 
 /// Opens [`hangs_on_dead`]'s gate.
 static DEAD_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
-/// When [`hangs_on_dead`] started on each folder it holds.
-static DEAD_STARTS: std::sync::Mutex<Vec<(PathBuf, Instant)>> = std::sync::Mutex::new(Vec::new());
+/// The folders [`hangs_on_dead`] holds.
+static DEAD_STARTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Resolves every folder at once, except those named `dead-…`, held until [`DEAD_GATE`] opens:
 /// folders on mounts that do not answer.
@@ -1472,10 +1472,7 @@ fn hangs_on_dead(folder: &Path) -> Result<Resolution, Unreadable> {
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with("dead-"));
     if dead {
-        DEAD_STARTS
-            .lock()
-            .unwrap()
-            .push((folder.to_path_buf(), Instant::now()));
+        DEAD_STARTS.lock().unwrap().push(folder.to_path_buf());
         while !*DEAD_GATE.lock().unwrap() {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1493,6 +1490,8 @@ fn with_every_thread_stuck_the_stuck_folders_are_reported_and_a_queued_one_waits
     let dead: Vec<PathBuf> = (0..RESOLVER_THREADS)
         .map(|index| existing(root.path(), &format!("dead-{index}")))
         .collect();
+    // Before any of them is queued: the product starts each one's wait no earlier than this.
+    let queued = Instant::now();
     for folder in &dead {
         assert_eq!(worktrees.look(folder), super::Look::Pending);
     }
@@ -1513,14 +1512,14 @@ fn with_every_thread_stuck_the_stuck_folders_are_reported_and_a_queued_one_waits
         let folder = changes
             .recv_timeout(WAIT)
             .expect("reported while every thread is held");
-        let at = Instant::now();
-        let started = DEAD_STARTS
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(dead, _)| *dead == folder)
-            .map_or_else(|| panic!("{folder:?} reported"), |(_, at)| *at);
-        assert!(at >= started + slow_after, "not before it is overdue");
+        assert!(
+            queued.elapsed() >= slow_after,
+            "{folder:?} reported before it could be overdue"
+        );
+        assert!(
+            DEAD_STARTS.lock().unwrap().contains(&folder),
+            "{folder:?} reported"
+        );
         assert_eq!(worktrees.look(&folder), super::Look::Unreadable);
         reported.push(folder);
     }

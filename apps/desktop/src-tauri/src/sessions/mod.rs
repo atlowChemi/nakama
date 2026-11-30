@@ -242,6 +242,12 @@ pub struct Places {
     /// ([`Self::remembering`]), so a restart puts every such session where it was, whatever the
     /// folders say by then.
     saver: Option<Saver>,
+    /// The folder database the placements are saved in, when it is one.
+    #[allow(
+        dead_code,
+        reason = "read by retention (ING-6), which prunes the folder database"
+    )]
+    memory: Option<Arc<FolderMemory>>,
 }
 
 /// The format placements are saved in ([`SavedPlacement`]): the JSON of [`Joined`], with the
@@ -357,9 +363,9 @@ impl PlacementRows for FolderMemory {
     }
 }
 
-/// How long the app waits at exit for the placements still queued to be saved
-/// ([`Places::flush`]): each statement waits at most 100 ms for a lock, so this only runs out
-/// when the disk itself does not answer.
+/// How long the app waits at exit for the change events to end and the placements still queued
+/// to be saved ([`SessionReader::finish`]): each statement waits at most 100 ms for a lock, so
+/// this only runs out when the disk itself does not answer.
 pub const SAVE_WAIT_AT_EXIT: Duration = Duration::from_secs(2);
 
 /// Writes [`Places`]' placements to the folder database on a thread of its own, so placing a
@@ -442,25 +448,40 @@ impl Places {
             worktrees,
             joined: Mutex::default(),
             saver: None,
+            memory: None,
         }
     }
 
-    /// Places resolved through `worktrees`, with the placements saved in `rows` (read now, on
-    /// the caller's thread: one small table, at startup) and every change saved there. A row
-    /// of another format is handled as [`PLACEMENT_FORMAT`] says.
+    /// Places resolved through `worktrees`, with the placements saved in the folder database
+    /// `memory` ([`Self::with_rows`]).
     ///
     /// TODO(ING-6): forget the placements of sessions retention deletes.
-    pub fn remembering(worktrees: Arc<Worktrees>, rows: Arc<dyn PlacementRows>) -> Self {
+    pub fn remembering(worktrees: Arc<Worktrees>, memory: Arc<FolderMemory>) -> Self {
+        Self::with_rows(worktrees, Arc::clone(&memory) as _, Some(memory))
+    }
+
+    /// Places resolved through `worktrees`, with the placements saved in `rows` (read now, on
+    /// the caller's thread: one small table, at startup) and every change saved there; `memory`
+    /// is the folder database, when `rows` is one. A row of another format is handled as
+    /// [`PLACEMENT_FORMAT`] says. A row placing a session by its own project folder (saved by
+    /// earlier builds) is deleted: that folder places it by itself.
+    pub fn with_rows(
+        worktrees: Arc<Worktrees>,
+        rows: Arc<dyn PlacementRows>,
+        memory: Option<Arc<FolderMemory>>,
+    ) -> Self {
         let mut joined = HashMap::new();
         let mut unusable = Vec::new();
         let mut newer = 0_usize;
         for (session, placement) in rows.placements() {
             match loaded(&session, &placement) {
-                Loaded::Placement(key, placement) => {
+                Loaded::Placement(key, placement) if placement.took_its_place() => {
                     joined.insert(key, placement);
                 }
                 Loaded::Newer => newer += 1,
-                Loaded::Unusable => unusable.push(session),
+                // A placement by the session's own folder is of no use (no longer created), so it
+                // is dropped too.
+                Loaded::Placement(..) | Loaded::Unusable => unusable.push(session),
             }
         }
         if newer > 0 {
@@ -470,9 +491,10 @@ impl Places {
             );
         }
         if !unusable.is_empty() {
-            tracing::warn!(
-                unusable = unusable.len(),
-                "saved placements that cannot be read are dropped; those sessions are placed again"
+            tracing::info!(
+                dropped = unusable.len(),
+                "saved placements that cannot be read, or that place a session by its own folder, \
+                 are dropped; those sessions are placed again"
             );
         }
         let saver = Saver::start(rows);
@@ -483,6 +505,7 @@ impl Places {
             worktrees,
             joined: Mutex::new(joined),
             saver: Some(saver),
+            memory,
         }
     }
 
@@ -736,6 +759,8 @@ pub struct SessionReader {
     /// Where the states a command read are reported, once [`changes`] has started: so a session
     /// that has not changed since the app started is still sent again when its folder resolves.
     seen: Arc<OnceLock<mpsc::WeakUnboundedSender<Change>>>,
+    /// Told when [`changes`]' task has ended, after its last event: see [`Self::finish`].
+    drained: Arc<OnceLock<Mutex<std::sync::mpsc::Receiver<()>>>>,
 }
 
 impl SessionReader {
@@ -756,6 +781,7 @@ impl SessionReader {
                 store: Some(Arc::new(Mutex::new(store))),
                 places,
                 seen: Arc::default(),
+                drained: Arc::default(),
             },
             Err(error) => {
                 tracing::error!(%error, "the session database could not be opened for reading");
@@ -770,6 +796,7 @@ impl SessionReader {
             store: None,
             places: Arc::default(),
             seen: Arc::default(),
+            drained: Arc::default(),
         }
     }
 
@@ -824,10 +851,33 @@ impl SessionReader {
             .map(|state| SessionSummary::resolved(state, &self.places)))
     }
 
-    /// Waits up to `wait` for the placements queued so far to be saved ([`Places::flush`]), as
-    /// the app exits. Whether they all were.
-    pub fn flush_placements(&self, wait: Duration) -> bool {
-        self.places.flush(wait)
+    /// Saves what is left as the app exits, once the ingest server has stopped (so the change
+    /// callback is gone), waiting at most `wait` in all. Whether it all was:
+    ///
+    /// 1. Waits for [`changes`]' task to end: it emits what is still queued, and the placements
+    ///    those summaries make are queued for saving.
+    /// 2. Waits for every queued placement to be saved ([`Places::flush`]).
+    ///
+    /// Folder answers have no queue: a resolver thread saves each as it finds it. One being read
+    /// at exit is not waited for (its read may be on a mount that does not answer); it is read
+    /// again at the next start, and only a folder deleted before then loses its answer.
+    pub fn finish(&self, wait: Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        let drained = self.drained.get().is_none_or(|drained| {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            // Disconnected: the task is gone (it panicked); nothing more will be queued.
+            !matches!(
+                drained
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(remaining),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            )
+        });
+        let flushed = self
+            .places
+            .flush(deadline.saturating_duration_since(std::time::Instant::now()));
+        drained && flushed
     }
 
     /// Hands states a command read to the change events, if they have started.
@@ -878,13 +928,19 @@ pub fn changes(
     let cache = Arc::clone(&places);
     let summarize = move |state: &SessionState| SessionSummary::resolved(state, &cache);
     let indexed = Arc::clone(&places);
-    async_runtime::spawn(coalesce::run(
-        receiver,
-        coalesce::INTERVAL,
-        summarize,
-        move |state: &SessionState| indexed.folders(state),
-        emit,
-    ));
+    let (drained, ended) = std::sync::mpsc::sync_channel(1);
+    let _ = reader.drained.set(Mutex::new(ended));
+    async_runtime::spawn(async move {
+        coalesce::run(
+            receiver,
+            coalesce::INTERVAL,
+            summarize,
+            move |state: &SessionState| indexed.folders(state),
+            emit,
+        )
+        .await;
+        let _ = drained.try_send(());
+    });
 
     // Weak, so the task still ends once the callback below is dropped.
     let _ = reader.seen.set(sender.downgrade());

@@ -709,6 +709,11 @@ pub type Resolver = fn(&Path) -> Result<Resolution, Unreadable>;
 /// folder queued behind stuck threads has not been looked at, so it stays [`Look::Pending`] until
 /// a thread frees up and reads it. A few dead mounts therefore never make a healthy folder read
 /// as unreadable.
+///
+/// The trade-off: while [`RESOLVER_THREADS`] dead mounts hold every thread, no queued folder is
+/// read at all, so every Claude Desktop session that waits on one stays on its own project
+/// folder's card (and every folder not resolved yet shows no card) until a mount answers. A
+/// session never lands on a card it would not land on after a restart.
 pub const SLOW_AFTER: Duration = Duration::from_secs(10);
 
 /// How many folders are resolved at once. A folder on a stuck mount holds one thread until the
@@ -790,8 +795,9 @@ pub struct Worktrees {
     shared: Arc<Shared>,
     /// `None` for [`Self::inert`].
     queue: Option<Sender<PathBuf>>,
-    /// The resolver threads hold it weakly and stop within a tick of this value being dropped.
-    _alive: Arc<()>,
+    /// The resolver threads hold it weakly and stop within a tick of this value being dropped;
+    /// the overdue timer is woken then, and stops at once.
+    alive: Arc<()>,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -807,6 +813,16 @@ impl Default for Worktrees {
     /// [`Self::inert`].
     fn default() -> Self {
         Self::inert()
+    }
+}
+
+impl Drop for Worktrees {
+    fn drop(&mut self) {
+        // Ends the threads' liveness token now (the field would only go after this), then wakes
+        // the overdue timer so it sees that at once; resolver threads stop within a tick, or
+        // once a stuck read returns.
+        drop(std::mem::take(&mut self.alive));
+        self.shared.wake_timer();
     }
 }
 
@@ -837,7 +853,7 @@ impl Worktrees {
                 wake: None,
             }),
             queue: None,
-            _alive: Arc::new(()),
+            alive: Arc::new(()),
         }
     }
 
@@ -874,7 +890,9 @@ impl Worktrees {
         // thread checks this often whether to stop.
         let tick = retry_after.clamp(Duration::from_millis(10), Duration::from_secs(5));
         {
-            let timer = Arc::clone(&shared);
+            // Weak: the timer holds the shared state only while it reports, so once every
+            // owner is gone its wake channel disconnects.
+            let timer = Arc::downgrade(&shared);
             let alive = Arc::downgrade(&alive);
             std::thread::Builder::new()
                 .name("nakama-worktrees-overdue".to_owned())
@@ -894,7 +912,7 @@ impl Worktrees {
         Self {
             shared,
             queue: Some(sender),
-            _alive: alive,
+            alive,
         }
     }
 
@@ -906,8 +924,9 @@ impl Worktrees {
         self.shared.wake_timer();
     }
 
-    /// Sets what to call, on a resolver thread, with a folder whose answer arrived or changed.
-    /// Only the first call has an effect.
+    /// Sets what to call with a folder whose answer arrived or changed: on a resolver thread, or
+    /// on the overdue timer's thread when a folder's first read becomes overdue ([`SLOW_AFTER`]).
+    /// It must return quickly. Only the first call has an effect.
     pub fn on_change(&self, notify: impl Fn(&Path) + Send + Sync + 'static) {
         let _ = self.shared.notify.set(Box::new(notify));
     }
@@ -1053,15 +1072,18 @@ fn resolver_thread(
 /// [`SLOW_AFTER`], once, when that time comes. It runs on a thread of its own and never reads the
 /// disk, so a report never waits for a resolver thread to come free. It sleeps until the
 /// earliest deadline, or until a folder starts or the wait changes (`woken`), and checks at least
-/// every `tick` whether to stop.
+/// every `tick` whether to stop. Dropping [`Worktrees`] wakes it, and it stops at once.
 fn overdue_timer(
-    shared: &Shared,
+    shared: &std::sync::Weak<Shared>,
     woken: &mpsc::Receiver<()>,
     tick: Duration,
     alive: &std::sync::Weak<()>,
 ) {
     while alive.strong_count() > 0 {
-        for folder in overdue(shared) {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        for folder in overdue(&shared) {
             if let Some(notify) = shared.notify.get() {
                 notify(&folder);
             }
@@ -1076,6 +1098,8 @@ fn overdue_timer(
                 .map(|(at, _)| (*at + slow_after).saturating_duration_since(Instant::now()))
                 .fold(tick, Duration::min)
         };
+        // Not held while asleep, so the shared state (and the wake sender in it) can go.
+        drop(shared);
         match woken.recv_timeout(timeout) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,

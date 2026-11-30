@@ -1939,6 +1939,15 @@ fn saved_placement_rows_of_other_formats_are_handled_deliberately() {
     rows.save_placement(&other("newer"), newer);
     // An unknown older format, and a row that does not parse: dropped.
     rows.save_placement(&other("older"), r#"{"format":0,"seen":1}"#);
+    // A row placing a session by its own project folder, as earlier builds saved: dropped.
+    let own_folder = serde_json::json!({
+        "format": 1,
+        "seen": { "timestamp": 1_000, "precedence": 0 },
+        "project_folder": "/work/own",
+        "folder": "/work/own",
+        "location": { "key": "/work/own", "path": "/work/own", "worktree": null },
+    });
+    rows.save_placement(&other("own"), &own_folder.to_string());
     rows.save_placement(&other("broken"), r#"{"format":1,"folder":3}"#);
     rows.save_placement(&other("garbage"), "not json");
     drop(rows);
@@ -1981,10 +1990,55 @@ fn placements_queued_at_exit_are_on_disk_after_the_flush() {
         .unwrap();
     assert_eq!(card.path, app.display().to_string());
     // What the app does on its exit event, the reader still alive.
-    assert!(reader.flush_placements(SAVE_WAIT_AT_EXIT));
+    assert!(reader.finish(SAVE_WAIT_AT_EXIT));
     let saved = nakama_core::store::FolderMemory::at(database).placements();
     assert_eq!(saved.len(), 1, "{saved:?}");
     assert_eq!(saved[0].0, serde_json::to_string(state.key()).unwrap());
+    let row: serde_json::Value = serde_json::from_str(&saved[0].1).unwrap();
+    assert_eq!(
+        row["format"], PLACEMENT_FORMAT,
+        "saved with its format: {row}"
+    );
+}
+
+#[test]
+fn finishing_waits_for_the_change_events_to_emit_what_is_left() {
+    let dir = TempDir::new().unwrap();
+    let (state, scratch, app) = joined_app(dir.path());
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let sessions_db = dir.path().join("data/nakama.db");
+    drop(Store::open(&sessions_db).unwrap());
+    let database = dir.path().join("data/folders.db");
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let reader = SessionReader::open_with(
+        &sessions_db,
+        Arc::new(Places::remembering(Arc::clone(&worktrees), memory)),
+    );
+    let (emitted, received) = std_mpsc::channel();
+    let mut on_change = changes(&reader, move |changed| {
+        let _ = emitted.send(changed);
+    });
+    on_change(vec![state.clone()]);
+    // The ingest server still runs (its callback is alive): the change events have not ended.
+    assert!(!reader.finish(Duration::from_millis(50)));
+
+    // It stops: the change events emit what is left and end, and only then is it finished.
+    drop(on_change);
+    assert!(reader.finish(SAVE_WAIT_AT_EXIT));
+    let sent: Vec<SessionsChanged> = received.try_iter().collect();
+    assert!(
+        sent.iter()
+            .flat_map(|changed| &changed.sessions)
+            .any(|summary| summary.key == *state.key()),
+        "emitted before `finish` returned"
+    );
+    assert_eq!(
+        nakama_core::store::FolderMemory::at(database)
+            .placements()
+            .len(),
+        1
+    );
 }
 
 /// Opens [`StuckRows`]' gate.
@@ -2018,7 +2072,7 @@ fn the_flush_at_exit_gives_up_after_its_wait_when_the_disk_does_not_answer() {
     let (worktrees, _) = resolving();
     resolve_all(&worktrees, &[&scratch, &app]);
     let rows = Arc::new(StuckRows::default());
-    let places = Places::remembering(Arc::clone(&worktrees), Arc::clone(&rows) as _);
+    let places = Places::with_rows(Arc::clone(&worktrees), Arc::clone(&rows) as _, None);
     let card = SessionSummary::resolved(&state, &places).project.unwrap();
     assert_eq!(card.path, app.display().to_string(), "placing never waits");
 

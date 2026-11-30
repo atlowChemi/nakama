@@ -120,10 +120,11 @@ pub fn run() {
             if let Some(ingest) = app.try_state::<ingest::Running>() {
                 ingest.stop();
             }
-            // Then save the placements still queued, those batches' included, waiting a bounded
-            // time: a disk that does not answer never holds the exit up for long.
+            // Then let the change events emit what is left, and save the placements queued by
+            // then, waiting a bounded time: a disk that does not answer never holds the exit up
+            // for long. (Folder answers are saved as they are found; see `finish`.)
             if let Some(reader) = app.try_state::<sessions::SessionReader>()
-                && !reader.flush_placements(sessions::SAVE_WAIT_AT_EXIT)
+                && !reader.finish(sessions::SAVE_WAIT_AT_EXIT)
             {
                 tracing::warn!("some placements were not saved before exit");
             }
