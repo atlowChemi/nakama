@@ -21,6 +21,7 @@ pub mod error;
 pub mod files;
 pub mod guard;
 pub mod json_edit;
+pub mod managed;
 pub mod marker;
 pub mod paths;
 pub mod repairs;
@@ -31,13 +32,14 @@ pub mod targets;
 mod tests;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 pub use diff::{DiffLine, DiffRow, FileDiff, LineKind};
 pub use error::InstallError;
 pub use guard::{GuardTarget, guard_script};
+pub use managed::{HookBlock, HookPolicy, ManagedSettings};
 pub use marker::{FileMarker, MarkerStore, TargetMarker};
 pub use paths::Paths;
 pub use repairs::{Repair, RepairLog};
@@ -92,6 +94,13 @@ impl Plan {
 #[serde(rename_all = "camelCase")]
 pub struct Health {
     pub targets: Vec<TargetHealth>,
+    /// Why Claude Code would not run the hooks even when every target is connected: a managed
+    /// policy or the user's `disableAllHooks` (PRD 05 FR-7). Read on every verify, so a policy
+    /// that arrives after Connect is flagged.
+    pub hooks_blocked: Vec<HookBlock>,
+    /// Managed settings files that are present but cannot be parsed, with why. Claude Code
+    /// refuses to start with one, so no session reports until it is fixed.
+    pub unreadable_policy: Vec<(PathBuf, String)>,
     /// Whether a running agent's sessions are reporting (spec question Q40): a running Claude Code
     /// that sends no event for a while is "not reporting", which no file check can see. Not
     /// checked yet: it needs a running Claude Code process and the last event ingest received,
@@ -152,6 +161,8 @@ pub struct Integration {
     targets: Vec<Box<dyn Target>>,
     markers: MarkerStore,
     repairs: RepairLog,
+    /// What decides whether the integration's hooks run; `None` for an integration without hooks.
+    policy: Option<ManagedSettings>,
 }
 
 impl std::fmt::Debug for Integration {
@@ -162,6 +173,7 @@ impl std::fmt::Debug for Integration {
             .field("targets", &ids)
             .field("markers", &self.markers)
             .field("repairs", &self.repairs)
+            .field("policy", &self.policy)
             .finish()
     }
 }
@@ -176,7 +188,26 @@ impl Integration {
             targets,
             markers,
             repairs,
+            policy: None,
         }
+    }
+
+    /// This integration with its hooks governed by `policy`: Connect is refused while it blocks
+    /// them, and verify reports it.
+    #[must_use]
+    pub fn with_policy(mut self, policy: ManagedSettings) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
+    /// Whether Claude Code would run this integration's hooks. Reads the managed and user
+    /// settings; writes nothing.
+    #[must_use]
+    pub fn hook_policy(&self) -> HookPolicy {
+        self.policy
+            .as_ref()
+            .map(ManagedSettings::hook_policy)
+            .unwrap_or_default()
     }
 
     /// The repairs recorded so far, oldest first.
@@ -201,6 +232,7 @@ impl Integration {
             ],
             MarkerStore::new(paths.markers_dir()),
         )
+        .with_policy(ManagedSettings::new(paths))
     }
 
     /// Whether the tool is installed: every target that configures it says so.
@@ -217,10 +249,23 @@ impl Integration {
     /// same file (the hooks and, later, the status line in `settings.json`) build one change and
     /// one diff for it.
     ///
+    /// A Connect is refused while Claude Code would not run the hooks (PRD 05 FR-7): it would
+    /// write entries that never run. Disconnect and repair still plan.
+    ///
     /// # Errors
     ///
-    /// The first target's [`InstallError`]; a plan is all or nothing.
+    /// [`InstallError::HooksBlocked`] for a blocked Connect; the first target's [`InstallError`]
+    /// otherwise. A plan is all or nothing.
     pub fn plan(&self, action: Action) -> Result<Plan, InstallError> {
+        if action == Action::Connect {
+            let policy = self.hook_policy();
+            if let Some(first) = policy.blocks.first() {
+                return Err(InstallError::HooksBlocked {
+                    path: first.source().to_owned(),
+                    blocks: policy.blocks,
+                });
+            }
+        }
         let mut files = Workspace::default();
         let mut findings = Vec::new();
         let mut markers = Vec::new();
@@ -367,8 +412,11 @@ impl Integration {
                 }
             })
             .collect();
+        let policy = self.hook_policy();
         Health {
             targets,
+            hooks_blocked: policy.blocks,
+            unreadable_policy: policy.unreadable,
             reporting: Reporting::NotChecked,
         }
     }

@@ -12,6 +12,23 @@ import type {
   ReviewLine,
 } from '../../bindings';
 
+/**
+ * Shown above the message when Connect is refused because Claude Code would not run Nakama's hooks
+ * (a managed policy or the user's `disableAllHooks`, PRD 05 FR-7).
+ */
+export const BLOCKED_TITLE = 'Claude Code won’t run Nakama’s hooks';
+
+/** What to do about it. */
+export const BLOCKED_HINT =
+  'Nothing was written. Connect works once the policy or setting above allows your own hooks.';
+
+/** Shown above the message when Nakama runs from a disk image or a copy macOS made. */
+export const TEMPORARY_TITLE = 'Nakama is running from a temporary location';
+
+/** What to do about it. */
+export const TEMPORARY_HINT =
+  'Move Nakama to Applications first, open it from there, and connect again. Nothing was written.';
+
 /** `n` with the noun, singular or plural: "1 file", "3 files". */
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;

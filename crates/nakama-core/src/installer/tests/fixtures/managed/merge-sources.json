@@ -1,0 +1,6 @@
+{
+  "managedSourcesBehavior": "merge",
+  "permissions": {
+    "deny": ["WebFetch"]
+  }
+}

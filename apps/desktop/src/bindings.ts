@@ -145,10 +145,15 @@ export type ConnectionStatus = {
 	/**  What this launch's check did; `null` until it has run. */
 	launch: LaunchCheck | null,
 	/**
-	 *  Things about the hooks worth knowing, in words: they run another Nakama build, or this one
-	 *  runs from a place that goes away.
+	 *  Things about the hooks worth knowing, in words: they run another Nakama build, this one
+	 *  runs from a place that goes away, or a managed settings file cannot be read.
 	 */
 	notices: string[],
+	/**
+	 *  Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
+	 *  user's own settings (PRD 05 FR-7). Empty when they run.
+	 */
+	blocked: HooksBlocked[],
 };
 
 /**
@@ -200,6 +205,26 @@ export type FilePurpose =
 /**  The guard script the hooks run, `~/.nakama/bin/nakama-hook`. */
 "guard_script";
 
+/**  One reason Claude Code would not run Nakama's hooks. */
+export type HooksBlocked = {
+	reason: HooksBlockedReason,
+	/**  The file that sets it, with `~`. */
+	source: string,
+	/**  The reason in words, naming the file. */
+	message: string,
+};
+
+/**  What keeps Claude Code from running hooks. */
+export type HooksBlockedReason = 
+/**  A policy sets `allowManagedHooksOnly`: only the organization's hooks run. */
+"managed_hooks_only" | 
+/**  A policy sets `disableAllHooks`. */
+"disabled_by_policy" | 
+/**  A policy sets `strictPluginOnlyCustomization` to cover hooks. */
+"plugin_only" | 
+/**  The user's `settings.json` sets `disableAllHooks`. */
+"disabled_by_user";
+
 /**  An installer command's error. */
 export type InstallerError = {
 	kind: InstallerErrorKind,
@@ -218,7 +243,17 @@ export type InstallerErrorKind =
 /**  An install marker cannot be read. */
 "marker" | 
 /**  A file is not as Nakama left it, so a repair would change more than Nakama's entries. */
-"unexpected" | "io" | 
+"unexpected" | 
+/**
+ *  Claude Code's managed settings, or the user's own, keep hooks from running: Connect would
+ *  write entries that never run, so it writes nothing (PRD 05 FR-7).
+ */
+"hooks_blocked" | 
+/**
+ *  Nakama runs from a disk image or an App Translocation copy: Connect would point the hooks
+ *  at a helper that disappears, so it writes nothing until Nakama is in Applications.
+ */
+"temporary_location" | "io" | 
 /**  The preview is no longer kept (a newer preview or a cancel replaced it): preview again. */
 "expired" | 
 /**  The home directory is unknown, so there is nothing to connect. */
