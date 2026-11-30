@@ -1048,7 +1048,6 @@ fn a_saved_answer_comes_before_the_path_and_never_before_the_disk() {
             path: other.clone(),
             worktree: Some("x".to_owned()),
             branch: None,
-            repository: true,
         },
     );
     let worktrees = Worktrees::start_with_memory(
@@ -1079,7 +1078,6 @@ fn saved_answers_survive_a_reopen_and_skip_paths_that_are_not_utf8() {
         path: PathBuf::from("/repos/app"),
         worktree: Some("app-feature".to_owned()),
         branch: Some("feature".to_owned()),
-        repository: true,
     };
     FolderMemory::at(database.clone()).remember(folder, &saved);
     let reopened = FolderMemory::at(database.clone());
@@ -1208,7 +1206,6 @@ fn a_folder_deleted_during_the_walk_is_missing_and_keeps_its_saved_answer() {
         path: PathBuf::from("/repos/app"),
         worktree: Some("feature-x".to_owned()),
         branch: Some("feature-x".to_owned()),
-        repository: true,
     };
     FolderMemory::at(database.clone()).remember(&folder, &saved);
 
@@ -1345,7 +1342,6 @@ fn an_unreadable_folder_shows_its_saved_answer() {
         path: PathBuf::from("/repos/app"),
         worktree: Some("app-feature".to_owned()),
         branch: Some("feature".to_owned()),
-        repository: true,
     };
     memory.remember(&folder, &saved);
     let worktrees =
@@ -1365,7 +1361,6 @@ fn a_locked_folder_database_is_skipped_quickly() {
         path: PathBuf::from("/repos/app"),
         worktree: None,
         branch: None,
-        repository: true,
     };
     let memory = FolderMemory::at(database.clone());
     memory.remember(folder, &saved);

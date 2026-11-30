@@ -571,7 +571,8 @@ fn normalize(path: &Path) -> PathBuf {
     normal
 }
 
-/// A folder's answer, as [`Memory`] keeps it.
+/// A folder's answer, as [`Memory`] keeps it: only answers that place a folder in a repository
+/// are kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
     /// [`Resolution::key`].
@@ -583,8 +584,6 @@ pub struct Saved {
     /// The branch checked out in that worktree, when `HEAD` named one, so a deleted worktree's
     /// rows keep their label.
     pub branch: Option<String>,
-    /// [`Resolution::repository`].
-    pub repository: bool,
 }
 
 impl From<&Resolution> for Saved {
@@ -600,7 +599,6 @@ impl From<&Resolution> for Saved {
                 .worktree
                 .as_ref()
                 .and_then(|worktree| worktree.branch.clone()),
-            repository: resolution.repository,
         }
     }
 }
@@ -617,7 +615,7 @@ impl Saved {
                 git_dir: None,
             }),
             missing: true,
-            repository: self.repository,
+            repository: true,
         }
     }
 }
@@ -669,6 +667,17 @@ impl Entry {
             Self::Waiting { meanwhile, .. } => meanwhile.as_ref(),
         }
     }
+}
+
+/// What [`Worktrees::look`] knows about a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Look {
+    /// Not looked at yet: queued, or being resolved for the first time.
+    Pending,
+    /// Looked at, but it could not be read; it is tried again later.
+    Unreadable,
+    /// The answer, or what is shown meanwhile for a folder that is gone.
+    Answer(Resolution),
 }
 
 /// Called with a folder whose answer changed.
@@ -838,20 +847,30 @@ impl Worktrees {
     /// (or due for a retry) is queued, and `None` returned until its answer arrives.
     #[must_use]
     pub fn get(&self, folder: &Path) -> Option<Resolution> {
-        let (shown, due) = {
+        match self.look(folder) {
+            Look::Answer(resolution) => Some(resolution),
+            Look::Pending | Look::Unreadable => None,
+        }
+    }
+
+    /// [`Self::get`], telling a folder not looked at yet from one that could not be read.
+    #[must_use]
+    pub fn look(&self, folder: &Path) -> Look {
+        let (look, due) = {
             let state = self.shared.lock();
             match state.entries.get(folder) {
-                Some(Entry::Known(resolution)) => return Some(resolution.clone()),
-                Some(entry @ Entry::Waiting { due, .. }) => {
-                    (entry.shown().cloned(), Instant::now() >= *due)
-                }
-                None => (None, true),
+                Some(Entry::Known(resolution)) => return Look::Answer(resolution.clone()),
+                Some(Entry::Waiting { due, meanwhile }) => (
+                    meanwhile.clone().map_or(Look::Unreadable, Look::Answer),
+                    Instant::now() >= *due,
+                ),
+                None => (Look::Pending, true),
             }
         };
         if due && let Some(queue) = &self.queue {
             enqueue(&self.shared, queue, folder);
         }
-        shown
+        look
     }
 
     /// Queues `folder` so its branch is read again (a worktree can switch branches), or so it is
@@ -1013,13 +1032,12 @@ fn work(shared: &Shared, folder: &Path) {
     }
 }
 
-/// The saved answer for `folder`, when it places the folder in a repository.
+/// The saved answer for `folder`, which places it in a repository.
 fn saved(shared: &Shared, folder: &Path) -> Option<Resolution> {
     shared
         .memory
         .as_ref()?
         .recall(folder)
-        .filter(|saved| saved.repository)
         .map(Saved::shown_missing)
 }
 

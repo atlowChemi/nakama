@@ -40,12 +40,11 @@ CREATE TABLE folders (
     -- The project folder as the agent reported it.
     folder          TEXT    NOT NULL PRIMARY KEY,
     -- worktree::Resolution: the grouping key (the main worktree, symlinks resolved), the path
-    -- shown, the linked worktree's name and branch, and whether the folder was in a repository.
+    -- shown, and the linked worktree's name and branch. A folder in no repository has no row.
     repository_key  TEXT    NOT NULL,
     repository_path TEXT    NOT NULL,
     worktree        TEXT,
-    branch          TEXT,
-    in_repository   INTEGER NOT NULL
+    branch          TEXT
 ) STRICT, WITHOUT ROWID;
 ";
 
@@ -54,9 +53,10 @@ const MIGRATIONS: &[&str] = &[V1];
 
 /// Saved folder answers in [`FOLDERS_FILE`], opened on first use, on a resolver thread.
 ///
-/// When the database cannot be opened (or is locked by another connection meanwhile), the reason
-/// is logged, and nothing is recalled or saved for [`REOPEN_AFTER`]: folders that are there still
-/// resolve from the disk.
+/// When the database cannot be opened, the reason is logged, and nothing is recalled or saved
+/// until it is opened again, [`REOPEN_AFTER`] later; folders that are there still resolve from the
+/// disk. Once open, a statement that finds the file locked waits at most [`BUSY_TIMEOUT`], then
+/// that one lookup or save is skipped.
 #[derive(Debug)]
 pub struct FolderMemory {
     path: Option<PathBuf>,
@@ -147,7 +147,7 @@ impl Memory for FolderMemory {
         self.with(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT repository_key, repository_path, worktree, branch, in_repository
+                    "SELECT repository_key, repository_path, worktree, branch
                      FROM folders WHERE folder = ?1",
                     params![folder],
                     |row| {
@@ -156,7 +156,6 @@ impl Memory for FolderMemory {
                             path: PathBuf::from(row.get::<_, String>(1)?),
                             worktree: row.get(2)?,
                             branch: row.get(3)?,
-                            repository: row.get(4)?,
                         })
                     },
                 )
@@ -174,22 +173,14 @@ impl Memory for FolderMemory {
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO folders
-                     (folder, repository_key, repository_path, worktree, branch, in_repository)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     (folder, repository_key, repository_path, worktree, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (folder) DO UPDATE SET
                      repository_key = excluded.repository_key,
                      repository_path = excluded.repository_path,
                      worktree = excluded.worktree,
-                     branch = excluded.branch,
-                     in_repository = excluded.in_repository",
-                params![
-                    folder,
-                    key,
-                    path,
-                    saved.worktree,
-                    saved.branch,
-                    saved.repository
-                ],
+                     branch = excluded.branch",
+                params![folder, key, path, saved.worktree, saved.branch],
             )?;
             Ok(())
         });

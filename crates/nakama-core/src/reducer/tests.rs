@@ -1368,8 +1368,9 @@ fn the_linked_parent_wins_over_the_reported_one_and_never_the_session_itself() {
     assert!(!state.set_host_link(super::HostLink::default()));
 }
 
+/// The folders the current run worked in, in the order it first did.
 fn cwds(state: &SessionState) -> Vec<&str> {
-    state.facts().cwds.iter().map(String::as_str).collect()
+    state.facts().cwds.in_run().map(String::as_str).collect()
 }
 
 #[test]
@@ -1429,14 +1430,8 @@ fn the_folders_of_the_current_run_are_those_seen_since_its_start() {
     ];
     for order in every_order(&events) {
         let state = run(&order);
-        let since: Vec<_> = state
-            .facts()
-            .cwds
-            .since(state.run_started())
-            .map(String::as_str)
-            .collect();
-        // `app` was first seen in run 1, so it comes first; `old` is not in run 2.
-        assert_eq!(since, ["/scratch/s1", "/repos/app", "/repos/new"]);
+        // Run 2 first worked in `new`, then `app` (seen in run 1 too); `old` is not in run 2.
+        assert_eq!(cwds(&state), ["/scratch/s1", "/repos/new", "/repos/app"]);
         assert_eq!(
             state.run_started().map(|key| key.timestamp().as_micros()),
             Some(100)

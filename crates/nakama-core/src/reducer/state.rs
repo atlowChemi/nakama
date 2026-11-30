@@ -134,9 +134,9 @@ pub struct SessionFacts {
     /// The working directory where the session started: Home's grouping key when no producer
     /// sent a project folder (older helpers, other agents). Never follows `cd`.
     pub start_cwd: StartFact<String>,
-    /// Every working directory the session's events reported, with the oldest and newest event
-    /// that reported each: a Claude Desktop session whose project folder is in no repository is
-    /// placed by the first one of its current run that is (PRD 07 FR-5).
+    /// Every working directory the session's events reported, and those its current run reported,
+    /// in order: a Claude Desktop session whose project folder is in no repository is placed by
+    /// the first one of its current run that is (PRD 07 FR-5).
     pub cwds: Seen<String>,
     /// The session that started this one, as its producer reported it (`parent_session`).
     pub parent_session: Fact<SessionKey>,
@@ -200,7 +200,7 @@ impl SessionFacts {
             .set_some(event.project_dir.as_ref(), at, starts_session);
         self.start_cwd
             .set_some(event.cwd.as_ref(), at, starts_session);
-        self.cwds.add(event.cwd.as_ref(), at);
+        self.cwds.add(event.cwd.as_ref(), at, starts_session);
         self.parent_session
             .set_some(event.parent_session.as_ref(), at);
         // A blank value from any producer reads as none, so it never hides a real one.
