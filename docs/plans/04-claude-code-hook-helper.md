@@ -146,11 +146,13 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Blocked by:** ING-3
 - **Build:** macOS caps the socket's accept backlog at 128, so in a burst of hook runs `connect` can
   fail with `ECONNREFUSED` while the app is alive. Retry `connect` on `ECONNREFUSED` and `EAGAIN`
-  with a short backoff inside the 100 ms connect budget, only when the socket file exists; every
-  other error still fails fast.
+  with a short backoff inside the connect budget (100 ms, or 500 ms for async hooks, HKH-8), only
+  when the socket file exists; every other error still fails fast.
 - **Touches:** `crates/nakama-helper/src/transport.rs`, `crates/nakama-helper/tests/`
-- **Tests:** A listener that refuses the first connects still receives the event within the budget;
-  a missing socket still returns within a few ms.
+- **Tests:** A listener that refuses the first connects, and a full backlog, still receive the event
+  within the budget; a missing socket still returns within a few ms; 256 helper processes released
+  at once against an ING-3 server held back until its backlog is full all deliver
+  (`tests/burst.rs`).
 - **Done when:** A burst of real helper processes larger than the backlog delivers every event.
 
 ### HKH-8 · Stdin budget by hook kind

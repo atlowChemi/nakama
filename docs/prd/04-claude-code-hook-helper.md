@@ -36,6 +36,10 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   - Hooks installed `async` (Claude Code does not wait for them): 5 s stdin, 500 ms connect, 500 ms
     write, 6.5 s watchdog. A multi-MiB payload or a briefly busy app never loses the event, and a
     stuck caller or app still never leaves a helper running.
+  - A connect refused while the socket file exists is retried with a short, growing backoff inside
+    the connect budget: macOS refuses connects while 128 wait to be accepted, so a burst of hook
+    runs can be refused by a live app. A missing socket (Nakama is not running) and every other
+    error fail at once.
 - **FR-4** It writes nothing to stdout or stderr in normal operation. (stdout from some hooks, such
   as `SessionStart` and `UserPromptSubmit`, is added to Claude's context.) The one deliberate
   exception, the `SessionStart` context line, belongs to PRD 14; permission decisions belong to

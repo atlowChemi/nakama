@@ -198,11 +198,12 @@ fn default_socket_path_receives_one_batch() {
 }
 
 #[test]
-fn stale_socket_file_exits_quickly() {
+fn stale_socket_file_exits_within_budget() {
     warm_up();
     let dir = TempDir::new();
     let socket = dir.socket();
-    // A socket file nobody listens on: connecting is refused.
+    // A socket file nobody listens on: connecting is refused, and retried as a full backlog would
+    // be (HKH-7) until the connect budget runs out.
     drop(UnixListener::bind(&socket).unwrap());
     let (output, elapsed) = run(
         helper(&["hook", "Stop"], &dir.0, Some(&socket)),
