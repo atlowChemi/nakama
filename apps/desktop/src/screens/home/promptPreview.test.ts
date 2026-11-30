@@ -28,12 +28,28 @@ describe('stripInjectedBlocks', () => {
     expect(stripInjectedBlocks('<system-reminder>a</system-reminder>\n<note>b</note>\n')).toBe('');
   });
 
-  it('keeps an unclosed tag as it is', () => {
-    expect(stripInjectedBlocks('<system-reminder> Linked sessions now (status, not an…')).toBe(
-      '<system-reminder> Linked sessions now (status, not an…',
+  it('reads a leading block cut off before its closing tag as no preview', () => {
+    // Previews stored before the helper stripped blocks were cut at 500 characters.
+    expect(stripInjectedBlocks('<system-reminder>\nLinked sessions now (status, not an…')).toBe('');
+    expect(stripInjectedBlocks('<system-reminder> Fix login bug')).toBe('');
+    // After complete blocks too.
+    expect(stripInjectedBlocks('<note>a</note>\n<system-reminder>The user forked this…')).toBe('');
+    // A closing tag of another name does not close the block.
+    expect(stripInjectedBlocks('<a>x</b> Fix login bug')).toBe('');
+  });
+
+  it('drops a leading block its matching closing tag closes', () => {
+    expect(
+      stripInjectedBlocks('<system-reminder>a <b>b</b> c</system-reminder> Fix login bug'),
+    ).toBe('Fix login bug');
+  });
+
+  it('leaves a prompt that only contains < later on unchanged', () => {
+    expect(stripInjectedBlocks('Fix login bug when a < b')).toBe('Fix login bug when a < b');
+    expect(stripInjectedBlocks('Fix the <system-reminder> parser')).toBe(
+      'Fix the <system-reminder> parser',
     );
-    // A block closed by another tag's name is not closed.
-    expect(stripInjectedBlocks('<a>x</b> Fix login bug')).toBe('<a>x</b> Fix login bug');
+    expect(stripInjectedBlocks('< not a tag> Fix login bug')).toBe('< not a tag> Fix login bug');
   });
 
   it("keeps a tag in the middle of the user's text, and tags outside the pattern", () => {

@@ -457,6 +457,10 @@ describe('sessionTitle', () => {
     expect(injected('<system-reminder>a</system-reminder> <note>b</note>')).toBe(
       'Untitled session',
     );
+    // A stored preview cut off inside a leading block: the next title source too.
+    expect(injected('<system-reminder>\n## The user forked this session fro…')).toBe(
+      'Untitled session',
+    );
     // A tag in the user's own text is theirs.
     expect(injected('Fix <b>login</b> bug')).toBe('Fix <b>login</b> bug');
   });
