@@ -24,6 +24,7 @@ defineProps<{ summary: HomeSummary }>();
         /></template>
         <template v-else>Nothing waiting</template>
       </CountCard>
+      <!-- Each activity stays on one line; the dot stays with the one before it when they wrap. -->
       <CountCard
         status="working"
         label="Working"
@@ -31,7 +32,10 @@ defineProps<{ summary: HomeSummary }>();
         data-test="count-working"
       >
         <template v-for="(activity, index) in summary.working.activities" :key="activity"
-          >{{ index > 0 ? ' · ' : '' }}<span class="nowrap">{{ activity }}</span></template
+          >{{ index > 0 ? ' ' : ''
+          }}<span class="nowrap"
+            >{{ activity }}{{ index < summary.working.activities.length - 1 ? ' ·' : '' }}</span
+          ></template
         >
       </CountCard>
       <CountCard status="idle" label="Idle" :count="summary.idle.count" data-test="count-idle">
