@@ -115,11 +115,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the Nakama app");
     app.run(|app, event| {
-        // Commit every batch already received before the process ends.
-        if let tauri::RunEvent::Exit = event
-            && let Some(ingest) = app.try_state::<ingest::Running>()
-        {
-            ingest.stop();
+        if let tauri::RunEvent::Exit = event {
+            // Commit every batch already received before the process ends.
+            if let Some(ingest) = app.try_state::<ingest::Running>() {
+                ingest.stop();
+            }
+            // Then save the placements still queued, those batches' included, waiting a bounded
+            // time: a disk that does not answer never holds the exit up for long.
+            if let Some(reader) = app.try_state::<sessions::SessionReader>()
+                && !reader.flush_placements(sessions::SAVE_WAIT_AT_EXIT)
+            {
+                tracing::warn!("some placements were not saved before exit");
+            }
         }
     });
 }

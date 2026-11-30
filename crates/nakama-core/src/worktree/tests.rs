@@ -433,8 +433,10 @@ fn an_unreadable_folder_is_retried_without_being_asked_again() {
     let folder = existing(root.path(), "app");
     let folder = folder.as_path();
 
-    // One lookup only, as for an idle session listed once: the retry still happens.
+    // One lookup only, as for an idle session listed once: the retry still happens. Reported
+    // first as unreadable, then with its answer.
     assert_eq!(worktrees.get(folder), None);
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
     assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
     assert!(worktrees.get(folder).is_some());
     assert_eq!(CALLS.load(Ordering::SeqCst), 2);
@@ -524,14 +526,17 @@ fn retries_come_due_while_the_queue_is_busy() {
     assert_eq!(worktrees.get(&flaky), None);
 
     // A steady stream of new folders keeps every thread busy, never idle for a whole tick.
+    // Reported twice: unreadable at first, then with the retry's answer.
     let deadline = Instant::now() + WAIT;
     let mut index = 0;
+    let mut reported = 0;
     loop {
         assert!(Instant::now() < deadline, "the retry never came due");
         let busy = existing(root.path(), &format!("busy-{index}"));
         index += 1;
         assert_eq!(worktrees.get(&busy), None);
-        if changes.try_iter().any(|folder| folder == flaky) {
+        reported += changes.try_iter().filter(|folder| *folder == flaky).count();
+        if reported >= 2 {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -1452,4 +1457,104 @@ fn a_folder_not_looked_at_in_time_reads_as_unreadable_and_is_reported() {
     *STUCK_GATE.lock().unwrap() = true;
     assert_eq!(changes.recv_timeout(WAIT).unwrap(), stuck);
     assert!(matches!(worktrees.look(&stuck), super::Look::Answer(_)));
+}
+
+/// Opens [`hangs_on_dead`]'s gate.
+static DEAD_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+/// When [`hangs_on_dead`] started on each folder it holds.
+static DEAD_STARTS: std::sync::Mutex<Vec<(PathBuf, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Resolves every folder at once, except those named `dead-…`, held until [`DEAD_GATE`] opens:
+/// folders on mounts that do not answer.
+fn hangs_on_dead(folder: &Path) -> Result<Resolution, Unreadable> {
+    let dead = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("dead-"));
+    if dead {
+        DEAD_STARTS
+            .lock()
+            .unwrap()
+            .push((folder.to_path_buf(), Instant::now()));
+        while !*DEAD_GATE.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    resolve_folder(folder)
+}
+
+#[test]
+fn with_every_thread_stuck_the_stuck_folders_are_reported_and_a_queued_one_waits() {
+    let root = TempDir::new().unwrap();
+    let slow_after = Duration::from_millis(100);
+    let worktrees = Worktrees::start_with(hangs_on_dead, Duration::from_secs(60));
+    worktrees.set_slow_after(slow_after);
+    let changes = watched(&worktrees);
+    let dead: Vec<PathBuf> = (0..RESOLVER_THREADS)
+        .map(|index| existing(root.path(), &format!("dead-{index}")))
+        .collect();
+    for folder in &dead {
+        assert_eq!(worktrees.look(folder), super::Look::Pending);
+    }
+    let deadline = Instant::now() + WAIT;
+    while DEAD_STARTS.lock().unwrap().len() < dead.len() {
+        assert!(Instant::now() < deadline, "the threads were never held");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Every thread is held: a healthy repository queued now is not read.
+    let healthy = main_repo(root.path());
+    let queued_at = Instant::now();
+    assert_eq!(worktrees.look(&healthy), super::Look::Pending);
+
+    // Each stuck folder is reported once it has held its thread for `slow_after`, though no
+    // thread is free to report it.
+    let mut reported = Vec::new();
+    while reported.len() < dead.len() {
+        let folder = changes
+            .recv_timeout(WAIT)
+            .expect("reported while every thread is held");
+        let at = Instant::now();
+        let started = DEAD_STARTS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(dead, _)| *dead == folder)
+            .map_or_else(|| panic!("{folder:?} reported"), |(_, at)| *at);
+        assert!(at >= started + slow_after, "not before it is overdue");
+        assert_eq!(worktrees.look(&folder), super::Look::Unreadable);
+        reported.push(folder);
+    }
+    reported.sort();
+    assert_eq!(reported, dead, "each once");
+
+    // Queued for longer than `slow_after`, but never looked at: still pending, never reported.
+    std::thread::sleep((slow_after * 3).saturating_sub(queued_at.elapsed()));
+    assert_eq!(worktrees.look(&healthy), super::Look::Pending);
+    assert!(changes.try_recv().is_err());
+
+    // A thread frees up: the healthy repository is read, and its answer arrives.
+    *DEAD_GATE.lock().unwrap() = true;
+    let deadline = Instant::now() + WAIT;
+    while changes.recv_timeout(WAIT).unwrap() != healthy {
+        assert!(Instant::now() < deadline);
+    }
+    match worktrees.look(&healthy) {
+        super::Look::Answer(resolution) => assert!(resolution.repository),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_first_read_that_finds_a_folder_unreadable_is_reported() {
+    fn failing(_: &Path) -> Result<Resolution, Unreadable> {
+        Err(Unreadable)
+    }
+    let worktrees = Worktrees::start_with(failing, Duration::from_secs(60));
+    let changes = watched(&worktrees);
+    let root = TempDir::new().unwrap();
+    let folder = existing(root.path(), "app");
+    assert_eq!(worktrees.look(&folder), super::Look::Pending);
+    // No longer pending: whoever waits on it is told, so it can pass it over.
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), folder);
+    assert_eq!(worktrees.look(&folder), super::Look::Unreadable);
 }
