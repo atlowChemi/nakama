@@ -277,6 +277,73 @@ fn stdin_that_never_closes_exits_within_budget() {
     assert_no_connection(&listener);
 }
 
+/// Q33: the hooks Claude Code waits for, and hook names nobody knows, still give up on a stdin
+/// that never closes at 150 ms, not at the async hooks' 5 s.
+#[test]
+fn waited_for_hooks_give_up_on_stdin_at_150_ms() {
+    warm_up();
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    for hook in [
+        "Stop",
+        "StopFailure",
+        "SessionEnd",
+        "PermissionRequest",
+        "SomeFutureHook",
+    ] {
+        let guard = one_helper_at_a_time();
+        let started = Instant::now();
+        let mut child = helper(&["hook", hook], &dir.0, Some(&socket))
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(br#"{"session_id":"#).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let elapsed = started.elapsed();
+        drop(stdin);
+        drop(guard);
+        assert_eq!(output.status.code(), Some(0), "{hook}");
+        println!("{hook}, stdin open: {elapsed:?}");
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "{hook} took {elapsed:?}"
+        );
+        assert!(elapsed < STUCK_SOCKET_BUDGET, "{hook} took {elapsed:?}");
+    }
+    assert_no_connection(&listener);
+}
+
+/// Q33: an async hook keeps reading a stdin that stays open well past the waited-for hooks'
+/// budgets (150 ms stdin, 400 ms watchdog), and sends its event once it closes. Real budgets: the
+/// one second it waits is far inside the 5 s stdin budget.
+#[test]
+fn async_hooks_wait_seconds_for_stdin() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let received = reading_listener(&socket);
+    let payload = r#"{"session_id":"session-1","cwd":"/work","hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/work/a.txt"},"tool_use_id":"toolu_1"}"#;
+    let (head, tail) = payload.split_at(20);
+    let guard = one_helper_at_a_time();
+    let started = Instant::now();
+    let mut child = helper(&["hook", "PostToolUse"], &dir.0, Some(&socket))
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(head.as_bytes()).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    stdin.write_all(tail.as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let elapsed = started.elapsed();
+    drop(guard);
+    assert_silent_success(&output);
+    println!("PostToolUse, stdin open 1 s: {elapsed:?}");
+
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(single_event(&bytes).body.kind(), "tool.finished");
+}
+
 #[test]
 fn malformed_stdin_exits_silently_and_sends_nothing() {
     let dir = TempDir::new();
@@ -505,9 +572,8 @@ fn every_mapped_hook_is_silent_and_sends_its_event() {
 #[test]
 fn payload_over_sixteen_mib_still_sends_its_event() {
     // Stdin has no size cap: a `Write` of a large file carries its content twice, and its event
-    // must still arrive, small. The debug build `cargo test` runs is several times slower than
-    // release at reading and parsing this much, so the budgets are stretched ([`delivering`]);
-    // how long the release build takes is a product question (spec question Q33).
+    // must still arrive, small, with nothing private in it. The budgets are stretched
+    // ([`delivering`]); `tests/large_payload.rs` checks the real async budget (spec question Q33).
     let dir = TempDir::new();
     let socket = dir.socket();
     // Just over 16 MiB in all.

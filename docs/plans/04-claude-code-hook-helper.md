@@ -162,9 +162,12 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Build:** Spec question Q33. Hooks installed `async` (every non-decision hook except `Stop`,
   `StopFailure` and `SessionEnd`) read stdin for up to 5 s, with the watchdog raised to match:
   Claude Code does not wait for them, so a multi-MiB `PostToolUse` is never dropped. The hooks
-  Claude Code waits for keep 150 ms and the 400 ms watchdog. The installer and the helper share one
-  async rule.
-- **Touches:** `crates/nakama-helper/src/hook/**`, the shared async rule, `crates/nakama-helper/tests/`
+  Claude Code waits for keep 150 ms and the 400 ms watchdog. Async hooks also get 500 ms each to
+  connect and write (100 ms for the others), so a briefly busy app does not drop them. The
+  installer and the helper share one async rule (`nakama_schema::hooks`); unknown hook names get
+  the short budgets.
+- **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-helper/src/deadline.rs`,
+  `crates/nakama-schema/src/hooks.rs`, the installer's `runs_async`, `crates/nakama-helper/tests/`
 - **Tests:** A 16 MiB `PostToolUse` through a pipe, 50 runs under load, 50 of 50 delivered; a sync
   hook still gives up at 150 ms; installer and helper agree on every hook name.
 - **Done when:** No event is lost to a stdin budget on async hooks, and sync hooks are no slower.

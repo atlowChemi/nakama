@@ -2,8 +2,8 @@
 //!
 //! Nakama listens on a user-only Unix socket at `~/.nakama/nakama.sock` (spec question Q6). One
 //! connection carries one framed batch (spec question Q2). Connecting and writing each have a hard
-//! timeout, so a missing, refusing, slow or stuck app costs the session at most a few hundred
-//! milliseconds.
+//! timeout ([`Budgets`]), so a missing, refusing, slow or stuck app costs the session at most a few
+//! hundred milliseconds.
 
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use nakama_schema::Batch;
 use nakama_schema::framing::encode_batch;
 
-use crate::deadline::budget;
+use crate::deadline::Budgets;
 use crate::timeout::run_with_timeout;
 
 /// Environment variable that overrides the socket path, in debug builds only.
@@ -23,12 +23,6 @@ use crate::timeout::run_with_timeout;
 /// a developer exported can never send real sessions' events anywhere else.
 #[cfg(debug_assertions)]
 pub const SOCKET_PATH_ENV: &str = "NAKAMA_SOCKET";
-
-/// Longest the helper waits to connect to the socket.
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
-
-/// Longest the helper spends writing one batch, from the first byte to the last.
-const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// The socket to send to: `~/.nakama/nakama.sock` (spec question Q6), or, in debug builds only,
 /// `NAKAMA_SOCKET` if set.
@@ -44,23 +38,22 @@ pub fn socket_path() -> Option<PathBuf> {
 }
 
 /// Connects to `path` and writes `batch` as one framed line, within the connect and write
-/// timeouts.
+/// budgets.
 ///
 /// # Errors
 ///
 /// Fails if the batch cannot be serialized, or connecting or writing fails or times out
 /// ([`io::ErrorKind::TimedOut`]). The helper never reports it; it only stops.
-pub fn send_batch(path: PathBuf, batch: &Batch) -> io::Result<()> {
+pub fn send_batch(path: PathBuf, batch: &Batch, budgets: &Budgets) -> io::Result<()> {
     let line = encode_batch(batch)?;
-    let mut stream = connect(path)?;
-    write_all_by(&mut stream, &line, Instant::now() + budget(WRITE_TIMEOUT))
+    let mut stream = connect(path, budgets.connect)?;
+    write_all_by(&mut stream, &line, Instant::now() + budgets.write)
 }
 
-/// Connects within [`CONNECT_TIMEOUT`]. The standard library has no Unix-socket connect timeout,
-/// so the connect runs on its own thread.
-fn connect(path: PathBuf) -> io::Result<UnixStream> {
-    run_with_timeout(budget(CONNECT_TIMEOUT), move || UnixStream::connect(path))
-        .ok_or(io::ErrorKind::TimedOut)?
+/// Connects within `budget`. The standard library has no Unix-socket connect timeout, so the
+/// connect runs on its own thread.
+fn connect(path: PathBuf, budget: Duration) -> io::Result<UnixStream> {
+    run_with_timeout(budget, move || UnixStream::connect(path)).ok_or(io::ErrorKind::TimedOut)?
 }
 
 /// Writes all of `bytes` before `deadline`, or fails with [`io::ErrorKind::TimedOut`].

@@ -11,10 +11,13 @@
 //! - [`batch_schema`] is the JSON Schema generated from these types, and [`validate_batch`] checks
 //!   raw bytes against it before deserializing.
 //! - [`limits`] holds the preview lengths and the line cap; nothing else is size-limited.
+//! - [`hooks`] says which Claude Code hooks Claude Code waits for, for the installer and the
+//!   helper alike.
 
 mod batch;
 mod event;
 pub mod framing;
+pub mod hooks;
 pub mod limits;
 mod schema;
 mod validate;
