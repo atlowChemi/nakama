@@ -604,6 +604,51 @@ fn the_cancel_command_drops_the_preview_off_the_main_thread() {
     );
 }
 
+/// A development build started with `NAKAMA_PROBE_EXTRA_HOOKS=1` names the switch and the extra
+/// hooks on a Connect review, whose diff adds them; a Disconnect review, and any other build, has
+/// no such note (HKH-P1b).
+#[cfg(debug_assertions)]
+#[test]
+fn the_probe_switch_is_named_on_a_connect_review() {
+    use super::PROBE_EXTRA_HOOKS_ENV;
+    use nakama_core::installer::targets::claude_hooks::PROBE_EXTRA_EVENTS;
+
+    let home = Home::new();
+    let plain = home.installer().preview(ReviewAction::Connect).unwrap();
+    assert_eq!(plain.probe_hooks, None);
+
+    let installer = home.installer().with_probe_extra_hooks(true);
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    let note = review.probe_hooks.clone().expect("a note");
+    assert_eq!(note.variable, PROBE_EXTRA_HOOKS_ENV);
+    assert_eq!(note.events, PROBE_EXTRA_EVENTS);
+    let added: Vec<&str> = review
+        .files
+        .iter()
+        .flat_map(|file| &file.rows)
+        .filter_map(|row| match row {
+            ReviewRow::Line { line } if line.kind == LineChange::Added => Some(line.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for event in PROBE_EXTRA_EVENTS {
+        assert!(
+            added
+                .iter()
+                .any(|text| text.contains(&format!("\"{event}\""))),
+            "{event} is in the diff"
+        );
+    }
+    installer.confirm(&review.id).unwrap();
+    assert_eq!(
+        installer
+            .preview(ReviewAction::Disconnect)
+            .unwrap()
+            .probe_hooks,
+        None
+    );
+}
+
 /// A development build pointed at the real home warns on every review (the maintainer's decision
 /// on dev builds): which settings it edits, the debug helper the hooks run, and where the install
 /// records go. Other builds, and the sandbox, carry no warning.

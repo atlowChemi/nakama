@@ -274,6 +274,17 @@ export type LaunchCheck = {
 export type LineChange = "unchanged" | "added" | "removed";
 
 /**
+ *  Shown on a Connect review from a development build started with [`PROBE_EXTRA_HOOKS_ENV`]:
+ *  the extra hooks it also installs for a probe capture.
+ */
+export type ProbeHooksNote = {
+	/**  The variable that turned them on. */
+	variable: string,
+	/**  The extra hook events, in install order. */
+	events: string[],
+};
+
+/**
  *  Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
  *  `start_cwd`).
  */
@@ -352,6 +363,8 @@ export type Review = {
 	empty: boolean,
 	/**  Set on a development build pointed at the real home; `null` otherwise. */
 	dev_warning: DevBuildWarning | null,
+	/**  Set on a Connect from a development build with the probe's extra hooks; `null` otherwise. */
+	probe_hooks: ProbeHooksNote | null,
 };
 
 /**  Which plan a review is for. */

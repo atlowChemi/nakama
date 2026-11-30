@@ -419,6 +419,34 @@ fn unknown_or_missing_subcommand_exits_silently() {
     assert_no_connection(&listener);
 }
 
+/// Hooks Nakama does not map (the probe's extra hooks, HKH-P1b, or a hook a newer Claude Code adds)
+/// exit 0 at once, print nothing (no decision for `Elicitation`, `PreCompact`, `SubagentStop`, …)
+/// and send nothing.
+#[test]
+fn an_unmapped_hook_exits_silently_without_sending() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    for hook in [
+        "Elicitation",
+        "ElicitationResult",
+        "PostToolBatch",
+        "PreCompact",
+        "PostCompact",
+        "SubagentStart",
+        "SubagentStop",
+        "SomeFutureHook",
+    ] {
+        let (output, elapsed) = run(
+            helper(&["hook", hook], &dir.0, Some(&socket)),
+            PAYLOAD.as_bytes(),
+        );
+        assert_silent_success(&output);
+        assert!(elapsed < STUCK_SOCKET_BUDGET, "{hook} took {elapsed:?}");
+    }
+    assert_no_connection(&listener);
+}
+
 #[test]
 fn reading_socket_receives_one_framed_batch() {
     let dir = TempDir::new();

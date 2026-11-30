@@ -42,8 +42,9 @@ use crate::installer::target::{
 };
 
 /// The hook events Nakama installs: every hook in PRD 04's mapping table. The additional hooks
-/// there (`Elicitation`, `PostToolBatch`, …) wait for HKH-P1 to confirm them, and INS-8 adds them
-/// per version.
+/// there (`Elicitation`, `PostToolBatch`, …) wait for HKH-P1b to confirm them, and INS-8 adds them
+/// per version; until then a development build can install them for a capture
+/// ([`PROBE_EXTRA_EVENTS`]).
 pub const EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
@@ -55,6 +56,23 @@ pub const EVENTS: &[&str] = &[
     "Stop",
     "StopFailure",
     "SessionEnd",
+];
+
+/// Hook events a development build also installs for a probe capture (HKH-P1b), when the app is
+/// started with `NAKAMA_PROBE_EXTRA_HOOKS=1`. The helper maps none of them: it only lets the debug
+/// capture record them. None is in the shared async rule, so they are installed sync, the safe
+/// default (several can return a decision, and a sync hook is not cancelled as the session ends).
+/// A Connect without the switch removes them; Repair leaves them as they are either way. Release
+/// builds have no such list.
+#[cfg(debug_assertions)]
+pub const PROBE_EXTRA_EVENTS: &[&str] = &[
+    "Elicitation",
+    "ElicitationResult",
+    "PostToolBatch",
+    "PreCompact",
+    "PostCompact",
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// What a new `settings.json` starts from. Disconnect removes a file Nakama created once it is
@@ -294,6 +312,9 @@ pub struct ClaudeHooksTarget {
     settings: PathBuf,
     guard: PathBuf,
     version: Option<ClaudeCodeVersion>,
+    /// Also install [`PROBE_EXTRA_EVENTS`] (development builds only).
+    #[cfg(debug_assertions)]
+    probe_extra_hooks: bool,
 }
 
 impl ClaudeHooksTarget {
@@ -308,7 +329,28 @@ impl ClaudeHooksTarget {
             settings: paths.claude_settings(),
             guard: paths.guard(),
             version,
+            #[cfg(debug_assertions)]
+            probe_extra_hooks: false,
         }
+    }
+
+    /// This target, also installing [`PROBE_EXTRA_EVENTS`] when `on` (HKH-P1b). Development
+    /// builds only.
+    #[cfg(debug_assertions)]
+    #[must_use]
+    pub const fn with_probe_extra_hooks(mut self, on: bool) -> Self {
+        self.probe_extra_hooks = on;
+        self
+    }
+
+    /// The events Connect installs and Repair keeps: [`EVENTS`], and in a development build with
+    /// the probe switch, [`PROBE_EXTRA_EVENTS`].
+    fn events(&self) -> Vec<&'static str> {
+        #[cfg(debug_assertions)]
+        if self.probe_extra_hooks {
+            return EVENTS.iter().chain(PROBE_EXTRA_EVENTS).copied().collect();
+        }
+        EVENTS.to_vec()
     }
 
     /// The form the version calls for; `None` when the version is unknown.
@@ -320,9 +362,10 @@ impl ClaudeHooksTarget {
         Document::parse(text, Dialect::Json).map_err(|e| InstallError::parse(&self.settings, e))
     }
 
-    /// Adds or updates Nakama's group for every event; `restore` also adds the groups the user
-    /// removed (Connect), otherwise those are reported (Repair). New groups are written in
-    /// `new_form`.
+    /// Adds or updates Nakama's group for every event of [`events`](Self::events); `restore` also
+    /// adds the groups the user removed (Connect), otherwise those are reported (Repair). New
+    /// groups are written in `new_form`. A Connect also removes Nakama's entries on every other
+    /// event (the probe's extra hooks after a Connect without the switch); a Repair leaves them.
     fn connect(
         &self,
         doc: &mut Document,
@@ -334,7 +377,8 @@ impl ClaudeHooksTarget {
     ) -> Result<(), InstallError> {
         let edit = || InstallError::edit(&self.settings);
         let hooks = JsonPath::keys(["hooks"]);
-        for &event in EVENTS {
+        let events = self.events();
+        for &event in &events {
             let array = hooks.key(event);
             let groups = match doc.value(&array).map_err(edit())? {
                 Some(Value::Array(groups)) => groups,
@@ -369,15 +413,34 @@ impl ClaudeHooksTarget {
                 });
             }
         }
+        if restore {
+            self.remove_nakama(doc, edits, &events)?;
+            doc.prune_created(edits).map_err(edit())?;
+        }
         Ok(())
     }
 
     /// Removes every Nakama group and handler, on any event, then the keys Nakama created.
     fn disconnect(&self, doc: &mut Document, edits: &EditMarker) -> Result<(), InstallError> {
+        self.remove_nakama(doc, edits, &[])?;
+        doc.prune_created(edits)
+            .map_err(InstallError::edit(&self.settings))
+    }
+
+    /// Removes every Nakama group and handler on each event not in `keep`.
+    fn remove_nakama(
+        &self,
+        doc: &mut Document,
+        edits: &EditMarker,
+        keep: &[&str],
+    ) -> Result<(), InstallError> {
         let edit = || InstallError::edit(&self.settings);
         let hooks = JsonPath::keys(["hooks"]);
         if let Some(Value::Object(events)) = doc.value(&hooks).map_err(edit())? {
-            for event in events.keys() {
+            for event in events
+                .keys()
+                .filter(|event| !keep.contains(&event.as_str()))
+            {
                 let array = hooks.key(event);
                 doc.remove_elements_where(&array, is_nakama_group, edits)
                     .map_err(edit())?;
@@ -390,7 +453,7 @@ impl ClaudeHooksTarget {
                 }
             }
         }
-        doc.prune_created(edits).map_err(edit())
+        Ok(())
     }
 }
 
@@ -457,7 +520,7 @@ impl Target for ClaudeHooksTarget {
                 )?;
                 if restore {
                     file.created |= text.is_none();
-                    entries = EVENTS.iter().map(|&e| e.to_owned()).collect();
+                    entries = self.events().into_iter().map(str::to_owned).collect();
                 }
                 Some(doc.into_string())
             }

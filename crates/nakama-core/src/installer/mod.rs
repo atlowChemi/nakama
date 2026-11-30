@@ -235,6 +235,30 @@ impl Integration {
         .with_policy(ManagedSettings::new(paths))
     }
 
+    /// [`claude_code`](Self::claude_code) with the probe's extra hooks
+    /// ([`PROBE_EXTRA_EVENTS`](targets::claude_hooks::PROBE_EXTRA_EVENTS)) when `probe_extra_hooks`
+    /// is set, for a hook capture (HKH-P1b). Development builds only.
+    #[cfg(debug_assertions)]
+    #[must_use]
+    pub fn claude_code_with_probe_hooks(
+        paths: &Paths,
+        version: Option<ClaudeCodeVersion>,
+        probe_extra_hooks: bool,
+    ) -> Self {
+        Self::new(
+            "Claude Code",
+            vec![
+                Box::new(GuardTarget::new(paths.guard(), paths.helper.clone())),
+                Box::new(
+                    ClaudeHooksTarget::new(paths, version)
+                        .with_probe_extra_hooks(probe_extra_hooks),
+                ),
+            ],
+            MarkerStore::new(paths.markers_dir()),
+        )
+        .with_policy(ManagedSettings::new(paths))
+    }
+
     /// Whether the tool is installed: every target that configures it says so.
     #[must_use]
     pub fn detect(&self) -> Detection {
