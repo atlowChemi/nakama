@@ -69,26 +69,82 @@ export function badgeText(count: number): string {
   return count > BADGE_MAX ? `${BADGE_MAX}+` : String(count);
 }
 
-/** One line of the sidebar's "Connected" footer. */
-export type SourceLine =
-  | { readonly kind: 'checking' }
-  | {
-      readonly kind: 'connected';
-      readonly name: string;
-      readonly via: string;
-      readonly note: string | null;
-    }
-  | { readonly kind: 'attention'; readonly name: string; readonly note: string }
-  | { readonly kind: 'none' }
-  | { readonly kind: 'error'; readonly text: string };
+/**
+ * How a source's connection looks: a tone (color) and a shape, so the state never rests on color
+ * alone, in the language of the session status dots (solid, ring, hollow).
+ */
+export type SourceTone = 'connected' | 'attention' | 'off';
+export type SourceShape = 'solid' | 'ring-dot' | 'ring' | 'dash';
 
-const COULD_NOT_CHECK: SourceLine = { kind: 'error', text: 'Couldn’t check Claude Code' };
+/** One line of the sidebar's "Connections" footer: one source and its connection. */
+export interface SourceLine {
+  /** The source, as shown: "Claude Code". */
+  readonly name: string;
+  /** Its state, as shown under the name: "Connected · hooks", "Needs attention". */
+  readonly detail: string;
+  readonly tone: SourceTone;
+  readonly shape: SourceShape;
+  /** The state in a sentence, for the rail's tooltip: "Claude Code connected". */
+  readonly summary: string;
+  /** What the line's link does, when something needs doing: it opens the Connect review. */
+  readonly action: string | null;
+}
+
+const NAME = 'Claude Code';
+
+const CHECKING: SourceLine = {
+  name: NAME,
+  detail: 'Checking…',
+  tone: 'off',
+  shape: 'dash',
+  summary: 'Checking Claude Code',
+  action: null,
+};
+
+const COULD_NOT_CHECK: SourceLine = {
+  name: NAME,
+  detail: 'Couldn’t check',
+  tone: 'off',
+  shape: 'dash',
+  summary: 'Couldn’t check Claude Code',
+  action: null,
+};
+
+const BLOCKED: SourceLine = {
+  name: NAME,
+  detail: 'Hooks blocked',
+  tone: 'attention',
+  shape: 'ring-dot',
+  summary: 'Claude Code won’t run Nakama’s hooks',
+  action: 'Review',
+};
 
 const CLAUDE_CODE: Readonly<Record<ConnectionStatus['state'], SourceLine>> = {
-  connected: { kind: 'connected', name: 'Claude Code', via: 'hooks', note: null },
+  connected: {
+    name: NAME,
+    detail: 'Connected · hooks',
+    tone: 'connected',
+    shape: 'solid',
+    summary: 'Claude Code connected',
+    action: null,
+  },
   // The launch check (INS-4) could not repair Nakama's entries: Connect reviews and rewrites them.
-  needs_repair: { kind: 'attention', name: 'Claude Code', note: 'Needs attention' },
-  not_connected: { kind: 'none' },
+  needs_repair: {
+    name: NAME,
+    detail: 'Needs attention',
+    tone: 'attention',
+    shape: 'ring-dot',
+    summary: 'Claude Code needs attention',
+    action: 'Review and reconnect',
+  },
+  not_connected: {
+    name: NAME,
+    detail: 'Not connected',
+    tone: 'off',
+    shape: 'ring',
+    summary: 'Claude Code not connected',
+    action: 'Connect Claude Code',
+  },
   error: COULD_NOT_CHECK,
 };
 
@@ -96,12 +152,18 @@ const CLAUDE_CODE: Readonly<Record<ConnectionStatus['state'], SourceLine>> = {
  * The footer's lines from the installer's status. Claude Code is the only source so far; OpenCode
  * and the others add their lines as their plans connect them.
  *
- * TODO(INS-5, #181): show `blocked` (managed settings that stop hooks) once the status reports it.
+ * Hooks blocked by a setting (INS-5) win over every state: connected or not, Claude Code would not
+ * run them. The Connect review explains which file blocks them.
  */
 export function sourceLines(
   status: ConnectionStatus | null,
   error: InstallerError | null,
 ): readonly SourceLine[] {
-  if (status) return [CLAUDE_CODE[status.state]];
-  return [error ? COULD_NOT_CHECK : { kind: 'checking' }];
+  if (status) return [status.blocked.length > 0 ? BLOCKED : CLAUDE_CODE[status.state]];
+  return [error ? COULD_NOT_CHECK : CHECKING];
+}
+
+/** The rail's tooltip for a source: its state, and what its link does. */
+export function sourceTooltip(line: SourceLine): string {
+  return line.action ? `${line.summary}. ${line.action}` : line.summary;
 }

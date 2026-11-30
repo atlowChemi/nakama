@@ -5,7 +5,8 @@
  * Theme: light and dark follow the Mac (prefers-color-scheme) through `color-scheme`. Setting
  * data-theme="light" or data-theme="dark" on <html> forces one; see theme.ts.
  *
- * Color carries meaning only: amber = needs you, blue = working, gray (idle) = idle.
+ * Color carries meaning only: amber = needs you (or a connection that needs attention), blue =
+ * working, gray (idle) = idle, green = a source is connected.
  * Text pairs are checked for 4.5:1 contrast in tests/tokens.test.ts. --color-subtle is not used on the
  * tinted status backgrounds (amber-bg, blue-bg, idle-bg); it falls just under 4.5:1 there.
  */
@@ -45,6 +46,9 @@
   --color-blue: light-dark(#1d4ed8, #7db4ff);
   --color-blue-bg: light-dark(#e5edfd, rgba(125, 180, 255, 0.12));
   --color-idle-bg: light-dark(#eef0f3, rgba(163, 170, 183, 0.1));
+
+  /* Connection: green = a source is connected (the sidebar's footer dot). Not a session status. */
+  --color-green: light-dark(#15803d, #4ade80);
 
   /* Buttons */
   --color-primary-bg: light-dark(#14171c, #e9ebef);

@@ -3,6 +3,7 @@ import type { Router } from 'vue-router';
 
 import { events } from './bindings';
 import { listenInScope } from './installer/connection';
+import { focusMain } from './shell/mainFocus';
 import { ROUTES } from './shell/router';
 
 export interface Navigation {
@@ -66,9 +67,11 @@ export function useNavigation(router: Router): Navigation {
     busy = false;
     const target = opener;
     opener = null;
-    // After the page behind stops being inert.
+    // After the page behind stops being inert. Without an opener to return to (the app menu
+    // opened it), focus goes to the main area, so the keyboard still scrolls the screen.
     void nextTick(() => {
-      if (target?.isConnected) target.focus();
+      if (target?.isConnected && target !== document.body) target.focus();
+      else focusMain();
     });
   }
 
