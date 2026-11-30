@@ -628,3 +628,134 @@ fn a_dev_build_on_the_real_home_warns_on_every_review() {
         );
     }
 }
+
+/// `home`'s installer with the helper somewhere else: the app moved since Connect.
+fn moved(home: &Home) -> Installer {
+    let helper = home
+        .dir
+        .path()
+        .join("Applications/Moved.app/Contents/MacOS/nakama");
+    Installer::new(home.home.clone(), Paths::for_home(&home.home, helper))
+}
+
+/// The app moved: the launch check repairs the guard script, and the status it ends with says
+/// which file it repaired, with `~`.
+#[test]
+fn the_launch_check_repairs_a_moved_app_and_reports_it() {
+    let home = Home::new();
+    connected(&home);
+    let installer = moved(&home);
+    assert_eq!(installer.status().state, ConnectionState::NeedsRepair);
+    assert_eq!(installer.status().launch, None, "not checked yet");
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected);
+    let launch = status.launch.expect("checked");
+    assert_eq!(launch.repaired, ["~/.nakama/bin/nakama-hook"]);
+    assert_eq!(launch.problem, None);
+    assert!(
+        home.path("~/.nakama/bin/nakama-hook.nakama-backup")
+            .exists()
+    );
+    assert_eq!(installer.settled_status().launch, Some(launch));
+}
+
+/// An entry the user removed is listed in the status and not re-added by the launch check.
+#[test]
+fn the_status_lists_entries_the_user_removed() {
+    let home = Home::new();
+    let installer = connected(&home);
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.settings()).unwrap()).unwrap();
+    value["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("Notification");
+    let edited = serde_json::to_string_pretty(&value).unwrap();
+    fs::write(home.settings(), &edited).unwrap();
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(status.removed, ["Notification"]);
+    assert_eq!(status.launch.unwrap().repaired, Vec::<String>::new());
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), edited);
+}
+
+/// A guard script the user replaced is not repaired: the status says why, naming the file with
+/// `~`, and nothing is written.
+#[test]
+fn the_launch_check_reports_a_file_it_would_not_repair() {
+    let home = Home::new();
+    let installer = connected(&home);
+    let guard = home.path("~/.nakama/bin/nakama-hook");
+    fs::write(&guard, "#!/bin/sh\nexit 0\n").unwrap();
+    let files = home.files();
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::NeedsRepair);
+    let problem = status.launch.unwrap().problem.expect("a problem");
+    assert!(
+        problem.starts_with("~/.nakama/bin/nakama-hook is not as Nakama left it"),
+        "{problem}"
+    );
+    assert_eq!(home.files(), files, "nothing written");
+}
+
+/// App startup never waits for the launch check: `spawn_launch_check` returns while the check is
+/// still waiting (here, for a confirm holding the write lock), and the status reaches `done` once
+/// it ran.
+#[test]
+fn the_launch_check_never_blocks_startup() {
+    let home = Home::new();
+    connected(&home);
+    let installer = std::sync::Arc::new(moved(&home));
+    let (send, receive) = std::sync::mpsc::channel();
+
+    let writing = installer.lock();
+    let check = super::spawn_launch_check(std::sync::Arc::clone(&installer), move |status| {
+        send.send(status).unwrap();
+    })
+    .unwrap();
+    assert!(
+        receive
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "the check waits for the write in progress"
+    );
+    assert!(!check.is_finished());
+    drop(writing);
+
+    let status = receive
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    check.join().unwrap();
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(
+        status.launch.unwrap().repaired,
+        ["~/.nakama/bin/nakama-hook"]
+    );
+}
+
+/// `installer_status` waits while a write holds the lock (the launch check holds it from app
+/// start), so the first status the webview reads already has the check's result.
+#[test]
+fn the_status_command_waits_for_a_write_in_progress() {
+    use tauri::Manager;
+
+    let home = Home::new();
+    connected(&home);
+    let installer = std::sync::Arc::new(moved(&home));
+    let app = tauri::test::mock_app();
+    app.manage(super::InstallerState(Some(std::sync::Arc::clone(
+        &installer,
+    ))));
+    let writing = installer.lock();
+    let handle = app.handle().clone();
+    let status = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(super::installer_status(handle.state()))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!status.is_finished(), "the command waits");
+    drop(writing);
+    assert!(status.join().unwrap().is_ok());
+}

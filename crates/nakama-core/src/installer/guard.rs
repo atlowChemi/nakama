@@ -10,13 +10,19 @@ use std::path::{Path, PathBuf};
 
 use super::error::InstallError;
 use super::marker::{FileMarker, TargetMarker};
-use super::target::{Action, Detection, Purpose, Target, TargetId, TargetPlan, Workspace};
+use super::target::{
+    Action, Detection, FileChange, Purpose, Target, TargetId, TargetPlan, Workspace,
+};
 
 /// The guard script's mode: executable, as Claude Code starts it directly in exec form.
 pub const GUARD_MODE: u32 = 0o755;
 
 /// The marker entry recording that Nakama installed the guard script.
 const ENTRY: &str = "guard";
+
+/// How every guard script Nakama writes starts: its tag. A file at the guard's path that does not
+/// start with it is not Nakama's, and repair leaves it alone.
+const HEADER: &str = "#!/bin/sh\n# Nakama's hook guard.";
 
 /// The guard script for `helper`.
 #[must_use]
@@ -118,6 +124,20 @@ impl Target for GuardTarget {
             findings: Vec::new(),
         })
     }
+
+    /// A repair rewrites the guard script only while it is still Nakama's (for any helper path):
+    /// a script the user replaced with their own is theirs until a Connect they review.
+    fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
+        match change.before.as_deref() {
+            Some(text) if change.path == self.path && !text.starts_with(HEADER) => {
+                Err(InstallError::Unexpected {
+                    path: change.path.clone(),
+                    reason: "it is not Nakama's guard script".to_owned(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +166,11 @@ fi
 exit 0
 "#
         );
+    }
+
+    #[test]
+    fn every_script_starts_with_the_tag() {
+        assert!(guard_script(Path::new("/x/it's/nakama")).starts_with(super::HEADER));
     }
 
     #[test]

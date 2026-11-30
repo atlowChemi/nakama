@@ -17,9 +17,7 @@ describe('connection', () => {
     expect(connectionFrom(status('not_connected'))).toBe('none');
     expect(connectionFrom(status('connected'))).toBe('connected');
     expect(connectionFrom(status('needs_repair'))).toBe('connected');
-    expect(connectionFrom({ installed: true, state: 'error', message: 'unreadable' })).toBe(
-      'unknown',
-    );
+    expect(connectionFrom({ ...status('error'), message: 'unreadable' })).toBe('unknown');
   });
 
   it('turns any rejection into an installer error', () => {

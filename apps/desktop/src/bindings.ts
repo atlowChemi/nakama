@@ -130,13 +130,20 @@ export type ConnectionState =
 /**  The files could not be checked; `message` says why. */
 "error";
 
-/**  The Claude Code integration's state, for Home and the app menu. */
+/**  The Claude Code integration's state, for Home, the app menu and (INS-7a) Settings. */
 export type ConnectionStatus = {
 	/**  Whether Claude Code's config directory exists. */
 	installed: boolean,
 	state: ConnectionState,
 	/**  Why the state is `error`. */
 	message: string | null,
+	/**
+	 *  Hook entries Nakama installed that the user removed. They stay removed until the next
+	 *  Connect (PRD 05 FR-6).
+	 */
+	removed: string[],
+	/**  What this launch's check did; `null` until it has run. */
+	launch: LaunchCheck | null,
 };
 
 /**
@@ -204,11 +211,24 @@ export type InstallerErrorKind =
 /**  A value Nakama edits has an unexpected shape. */
 "unexpected_shape" | "not_a_file" | "dangling_symlink" | 
 /**  An install marker cannot be read. */
-"marker" | "io" | 
+"marker" | 
+/**  A file is not as Nakama left it, so a repair would change more than Nakama's entries. */
+"unexpected" | "io" | 
 /**  The preview is no longer kept (a newer preview or a cancel replaced it): preview again. */
 "expired" | 
 /**  The home directory is unknown, so there is nothing to connect. */
 "unavailable" | "other";
+
+/**  What the launch check did (INS-4). */
+export type LaunchCheck = {
+	/**  The files it repaired, with `~`. Each was backed up first, and is in the repairs list. */
+	repaired: string[],
+	/**
+	 *  Why it repaired nothing although something needed it (a file not as Nakama left it, say),
+	 *  with `~`. A Connect, reviewed by the user, is then the way to fix it.
+	 */
+	problem: string | null,
+};
 
 /**  Whether a diff line is unchanged, added or removed. */
 export type LineChange = "unchanged" | "added" | "removed";

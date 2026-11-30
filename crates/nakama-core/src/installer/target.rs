@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::diff::FileDiff;
 use super::error::InstallError;
@@ -41,7 +41,7 @@ pub enum Purpose {
 }
 
 /// Whether a file is created, changed or removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChangeKind {
     Create,
@@ -273,4 +273,20 @@ pub trait Target {
         marker: &TargetMarker,
         files: &mut Workspace,
     ) -> Result<TargetPlan, InstallError>;
+
+    /// Checks a file change a repair planned, before anything is written: a repair may change only
+    /// what is Nakama's in this target's files (PRD 05 FR-2, FR-6). Called for every change this
+    /// target contributed to. The default accepts it.
+    ///
+    /// A target that shares a file with another (the status line target in `settings.json`, PRD
+    /// 10) must leave the other target's part alone here, or compare only its own.
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError::Unexpected`] when the change touches something that is not Nakama's: the
+    /// whole repair is refused and nothing is written.
+    fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
+        let _ = change;
+        Ok(())
+    }
 }
