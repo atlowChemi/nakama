@@ -34,7 +34,9 @@ use serde_json::Value;
 
 use crate::installer::error::InstallError;
 use crate::installer::guard::sh_quote;
-use crate::installer::json_edit::{Container, Dialect, Document, EditError, EditMarker, JsonPath};
+use crate::installer::json_edit::{
+    Container, Dialect, Document, EditError, EditMarker, JsonPath, Segment,
+};
 use crate::installer::marker::{FileMarker, TargetMarker};
 use crate::installer::paths::{GUARD_TAIL, Paths};
 use crate::installer::target::{
@@ -345,6 +347,7 @@ impl ClaudeHooksTarget {
 
     /// The events Connect installs and Repair keeps: [`EVENTS`], and in a development build with
     /// the probe switch, [`PROBE_EXTRA_EVENTS`].
+    #[cfg_attr(not(debug_assertions), allow(clippy::unused_self))]
     fn events(&self) -> Vec<&'static str> {
         #[cfg(debug_assertions)]
         if self.probe_extra_hooks {
@@ -416,6 +419,22 @@ impl ClaudeHooksTarget {
         if restore {
             self.remove_nakama(doc, edits, &events)?;
             doc.prune_created(edits).map_err(edit())?;
+            // What Nakama recorded under an event it no longer installs is no longer Nakama's:
+            // forgotten, a key the user writes there later survives a Disconnect.
+            let stale: Vec<JsonPath> = edits
+                .paths()
+                .filter_map(|path| match path.segments() {
+                    [Segment::Key(root), Segment::Key(event), ..]
+                        if root == "hooks" && !events.contains(&event.as_str()) =>
+                    {
+                        Some(hooks.key(event))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for path in stale {
+                edits.forget_under(&path);
+            }
         }
         Ok(())
     }

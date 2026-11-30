@@ -607,6 +607,57 @@ fn the_cancel_command_drops_the_preview_off_the_main_thread() {
 /// A development build started with `NAKAMA_PROBE_EXTRA_HOOKS=1` names the switch and the extra
 /// hooks on a Connect review, whose diff adds them; a Disconnect review, and any other build, has
 /// no such note (HKH-P1b).
+/// Only `NAKAMA_PROBE_EXTRA_HOOKS=1` turns the probe's extra hooks on.
+#[cfg(debug_assertions)]
+#[test]
+fn the_probe_switch_takes_only_1() {
+    use std::ffi::OsStr;
+
+    use super::probe_switch_on;
+
+    assert!(probe_switch_on(Some(OsStr::new("1"))));
+    for value in ["", "0", "true", "yes", " 1", "1 ", "01", "on"] {
+        assert!(!probe_switch_on(Some(OsStr::new(value))), "{value:?}");
+    }
+    assert!(!probe_switch_on(None));
+}
+
+/// The release app has no probe switch: the variable's name is nowhere in its binary. Builds the
+/// release app (slow), so CI runs it in its own step.
+#[test]
+#[ignore = "builds the release app (slow); CI runs it in its own step"]
+fn release_app_has_no_probe_switch() {
+    const NEEDLE: &str = "NAKAMA_PROBE_EXTRA_HOOKS";
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        super::PROBE_EXTRA_HOOKS_ENV,
+        NEEDLE,
+        "the needle is the switch's name"
+    );
+    // The workspace's own target folder, so CI's cache keeps the release build between runs.
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target");
+    let status = std::process::Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "nakama-desktop",
+            "--target-dir",
+        ])
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let release = fs::read(target.join("release/nakama-desktop")).unwrap();
+    assert!(
+        !release
+            .windows(NEEDLE.len())
+            .any(|window| window == NEEDLE.as_bytes()),
+        "{NEEDLE} found in the release app"
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn the_probe_switch_is_named_on_a_connect_review() {

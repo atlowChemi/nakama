@@ -75,6 +75,12 @@ pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
 #[cfg(debug_assertions)]
 pub const PROBE_EXTRA_HOOKS_ENV: &str = "NAKAMA_PROBE_EXTRA_HOOKS";
 
+/// Whether [`PROBE_EXTRA_HOOKS_ENV`]'s value turns the probe's extra hooks on: exactly `1`.
+#[cfg(debug_assertions)]
+fn probe_switch_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
 /// The launch check's problem on a development build pointed at the real home, when something
 /// needs a repair.
 const DEV_BUILD_NO_REPAIR: &str = "This development build does not repair your real Claude Code \
@@ -472,6 +478,7 @@ impl Installer {
     }
 
     /// What a Connect review says about the probe's extra hooks; `None` without them.
+    #[cfg_attr(not(debug_assertions), allow(clippy::unused_self))]
     fn probe_hooks(&self, action: ReviewAction) -> Option<ProbeHooksNote> {
         #[cfg(debug_assertions)]
         if self.probe_extra_hooks && action == ReviewAction::Connect {
@@ -508,7 +515,7 @@ impl Installer {
     pub fn from_env() -> Option<Self> {
         let helper = helper_path();
         #[cfg(debug_assertions)]
-        let probe = std::env::var(PROBE_EXTRA_HOOKS_ENV).is_ok_and(|value| value == "1");
+        let probe = probe_switch_on(std::env::var_os(PROBE_EXTRA_HOOKS_ENV).as_deref());
         #[cfg(debug_assertions)]
         if probe {
             tracing::warn!(

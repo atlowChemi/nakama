@@ -394,7 +394,7 @@ describe('ConnectScreen', () => {
     const note = view.find('[data-test="probe-hooks"]');
     expect(note.find('code').text()).toBe('NAKAMA_PROBE_EXTRA_HOOKS=1');
     expect(note.text()).toContain('Elicitation, PreCompact, SubagentStop');
-    expect(note.text()).toContain('start Nakama without it and Connect again');
+    expect(note.text()).toContain('start Nakama without it, then Disconnect and Connect again');
     expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 

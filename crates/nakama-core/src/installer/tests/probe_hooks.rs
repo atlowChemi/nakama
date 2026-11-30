@@ -179,3 +179,69 @@ fn disconnect_without_the_switch_removes_them() {
     run(&home.claude_code(), Action::Disconnect);
     assert!(!home.settings().exists());
 }
+
+/// The hooks target's file marker for `settings.json` after `plan`.
+fn file_marker(plan: &super::super::Plan, home: &Home) -> super::super::marker::FileMarker {
+    plan.markers
+        .iter()
+        .find(|m| m.target == ClaudeHooksTarget::ID)
+        .unwrap()
+        .new
+        .files
+        .get(&home.settings())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A Connect that drops the extra hooks also forgets what it had recorded about them: the marker
+/// is the one a plain Connect alone leaves.
+#[test]
+fn a_connect_without_the_switch_forgets_their_records() {
+    for original in [
+        None,
+        Some(fixture("real-shape.json")),
+        Some(USER_PRE_COMPACT.to_owned()),
+    ] {
+        let expected = Home::new();
+        let home = Home::new();
+        if let Some(text) = &original {
+            expected.write_settings(text);
+            home.write_settings(text);
+        }
+        let alone = run(&expected.claude_code(), Action::Connect);
+        run(&home.claude_code_probe(), Action::Connect);
+        let after = run(&home.claude_code(), Action::Connect);
+        assert_eq!(
+            file_marker(&after, &home),
+            file_marker(&alone, &expected),
+            "{original:?}"
+        );
+    }
+}
+
+/// A key the user writes for an event Nakama no longer installs is the user's: a later Connect
+/// with the switch and a Disconnect leave it.
+#[test]
+fn a_users_key_on_a_dropped_event_survives_disconnect() {
+    let home = Home::new();
+    run(&home.claude_code_probe(), Action::Connect);
+    run(&home.claude_code(), Action::Connect);
+    let mut value = settings(&home);
+    value["hooks"]["PreCompact"] = Value::Array(Vec::new());
+    home.write_settings(&format!(
+        "{}\n",
+        serde_json::to_string_pretty(&value).unwrap()
+    ));
+    run(&home.claude_code_probe(), Action::Connect);
+    assert_eq!(nakama_groups(&settings(&home), "PreCompact"), 1);
+    run(&home.claude_code(), Action::Disconnect);
+    let value = settings(&home);
+    assert_eq!(
+        value["hooks"]["PreCompact"],
+        Value::Array(Vec::new()),
+        "the user's key stays"
+    );
+    for event in PROBE_EXTRA_EVENTS.iter().filter(|&&e| e != "PreCompact") {
+        assert!(value["hooks"].get(*event).is_none(), "{event}");
+    }
+}

@@ -106,7 +106,7 @@ function leave(): void {
         <span>
           Development build: <code>{{ review.probe_hooks.variable }}=1</code> is set, so this
           Connect also adds hooks for a probe capture: {{ review.probe_hooks.events.join(', ') }}.
-          To remove them, start Nakama without it and Connect again.
+          To remove them, start Nakama without it, then Disconnect and Connect again.
         </span>
       </p>
       <p v-if="!review.installed" class="connect-notice" data-test="not-installed">
