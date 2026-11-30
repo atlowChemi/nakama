@@ -245,7 +245,48 @@ All answered.
 - **Design (Icon board):** The icon appears in the Dock only while the window is open.
 - **Proposal:** Follow the design: no Dock icon while only the menu bar item is running; show it while
   the window is open so ⌘Tab and Mission Control work.
+- **Probe (SHL-P1):** Both options work in Tauri 2.12, with no Dock icon at launch either way
+  (`LSUIElement` plus the accessory policy set before the app runs). Showing the icon switches the
+  activation policy when the window opens and closes; see `docs/probes/SHL-P1-menu-bar.md`.
 - **Blocks:** SHL-3.
+
+### Q41 · ⌘Q while Nakama should keep running
+
+- **Spec:** Nakama keeps running when its window is closed; the menu bar menu has Quit (PRD 06,
+  FR-1).
+- **Issue:** ⌘Q is not specified. In SHL-P1, ⌘Q, the Dock's Quit and logout all end in the same
+  AppKit call, which Tauri 2.12 cannot intercept: the app quits. Only the app menu's Quit item can
+  be replaced, to make ⌘Q close the window instead; the Dock's Quit and logout quit either way.
+- **Options:**
+  1. ⌘Q quits Nakama, as in any Mac app (what Tauri does by default).
+  2. ⌘Q closes the window and Nakama keeps running; only the menu bar menu's Quit quits.
+- **Proposal:** Option 1. It is the macOS convention, and Nakama starts again at the next login.
+- **Blocks:** SHL-3.
+
+### Q42 · The window when Nakama starts at login
+
+- **Spec:** "Nakama starts at login." A login launch and a manual launch are not told apart.
+- **Issue:** Opening the window at every login is intrusive, but a manual launch from Finder or
+  Spotlight that shows nothing looks broken. A login launch through `SMAppService` may be
+  recognisable from the launch Apple event. SHL-P1 could not confirm it without registering a login
+  item (maintainer step M4).
+- **Proposal:** A login launch shows only the menu bar item. A manual launch, or launching Nakama
+  again while it runs, opens the window. If a login launch cannot be recognised, the window opens
+  on launch only until onboarding is done.
+- **Blocks:** SHL-3.
+
+### Q43 · When to ask for notification permission
+
+- **Spec:** A native notification fires when a session enters Needs you (PRD 06, FR-6); denied
+  permission shows in Settings (FR-8).
+- **Issue:** macOS asks once, in a system dialog, when the app requests permission. Asked at a bad
+  moment, the answer is often no and hard to change later. Nothing is shown before permission is
+  granted.
+- **Options:**
+  1. At the end of onboarding, next to start at login, with a sentence on why.
+  2. The first time a session needs you (that first notification is lost).
+- **Proposal:** Option 1.
+- **Blocks:** SHL-4.
 
 ## Answered
 

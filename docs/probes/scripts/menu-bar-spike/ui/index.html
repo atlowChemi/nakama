@@ -1,0 +1,115 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Menu bar spike</title>
+    <style>
+      body {
+        font:
+          13px -apple-system,
+          sans-serif;
+        margin: 16px;
+        background: #1c1c1e;
+        color: #eee;
+      }
+      button {
+        margin: 2px;
+        padding: 4px 8px;
+      }
+      fieldset {
+        border: 1px solid #555;
+        margin: 8px 0;
+      }
+      pre {
+        background: #000;
+        padding: 8px;
+        max-height: 220px;
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+      #session {
+        color: #f5b942;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="popover" hidden>
+      <h3>2 sessions need you</h3>
+      <button data-cmd="open-a">Open session-a</button>
+    </div>
+    <div id="main">
+      <p>Opened session: <span id="session">none</span></p>
+      <fieldset>
+        <legend>Tray count</legend>
+        <button data-n="0">0</button><button data-n="1">1</button><button data-n="3">3</button
+        ><button data-n="12">12</button><button data-n="128">128</button>
+      </fieldset>
+      <fieldset>
+        <legend>Dock</legend>
+        <button data-policy="regular">policy regular</button
+        ><button data-policy="accessory">policy accessory</button>
+        <button data-dock="true">dock show</button><button data-dock="false">dock hide</button>
+        <button data-cmd="hide">hide window (as close)</button><button data-cmd="quit">Quit</button>
+      </fieldset>
+      <fieldset>
+        <legend>Start at login</legend>
+        <button data-auto="status">plugin status</button
+        ><button data-auto="enable">plugin enable</button
+        ><button data-auto="disable">plugin disable</button><br />
+        <button data-sm="status">SMAppService status</button
+        ><button data-sm="register">SMAppService register</button
+        ><button data-sm="unregister">SMAppService unregister</button
+        ><button data-sm="open-settings">Open Login Items settings</button>
+      </fieldset>
+      <fieldset>
+        <legend>Notifications</legend>
+        <button data-cmd="notify-plugin">plugin notification</button><br />
+        <button data-un="settings">UN settings</button
+        ><button data-un="request">UN request permission</button
+        ><button data-un="send">UN send (session-a)</button
+        ><button data-un="send-b">UN send (session-b)</button>
+      </fieldset>
+      <button data-cmd="status">status</button>
+      <pre id="out"></pre>
+    </div>
+    <script>
+      const { invoke } = window.__TAURI__.core;
+      const out = document.getElementById('out');
+      const show = (label, v) => {
+        out.textContent = `${label}: ${JSON.stringify(v, null, 1)}\n` + out.textContent;
+      };
+      const run = (label, cmd, args) =>
+        invoke(cmd, args).then(
+          (v) => show(label, v ?? 'ok'),
+          (e) => show(label + ' ERROR', e),
+        );
+      if (location.search.includes('popover')) {
+        document.getElementById('popover').hidden = false;
+        document.getElementById('main').hidden = true;
+      }
+      window.__TAURI__.event.listen('open-session', (e) => {
+        document.getElementById('session').textContent = JSON.stringify(e.payload);
+        show('open-session', e.payload);
+      });
+      document.addEventListener('click', (e) => {
+        const d = e.target.dataset ?? {};
+        if (d.n) run('count', 'cmd_set_count', { n: Number(d.n) });
+        else if (d.policy) run('policy', 'cmd_policy', { policy: d.policy });
+        else if (d.dock) run('dock', 'cmd_dock', { visible: d.dock === 'true' });
+        else if (d.auto) run('autostart ' + d.auto, 'cmd_autostart', { action: d.auto });
+        else if (d.sm) run('SMAppService ' + d.sm, 'cmd_smapp', { action: d.sm });
+        else if (d.un === 'send-b')
+          run('UN send', 'cmd_un', { action: 'send', session: 'session-b' });
+        else if (d.un) run('UN ' + d.un, 'cmd_un', { action: d.un, session: 'session-a' });
+        else if (d.cmd === 'hide') run('hide', 'cmd_hide');
+        else if (d.cmd === 'quit') run('quit', 'cmd_quit');
+        else if (d.cmd === 'status') run('status', 'cmd_status');
+        else if (d.cmd === 'notify-plugin')
+          run('plugin notification', 'cmd_notify_plugin', { session: 'session-a' });
+        else if (d.cmd === 'open-a') run('popover open', 'cmd_policy', { policy: 'regular' });
+      });
+      run('status', 'cmd_status');
+    </script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+# SHL-P1 throwaway probe: not a workspace member, not product code.
+# Build it from a directory outside the repository (see README.md): the repository's
+# .cargo/config.toml replaces crates.io with pnpm's vendored crates, which lack the plugins below.
+[package]
+name = "menu-bar-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the repository's workspace ignores it.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "~2.7", features = [] }
+
+[dependencies]
+tauri = { version = "~2.12", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
+objc2-app-kit = "0.3"
+objc2-user-notifications = "0.3"
+objc2-service-management = "0.3"

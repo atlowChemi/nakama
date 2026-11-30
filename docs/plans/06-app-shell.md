@@ -51,11 +51,25 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** SHL-P1, ING-4
-- **Build:** Tray template icon from the Icon board with the Needs you count (hidden at zero); closing
-  the window keeps the app running; Dock icon policy per the Q27 decision; Open Nakama and Quit; start
-  at login, on after onboarding, toggle in Settings.
-- **Touches:** `apps/desktop/src-tauri/src/tray*`, icon assets
-- **Tests:** Count logic unit test (Idle never counts); manual checks recorded in the PR.
+- **Build:** Tray template icon from the Icon board with the Needs you count (hidden at zero);
+  closing the window keeps the app running; Dock icon policy per the Q27 decision; Open Nakama and
+  Quit; start at login, on after onboarding, toggle in Settings. As SHL-P1 found:
+  - **Tray.** The count is the tray item's title (`set_title`; `None` at zero).
+  - **Dock.** No Dock icon at launch: `LSUIElement` in `Info.plist`, and the accessory policy set
+    on the `App` before `run()`, not in `setup()`. The Dock icon follows the window through
+    `set_activation_policy`; `set_dock_visibility` drops a hide that comes within 1 s of a show.
+  - **Close and quit.** Close hides the window. `RunEvent::Reopen` opens it. State is flushed in
+    `RunEvent::Exit`; ⌘Q per Q41.
+  - **Login item.** `SMAppService.mainApp` through `objc2-service-management`, not
+    `tauri-plugin-autostart`. The Settings toggle reads its `status()`. The window at a login launch
+    follows Q42.
+  - **Bundle only.** Without an `.app` bundle (`pnpm tauri dev`) the login item is disabled with a
+    note. Manual checks use `pnpm tauri build --debug --bundles app`.
+- **Touches:** `apps/desktop/src-tauri/src/tray*`, `apps/desktop/src-tauri/src/macos*` (the
+  AppKit and ServiceManagement calls, which need `unsafe`), `apps/desktop/src-tauri/Info.plist`,
+  `apps/desktop/src-tauri/Cargo.toml` (`tray-icon`), icon assets
+- **Tests:** Count logic unit test (Idle never counts); manual checks recorded in the PR (SHL-P1's
+  maintainer steps M1, M2 and M4 are the list).
 - **Done when:** PRD 06 AC-1 to AC-3 pass.
 
 ### SHL-4 · Notifications
@@ -66,7 +80,16 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
 - **Blocked by:** SHL-3, HKH-3
 - **Build:** Native notification once per attention when a session enters Needs you, naming the
   session and the ask; click opens the conversation route; ignored sessions never notify; denied
-  permission shown in Settings.
+  permission shown in Settings. As SHL-P1 found:
+  - **API.** Use `UNUserNotificationCenter` through `objc2-user-notifications`, not
+    `tauri-plugin-notification`. The plugin uses the deprecated `NSUserNotification`, always reports
+    permission as granted, loses clicks after a relaunch, and posts as Terminal in dev.
+  - **Identifiers.** The request identifier is the attention id, so a repeat replaces instead of
+    stacking. The thread identifier is the session id.
+  - **Delegate.** Set it while the app launches, so a click that launches Nakama is delivered.
+  - **Permission.** FR-8 reads `getNotificationSettings`. The request comes when Q43 decides.
+  - **Bundle only.** Without an `.app` bundle the notification center aborts the process, so it is
+    skipped there.
 - **Touches:** `apps/desktop/src-tauri/src/notify*`
 - **Tests:** Unit test: one notification per attention id across repeated events; none for Idle or
   ignored sessions.
@@ -106,7 +129,13 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
 - **Blocked by:** SHL-D1, SHL-3
 - **Build:** The popover as designed, listing Needs you sessions oldest first with project, launcher,
   wait and ask, and opening the window on a session. Actions appear disabled until RPL-2 and RPL-5.
-  Implementation per the PRD 06 open option, decided in the PR with the maintainer.
+  Implementation per the PRD 06 open option, decided in the PR with the maintainer. SHL-P1 showed a
+  borderless webview window works:
+  - Position it from the rect in the tray click event, not `tray.rect()`, which may describe
+    another display's menu bar.
+  - With the accessory policy, macOS does not always let `set_focus` activate the app. Hide on blur
+    only after the popover had focus, or use a non-activating `NSPanel` (`tauri-nspanel`).
+  - Check it over full-screen spaces.
 - **Touches:** `apps/desktop/src/popover/**`, `apps/desktop/src-tauri/src/tray*`
 - **Tests:** Component tests on fixture sessions; keyboard navigation inside the popover.
 - **Done when:** The popover reflects Needs you sessions live.
