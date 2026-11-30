@@ -1842,7 +1842,16 @@ fn a_healthy_folder_queued_behind_stuck_mounts_is_waited_for_and_joined() {
     );
 
     *DEAD_GATE.lock().unwrap() = true;
-    while changed.recv_timeout(RESOLVE_WAIT).unwrap() != healthy {}
+    // On a loaded machine the read itself may outlast `slow_after`, and be reported overdue
+    // first: wait for its answer.
+    while !matches!(
+        worktrees.look(&healthy),
+        nakama_core::worktree::Look::Answer(_)
+    ) {
+        changed
+            .recv_timeout(RESOLVE_WAIT)
+            .expect("`healthy` was never read");
+    }
     let joined = SessionSummary::resolved(&state, &places).project.unwrap();
     assert_eq!(joined.path, healthy.display().to_string());
     assert!(places.flush(RESOLVE_WAIT));

@@ -1532,16 +1532,22 @@ fn with_every_thread_stuck_the_stuck_folders_are_reported_and_a_queued_one_waits
     assert_eq!(worktrees.look(&healthy), super::Look::Pending);
     assert!(changes.try_recv().is_err());
 
-    // A thread frees up: the healthy repository is read, and its answer arrives.
+    // A thread frees up: the healthy repository is read, and its answer arrives. (On a loaded
+    // machine the read itself may outlast `slow_after`, and be reported overdue first.)
     *DEAD_GATE.lock().unwrap() = true;
     let deadline = Instant::now() + WAIT;
-    while changes.recv_timeout(WAIT).unwrap() != healthy {
-        assert!(Instant::now() < deadline);
-    }
-    match worktrees.look(&healthy) {
-        super::Look::Answer(resolution) => assert!(resolution.repository),
-        other => panic!("{other:?}"),
-    }
+    let resolution = loop {
+        assert!(
+            Instant::now() < deadline,
+            "the healthy repository was never read"
+        );
+        if changes.recv_timeout(WAIT).unwrap() == healthy
+            && let super::Look::Answer(resolution) = worktrees.look(&healthy)
+        {
+            break resolution;
+        }
+    };
+    assert!(resolution.repository);
 }
 
 #[test]
