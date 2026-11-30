@@ -29,8 +29,9 @@ pub struct Paths {
     ///
     /// [`managed`]: super::managed
     pub managed_dir: PathBuf,
-    /// The `com.anthropic.claudecode` managed preferences plists, the per-user one first. Read
-    /// only.
+    /// The `com.anthropic.claudecode` managed preferences plists, the per-user one first
+    /// (`/Library/Managed Preferences/<user>/`, then the device-wide one). Claude Code's docs name
+    /// only the domain; these are where macOS keeps managed preferences. Read only.
     pub managed_preferences: Vec<PathBuf>,
 }
 
@@ -39,6 +40,20 @@ pub const MANAGED_DIR: &str = "/Library/Application Support/ClaudeCode";
 
 /// Where macOS keeps managed preferences.
 pub const MANAGED_PREFERENCES_DIR: &str = "/Library/Managed Preferences";
+
+/// The current user's short name, from the system (`id -un`), not from `$USER`, which any parent
+/// process may set. `None` when it cannot be read.
+fn user_name() -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8(output.stdout).ok()?;
+    let name = name.trim();
+    (output.status.success() && !name.is_empty() && !name.contains('/')).then(|| name.to_owned())
+}
 
 /// The managed preferences domain Claude Code reads, as a plist file name.
 pub const MANAGED_PREFERENCES_FILE: &str = "com.anthropic.claudecode.plist";
@@ -75,8 +90,7 @@ impl Paths {
         }
         paths.managed_dir = PathBuf::from(MANAGED_DIR);
         let preferences = Path::new(MANAGED_PREFERENCES_DIR);
-        paths.managed_preferences = std::env::var_os("USER")
-            .filter(|user| !user.is_empty())
+        paths.managed_preferences = user_name()
             .map(|user| preferences.join(user).join(MANAGED_PREFERENCES_FILE))
             .into_iter()
             .chain([preferences.join(MANAGED_PREFERENCES_FILE)])
@@ -100,5 +114,32 @@ impl Paths {
     #[must_use]
     pub fn markers_dir(&self) -> PathBuf {
         self.support_dir.join("installer")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{MANAGED_PREFERENCES_FILE, Paths, user_name};
+
+    #[test]
+    fn the_user_name_comes_from_the_system() {
+        let name = user_name().expect("id -un answers");
+        assert!(!name.is_empty() && !name.contains('/'));
+    }
+
+    /// A test home never points at the system's managed settings.
+    #[test]
+    fn a_home_keeps_the_managed_settings_inside_it() {
+        let home = Path::new("/tmp/nakama-test-home");
+        let paths = Paths::for_home(home, PathBuf::from("/x/nakama"));
+        assert!(paths.managed_dir.starts_with(home));
+        assert_eq!(
+            paths.managed_preferences,
+            [home
+                .join("Library/Managed Preferences")
+                .join(MANAGED_PREFERENCES_FILE)]
+        );
     }
 }

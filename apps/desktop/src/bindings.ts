@@ -145,8 +145,8 @@ export type ConnectionStatus = {
 	/**  What this launch's check did; `null` until it has run. */
 	launch: LaunchCheck | null,
 	/**
-	 *  Things about the hooks worth knowing, in words: they run another Nakama build, or this one
-	 *  runs from a place that goes away.
+	 *  Things about the hooks worth knowing, in words: they run another Nakama build, this one
+	 *  runs from a place that goes away, or a managed settings file cannot be read.
 	 */
 	notices: string[],
 	/**
@@ -220,6 +220,8 @@ export type HooksBlockedReason =
 "managed_hooks_only" | 
 /**  A policy sets `disableAllHooks`. */
 "disabled_by_policy" | 
+/**  A policy sets `strictPluginOnlyCustomization` to cover hooks. */
+"plugin_only" | 
 /**  The user's `settings.json` sets `disableAllHooks`. */
 "disabled_by_user";
 

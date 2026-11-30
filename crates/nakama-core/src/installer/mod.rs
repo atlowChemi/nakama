@@ -32,7 +32,7 @@ pub mod targets;
 mod tests;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -98,6 +98,9 @@ pub struct Health {
     /// policy or the user's `disableAllHooks` (PRD 05 FR-7). Read on every verify, so a policy
     /// that arrives after Connect is flagged.
     pub hooks_blocked: Vec<HookBlock>,
+    /// Managed settings files that are present but cannot be parsed, with why. Claude Code
+    /// refuses to start with one, so no session reports until it is fixed.
+    pub unreadable_policy: Vec<(PathBuf, String)>,
     /// Whether a running agent's sessions are reporting (spec question Q40): a running Claude Code
     /// that sends no event for a while is "not reporting", which no file check can see. Not
     /// checked yet: it needs a running Claude Code process and the last event ingest received,
@@ -409,9 +412,11 @@ impl Integration {
                 }
             })
             .collect();
+        let policy = self.hook_policy();
         Health {
             targets,
-            hooks_blocked: self.hook_policy().blocks,
+            hooks_blocked: policy.blocks,
+            unreadable_policy: policy.unreadable,
             reporting: Reporting::NotChecked,
         }
     }

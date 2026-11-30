@@ -307,3 +307,184 @@ fn managed_files_are_never_written() {
         assert_eq!(after[&path], before[&path], "{}", path.display());
     }
 }
+
+/// `allowManagedHooksOnly` fails closed: a Boolean as written, `"true"`/`"false"` as Booleans
+/// (MDM plists write strings), `null` as unset, and anything else as restrictive.
+#[test]
+fn managed_hooks_only_fails_closed() {
+    for (value, blocks) in [
+        ("true", true),
+        ("false", false),
+        ("\"true\"", true),
+        ("\"false\"", false),
+        ("1", true),
+        ("0", true),
+        ("\"yes\"", true),
+        ("{\"x\": 1}", true),
+        ("null", false),
+    ] {
+        let home = Home::new();
+        let source = home.put(
+            &Source::File,
+            format!(r#"{{"allowManagedHooksOnly": {value}, "model": "x"}}"#).as_bytes(),
+        );
+        let policy = home.claude_code().hook_policy();
+        let expected: &[HookBlock] = if blocks {
+            &[HookBlock::ManagedHooksOnly { source }]
+        } else {
+            &[]
+        };
+        assert_eq!(policy.blocks, expected, "allowManagedHooksOnly: {value}");
+    }
+}
+
+/// `strictPluginOnlyCustomization` blocks user hooks when it is `true`, names `"hooks"`, or is
+/// neither a Boolean nor an array (treated as `true`). An array without `"hooks"` locks other
+/// surfaces only.
+#[test]
+fn plugin_only_customization_blocks_user_hooks() {
+    for (value, blocks) in [
+        ("true", true),
+        ("false", false),
+        ("[\"skills\", \"hooks\"]", true),
+        ("[\"skills\", \"mcp\"]", false),
+        ("[]", false),
+        ("\"hooks\"", true),
+        ("3", true),
+        ("null", false),
+    ] {
+        let home = Home::new();
+        let source = home.put(
+            &Source::Preferences,
+            plist_with("strictPluginOnlyCustomization", value).as_bytes(),
+        );
+        let policy = home.claude_code().hook_policy();
+        let expected: &[HookBlock] = if blocks {
+            &[HookBlock::PluginOnly { source }]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            policy.blocks, expected,
+            "strictPluginOnlyCustomization: {value}"
+        );
+    }
+}
+
+/// An XML plist dictionary with `key` set to the JSON `value`, plus an unrelated key.
+fn plist_with(key: &str, value: &str) -> String {
+    fn xml(value: &serde_json::Value) -> String {
+        match value {
+            serde_json::Value::Bool(true) => "<true/>".to_owned(),
+            serde_json::Value::Bool(false) => "<false/>".to_owned(),
+            serde_json::Value::Number(n) => format!("<integer>{n}</integer>"),
+            serde_json::Value::String(s) => format!("<string>{s}</string>"),
+            serde_json::Value::Array(items) => {
+                format!(
+                    "<array>{}</array>",
+                    items.iter().map(xml).collect::<String>()
+                )
+            }
+            _ => String::new(),
+        }
+    }
+    let value: serde_json::Value = serde_json::from_str(value).unwrap();
+    let entry = if value.is_null() {
+        String::new()
+    } else {
+        format!("<key>{key}</key>{}", xml(&value))
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>{entry}\
+         <key>model</key><string>x</string></dict></plist>\n"
+    )
+}
+
+/// A source holding only control keys, or only `null`s, does not count: the next source's
+/// policy applies. It still says how sources combine when it carries `managedSourcesBehavior`
+/// and is the highest that does.
+#[test]
+fn a_source_with_only_control_keys_or_nulls_does_not_count() {
+    for remote in [
+        r#"{"managedSourcesBehavior": "first-wins", "wslInheritsWindowsSettings": true}"#,
+        r#"{"model": null, "allowManagedHooksOnly": null}"#,
+    ] {
+        let home = Home::new();
+        home.put(&Source::Remote, remote.as_bytes());
+        let source = home.put_fixture(&Source::File, "managed-hooks-only.json");
+        assert_connect_blocked(&home, &[HookBlock::ManagedHooksOnly { source }]);
+    }
+
+    // The behavior alone, at the top: the MDM policy and the file then merge.
+    let home = Home::new();
+    home.put(&Source::Remote, br#"{"managedSourcesBehavior": "merge"}"#);
+    home.put(
+        &Source::Preferences,
+        plist_with("permissions", "null").as_bytes(),
+    );
+    let source = home.put_fixture(&Source::File, "managed-hooks-only.json");
+    assert_connect_blocked(&home, &[HookBlock::ManagedHooksOnly { source }]);
+}
+
+/// Claude Code reads an empty managed file as `{}`: not unreadable, and no policy.
+#[test]
+fn an_empty_managed_file_is_empty_settings() {
+    let home = Home::new();
+    home.put(&Source::File, b"");
+    home.put(&Source::DropIn("10-blank.json"), b"\n");
+    let policy = home.claude_code().hook_policy();
+    assert!(policy.allows_hooks());
+    assert!(policy.unreadable.is_empty());
+}
+
+/// The per-user managed preferences win over the device-wide ones.
+#[test]
+fn per_user_preferences_win_over_device_wide_ones() {
+    let home = Home::new();
+    let preferences = home.paths.managed_preferences[0]
+        .parent()
+        .unwrap()
+        .to_owned();
+    let user = preferences
+        .join("someone")
+        .join("com.anthropic.claudecode.plist");
+    let device = home.paths.managed_preferences[0].clone();
+    let mut paths = home.paths.clone();
+    paths.managed_preferences = vec![user.clone(), device.clone()];
+    let policy = || Integration::claude_code(&paths, None).hook_policy().blocks;
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+
+    fs::write(&device, plist_with("allowManagedHooksOnly", "true")).unwrap();
+    fs::write(&user, plist_with("allowManagedHooksOnly", "false")).unwrap();
+    assert_eq!(policy(), []);
+
+    fs::write(&device, plist_with("allowManagedHooksOnly", "false")).unwrap();
+    fs::write(&user, plist_with("allowManagedHooksOnly", "true")).unwrap();
+    assert_eq!(policy(), [HookBlock::ManagedHooksOnly { source: user }]);
+}
+
+/// A managed file that cannot be parsed is reported on every verify (Claude Code will not start
+/// with it), and logged once per process.
+#[test]
+fn an_unparseable_managed_file_is_reported() {
+    let home = Home::new();
+    let broken = home.put(&Source::Preferences, b"<plist><dict><key>x</key>");
+    let integration = home.claude_code();
+    for _ in 0..2 {
+        let health = integration.verify();
+        assert_eq!(
+            health
+                .unreadable_policy
+                .iter()
+                .map(|(p, _)| p)
+                .collect::<Vec<_>>(),
+            [&broken]
+        );
+    }
+    let (path, why) = &integration.verify().unreadable_policy[0];
+    assert!(
+        !super::super::managed::log_once(path, why),
+        "already logged by the first verify"
+    );
+    assert!(super::super::managed::log_once(path, "another reason"));
+}

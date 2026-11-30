@@ -905,3 +905,49 @@ fn a_block_after_connect_is_flagged_in_the_status() {
         "~/.claude/settings.json sets disableAllHooks, so Claude Code runs no hooks."
     );
 }
+
+/// A managed settings file Claude Code cannot parse shows in the status's notices: Claude Code
+/// will not start with it.
+#[test]
+fn an_unparseable_managed_file_is_a_notice() {
+    let home = Home::new();
+    put(
+        &home,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json",
+        "{\"allowManagedHooksOnly\": tr",
+    );
+    let status = home.installer().status();
+    assert!(status.blocked.is_empty());
+    assert_eq!(status.notices.len(), 1);
+    assert!(
+        status.notices[0].starts_with(
+            "Claude Code cannot read its managed settings in \
+             ~/Library/Application Support/ClaudeCode/managed-settings.json"
+        ),
+        "{}",
+        status.notices[0]
+    );
+}
+
+/// `strictPluginOnlyCustomization` covering hooks blocks Connect too, with its own reason.
+#[test]
+fn plugin_only_customization_blocks_connect() {
+    let home = Home::new();
+    put(
+        &home,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json",
+        r#"{"strictPluginOnlyCustomization": ["hooks"]}"#,
+    );
+    let installer = home.installer();
+    let error = installer.preview(ReviewAction::Connect).unwrap_err();
+    assert_eq!(error.kind, InstallerErrorKind::HooksBlocked);
+    assert!(
+        error.message.contains("strictPluginOnlyCustomization"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        installer.status().blocked[0].reason,
+        super::HooksBlockedReason::PluginOnly
+    );
+}

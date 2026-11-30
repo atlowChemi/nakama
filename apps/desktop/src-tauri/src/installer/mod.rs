@@ -124,8 +124,8 @@ pub struct ConnectionStatus {
     pub removed: Vec<String>,
     /// What this launch's check did; `null` until it has run.
     pub launch: Option<LaunchCheck>,
-    /// Things about the hooks worth knowing, in words: they run another Nakama build, or this one
-    /// runs from a place that goes away.
+    /// Things about the hooks worth knowing, in words: they run another Nakama build, this one
+    /// runs from a place that goes away, or a managed settings file cannot be read.
     pub notices: Vec<String>,
     /// Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
     /// user's own settings (PRD 05 FR-7). Empty when they run.
@@ -140,6 +140,8 @@ pub enum HooksBlockedReason {
     ManagedHooksOnly,
     /// A policy sets `disableAllHooks`.
     DisabledByPolicy,
+    /// A policy sets `strictPluginOnlyCustomization` to cover hooks.
+    PluginOnly,
     /// The user's `settings.json` sets `disableAllHooks`.
     DisabledByUser,
 }
@@ -159,6 +161,7 @@ impl HooksBlocked {
         let reason = match block {
             HookBlock::ManagedHooksOnly { .. } => HooksBlockedReason::ManagedHooksOnly,
             HookBlock::DisabledByPolicy { .. } => HooksBlockedReason::DisabledByPolicy,
+            HookBlock::PluginOnly { .. } => HooksBlockedReason::PluginOnly,
             HookBlock::DisabledByUser { .. } => HooksBlockedReason::DisabledByUser,
         };
         let source = display_path(block.source(), home);
@@ -557,6 +560,13 @@ impl Installer {
                 )),
                 _ => None,
             })
+            .chain(health.unreadable_policy.iter().map(|(path, why)| {
+                format!(
+                    "Claude Code cannot read its managed settings in {} ({why}), so it does not \
+                     start until the file is fixed.",
+                    display_path(path, &self.home)
+                )
+            }))
             .collect();
         let mut state = ConnectionState::Connected;
         let mut message = None;

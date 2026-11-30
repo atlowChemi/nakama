@@ -26,20 +26,37 @@
 //!
 //! # Keys
 //!
-//! - `allowManagedHooksOnly` (managed only): "Your user, project, local, and plugin hooks are
-//!   blocked" (<https://code.claude.com/docs/en/hooks>, "Hook locations"). Nakama's hooks are user
-//!   hooks, so they never run.
+//! - `allowManagedHooksOnly` (managed only, a lock): "Your user, project, local, and plugin hooks
+//!   are blocked" (<https://code.claude.com/docs/en/hooks>, "Hook locations"). Nakama's hooks are
+//!   user hooks, so they never run. Read as a lock that fails closed: a Boolean, the strings
+//!   `"true"` and `"false"` as those Booleans (MDM plists write `<string>true</string>`), and any
+//!   other non-null value as restrictive. The docs' "Keys that fail closed" list does not name
+//!   this key; reading it that way is the safe side for Connect.
+//! - `strictPluginOnlyCustomization` (managed only, a lock): `true`, or an array naming `"hooks"`
+//!   among its surfaces, blocks hooks from user and project sources
+//!   (<https://code.claude.com/docs/en/settings-reference>). A value that is neither a Boolean
+//!   nor an array is treated as `true` ("Keys that fail closed"); an array entry Claude Code does
+//!   not know locks nothing.
 //! - `disableAllHooks`: turns off "hooks, a custom status line, and a custom `@` file suggestion
-//!   command at once" (<https://code.claude.com/docs/en/settings-reference>). Set by a policy, or
-//!   in the user's own `~/.claude/settings.json` (where a managed value of it wins, as managed
-//!   settings outrank user settings). Only a JSON `true` counts: Claude Code drops an invalid
-//!   value, "even a quoted Boolean".
+//!   command at once" (settings-reference). Set by a policy, or in the user's own
+//!   `~/.claude/settings.json` (where a managed value of it wins, as managed settings outrank user
+//!   settings). Only a JSON `true` counts: Claude Code drops an invalid value, "even a quoted
+//!   Boolean".
+//!
+//! A source counts only when it sets a policy key (any key but the control keys
+//! `managedSourcesBehavior` and `wslInheritsWindowsSettings`) to a value other than `null`
+//! ("When an admin document counts as present"). An empty file is `{}`.
+//!
+//! A managed file, drop-in or plist that is present but cannot be parsed as a JSON object makes
+//! Claude Code refuse to start ("Find entries Claude Code dropped"). Nakama blocks nothing for it,
+//! but reports it ([`HookPolicy::unreadable`]), so the user can see why sessions do not start.
 //!
 //! A project's `.claude/settings.json` can also set `disableAllHooks`; Nakama cannot know every
 //! project, so that case is not reported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -53,8 +70,15 @@ pub const MANAGED_HOOKS_ONLY: &str = "allowManagedHooksOnly";
 /// The key that turns every hook off.
 pub const DISABLE_ALL_HOOKS: &str = "disableAllHooks";
 
+/// The key that restricts skills, agents, hooks and MCP servers to managed and plugin sources.
+pub const PLUGIN_ONLY: &str = "strictPluginOnlyCustomization";
+
 /// The key that makes managed sources merge instead of the highest one winning.
 const SOURCES_BEHAVIOR: &str = "managedSourcesBehavior";
+
+/// Keys that say how sources combine, not what the policy is: a source holding only these does
+/// not count.
+const CONTROL_KEYS: [&str; 2] = [SOURCES_BEHAVIOR, "wslInheritsWindowsSettings"];
 
 /// Why Claude Code would not run Nakama's hooks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +88,9 @@ pub enum HookBlock {
     ManagedHooksOnly { source: PathBuf },
     /// A policy sets `disableAllHooks`.
     DisabledByPolicy { source: PathBuf },
+    /// A policy sets `strictPluginOnlyCustomization` to cover hooks: only managed and plugin
+    /// hooks run.
+    PluginOnly { source: PathBuf },
     /// The user's own `settings.json` sets `disableAllHooks`.
     DisabledByUser { source: PathBuf },
 }
@@ -75,6 +102,7 @@ impl HookBlock {
         match self {
             Self::ManagedHooksOnly { source }
             | Self::DisabledByPolicy { source }
+            | Self::PluginOnly { source }
             | Self::DisabledByUser { source } => source,
         }
     }
@@ -93,6 +121,11 @@ impl std::fmt::Display for HookBlock {
                 f,
                 "Claude Code is managed: {source} sets {DISABLE_ALL_HOOKS}, so no hooks run"
             ),
+            Self::PluginOnly { .. } => write!(
+                f,
+                "Claude Code is managed: {source} sets {PLUGIN_ONLY} for hooks, so only hooks \
+                 your organization deploys or its plugins bring run"
+            ),
             Self::DisabledByUser { .. } => write!(
                 f,
                 "{source} sets {DISABLE_ALL_HOOKS}, so Claude Code runs no hooks"
@@ -106,8 +139,9 @@ impl std::fmt::Display for HookBlock {
 pub struct HookPolicy {
     /// Why Nakama's hooks would not run; empty when they would.
     pub blocks: Vec<HookBlock>,
-    /// Files that exist but could not be read or are not settings, with why. Claude Code would
-    /// not apply them either, so they block nothing; they are logged.
+    /// Managed files that exist but cannot be read as settings, with why. Claude Code refuses to
+    /// start with one it cannot parse; Nakama blocks nothing for them but reports them, and logs
+    /// each once.
     pub unreadable: Vec<(PathBuf, String)>,
 }
 
@@ -150,10 +184,48 @@ impl Source {
         }
     }
 
-    fn is_true(&self, key: &str) -> Option<&Path> {
-        (self.settings.get(key) == Some(&Value::Bool(true)))
+    /// Whether it sets a policy key to a value other than `null`: only then does it count.
+    fn has_policy(&self) -> bool {
+        self.settings
+            .iter()
+            .any(|(key, value)| !CONTROL_KEYS.contains(&key.as_str()) && !value.is_null())
+    }
+
+    /// Whether `managedSourcesBehavior` is read from it: it carries that key or a policy key.
+    fn decides_behavior(&self) -> bool {
+        self.has_policy()
+            || self
+                .settings
+                .get(SOURCES_BEHAVIOR)
+                .is_some_and(|v| !v.is_null())
+    }
+
+    /// The file `key` came from, when `restrictive` says its value restricts hooks.
+    fn restricting(&self, key: &str, restrictive: fn(&Value) -> bool) -> Option<&Path> {
+        let value = self.settings.get(key).filter(|v| !v.is_null())?;
+        restrictive(value)
             .then(|| self.origin.get(key).map(PathBuf::as_path))
             .flatten()
+    }
+}
+
+/// Whether a lock's value restricts: a Boolean as written, the strings `"true"` and `"false"` as
+/// those Booleans, and anything else as restrictive (fail closed).
+fn lock_restricts(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::String(text) if text == "false" => false,
+        _ => true,
+    }
+}
+
+/// Whether `strictPluginOnlyCustomization` covers hooks: `true`, an array naming `"hooks"`, or a
+/// value that is neither a Boolean nor an array (treated as `true`).
+fn plugin_only_covers_hooks(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Array(surfaces) => surfaces.iter().any(|s| s.as_str() == Some("hooks")),
+        _ => true,
     }
 }
 
@@ -198,17 +270,20 @@ impl ManagedSettings {
     #[must_use]
     pub fn hook_policy(&self) -> HookPolicy {
         let mut unreadable = Vec::new();
-        let sources = [self.remote(&mut unreadable), self.mdm(&mut unreadable), {
-            self.files(&mut unreadable)
-        }];
-        let sources: Vec<Source> = sources
-            .into_iter()
-            .filter(|s| !s.settings.is_empty())
-            .collect();
-        // The highest source that holds any key decides, and whether the others merge.
-        let merge = sources.first().is_some_and(|s| {
-            s.settings.get(SOURCES_BEHAVIOR).and_then(Value::as_str) == Some("merge")
-        });
+        let sources = [
+            self.remote(&mut unreadable),
+            self.mdm(&mut unreadable),
+            self.files(&mut unreadable),
+        ];
+        // `managedSourcesBehavior` comes from the highest source carrying it or a policy key.
+        let merge = sources
+            .iter()
+            .find(|s| s.decides_behavior())
+            .and_then(|s| s.settings.get(SOURCES_BEHAVIOR))
+            .and_then(Value::as_str)
+            == Some("merge");
+        // The policy is the highest source with a policy key, or every such source when merging.
+        let sources: Vec<Source> = sources.into_iter().filter(Source::has_policy).collect();
         let applied = if merge {
             &sources[..]
         } else {
@@ -216,9 +291,20 @@ impl ManagedSettings {
         };
 
         let mut blocks = Vec::new();
-        // A lock: the strictest value of any applied source.
-        if let Some(source) = applied.iter().find_map(|s| s.is_true(MANAGED_HOOKS_ONLY)) {
+        // Locks: the strictest value of any applied source.
+        if let Some(source) = applied
+            .iter()
+            .find_map(|s| s.restricting(MANAGED_HOOKS_ONLY, lock_restricts))
+        {
             blocks.push(HookBlock::ManagedHooksOnly {
+                source: source.to_owned(),
+            });
+        }
+        if let Some(source) = applied
+            .iter()
+            .find_map(|s| s.restricting(PLUGIN_ONLY, plugin_only_covers_hooks))
+        {
+            blocks.push(HookBlock::PluginOnly {
                 source: source.to_owned(),
             });
         }
@@ -237,7 +323,8 @@ impl ManagedSettings {
             // A managed value outranks the user's.
             Some((false, _)) => {}
             None => {
-                if let Some(user) = read_json(&self.user, &mut unreadable)
+                // The user's file is the hooks target's to report when it cannot be read.
+                if let Some(user) = read_json(&self.user, &mut Vec::new())
                     && user.get(DISABLE_ALL_HOOKS) == Some(&Value::Bool(true))
                 {
                     blocks.push(HookBlock::DisabledByUser {
@@ -247,7 +334,13 @@ impl ManagedSettings {
             }
         }
         for (path, why) in &unreadable {
-            tracing::warn!(path = %path.display(), why, "could not read a Claude Code settings file");
+            if log_once(path, why) {
+                tracing::warn!(
+                    path = %path.display(),
+                    why,
+                    "Claude Code cannot parse a managed settings file and will not start"
+                );
+            }
         }
         HookPolicy { blocks, unreadable }
     }
@@ -301,6 +394,10 @@ impl ManagedSettings {
 /// `unreadable`).
 fn read_json(path: &Path, unreadable: &mut Vec<(PathBuf, String)>) -> Option<Map<String, Value>> {
     let bytes = read(path, unreadable)?;
+    // Claude Code reads an empty managed file as `{}`.
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Some(Map::new());
+    }
     match serde_json::from_slice(&bytes) {
         Ok(Value::Object(settings)) => Some(settings),
         Ok(_) => {
@@ -312,6 +409,16 @@ fn read_json(path: &Path, unreadable: &mut Vec<(PathBuf, String)>) -> Option<Map
             None
         }
     }
+}
+
+/// Whether `(path, why)` has not been logged yet in this process; records it. The policy is read
+/// on every status read, and one line per problem is enough.
+pub(crate) fn log_once(path: &Path, why: &str) -> bool {
+    static LOGGED: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+    LOGGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((path.to_owned(), why.to_owned()))
 }
 
 /// The dictionary in the plist at `path` (XML or binary), as JSON.
