@@ -70,20 +70,42 @@ pub fn send_batch(path: PathBuf, batch: &Batch, budgets: &Budgets) -> io::Result
 fn connect(path: PathBuf, budget: Duration) -> io::Result<UnixStream> {
     let deadline = Instant::now() + budget;
     run_with_timeout(budget, move || {
-        connect_retrying(&path, deadline, |path| UnixStream::connect(path))
+        connect_retrying(&path, deadline, &SystemClock, |path| {
+            UnixStream::connect(path)
+        })
     })
     .ok_or(io::ErrorKind::TimedOut)?
 }
 
+/// Where [`connect_retrying`] reads the time and pauses: the system clock in the helper, a
+/// virtual one in tests, so they check the deadline exactly, whatever the machine's load.
+trait Clock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, duration: Duration);
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
 /// Calls `connect` until it succeeds, retrying with a growing pause while it is refused for a full
 /// backlog ([`is_backlog_full`]) and `path` is still a socket. Gives up with the last error when
-/// the next pause would end past `deadline`.
+/// the next pause would end at or past `deadline`, so no attempt starts after it.
 ///
 /// Every other error returns at once: a missing socket (the app is not running), a path that is
 /// not a socket, a permission error.
 fn connect_retrying<S>(
     path: &Path,
     deadline: Instant,
+    clock: &impl Clock,
     mut connect: impl FnMut(&Path) -> io::Result<S>,
 ) -> io::Result<S> {
     let mut pause = FIRST_RETRY_PAUSE;
@@ -96,10 +118,10 @@ fn connect_retrying<S>(
             return Err(error);
         }
         let jittered = jitter(pause);
-        if Instant::now() + jittered >= deadline {
+        if clock.now() + jittered >= deadline {
             return Err(error);
         }
-        thread::sleep(jittered);
+        clock.sleep(jittered);
         pause = (pause * 2).min(MAX_RETRY_PAUSE);
     }
 }
@@ -148,13 +170,15 @@ fn write_all_by(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant) ->
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io::ErrorKind;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
-    /// The sync hooks' connect budget, which these tests must fit in.
+    /// The sync hooks' connect budget, which these tests must fit in. Kept on a virtual clock
+    /// ([`retrying`]), so a slow machine cannot make a test miss it.
     const BUDGET: Duration = crate::deadline::WAITED.connect;
 
     /// A temporary directory, removed on drop. Kept short: Unix socket paths are limited to 104
@@ -186,8 +210,7 @@ mod tests {
     }
 
     /// The attempt from which the tests' sockets accept: the ones before it are refused. Freed by
-    /// the connect itself, not by another thread after a delay, so a loaded machine cannot make
-    /// the tests miss the budget.
+    /// the connect itself, not by another thread after a delay.
     const LISTENING_FROM: usize = 3;
 
     /// A socket file nobody listens on: connecting to it is refused, as with a full backlog.
@@ -197,17 +220,62 @@ mod tests {
         socket
     }
 
-    /// `connect_retrying` with a fake connect that fails with `errors` in turn, then succeeds.
-    /// Returns the result and how many attempts it made.
-    fn with_errors(path: &Path, errors: &[ErrorKind]) -> (io::Result<()>, usize) {
+    /// A clock whose pauses take no time: each one moves it forward at once.
+    struct VirtualClock(Cell<Instant>);
+
+    impl Clock for VirtualClock {
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.0.set(self.0.get() + duration);
+        }
+    }
+
+    /// More attempts than a [`BUDGET`] of pauses can hold (each is at least half a millisecond).
+    const TOO_MANY_ATTEMPTS: usize = 1_000;
+
+    /// What [`retrying`] saw.
+    struct Retried<S> {
+        result: io::Result<S>,
+        attempts: usize,
+        /// Virtual time from the start to the return.
+        elapsed: Duration,
+    }
+
+    /// `connect_retrying` with a [`BUDGET`] deadline on a [`VirtualClock`]. Fails the test if an
+    /// attempt starts at or past the deadline, or if the attempts never stop: a retry loop that
+    /// ignores the deadline fails here, deterministically, instead of running long.
+    fn retrying<S>(
+        path: &Path,
+        mut connect: impl FnMut(&Path, usize) -> io::Result<S>,
+    ) -> Retried<S> {
+        let started = Instant::now();
+        let deadline = started + BUDGET;
+        let clock = VirtualClock(Cell::new(started));
         let mut attempts = 0;
-        let result = connect_retrying(path, Instant::now() + BUDGET, |_| {
+        let result = connect_retrying(path, deadline, &clock, |path| {
             attempts += 1;
-            errors
-                .get(attempts - 1)
-                .map_or(Ok(()), |&kind| Err(io::Error::from(kind)))
+            let now = clock.now();
+            assert!(now < deadline, "attempt {attempts} at {:?}", now - started);
+            assert!(attempts < TOO_MANY_ATTEMPTS, "the retries never stopped");
+            connect(path, attempts)
         });
-        (result, attempts)
+        Retried {
+            result,
+            attempts,
+            elapsed: clock.now() - started,
+        }
+    }
+
+    /// [`retrying`] with a fake connect that fails with `errors` in turn, then succeeds.
+    fn with_errors(path: &Path, errors: &[ErrorKind]) -> Retried<()> {
+        retrying(path, |_, attempt| {
+            errors
+                .get(attempt - 1)
+                .map_or(Ok(()), |&kind| Err(io::Error::from(kind)))
+        })
     }
 
     #[test]
@@ -220,9 +288,9 @@ mod tests {
             ErrorKind::ConnectionRefused,
             ErrorKind::ConnectionRefused,
         ];
-        let (result, attempts) = with_errors(&socket, &errors);
-        assert!(result.is_ok(), "{result:?}");
-        assert_eq!(attempts, errors.len() + 1);
+        let retried = with_errors(&socket, &errors);
+        assert!(retried.result.is_ok(), "{:?}", retried.result);
+        assert_eq!(retried.attempts, errors.len() + 1);
     }
 
     #[test]
@@ -235,9 +303,10 @@ mod tests {
             ErrorKind::InvalidInput,
             ErrorKind::ConnectionReset,
         ] {
-            let (result, attempts) = with_errors(&socket, &[kind; 3]);
-            assert_eq!(result.unwrap_err().kind(), kind);
-            assert_eq!(attempts, 1, "{kind:?}");
+            let retried = with_errors(&socket, &[kind; 3]);
+            assert_eq!(retried.result.unwrap_err().kind(), kind);
+            assert_eq!(retried.attempts, 1, "{kind:?}");
+            assert_eq!(retried.elapsed, Duration::ZERO, "{kind:?}");
         }
     }
 
@@ -249,47 +318,45 @@ mod tests {
         let regular_file = dir.0.join("file");
         std::fs::write(&regular_file, b"").unwrap();
         for path in [dir.socket(), regular_file, dir.0.clone()] {
-            let (result, attempts) = with_errors(&path, &[ErrorKind::ConnectionRefused; 3]);
-            assert_eq!(result.unwrap_err().kind(), ErrorKind::ConnectionRefused);
-            assert_eq!(attempts, 1, "{}", path.display());
+            let retried = with_errors(&path, &[ErrorKind::ConnectionRefused; 3]);
+            assert_eq!(
+                retried.result.unwrap_err().kind(),
+                ErrorKind::ConnectionRefused
+            );
+            assert_eq!(retried.attempts, 1, "{}", path.display());
+            assert_eq!(retried.elapsed, Duration::ZERO, "{}", path.display());
         }
     }
 
+    /// A missing socket costs one failed `connect` and no pause, so it returns within a few
+    /// milliseconds (`tests/hook.rs` times the whole helper on that path).
     #[test]
-    fn a_missing_socket_fails_within_a_few_milliseconds() {
+    fn a_missing_socket_fails_at_once() {
         let dir = TempDir::new();
-        let mut attempts = 0;
-        let started = Instant::now();
-        let result = connect_retrying(&dir.socket(), Instant::now() + BUDGET, |path| {
-            attempts += 1;
-            UnixStream::connect(path)
-        });
-        let elapsed = started.elapsed();
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::NotFound);
-        assert_eq!(attempts, 1);
-        assert!(elapsed < Duration::from_millis(20), "took {elapsed:?}");
+        let retried = retrying(&dir.socket(), |path, _| UnixStream::connect(path));
+        assert_eq!(retried.result.unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(retried.attempts, 1);
+        assert_eq!(retried.elapsed, Duration::ZERO);
     }
 
-    /// An app that never accepts: the retries stop at the deadline. The last pause may overshoot
-    /// it by a scheduling delay; in the helper, the connect thread's timeout is the hard bound.
+    /// An app that never accepts: the retries go on until the next pause would reach the
+    /// deadline, then stop, and no attempt starts after it ([`retrying`] checks each one).
     #[test]
     fn retries_give_up_by_the_deadline() {
         let dir = TempDir::new();
         let socket = refusing_socket(&dir);
-        let mut attempts = 0;
-        let started = Instant::now();
-        let result = connect_retrying(&socket, started + BUDGET, |path| {
-            attempts += 1;
-            UnixStream::connect(path)
-        });
-        let elapsed = started.elapsed();
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::ConnectionRefused);
-        assert!(attempts > 3, "{attempts} attempts");
-        assert!(
-            elapsed + MAX_RETRY_PAUSE >= BUDGET,
-            "gave up early: {elapsed:?}"
+        let retried = retrying(&socket, |path, _| UnixStream::connect(path));
+        assert_eq!(
+            retried.result.unwrap_err().kind(),
+            ErrorKind::ConnectionRefused
         );
-        assert!(elapsed < BUDGET + BUDGET / 2, "took {elapsed:?}");
+        assert!(retried.attempts > 3, "{} attempts", retried.attempts);
+        assert!(retried.elapsed < BUDGET, "took {:?}", retried.elapsed);
+        assert!(
+            retried.elapsed + MAX_RETRY_PAUSE >= BUDGET,
+            "gave up early: {:?}",
+            retried.elapsed
+        );
     }
 
     /// A socket that refuses the first connects, then gets a listener (the app finishing its
@@ -300,18 +367,15 @@ mod tests {
         let socket = refusing_socket(&dir);
         let live = dir.0.join("live.sock");
         let listener = UnixListener::bind(&live).unwrap();
-        let started = Instant::now();
-        let mut attempts = 0;
-        let result = connect_retrying(&socket, started + BUDGET, |path| {
-            attempts += 1;
-            if attempts == LISTENING_FROM {
+        let retried = retrying(&socket, |path, attempt| {
+            if attempt == LISTENING_FROM {
                 // Atomically: the path never goes missing, so the helper never sees `NotFound`.
                 std::fs::rename(&live, path).unwrap();
             }
             UnixStream::connect(path)
         });
-        assert!(result.is_ok(), "{result:?} after {:?}", started.elapsed());
-        assert_eq!(attempts, LISTENING_FROM);
+        assert!(retried.result.is_ok(), "{:?}", retried.result);
+        assert_eq!(retried.attempts, LISTENING_FROM);
         listener.set_nonblocking(true).unwrap();
         listener.accept().unwrap();
     }
@@ -333,20 +397,21 @@ mod tests {
         };
         assert_eq!(refused.kind(), ErrorKind::ConnectionRefused, "{refused}");
 
-        let started = Instant::now();
-        let mut attempts = 0;
         let mut accepted = None;
-        let result = connect_retrying(&socket, started + BUDGET, |path| {
-            attempts += 1;
-            if attempts == LISTENING_FROM {
+        let retried = retrying(&socket, |path, attempt| {
+            if attempt == LISTENING_FROM {
                 // The app accepts one queued connection, freeing one place.
                 accepted = Some(listener.accept().unwrap());
             }
             UnixStream::connect(path)
         });
-        assert!(result.is_ok(), "{result:?} after {:?}", started.elapsed());
-        assert_eq!(attempts, LISTENING_FROM);
-        println!("{} queued; in after {attempts} attempts", queued.len());
+        assert!(retried.result.is_ok(), "{:?}", retried.result);
+        assert_eq!(retried.attempts, LISTENING_FROM);
+        println!(
+            "{} queued; in after {} attempts",
+            queued.len(),
+            retried.attempts
+        );
     }
 
     #[test]
