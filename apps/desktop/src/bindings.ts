@@ -144,6 +144,11 @@ export type ConnectionStatus = {
 	removed: string[],
 	/**  What this launch's check did; `null` until it has run. */
 	launch: LaunchCheck | null,
+	/**
+	 *  Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
+	 *  user's own settings (PRD 05 FR-7). Empty when they run.
+	 */
+	blocked: HooksBlocked[],
 };
 
 /**
@@ -195,6 +200,24 @@ export type FilePurpose =
 /**  The guard script the hooks run, `~/.nakama/bin/nakama-hook`. */
 "guard_script";
 
+/**  One reason Claude Code would not run Nakama's hooks. */
+export type HooksBlocked = {
+	reason: HooksBlockedReason,
+	/**  The file that sets it, with `~`. */
+	source: string,
+	/**  The reason in words, naming the file. */
+	message: string,
+};
+
+/**  What keeps Claude Code from running hooks. */
+export type HooksBlockedReason = 
+/**  A policy sets `allowManagedHooksOnly`: only the organization's hooks run. */
+"managed_hooks_only" | 
+/**  A policy sets `disableAllHooks`. */
+"disabled_by_policy" | 
+/**  The user's `settings.json` sets `disableAllHooks`. */
+"disabled_by_user";
+
 /**  An installer command's error. */
 export type InstallerError = {
 	kind: InstallerErrorKind,
@@ -213,7 +236,12 @@ export type InstallerErrorKind =
 /**  An install marker cannot be read. */
 "marker" | 
 /**  A file is not as Nakama left it, so a repair would change more than Nakama's entries. */
-"unexpected" | "io" | 
+"unexpected" | 
+/**
+ *  Claude Code's managed settings, or the user's own, keep hooks from running: Connect would
+ *  write entries that never run, so it writes nothing (PRD 05 FR-7).
+ */
+"hooks_blocked" | "io" | 
 /**  The preview is no longer kept (a newer preview or a cancel replaced it): preview again. */
 "expired" | 
 /**  The home directory is unknown, so there is nothing to connect. */

@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::json_edit::{EditError, ParseError};
+use super::managed::HookBlock;
 
 /// An installer error, typed so the review screen can say what is wrong with which file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,12 @@ pub enum InstallError {
     /// (spec question Q38). Nothing was written; only a Connect, after the user reviews its diff,
     /// may write it (PRD 05 FR-2, FR-6).
     Unexpected { path: PathBuf, reason: String },
+    /// Claude Code would not run Nakama's hooks: a managed policy or the user's settings block
+    /// them (PRD 05 FR-7). Connect writes nothing. `path` is the file that sets the first block.
+    HooksBlocked {
+        path: PathBuf,
+        blocks: Vec<HookBlock>,
+    },
     /// Reading or writing failed.
     Io {
         path: PathBuf,
@@ -81,6 +88,7 @@ impl InstallError {
             | Self::Changed { path }
             | Self::Marker { path, .. }
             | Self::Unexpected { path, .. }
+            | Self::HooksBlocked { path, .. }
             | Self::Io { path, .. } => path,
         }
     }
@@ -113,6 +121,14 @@ impl fmt::Display for InstallError {
                 write!(
                     f,
                     "{path} is not as Nakama left it ({reason}), so it was not repaired"
+                )
+            }
+            Self::HooksBlocked { blocks, .. } => {
+                let why: Vec<String> = blocks.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "{}. Nakama's hooks would not run, so Claude Code was not connected",
+                    why.join("; ")
                 )
             }
             Self::Io { message, .. } => write!(f, "{path}: {message}"),

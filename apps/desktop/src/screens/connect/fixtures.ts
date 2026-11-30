@@ -74,5 +74,5 @@ export const DEV_WARNING: DevBuildWarning = {
 };
 
 export function status(state: ConnectionStatus['state']): ConnectionStatus {
-  return { installed: true, state, message: null, removed: [], launch: null };
+  return { installed: true, state, message: null, removed: [], launch: null, blocked: [] };
 }

@@ -759,3 +759,77 @@ fn the_status_command_waits_for_a_write_in_progress() {
     drop(writing);
     assert!(status.join().unwrap().is_ok());
 }
+
+/// Writes `text` at `path` in the home, creating its folder.
+fn put(home: &Home, display: &str, text: &str) {
+    let path = home.path(display);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// AC-6: with `allowManagedHooksOnly` in the managed settings, the Connect preview fails with a
+/// message naming the file, nothing is written, and the status lists the block. Disconnect still
+/// previews.
+#[test]
+fn managed_settings_block_connect_and_write_nothing() {
+    let home = Home::new();
+    fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
+    put(
+        &home,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json",
+        r#"{"allowManagedHooksOnly": true}"#,
+    );
+    let installer = home.installer();
+    let files = home.files();
+
+    let error = installer.preview(ReviewAction::Connect).unwrap_err();
+    assert_eq!(error.kind, InstallerErrorKind::HooksBlocked);
+    assert_eq!(
+        error.message,
+        "Claude Code is managed: ~/Library/Application Support/ClaudeCode/managed-settings.json \
+         sets allowManagedHooksOnly, so only hooks your organization deploys run. Nakama’s hooks \
+         would not run, so nothing was connected."
+    );
+    assert_eq!(home.files(), files, "nothing written");
+
+    let status = installer.status();
+    assert_eq!(status.state, ConnectionState::NotConnected);
+    assert_eq!(status.blocked.len(), 1);
+    assert_eq!(
+        status.blocked[0].reason,
+        super::HooksBlockedReason::ManagedHooksOnly
+    );
+    assert_eq!(
+        status.blocked[0].source,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json"
+    );
+    assert!(installer.preview(ReviewAction::Disconnect).is_ok());
+}
+
+/// The user's own `disableAllHooks`, set after Connect: the integration stays connected, and its
+/// status flags it.
+#[test]
+fn a_block_after_connect_is_flagged_in_the_status() {
+    let home = Home::new();
+    let installer = connected(&home);
+    assert!(installer.status().blocked.is_empty());
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.settings()).unwrap()).unwrap();
+    value["disableAllHooks"] = serde_json::Value::Bool(true);
+    fs::write(
+        home.settings(),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(
+        status.blocked[0].reason,
+        super::HooksBlockedReason::DisabledByUser
+    );
+    assert_eq!(
+        status.blocked[0].message,
+        "~/.claude/settings.json sets disableAllHooks, so Claude Code runs no hooks."
+    );
+}

@@ -29,11 +29,17 @@
 //! lock as a confirm, so a launch repair and a Connect never write at once, and
 //! `installer_status` waits for it, so the first status the webview reads is the repaired one.
 //!
+//! # Managed settings
+//!
+//! While Claude Code's managed settings (or the user's `disableAllHooks`) keep hooks from running,
+//! a Connect preview fails with [`InstallerErrorKind::HooksBlocked`] and writes nothing, and the
+//! status lists the blocks (`blocked`), so a policy that arrives after Connect is flagged too
+//! (INS-5, PRD 05 FR-7). The managed files are only read.
+//!
 //! # Not here yet
 //!
 //! - The Claude Code version is not read, so the hooks target plans for an unknown version (shell
 //!   form, which every version runs). INS-8 reads it.
-//! - Managed settings (PRD 05 FR-7) are not checked yet.
 //! - There is no restore from backup (INS-7c). When it comes, it must warn before restoring a
 //!   backup that still holds Nakama's hooks.
 
@@ -48,8 +54,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use nakama_core::installer::{
-    Action, ChangeKind, ClaudeCodeVersion, DiffLine, DiffRow, FileChange, Finding, InstallError,
-    Integration, LineKind, Paths, Plan, Purpose, TargetState,
+    Action, ChangeKind, ClaudeCodeVersion, DiffLine, DiffRow, FileChange, Finding, HookBlock,
+    InstallError, Integration, LineKind, Paths, Plan, Purpose, TargetState,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -113,6 +119,48 @@ pub struct ConnectionStatus {
     pub removed: Vec<String>,
     /// What this launch's check did; `null` until it has run.
     pub launch: Option<LaunchCheck>,
+    /// Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
+    /// user's own settings (PRD 05 FR-7). Empty when they run.
+    pub blocked: Vec<HooksBlocked>,
+}
+
+/// What keeps Claude Code from running hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HooksBlockedReason {
+    /// A policy sets `allowManagedHooksOnly`: only the organization's hooks run.
+    ManagedHooksOnly,
+    /// A policy sets `disableAllHooks`.
+    DisabledByPolicy,
+    /// The user's `settings.json` sets `disableAllHooks`.
+    DisabledByUser,
+}
+
+/// One reason Claude Code would not run Nakama's hooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct HooksBlocked {
+    pub reason: HooksBlockedReason,
+    /// The file that sets it, with `~`.
+    pub source: String,
+    /// The reason in words, naming the file.
+    pub message: String,
+}
+
+impl HooksBlocked {
+    fn new(block: &HookBlock, home: &Path) -> Self {
+        let reason = match block {
+            HookBlock::ManagedHooksOnly { .. } => HooksBlockedReason::ManagedHooksOnly,
+            HookBlock::DisabledByPolicy { .. } => HooksBlockedReason::DisabledByPolicy,
+            HookBlock::DisabledByUser { .. } => HooksBlockedReason::DisabledByUser,
+        };
+        let source = display_path(block.source(), home);
+        let message = format!("{block}.").replace(&block.source().display().to_string(), &source);
+        Self {
+            reason,
+            source,
+            message,
+        }
+    }
 }
 
 /// What the launch check did (INS-4).
@@ -261,6 +309,9 @@ pub enum InstallerErrorKind {
     Marker,
     /// A file is not as Nakama left it, so a repair would change more than Nakama's entries.
     Unexpected,
+    /// Claude Code's managed settings, or the user's own, keep hooks from running: Connect would
+    /// write entries that never run, so it writes nothing (PRD 05 FR-7).
+    HooksBlocked,
     Io,
     /// The preview is no longer kept (a newer preview or a cancel replaced it): preview again.
     Expired,
@@ -305,13 +356,25 @@ impl InstallerError {
             InstallError::DanglingSymlink { .. } => InstallerErrorKind::DanglingSymlink,
             InstallError::Marker { .. } => InstallerErrorKind::Marker,
             InstallError::Unexpected { .. } => InstallerErrorKind::Unexpected,
+            InstallError::HooksBlocked { .. } => InstallerErrorKind::HooksBlocked,
             InstallError::Io { .. } => InstallerErrorKind::Io,
             _ => InstallerErrorKind::Other,
         };
         let path = display_path(error.path(), home);
-        let message = error
-            .to_string()
-            .replace(&error.path().display().to_string(), &path);
+        let message = match error {
+            // Each block names its own file.
+            InstallError::HooksBlocked { blocks, .. } => {
+                let mut words: Vec<String> = blocks
+                    .iter()
+                    .map(|block| HooksBlocked::new(block, home).message)
+                    .collect();
+                words.push("Nakama’s hooks would not run, so nothing was connected.".to_owned());
+                words.join(" ")
+            }
+            _ => error
+                .to_string()
+                .replace(&error.path().display().to_string(), &path),
+        };
         Self {
             kind,
             message,
@@ -482,11 +545,17 @@ impl Installer {
                 ConnectionState::NeedsRepair
             };
         }
+        let blocked = health
+            .hooks_blocked
+            .iter()
+            .map(|block| HooksBlocked::new(block, &self.home))
+            .collect();
         ConnectionStatus {
             installed,
             state,
             message,
             removed,
+            blocked,
             launch: self
                 .launch
                 .lock()

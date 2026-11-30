@@ -5,7 +5,14 @@ import type { ConnectionStatus } from '../../bindings';
 import DevBuildWarning from './DevBuildWarning.vue';
 import DiffView from './DiffView.vue';
 import FileList from './FileList.vue';
-import { countsLabel, findingText, GUARANTEES, totalText } from './review';
+import {
+  BLOCKED_HINT,
+  BLOCKED_TITLE,
+  countsLabel,
+  findingText,
+  GUARANTEES,
+  totalText,
+} from './review';
 import { useFileSelection } from './selection';
 import { reviewScope, useReview } from './useReview';
 
@@ -67,9 +74,13 @@ function leave(): void {
     </div>
 
     <div v-if="error" class="connect-error" role="alert" data-test="error">
+      <p v-if="error.kind === 'hooks_blocked'" class="connect-error-title" data-test="blocked">
+        {{ BLOCKED_TITLE }}
+      </p>
       <p>{{ error.message }}</p>
+      <p v-if="error.kind === 'hooks_blocked'">{{ BLOCKED_HINT }}</p>
       <button v-if="error.kind !== 'unavailable'" type="button" class="btn" @click="retry">
-        Try again
+        {{ error.kind === 'hooks_blocked' ? 'Check again' : 'Try again' }}
       </button>
     </div>
 
@@ -187,6 +198,10 @@ function leave(): void {
 
 .connect-findings {
   padding-left: 32px;
+}
+
+.connect-error-title {
+  font-weight: 600;
 }
 
 .connect-body {
