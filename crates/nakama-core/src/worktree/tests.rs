@@ -1417,3 +1417,39 @@ fn a_branch_reread_after_the_worktree_is_removed_keeps_its_label() {
     let saved = FolderMemory::at(database).recall(&folder).unwrap();
     assert_eq!(saved.branch.as_deref(), Some("feature"));
 }
+
+/// Opens [`hangs_on_stuck`]'s gate.
+static STUCK_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/// Resolves every folder at once, except one named `stuck`, held until [`STUCK_GATE`] opens.
+fn hangs_on_stuck(folder: &Path) -> Result<Resolution, Unreadable> {
+    if folder.ends_with("stuck") {
+        while !*STUCK_GATE.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    resolve_folder(folder)
+}
+
+#[test]
+fn a_folder_not_looked_at_in_time_reads_as_unreadable_and_is_reported() {
+    let root = TempDir::new().unwrap();
+    let stuck = existing(root.path(), "stuck");
+    let worktrees = Worktrees::start_with(hangs_on_stuck, Duration::from_secs(60));
+    worktrees.set_slow_after(Duration::from_millis(50));
+    let changes = watched(&worktrees);
+
+    assert_eq!(worktrees.look(&stuck), super::Look::Pending);
+    // Reported once it is overdue, without its answer.
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), stuck);
+    assert_eq!(worktrees.look(&stuck), super::Look::Unreadable);
+    assert!(
+        changes.recv_timeout(Duration::from_millis(200)).is_err(),
+        "reported once"
+    );
+
+    // The mount answers: the real answer replaces it.
+    *STUCK_GATE.lock().unwrap() = true;
+    assert_eq!(changes.recv_timeout(WAIT).unwrap(), stuck);
+    assert!(matches!(worktrees.look(&stuck), super::Look::Answer(_)));
+}

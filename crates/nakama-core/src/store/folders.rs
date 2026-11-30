@@ -12,8 +12,11 @@
 //! statement waits at most [`BUSY_TIMEOUT`] for a lock, then is skipped, so a locked file never
 //! holds up the resolver threads for long.
 //!
-//! TODO(ING-6): when retention deletes sessions, delete the rows of folders no stored session
-//! names any more; until then the file only grows, by one short row per project folder.
+//! It also keeps where each Claude Desktop session was placed (`placements`), for the app.
+//!
+//! TODO(ING-6): when retention deletes sessions, delete their placements and the rows of folders
+//! no stored session names any more; until then the file only grows, by one short row per
+//! project folder and per Desktop session placed on a repository's card.
 //!
 //! [`Worktrees`]: crate::worktree::Worktrees
 
@@ -48,8 +51,19 @@ CREATE TABLE folders (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Version 2: where each Claude Desktop session was placed on Home, so a restart puts it there
+/// again (PRD 07 FR-5).
+const V2: &str = "
+CREATE TABLE placements (
+    -- The session's key, as JSON (nakama_schema::SessionKey).
+    session   TEXT NOT NULL PRIMARY KEY,
+    -- Where it was placed, as JSON (the app's sessions::Joined).
+    placement TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
 /// The folder database's migrations, oldest first.
-const MIGRATIONS: &[&str] = &[V1];
+const MIGRATIONS: &[&str] = &[V1, V2];
 
 /// Saved folder answers in [`FOLDERS_FILE`], opened on first use, on a resolver thread.
 ///
@@ -139,6 +153,43 @@ fn open(path: Option<&Path>) -> Result<Connection, StoreError> {
 /// `path` as stored: only UTF-8 paths are saved.
 fn text(path: &Path) -> Option<&str> {
     path.to_str()
+}
+
+impl FolderMemory {
+    /// Every saved placement, as (session, placement) JSON pairs. Empty when the database cannot
+    /// be read.
+    #[must_use]
+    pub fn placements(&self) -> Vec<(String, String)> {
+        self.with(|conn| {
+            let mut statement = conn.prepare("SELECT session, placement FROM placements")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Saves `session`'s placement, replacing any saved before.
+    pub fn save_placement(&self, session: &str, placement: &str) {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO placements (session, placement) VALUES (?1, ?2)
+                 ON CONFLICT (session) DO UPDATE SET placement = excluded.placement",
+                params![session, placement],
+            )?;
+            Ok(())
+        });
+    }
+
+    /// Drops `session`'s saved placement.
+    pub fn forget_placement(&self, session: &str) {
+        self.with(|conn| {
+            conn.execute(
+                "DELETE FROM placements WHERE session = ?1",
+                params![session],
+            )?;
+            Ok(())
+        });
+    }
 }
 
 impl Memory for FolderMemory {

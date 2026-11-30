@@ -411,8 +411,9 @@ Status is a pure reducer over events: no clock, no I/O. Events older than the la
 | `workstreams`, `phases`, `links`    | Workstream model with provenance per fact                                               | While active, then archived   |
 | `stats_cache`                       | Aggregated git and GitHub figures                                                       | Refreshed hourly              |
 | `folders` (in `folders.db`)         | Each project folder's last known repository                                             | Kept; a cache, safe to delete |
+| `placements` (in `folders.db`)      | The repository card each Claude Desktop session was placed on                           | With their sessions           |
 
-The `folders` table lives in a database of its own next to the session database, written only by the threads that resolve project folders, so ingest never waits on its lock. It holds only folders in a repository, and the resolver threads wait at most 100 ms for its lock before skipping a lookup or save. Losing it only regroups sessions whose folders were deleted; a saved answer may name a repository's old location after the repository moves.
+The `folders` table lives in a database of its own next to the session database, written only by the threads that resolve project folders, so ingest never waits on its lock. It holds only folders in a repository, and the resolver threads wait at most 100 ms for its lock before skipping a lookup or save. Losing it only regroups sessions whose folders were deleted, and lets Desktop sessions be placed again; a saved answer may name a repository's old location after the repository moves. The `placements` table, in the same file and written by a thread of its own, keeps where each Claude Desktop session was placed, so a restart shows it on the same card.
 
 Transcripts are never stored; the backend reads them from `transcript_path` while a conversation is open.
 

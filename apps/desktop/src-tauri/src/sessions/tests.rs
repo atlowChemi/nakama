@@ -1499,3 +1499,236 @@ fn a_folder_the_session_worked_in_resolving_sends_it_again() {
         "sent, then sent again for the folder it worked in"
     );
 }
+
+#[test]
+fn a_restart_puts_every_session_where_it_was() {
+    // Live, a resume in the same project folder keeps the session on `app`. After a restart only
+    // the resumed run's folders would count; the saved placement keeps it on `app`, even once
+    // `app` is gone and every answer is new.
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("scratch/run-1");
+    std::fs::create_dir_all(&first).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let database = dir.path().join("data/folders.db");
+    let memory = || Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&first, &app]);
+    let app_key = worktrees.get(&app).unwrap().key.display().to_string();
+    let places = Places::remembering(Arc::clone(&worktrees), memory());
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&first), &first),
+        worked_in("e2", 2_000, None, &app),
+        worked_in("e3", 3_000, Some(&first), &first),
+    ] {
+        let next = nakama_core::reducer::reduce(state.take(), &event);
+        SessionSummary::resolved(&next, &places);
+        state = Some(next);
+    }
+    let state = state.unwrap();
+    let live = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(live.key, app_key);
+    // Waits for the saves already sent.
+    drop(places);
+
+    let restarted = Places::remembering(Arc::clone(&worktrees), memory());
+    let again = SessionSummary::resolved(&state, &restarted)
+        .project
+        .unwrap();
+    assert_eq!(again, live, "the same card after a restart");
+    drop(restarted);
+
+    // The repository is gone, and the resolver starts from nothing.
+    std::fs::remove_dir_all(&app).unwrap();
+    let (fresh, _) = resolving();
+    resolve_all(&fresh, &[&first]);
+    let restarted = Places::remembering(fresh, memory());
+    let after = SessionSummary::resolved(&state, &restarted)
+        .project
+        .unwrap();
+    assert_eq!(
+        after.key, app_key,
+        "the saved card, whatever the folders say now"
+    );
+    assert_eq!(restarted.folders(&state), [first.clone(), app.clone()]);
+
+    // A resume in another project folder replaces the saved placement.
+    let second = dir.path().join("scratch/run-2");
+    std::fs::create_dir_all(&second).unwrap();
+    resolve_all(&restarted.worktrees, &[&second]);
+    let resumed =
+        nakama_core::reducer::reduce(Some(state), &worked_in("e4", 4_000, Some(&second), &second));
+    let moved = SessionSummary::resolved(&resumed, &restarted)
+        .project
+        .unwrap();
+    assert_eq!(moved.path, second.display().to_string());
+    drop(restarted);
+    assert!(
+        memory().placements().is_empty(),
+        "the old placement is dropped"
+    );
+}
+
+/// Opens [`holds_new`]'s gate.
+static NEW_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/// Resolves every folder at once, except those ending in `repos/new`, which wait for
+/// [`NEW_GATE`].
+fn holds_new(
+    folder: &Path,
+) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+    if folder.ends_with("repos/new") {
+        while !*NEW_GATE.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    nakama_core::worktree::resolve_folder(folder)
+}
+
+#[test]
+fn a_resume_whose_first_folder_resolves_later_is_sent_again() {
+    // Run 1 joined `app`. A resume in another project folder, together with its first folder
+    // `new`, arrives in one burst while `new` is not resolved yet: the session must be indexed
+    // under `new` (not the old placement's `app`), so it is sent again once `new` resolves.
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("scratch/run-1");
+    let second = dir.path().join("scratch/run-2");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let new = repository(dir.path(), "repos/new");
+    let worktrees = Arc::new(Worktrees::start_with(holds_new, Duration::from_secs(60)));
+    let (resolved_tx, resolved_rx) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = resolved_tx.send(folder.to_path_buf());
+    });
+    resolve_all(&worktrees, &[&first, &second, &app]);
+    let places = Arc::new(Places::new(Arc::clone(&worktrees)));
+
+    let mut state = None;
+    let mut states = Vec::new();
+    for event in [
+        worked_in("e1", 1_000, Some(&first), &first),
+        worked_in("e2", 2_000, None, &app),
+        worked_in("e3", 3_000, Some(&second), &second),
+        worked_in("e4", 4_000, None, &new),
+    ] {
+        let next = nakama_core::reducer::reduce(state.take(), &event);
+        states.push(next.clone());
+        state = Some(next);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let new_path = new.clone();
+    let emitted: Vec<SessionsChanged> = runtime.block_on(async move {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = std_mpsc::channel();
+        let summarize_places = Arc::clone(&places);
+        let index_places = Arc::clone(&places);
+        let task = tokio::spawn(coalesce::run(
+            receiver,
+            INTERVAL,
+            move |state: &SessionState| SessionSummary::resolved(state, &summarize_places),
+            move |state: &SessionState| index_places.folders(state),
+            move |changed| out_tx.send(changed).unwrap(),
+        ));
+        sender
+            .send(Change::Committed(vec![states[1].clone()]))
+            .unwrap();
+        tokio::time::sleep(INTERVAL * 2).await;
+        sender
+            .send(Change::Committed(vec![
+                states[2].clone(),
+                states[3].clone(),
+            ]))
+            .unwrap();
+        tokio::time::sleep(INTERVAL * 2).await;
+        *NEW_GATE.lock().unwrap() = true;
+        loop {
+            let folder = resolved_rx.recv_timeout(RESOLVE_WAIT).unwrap();
+            sender.send(Change::Resolved(folder.clone())).unwrap();
+            if folder == new_path {
+                break;
+            }
+        }
+        tokio::time::sleep(INTERVAL * 2).await;
+        drop(sender);
+        task.await.unwrap();
+        out_rx.try_iter().collect()
+    });
+    let cards: Vec<String> = emitted
+        .iter()
+        .flat_map(|changed| changed.sessions.iter())
+        .map(|summary| summary.project.as_ref().unwrap().path.clone())
+        .collect();
+    // Run 1 on `app`, then the resume on its own folder until `new` resolves (sent again for
+    // each folder that resolves meanwhile), and last on `new`.
+    assert_eq!(cards.first(), Some(&app.display().to_string()), "{cards:?}");
+    assert!(cards.contains(&second.display().to_string()), "{cards:?}");
+    assert_eq!(
+        cards.last(),
+        Some(&new.display().to_string()),
+        "never sent again once `new` resolved: {cards:?}"
+    );
+}
+
+/// Opens [`hangs_on_stuck`]'s gate.
+static STUCK_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/// Resolves every folder at once, except those ending in `stuck`, held until [`STUCK_GATE`]
+/// opens: a folder on a mount that does not answer.
+fn hangs_on_stuck(
+    folder: &Path,
+) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+    if folder.ends_with("stuck") {
+        while !*STUCK_GATE.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    nakama_core::worktree::resolve_folder(folder)
+}
+
+#[test]
+fn a_folder_on_a_stuck_mount_is_passed_over_in_time() {
+    // The session first worked in `stuck`, then in `other`. `stuck` never answers: once it is
+    // overdue, it is reported, and the session joins `other`.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let stuck = dir.path().join("volume/stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    let other = repository(dir.path(), "repos/other");
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        worked_in("e2", 2_000, None, &stuck),
+        worked_in("e3", 3_000, None, &other),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let state = state.unwrap();
+    let worktrees = Arc::new(Worktrees::start_with(
+        hangs_on_stuck,
+        Duration::from_secs(60),
+    ));
+    worktrees.set_slow_after(Duration::from_millis(50));
+    let (sender, changed) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
+    resolve_all(&worktrees, &[&scratch, &other]);
+    let places = Places::new(Arc::clone(&worktrees));
+
+    let waiting = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(
+        waiting.path,
+        scratch.display().to_string(),
+        "waits for `stuck` at first"
+    );
+    while changed.recv_timeout(RESOLVE_WAIT).unwrap() != stuck {}
+    let joined = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(joined.path, other.display().to_string());
+    *STUCK_GATE.lock().unwrap() = true;
+}

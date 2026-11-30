@@ -75,13 +75,18 @@ pub fn run() {
                 // for the commands and the change events alike, and keeps their answers next to
                 // the database (opened on first use, on those threads), so a folder deleted since
                 // keeps its card.
-                let memory = nakama_core::store::FolderMemory::at(
+                let memory = std::sync::Arc::new(nakama_core::store::FolderMemory::at(
                     database_path.with_file_name(nakama_core::store::FOLDERS_FILE),
-                );
+                ));
                 let worktrees = std::sync::Arc::new(
-                    nakama_core::worktree::Worktrees::start_remembering(memory),
+                    nakama_core::worktree::Worktrees::start_remembering(std::sync::Arc::clone(
+                        &memory,
+                    )),
                 );
-                let reader = sessions::SessionReader::open(&database_path, worktrees);
+                // Where Desktop sessions were placed, read once here (one small table).
+                let places = sessions::Places::remembering(worktrees, memory);
+                let reader =
+                    sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places));
                 let handle = app.handle().clone();
                 let on_change = sessions::changes(&reader, move |changed: sessions::SessionsChanged| {
                     if let Err(error) = changed.emit(&handle) {

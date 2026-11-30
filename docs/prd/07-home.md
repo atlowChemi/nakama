@@ -63,14 +63,16 @@ workstreams and agent panels.
     (its `cwd`s since the newest session start, in the order the run first worked in them) that
     is in a repository takes its place. While an older folder of the run has not been looked at
     yet, the session waits on its own folder's card, so which repository it joins never depends on
-    which folder resolved first, and a restart puts it in the same place; a folder that cannot be
-    read is passed over. Once a session is on a repository's card it stays there, whatever events
-    arrive or folders resolve later (even if that folder later turns out to be a plain folder),
-    until a resume (a session start newer than anything Nakama had seen of it) changes its project
-    folder; the resumed run is then placed by its own folders only. Other sessions (a terminal
-    session in `~/notes` that clones something, or a `claude -p` nested in a Desktop session's
-    shell) always stay on their project folder's card. A session started from another one shows
-    "Started from …" when the two end up on different cards.
+    which folder resolved first. A folder that cannot be read is passed over, and so is one not
+    looked at within 10 seconds (a stuck mount). Once a session is on a repository's card it stays
+    there, whatever events arrive or folders resolve later (even if that folder later turns out to
+    be a plain folder or is deleted), until a resume (a session start newer than anything Nakama
+    had seen of it) changes its project folder; the resumed run is then placed by its own folders
+    only. Where each session was placed is saved (in `folders.db`), so a restart puts it on the
+    same card. Other sessions (a terminal session in `~/notes` that clones something, or a
+    `claude -p` nested in a Desktop session's shell) always stay on their project folder's card.
+    A session started from another one shows "Started from …" when the two end up on different
+    cards.
   - **Order.** Cards are ordered by name, then path, and status never moves them.
   - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
     event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.

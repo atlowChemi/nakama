@@ -32,10 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
-use nakama_core::store::{Store, StoreError};
+use nakama_core::store::{FolderMemory, Store, StoreError};
 use nakama_core::worktree::{Look, Resolution, Worktrees};
 use nakama_schema::{AttentionRequest, EventKind, ReportingTool, SessionKey, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 use tauri::async_runtime;
@@ -89,7 +89,7 @@ pub struct Attention {
 
 /// Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
 /// `start_cwd`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProjectLocation {
     /// What Home groups sessions by: the repository's main worktree when the folder is a linked
     /// git worktree, else the folder, with symlinks resolved so one repository reached through
@@ -103,7 +103,7 @@ pub struct ProjectLocation {
 }
 
 /// A linked git worktree, so its sessions can be told apart from the rest of the repository's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Worktree {
     /// The worktree folder's own name, such as `app-feature`.
     pub name: String,
@@ -224,8 +224,7 @@ impl SessionSummary {
     /// sent again once it is (see [`changes`]).
     pub fn resolved(state: &SessionState, places: &Places) -> Self {
         let mut summary = Self::from(state);
-        summary.project =
-            placement(state, places).map(|(_, resolution)| ProjectLocation::from(resolution));
+        summary.project = placement(state, places).map(|(_, location)| location);
         summary
     }
 }
@@ -236,24 +235,24 @@ impl SessionSummary {
 #[derive(Debug, Default)]
 pub struct Places {
     worktrees: Arc<Worktrees>,
-    /// Where each Desktop session was first placed on a repository's card. Kept in memory: after
-    /// a restart, a session is placed by the same rule again, from its stored events, and the
-    /// rule waits for every older folder of the run, so it lands on the same card.
-    /// TODO(ING-6): forget the sessions retention deletes.
+    /// Where each Desktop session was first placed on a repository's card.
     joined: Mutex<HashMap<SessionKey, Joined>>,
+    /// Saves `joined` ([`Self::remembering`]), so a restart puts every session where it was,
+    /// whatever the folders say by then.
+    saver: Option<Saver>,
 }
 
 /// Where a Desktop session was first placed on a repository's card.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Joined {
     /// The newest event the session had seen then: a `session.started` newer than it is a resume.
     seen: OrderKey,
     /// The project folder it had then: a resume that changes it places the session again.
     project_folder: String,
     /// The folder in the repository (the project folder, or one the session worked in), and the
-    /// answer for it then, shown if the folder later stops being in a repository.
+    /// card it put the session on then, shown whatever that folder says later.
     folder: String,
-    resolution: Resolution,
+    location: ProjectLocation,
 }
 
 impl Joined {
@@ -265,12 +264,89 @@ impl Joined {
     }
 }
 
+/// Writes [`Places`]' placements to the folder database on a thread of its own, so placing a
+/// session never waits on the disk. Dropping it waits for the writes already sent.
+#[derive(Debug)]
+struct Saver {
+    sender: Option<std::sync::mpsc::Sender<Save>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+enum Save {
+    Put { session: String, placement: String },
+    Forget { session: String },
+}
+
+impl Saver {
+    fn start(memory: Arc<FolderMemory>) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel::<Save>();
+        let thread = std::thread::Builder::new()
+            .name("nakama-placements".to_owned())
+            .spawn(move || {
+                for save in receiver {
+                    match save {
+                        Save::Put { session, placement } => {
+                            memory.save_placement(&session, &placement);
+                        }
+                        Save::Forget { session } => memory.forget_placement(&session),
+                    }
+                }
+            })
+            .map_err(|error| tracing::warn!(%error, "placements will not be saved"))
+            .ok();
+        Self {
+            sender: thread.is_some().then_some(sender),
+            thread,
+        }
+    }
+
+    fn send(&self, save: Save) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(save);
+        }
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Places {
-    /// Places resolved through `worktrees`.
+    /// Places resolved through `worktrees`, kept in memory only. For tests.
+    #[cfg(test)]
     pub fn new(worktrees: Arc<Worktrees>) -> Self {
         Self {
             worktrees,
             joined: Mutex::default(),
+            saver: None,
+        }
+    }
+
+    /// Places resolved through `worktrees`, with the placements saved in `memory` (read now, on
+    /// the caller's thread: one small table, at startup) and every change saved there.
+    ///
+    /// TODO(ING-6): forget the placements of sessions retention deletes.
+    pub fn remembering(worktrees: Arc<Worktrees>, memory: Arc<FolderMemory>) -> Self {
+        let joined = memory
+            .placements()
+            .into_iter()
+            .filter_map(|(session, placement)| {
+                Some((
+                    serde_json::from_str::<SessionKey>(&session).ok()?,
+                    serde_json::from_str::<Joined>(&placement).ok()?,
+                ))
+            })
+            .collect();
+        Self {
+            worktrees,
+            joined: Mutex::new(joined),
+            saver: Some(Saver::start(memory)),
         }
     }
 
@@ -281,19 +357,33 @@ impl Places {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Saves where `session` was placed, or that it no longer is (`None`).
+    fn save(&self, session: &SessionKey, joined: Option<&Joined>) {
+        let (Some(saver), Ok(key)) = (&self.saver, serde_json::to_string(session)) else {
+            return;
+        };
+        saver.send(match joined.map(serde_json::to_string) {
+            Some(Ok(placement)) => Save::Put {
+                session: key,
+                placement,
+            },
+            _ => Save::Forget { session: key },
+        });
+    }
+
     /// Every folder a session's place can still depend on ([`placement`]): its project folder,
-    /// and for a Desktop session the folder it joined, or else the folders its current run worked
-    /// in. The change events send the session again when any of them resolves.
+    /// and for a Desktop session the folder it joined (while that placement holds), or else the
+    /// folders its current run worked in. The change events send the session again when any of
+    /// them resolves.
     pub fn folders(&self, state: &SessionState) -> Vec<PathBuf> {
         let facts = state.facts();
-        let mut folders: Vec<String> = project_folder(facts)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let project = project_folder(facts);
+        let mut folders: Vec<String> = project.into_iter().map(str::to_owned).collect();
         if gives_way(state) {
             let joined = self
                 .joined()
                 .get(state.key())
+                .filter(|joined| project.is_some_and(|project| joined.holds(state, project)))
                 .map(|joined| joined.folder.clone());
             match joined {
                 Some(folder) => folders.push(folder),
@@ -327,33 +417,39 @@ fn gives_way(state: &SessionState) -> bool {
 ///   run (the `cwds` since the newest `session.started`, in the order the run first worked in
 ///   them) that is in one. While an older folder of the run has not been looked at yet, the
 ///   session waits on its project folder's card, so the choice never depends on which folder
-///   resolved first; a folder that cannot be read is passed over. The session is sent again
-///   whenever one of those folders resolves.
+///   resolved first. A folder that cannot be read is passed over, and so is one not looked at
+///   within [`nakama_core::worktree::SLOW_AFTER`] (a stuck mount). The session is sent again
+///   whenever one of those folders resolves or is passed over.
 /// - Once a Desktop session is on a repository's card it stays there ([`Places`]), whatever
 ///   arrives or resolves later, until a resume (a `session.started` newer than any event it had
-///   seen) changes its project folder.
+///   seen) changes its project folder. The placement is saved, so a restart keeps it too.
 ///
 /// Never waits on the disk.
-fn placement(state: &SessionState, places: &Places) -> Option<(String, Resolution)> {
+fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLocation)> {
     let facts = state.facts();
     let folder = project_folder(facts)?;
     let project = places.worktrees.get(Path::new(folder))?;
     if !gives_way(state) {
-        return Some((folder.to_owned(), project));
+        return Some((folder.to_owned(), project.into()));
     }
     let mut joined = places.joined();
     if let Some(kept) = joined.get(state.key()) {
         if kept.holds(state, folder) {
-            // The live answer while the folder is still in the repository (a branch switch);
-            // else the one it joined with.
-            let resolution = places
+            // The live answer while the folder is still in that repository (a branch switch);
+            // else the card it joined.
+            let location = places
                 .worktrees
                 .get(Path::new(&kept.folder))
-                .filter(|resolution| resolution.repository && resolution.key == kept.resolution.key)
-                .unwrap_or_else(|| kept.resolution.clone());
-            return Some((kept.folder.clone(), resolution));
+                .map(ProjectLocation::from)
+                .filter(|live| {
+                    live.key == kept.location.key
+                        && live.worktree.is_some() == kept.location.worktree.is_some()
+                })
+                .unwrap_or_else(|| kept.location.clone());
+            return Some((kept.folder.clone(), location));
         }
         joined.remove(state.key());
+        places.save(state.key(), None);
     }
     let found = if project.repository {
         Some((folder.to_owned(), project.clone()))
@@ -363,18 +459,18 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, Resolutio
         first_repository(state, folder, &places.worktrees)
     };
     let Some((by, resolution)) = found else {
-        return Some((folder.to_owned(), project));
+        return Some((folder.to_owned(), project.into()));
     };
-    joined.insert(
-        state.key().clone(),
-        Joined {
-            seen: state.last_event_key(),
-            project_folder: folder.to_owned(),
-            folder: by.clone(),
-            resolution: resolution.clone(),
-        },
-    );
-    Some((by, resolution))
+    let new = Joined {
+        seen: state.last_event_key(),
+        project_folder: folder.to_owned(),
+        folder: by.clone(),
+        location: resolution.into(),
+    };
+    places.save(state.key(), Some(&new));
+    let location = new.location.clone();
+    joined.insert(state.key().clone(), new);
+    Some((by, location))
 }
 
 /// The first folder of the session's current run, other than its project folder, that is in a
@@ -485,16 +581,22 @@ pub struct SessionReader {
 }
 
 impl SessionReader {
+    /// [`Self::open_with`], with placements kept in memory only. For tests.
+    #[cfg(test)]
+    pub fn open(path: &Path, worktrees: Arc<Worktrees>) -> Self {
+        Self::open_with(path, Arc::new(Places::new(worktrees)))
+    }
+
     /// Opens a connection to the database at `path`, which the ingest server has already opened
     /// and brought up to date. When that fails, the reason is logged and every read returns
     /// [`SessionsError::Unavailable`].
     ///
-    /// Summaries carry each project folder's worktree, cached in `worktrees`.
-    pub fn open(path: &Path, worktrees: Arc<Worktrees>) -> Self {
+    /// Summaries carry where `places` puts each session.
+    pub fn open_with(path: &Path, places: Arc<Places>) -> Self {
         match Store::open(path) {
             Ok(store) => Self {
                 store: Some(Arc::new(Mutex::new(store))),
-                places: Arc::new(Places::new(worktrees)),
+                places,
                 seen: Arc::default(),
             },
             Err(error) => {
