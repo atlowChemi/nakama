@@ -33,8 +33,8 @@ fn ended_before(param: &str) -> String {
 }
 
 /// Sources this build knows, as stored: a row of another is never picked, so it cannot fill a
-/// batch.
-const KNOWN_SOURCES: &str = "source IN ('claude-code', 'opencode')";
+/// batch. A test checks it names every [`nakama_schema::Source`].
+pub(super) const KNOWN_SOURCES: &str = "source IN ('claude-code', 'opencode')";
 
 /// The batch size as an SQLite integer.
 fn limit(limit: usize) -> i64 {
@@ -237,20 +237,31 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Every session that is not Ended and whose newest event is older than `before`, silent
-    /// longest first.
+    /// Every session that is not Ended and was last heard from at or before `before`, silent
+    /// longest first, with when it was last heard from: its newest event's time, never later
+    /// than when that event was stored.
     ///
     /// # Errors
     ///
     /// On a database error, or when a stored state cannot be read.
-    pub fn silent_since(&self, before: Timestamp) -> Result<Vec<SessionState>, StoreError> {
+    pub fn silent_since(
+        &self,
+        before: Timestamp,
+    ) -> Result<Vec<(SessionState, Timestamp)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT state FROM sessions WHERE status != 'ended' AND last_event_at_us < ?1
+            "SELECT state, last_event_at_us FROM sessions
+             WHERE status != 'ended' AND last_event_at_us <= ?1
              ORDER BY last_event_at_us, source, session_id",
         )?;
-        let rows = statement.query_map([micros(before)], |row| row.get::<_, String>(0))?;
-        rows.map(|state| Ok(serde_json::from_str(&state?)?))
-            .collect()
+        let rows = statement.query_map([micros(before)], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.map(|row| {
+            let (state, heard) = row?;
+            let heard = Timestamp::from_micros(u64::try_from(heard).unwrap_or(0));
+            Ok((serde_json::from_str(&state)?, heard))
+        })
+        .collect()
     }
 
     /// Free pages in the database file: pages retention emptied, not yet returned to the file

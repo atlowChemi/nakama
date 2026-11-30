@@ -1986,3 +1986,70 @@ fn a_forgotten_session_is_not_placed_again_until_it_comes_back() {
     drop(places);
     assert_eq!(memory.placements().len(), 1);
 }
+
+/// One thread forgets and revives a Desktop session while another places it: both take `joined`
+/// and `forgotten`, so a lock-order mistake deadlocks at once. Fails rather than hangs.
+#[test]
+fn forgetting_while_placing_never_deadlocks() {
+    let dir = TempDir::new().unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&app]);
+    let places = Arc::new(Places::new(worktrees));
+    let state = nakama_core::reducer::reduce(None, &worked_in("e1", 1_000, Some(&app), &app));
+    let run_for = Duration::from_secs(2);
+
+    let (done, finished) = std_mpsc::channel();
+    let forgetting = {
+        let (places, key, done) = (Arc::clone(&places), state.key().clone(), done.clone());
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < run_for {
+                places.forget(std::slice::from_ref(&key));
+                places.revive([&key]);
+            }
+            done.send(()).unwrap();
+        })
+    };
+    let placing = {
+        let places = Arc::clone(&places);
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < run_for {
+                SessionSummary::resolved(&state, &places);
+            }
+            done.send(()).unwrap();
+        })
+    };
+    for _ in 0..2 {
+        finished
+            .recv_timeout(run_for + Duration::from_secs(20))
+            .expect("a thread is stuck: Places took its locks in two orders");
+    }
+    forgetting.join().unwrap();
+    placing.join().unwrap();
+}
+
+#[test]
+fn a_new_commit_brings_a_deleted_session_back_to_its_card() {
+    let dir = TempDir::new().unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let event = worked_in("e1", 1_000, Some(&app), &app);
+    let state = nakama_core::reducer::reduce(None, &event);
+    let path = stored(dir.path(), &[event]);
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&app]);
+    let places = Arc::new(Places::new(worktrees));
+    let reader = SessionReader::open_with(&path, Arc::clone(&places));
+    let (mut on_change, mut on_removed) = changes(&reader, |_| {}, |_| {});
+
+    // What the store thread does: retention deletes it, then a new event starts it anew.
+    on_removed(vec![state.key().clone()]);
+    SessionSummary::resolved(&state, &places);
+    assert!(places.joined().is_empty(), "not placed while deleted");
+    on_change(vec![state.clone()]);
+    assert!(
+        places.joined().contains_key(state.key()),
+        "placed again once committed"
+    );
+}

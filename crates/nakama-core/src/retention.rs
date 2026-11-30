@@ -194,14 +194,19 @@ fn ago(now: Timestamp, age: Duration) -> Timestamp {
 /// to watch, and its newest event is at least `after` old.
 #[must_use]
 pub fn is_stale(state: &SessionState, now: Timestamp, after: Duration) -> bool {
-    state.status() != Status::Ended
-        && state.facts().pid.get().is_none()
-        && state.last_event_at() <= ago(now, after)
+    stale_since(state, state.last_event_at(), now, after)
+}
+
+/// [`is_stale`], with the session last heard from at `heard` rather than its newest event's
+/// time: the store's, which is never later than when that event was stored.
+fn stale_since(state: &SessionState, heard: Timestamp, now: Timestamp, after: Duration) -> bool {
+    state.status() != Status::Ended && state.facts().pid.get().is_none() && heard <= ago(now, after)
 }
 
 /// A synthetic `session.ended` for `state` at `at`, with `reason`: how the backend ends a session
 /// no hook ended (staleness here, a process exit in liveness). Its id is derived from the session
-/// and its newest event, so ending the same silence twice stores it once.
+/// and its newest event, so ending the same silence twice stores it once. It is never dated before
+/// the session's newest event: a session a producer dated in the future still ends.
 #[must_use]
 pub fn synthetic_end(state: &SessionState, reason: &str, at: Timestamp) -> SessionEvent {
     let key = state.key();
@@ -216,7 +221,9 @@ pub fn synthetic_end(state: &SessionState, reason: &str, at: Timestamp) -> Sessi
             key.id,
             state.last_event_at().as_micros()
         ),
-        timestamp: at,
+        timestamp: at.max(Timestamp::from_micros(
+            state.last_event_at().as_micros().saturating_add(1),
+        )),
         session: key.clone(),
         tool: state
             .facts()
@@ -260,8 +267,8 @@ pub fn run_pass(
     let stale: Vec<SessionEvent> = store
         .silent_since(ago(now, config.stale_after))?
         .iter()
-        .filter(|state| is_stale(state, now, config.stale_after))
-        .map(|state| synthetic_end(state, STALE_REASON, now))
+        .filter(|(state, heard)| stale_since(state, *heard, now, config.stale_after))
+        .map(|(state, _)| synthetic_end(state, STALE_REASON, now))
         .collect();
     let ended_stale = stale.len();
     for events in stale.chunks(batch) {

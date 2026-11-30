@@ -147,7 +147,8 @@ pub(super) fn save_session(
             status_name(state.status()),
             micros(state.status_since()),
             micros(state.first_event_at()),
-            micros(state.last_event_at()),
+            // Never later than now: a session a producer dated in the future still goes stale.
+            micros(state.last_event_at().min(now)),
             serde_json::to_string(state)?,
             base.last_event_kind.as_str(),
             base.ended_at.map(micros),

@@ -657,13 +657,13 @@ fn a_pass_never_blocks_ingest_for_long() {
     });
 
     let mut ingest = Store::open(&path).unwrap();
-    let mut slowest = Duration::ZERO;
+    let mut waits = Vec::new();
     let mut appended = 0_u64;
     while !pass.is_finished() || appended < 50 {
         let event = prompt("live", &format!("live-{appended}"), NOW + appended, Some(2));
         let start = Instant::now();
         ingest.append(&event).unwrap();
-        slowest = slowest.max(start.elapsed());
+        waits.push(start.elapsed());
         appended += 1;
         // A busy producer, not one that holds the lock back to back.
         std::thread::sleep(Duration::from_micros(200));
@@ -675,9 +675,18 @@ fn a_pass_never_blocks_ingest_for_long() {
         ingest.events(&key("live")).unwrap().len(),
         usize::try_from(appended).unwrap()
     );
+    // Measured against the pass itself, so a loaded machine slows both: a pass that held the
+    // lock throughout would make an append wait about as long as the pass.
+    waits.sort();
+    let slowest = waits[waits.len() - 1];
+    let p99 = waits[waits.len() * 99 / 100];
     assert!(
-        slowest < Duration::from_millis(500),
+        slowest < took / 2 || slowest < Duration::from_millis(100),
         "an append waited {slowest:?} during a {took:?} pass"
+    );
+    assert!(
+        p99 < Duration::from_millis(250),
+        "1% of appends waited {p99:?} or more during a {took:?} pass"
     );
 }
 
@@ -1055,4 +1064,32 @@ fn only_a_stale_end_is_soft() {
         reduce(Some(hard), &prompt("s1", "p2", NOW + 3, None)).status(),
         Status::Ended
     );
+}
+
+#[test]
+fn the_known_sources_name_every_source() {
+    for source in [Source::ClaudeCode, Source::OpenCode] {
+        // A new source fails to compile here until it is added to the list above and below.
+        match source {
+            Source::ClaudeCode | Source::OpenCode => {}
+        }
+        let name = serde_json::to_value(source).unwrap();
+        let quoted = format!("'{}'", name.as_str().unwrap());
+        assert!(
+            crate::store::KNOWN_SOURCES_FOR_TESTS.contains(&quoted),
+            "{quoted} is missing"
+        );
+    }
+}
+
+#[test]
+fn a_session_dated_in_the_future_still_goes_stale() {
+    let mut db = Db::new();
+    // A month ahead by a producer's clock, stored two days ago.
+    db.append_at(
+        NOW - 2 * DAY_US,
+        &[prompt("ahead", "a", NOW + 30 * DAY_US, None)],
+    );
+    assert_eq!(db.run(&config()).ended_stale, 1);
+    assert_eq!(db.session("ahead").unwrap().status(), Status::Ended);
 }

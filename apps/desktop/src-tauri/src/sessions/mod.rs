@@ -252,6 +252,8 @@ pub struct Places {
     /// Sessions retention deleted: never placed again, so a summary built from a state read
     /// before the delete cannot save a placement [`Places::forget`] just dropped. A new
     /// committed state clears its key ([`Places::revive`]).
+    ///
+    /// Lock order: `joined` before `forgotten`, everywhere both are held.
     forgotten: Mutex<DeletedKeys>,
 }
 
@@ -424,8 +426,10 @@ impl Places {
     /// no more until they come back ([`Self::revive`]): retention deleted them. Never waits on
     /// the disk.
     pub fn forget(&self, keys: &[SessionKey]) {
-        let mut forgotten = self.forgotten();
+        // The lock order (see `forgotten`): `placement` checks `forgotten` while it holds
+        // `joined`, so a session is never placed between the two steps here.
         let mut joined = self.joined();
+        let mut forgotten = self.forgotten();
         for key in keys {
             forgotten.insert(key.clone());
             joined.remove(key);
@@ -568,7 +572,8 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
         folder: by.clone(),
         location: resolution.into(),
     };
-    // A session retention deleted: shown where it would go, never saved there.
+    // A session retention deleted: shown where it would go, never saved there. Checked while
+    // `joined` is held (the lock order), so a `forget` cannot slip in before the insert.
     if places.forgotten().contains(state.key()) {
         return Some((by, new.location));
     }

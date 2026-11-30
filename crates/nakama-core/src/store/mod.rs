@@ -46,6 +46,11 @@ pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use migrations::latest_version;
 pub use prune::VacuumStep;
 
+/// The SQL that limits retention to the sources this build knows, for a test that checks it
+/// names them all.
+#[cfg(test)]
+pub(crate) const KNOWN_SOURCES_FOR_TESTS: &str = prune::KNOWN_SOURCES;
+
 use base::save_session;
 
 use std::collections::HashMap;
