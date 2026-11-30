@@ -96,6 +96,12 @@ impl MarkerStore {
         Self { dir }
     }
 
+    /// The directory the markers are stored in.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The marker file for `target`.
     #[must_use]
     pub fn path(&self, target: TargetId) -> PathBuf {

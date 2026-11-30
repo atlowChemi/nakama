@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { events, type SessionSummary } from '../../bindings';
 import { axeViolations, rootElement } from '../../test-utils/axe';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
-import type { ConnectionState } from './projects';
+import { ATTENTION, type ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
 
 let listed: SessionSummary[] = [];
@@ -293,6 +293,22 @@ describe('ProjectsSection', () => {
     const empty = view.find('[data-test="projects-empty"]');
     expect(empty.find('.projects-empty-title').text()).toBe('Nothing connected');
     expect(empty.find('[data-test="projects-empty-note"]').exists()).toBe(false);
+  });
+
+  it('asks for a review when the connection needs attention, above the projects too', async () => {
+    listed = [summary('a')];
+    mockBackend();
+    const view = await render({ connection: 'attention' });
+
+    const attention = view.find('[data-test="attention"]');
+    expect(attention.text()).toContain(ATTENTION.title);
+    expect(view.find('[data-test="projects-grid"]').exists()).toBe(true);
+    await attention.find('button').trigger('click');
+    expect(view.emitted('connect')).toHaveLength(1);
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+
+    await view.setProps({ connection: 'connected' });
+    expect(view.find('[data-test="attention"]').exists()).toBe(false);
   });
 
   it('drops the connection note once Claude Code is known to be connected', async () => {
