@@ -56,6 +56,8 @@ function card(view: VueWrapper, name: string): Card {
           : node.textContent,
       )
       .join('')
+      // The sub-line keeps each "·" off the start of a line with a no-break space.
+      .replaceAll('\u00a0', ' ')
       .trim(),
   };
 }
@@ -99,6 +101,10 @@ describe('HomeScreen header and counts', () => {
       sub: '1 session running tests · 1 session editing',
     });
     expect(card(view, 'idle')).toEqual({ label: 'Idle', figure: '3', sub: '1 ended today' });
+    // A wrapped sub-line never starts with "·": a no-break space keeps it on the line before.
+    expect(view.find('[data-test="count-working"] [data-test="count-sub"]').text()).toBe(
+      '1 session running tests\u00a0· 1 session editing',
+    );
     // The longest wait is spoken in full.
     expect(view.find('[data-test="count-needs-you"] .visually-hidden').text()).toBe('12 minutes');
   });

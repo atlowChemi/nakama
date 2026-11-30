@@ -37,6 +37,18 @@ describe('activityOf', () => {
     ['Bash', 'ls test', 'running commands'],
     ['Bash', 'cat tests/fixture.json', 'running commands'],
     ['Bash', 'git commit -m "add test"', 'running commands'],
+    ['Bash', 'pnpm -C app test', 'running tests'],
+    ['Bash', 'pnpm --filter web test', 'running tests'],
+    ['Bash', 'pnpm --filter=web run test:unit', 'running tests'],
+    ['Bash', './node_modules/.bin/vitest run', 'running tests'],
+    ['Bash', 'npx playwright test', 'running tests'],
+    ['Bash', 'uv run pytest -x', 'running tests'],
+    ['Bash', 'vitest --run', 'running tests'],
+    ['Bash', 'cat vitest.config.ts', 'running commands'],
+    ['Bash', 'pnpm add -D vitest', 'running commands'],
+    ['Bash', 'pip install pytest', 'running commands'],
+    ['Bash', 'rg jest src', 'running commands'],
+    ['Bash', 'pnpm --filter web build', 'running commands'],
     ['Bash', 'pnpm build', 'running commands'],
     ['Bash', 'cat contest.txt', 'running commands'],
     ['Bash', 'ls tests_old', 'running commands'],
@@ -67,13 +79,13 @@ describe('activityLine', () => {
         running('d', 'Read'),
         running('e', null),
       ]),
-    ).toBe('2 sessions running tests · 1 session editing');
+    ).toBe('2 sessions running tests\u00a0· 1 session editing');
   });
 
   it('breaks ties in a fixed order, not by the order sessions arrive in', () => {
     const sessions = [running('a', null), running('b', 'Read'), running('c', 'Edit')];
-    expect(activityLine(sessions)).toBe('1 session editing · 1 session reading');
-    expect(activityLine(sessions.toReversed())).toBe('1 session editing · 1 session reading');
+    expect(activityLine(sessions)).toBe('1 session editing\u00a0· 1 session reading');
+    expect(activityLine(sessions.toReversed())).toBe('1 session editing\u00a0· 1 session reading');
   });
 
   it('says so when nothing runs', () => {
