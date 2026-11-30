@@ -658,3 +658,52 @@ fn the_guards_helper_is_read_back() {
     }
     assert_eq!(guard_helper("#!/bin/sh\necho mine\n"), None);
 }
+
+/// Connect from a disk image or an App Translocation copy is refused: the hooks would run a
+/// helper that disappears. Nothing is written.
+#[test]
+fn connect_from_a_temporary_place_is_refused() {
+    for helper in [
+        "/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama",
+        "/private/var/folders/xy/T/AppTranslocation/0A1B/d/Nakama.app/Contents/MacOS/nakama",
+    ] {
+        let home = Home::new();
+        home.write_settings(&fixture("user-hooks.json"));
+        let original = home.read_settings();
+        let mut paths = home.paths.clone();
+        paths.helper = std::path::PathBuf::from(helper);
+        let integration = Integration::claude_code(&paths, None);
+        assert!(
+            matches!(
+                integration.plan(Action::Connect),
+                Err(InstallError::TemporaryLocation { ref path }) if path == &paths.helper
+            ),
+            "{helper}"
+        );
+        assert_eq!(home.read_settings(), original);
+        assert!(!home.paths.guard().exists());
+        assert!(!home.paths.support_dir.exists());
+    }
+}
+
+/// An app on an external drive's own Applications folder stays put: Connect and repair point the
+/// guard at it.
+#[test]
+fn an_app_in_an_external_drives_applications_is_not_temporary() {
+    let home = Home::new();
+    run(&home.claude_code(), Action::Connect);
+    let mut paths = home.paths.clone();
+    paths.helper =
+        std::path::PathBuf::from("/Volumes/External/Applications/Nakama.app/Contents/MacOS/nakama");
+    let external = Integration::claude_code(&paths, None);
+
+    // The guard's helper (in the test directory) does not exist, so repair moves it there.
+    let launch = external.repair_on_launch();
+    assert_eq!(launch.error, None);
+    assert_eq!(launch.repaired.len(), 1);
+    assert_eq!(
+        fs::read_to_string(home.paths.guard()).unwrap(),
+        guard_script(&paths.helper)
+    );
+    assert!(external.plan(Action::Connect).is_ok());
+}

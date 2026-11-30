@@ -73,11 +73,17 @@ pub fn runnable(helper: &Path) -> bool {
     std::fs::metadata(helper).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Whether `helper` is in a place that goes away: a mounted disk image (`/Volumes/…`) or a copy
-/// macOS made by App Translocation (`…/AppTranslocation/…`). Repair never points the guard there.
+/// Whether `helper` is in a place that goes away: a mounted disk image (`/Volumes/<image>/…`) or
+/// a copy macOS made by App Translocation (`…/AppTranslocation/…`). Neither Connect nor repair
+/// ever points the guard there. An app installed on an external drive's own Applications folder
+/// (`/Volumes/<drive>/Applications/…`) stays where it is, so it is not temporary.
 #[must_use]
 pub fn is_temporary_location(helper: &Path) -> bool {
-    helper.starts_with("/Volumes")
+    let mut parts = helper.components().map(std::path::Component::as_os_str);
+    let on_volume = parts.nth(1).is_some_and(|p| p == "Volumes")
+        && helper.has_root()
+        && parts.nth(1).is_none_or(|p| p != "Applications");
+    on_volume
         || helper
             .components()
             .any(|c| c.as_os_str() == "AppTranslocation")
@@ -162,6 +168,12 @@ impl Target for GuardTarget {
                 (Some(guard_script(&self.helper)), new_marker)
             }
             Action::Connect => {
+                // The hooks would run a helper that disappears with the disk image or the copy.
+                if is_temporary_location(&self.helper) {
+                    return Err(InstallError::TemporaryLocation {
+                        path: self.helper.clone(),
+                    });
+                }
                 let mut new_marker = TargetMarker::default();
                 new_marker.entries.insert(ENTRY.to_owned());
                 let created = !exists || marker.file(&self.path).created;
@@ -234,6 +246,34 @@ fi
 exit 0
 "#
         );
+    }
+
+    #[test]
+    fn temporary_locations_are_disk_images_and_translocated_copies() {
+        for (path, temporary) in [
+            ("/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama", true),
+            ("/Volumes/Nakama 1.0/Nakama.app/Contents/MacOS/nakama", true),
+            (
+                "/private/var/folders/xy/T/AppTranslocation/0A1B/d/Nakama.app/Contents/MacOS/nakama",
+                true,
+            ),
+            (
+                "/Volumes/External/Applications/Nakama.app/Contents/MacOS/nakama",
+                false,
+            ),
+            ("/Applications/Nakama.app/Contents/MacOS/nakama", false),
+            (
+                "/Users/me/Applications/Nakama.app/Contents/MacOS/nakama",
+                false,
+            ),
+            ("/Users/me/Volumes/x/nakama", false),
+        ] {
+            assert_eq!(
+                super::is_temporary_location(Path::new(path)),
+                temporary,
+                "{path}"
+            );
+        }
     }
 
     #[test]
