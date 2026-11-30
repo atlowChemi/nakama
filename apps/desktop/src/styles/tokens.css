@@ -51,6 +51,12 @@
   --color-primary-text: light-dark(#ffffff, #0e1014);
   --color-btn-bg: light-dark(#f1f3f6, #20242d);
 
+  /* Tooltips: a dark chip in light mode, a raised one in dark mode */
+  --color-tooltip-bg: light-dark(#14171c, #2a2f3a);
+  --color-tooltip-text: light-dark(#ffffff, #e9ebef);
+  --color-tooltip-border: light-dark(#14171c, #3a404c);
+  --shadow-overlay: 0 4px 16px light-dark(rgba(20, 23, 28, 0.18), rgba(0, 0, 0, 0.5));
+
   /* Focus ring: neutral, so it never reads as a status color */
   --color-focus-ring: var(--color-text);
 

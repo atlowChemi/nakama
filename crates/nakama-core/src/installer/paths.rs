@@ -24,28 +24,77 @@ pub struct Paths {
     /// The helper binary the guard script runs, inside the app bundle
     /// (`/Applications/Nakama.app/Contents/MacOS/nakama`).
     pub helper: PathBuf,
+    /// Claude Code's managed settings directory, `/Library/Application Support/ClaudeCode`
+    /// (`managed-settings.json` and `managed-settings.d/`). Read only ([`managed`]).
+    ///
+    /// [`managed`]: super::managed
+    pub managed_dir: PathBuf,
+    /// The `com.anthropic.claudecode` managed preferences plists, the per-user one first
+    /// (`/Library/Managed Preferences/<user>/`, then the device-wide one). Claude Code's docs name
+    /// only the domain; these are where macOS keeps managed preferences. Read only.
+    pub managed_preferences: Vec<PathBuf>,
 }
+
+/// Claude Code's managed settings directory on macOS.
+pub const MANAGED_DIR: &str = "/Library/Application Support/ClaudeCode";
+
+/// Where macOS keeps managed preferences.
+pub const MANAGED_PREFERENCES_DIR: &str = "/Library/Managed Preferences";
+
+/// The current user's short name, from the system (`id -un`), not from `$USER`, which any parent
+/// process may set. `None` when it cannot be read.
+fn user_name() -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8(output.stdout).ok()?;
+    let name = name.trim();
+    (output.status.success() && !name.is_empty() && !name.contains('/')).then(|| name.to_owned())
+}
+
+/// The managed preferences domain Claude Code reads, as a plist file name.
+pub const MANAGED_PREFERENCES_FILE: &str = "com.anthropic.claudecode.plist";
 
 impl Paths {
     /// The default layout under `home`: `~/.claude`, `~/.nakama` and the support directory.
+    ///
+    /// The system-wide managed settings are taken inside `home` too, at the paths they have under
+    /// `/` (`<home>/Library/Application Support/ClaudeCode`, `<home>/Library/Managed
+    /// Preferences/…`), so a test home or `NAKAMA_INSTALLER_HOME` never reads the real ones.
+    /// [`from_env`](Self::from_env) points them at the system.
     #[must_use]
     pub fn for_home(home: &Path, helper: PathBuf) -> Self {
+        let system = |path: &str| home.join(path.trim_start_matches('/'));
         Self {
             claude_config_dir: home.join(".claude"),
             nakama_dir: home.join(".nakama"),
             support_dir: home.join(DATA_DIR),
             helper,
+            managed_dir: system(MANAGED_DIR),
+            managed_preferences: vec![
+                system(MANAGED_PREFERENCES_DIR).join(MANAGED_PREFERENCES_FILE),
+            ],
         }
     }
 
     /// The real layout: the user's home, with `CLAUDE_CONFIG_DIR` honoured as Claude Code honours
-    /// it. `None` when the home directory is unknown.
+    /// it, and the system's managed settings. `None` when the home directory is unknown.
     #[must_use]
     pub fn from_env(helper: PathBuf) -> Option<Self> {
         let mut paths = Self::for_home(&std::env::home_dir()?, helper);
         if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
             paths.claude_config_dir = PathBuf::from(dir);
         }
+        paths.managed_dir = PathBuf::from(MANAGED_DIR);
+        let preferences = Path::new(MANAGED_PREFERENCES_DIR);
+        paths.managed_preferences = user_name()
+            .map(|user| preferences.join(user).join(MANAGED_PREFERENCES_FILE))
+            .into_iter()
+            .chain([preferences.join(MANAGED_PREFERENCES_FILE)])
+            .collect();
         Some(paths)
     }
 
@@ -65,5 +114,32 @@ impl Paths {
     #[must_use]
     pub fn markers_dir(&self) -> PathBuf {
         self.support_dir.join("installer")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{MANAGED_PREFERENCES_FILE, Paths, user_name};
+
+    #[test]
+    fn the_user_name_comes_from_the_system() {
+        let name = user_name().expect("id -un answers");
+        assert!(!name.is_empty() && !name.contains('/'));
+    }
+
+    /// A test home never points at the system's managed settings.
+    #[test]
+    fn a_home_keeps_the_managed_settings_inside_it() {
+        let home = Path::new("/tmp/nakama-test-home");
+        let paths = Paths::for_home(home, PathBuf::from("/x/nakama"));
+        assert!(paths.managed_dir.starts_with(home));
+        assert_eq!(
+            paths.managed_preferences,
+            [home
+                .join("Library/Managed Preferences")
+                .join(MANAGED_PREFERENCES_FILE)]
+        );
     }
 }

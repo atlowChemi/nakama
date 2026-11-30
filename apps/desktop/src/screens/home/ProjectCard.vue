@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Tooltip from '../../components/tooltip/Tooltip.vue';
 import { sessionId } from '../../sessions/useSessions';
 import { hiddenEndedText, type Project } from './projects';
 import SessionRow from './SessionRow.vue';
@@ -11,14 +12,17 @@ defineProps<{ project: Project }>();
     <header class="project-head">
       <div class="project-names">
         <h3 class="project-name" data-test="project-name">{{ project.name }}</h3>
-        <span
+        <Tooltip
           v-if="project.path"
-          class="project-path"
-          :title="project.path"
-          data-test="project-path"
+          v-slot="tip"
+          :text="project.path"
+          mode="redundant"
+          only-when-truncated
         >
-          {{ project.path }}
-        </span>
+          <span :ref="tip.trigger" class="project-path" data-test="project-path">
+            {{ project.path }}
+          </span>
+        </Tooltip>
       </div>
       <span class="project-summary" data-test="project-summary">{{ project.summary }}</span>
     </header>

@@ -2153,6 +2153,7 @@ name = "nakama-core"
 version = "0.0.0"
 dependencies = [
  "nakama-schema",
+ "plist",
  "rusqlite",
  "rustix",
  "serde",

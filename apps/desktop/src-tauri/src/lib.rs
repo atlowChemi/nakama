@@ -61,12 +61,24 @@ pub fn run() {
             builder.mount_events(app);
             let installer = installer::Installer::from_env().map(std::sync::Arc::new);
             // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
-            // Disconnect item.
-            let state = installer
-                .as_ref()
-                .map_or(installer::ConnectionState::Error, |i| i.status().state);
-            if let Err(error) = installer::menu::install(app.handle(), state) {
+            // Disconnect item. It shows Connect until the launch check reports the state.
+            if let Err(error) =
+                installer::menu::install(app.handle(), installer::ConnectionState::NotConnected)
+            {
                 tracing::warn!(%error, "could not set the app menu");
+            }
+            // Verify and repair on launch (INS-4), off the main thread: startup never waits.
+            if let Some(installer) = &installer {
+                let handle = app.handle().clone();
+                let check = installer::spawn_launch_check(std::sync::Arc::clone(installer), move |status| {
+                    installer::announce(&handle, status);
+                });
+                if let Err(error) = check {
+                    // Without its thread, read the state here once (no repair), so the menu does
+                    // not stay on Connect.
+                    tracing::warn!(%error, "could not start the installer's launch check");
+                    installer::menu::update(app.handle(), installer.status().state);
+                }
             }
             app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {

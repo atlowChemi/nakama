@@ -1,12 +1,12 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import App from './App.vue';
 import { type ConfirmOutcome, type ConnectionStatus, events } from './bindings';
 import { CONNECTED_NOTICE } from './navigation';
 import { connectReview, disconnectReview, status } from './screens/connect/fixtures';
-import { axeViolations, rootElement } from './test-utils/axe';
+import { mountApp } from './test-utils/app';
+import { axeViolations } from './test-utils/axe';
 
 let wrapper: VueWrapper | null = null;
 let cancelled: unknown[] = [];
@@ -42,8 +42,7 @@ function mockBackend(state: () => ConnectionStatus): void {
 }
 
 async function render(): Promise<VueWrapper> {
-  wrapper = mount(App, { attachTo: document.body });
-  await flushPromises();
+  ({ wrapper } = await mountApp());
   return wrapper;
 }
 
@@ -69,7 +68,7 @@ describe('App', () => {
     const view = await render();
 
     expect(view.find('[data-test="projects-empty"]').text()).toContain('Nothing connected');
-    expect(await axeViolations(rootElement(view))).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
     await view.find('[data-test="connect-claude-code"]').trigger('click');
     await flushPromises();
     expect(view.find('main h1').text()).toBe('Connect Claude Code');
@@ -95,7 +94,7 @@ describe('App', () => {
     await events.connectionMenuPicked.emit({ action: 'disconnect' });
     await flushPromises();
     expect(document.querySelector('[data-test="disconnect-dialog"]')).not.toBeNull();
-    expect(view.find('main').attributes('inert')).toBeDefined();
+    expect(view.find('.shell').attributes('inert')).toBeDefined();
     await view.find('[data-test="cancel"]').trigger('click');
     expect(document.querySelector('[data-test="disconnect-dialog"]')).toBeNull();
 

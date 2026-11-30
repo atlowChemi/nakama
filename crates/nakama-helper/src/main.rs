@@ -15,6 +15,8 @@
 
 mod deadline;
 mod hook;
+#[cfg(debug_assertions)]
+mod probe;
 mod timeout;
 mod transport;
 
@@ -36,10 +38,17 @@ fn main() {
         None
     };
     // The watchdog's limit depends on the hook, so it starts once the arguments are read.
-    start_watchdog(Budgets::for_hook(hook_name.as_deref()).watchdog);
+    let budgets = Budgets::for_hook(hook_name.as_deref());
+    start_watchdog(budgets.watchdog);
 
     if let Some(hook_name) = hook_name {
+        // Debug builds only: a probe capture, when its folder exists (see `probe`).
+        #[cfg(debug_assertions)]
+        probe::start(&hook_name);
         hook::run(&hook_name);
+        // Within this run's watchdog, which depends on the hook.
+        #[cfg(debug_assertions)]
+        probe::finish(budgets.watchdog);
     }
     process::exit(0);
 }

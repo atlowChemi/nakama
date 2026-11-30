@@ -144,6 +144,19 @@ button[aria-disabled='true'] {
   text-decoration-line: none;
 }
 
+/* Q31: drawn 36 px tall as designed, with a 44 px hit area. This sits on the padding box, inside
+   the 1 px border, so it reaches 5 px past it above and below: 34 + 2 * 5 = 44. Only vertically,
+   so buttons side by side never share a target. */
+.btn {
+  position: relative;
+}
+
+.btn::before {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
+}
+
 .btn-primary {
   border-color: transparent;
   background: var(--color-primary-bg);
@@ -158,6 +171,11 @@ button[aria-disabled='true'] {
 
 :focus:not(:focus-visible) {
   outline: none;
+}
+
+/* Holds only tooltips (see tooltipHost): no box of its own, so it never adds a gap or a row. */
+[data-tooltip-layer] {
+  display: contents;
 }
 
 .visually-hidden {

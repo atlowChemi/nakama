@@ -131,14 +131,35 @@ pub(crate) fn commit(
         _ => {}
     }
     let target = &before.resolved;
+    // Right before the rename or removal, the file must still be as the plan read it: another
+    // program (Claude Code migrating its settings as it starts, Q38) may have written it since the
+    // caller compared, during the backup and the syncs. Then nothing replaces its write.
+    let changed = std::cell::Cell::new(false);
+    let mut last_check = |temp: &Path| -> io::Result<()> {
+        hook(temp)?;
+        if read(path).ok().as_ref() != Some(before) {
+            changed.set(true);
+            return Err(io::Error::other("changed since the plan"));
+        }
+        Ok(())
+    };
+    let error = |error: io::Error| {
+        if changed.get() {
+            InstallError::Changed {
+                path: path.to_owned(),
+            }
+        } else {
+            InstallError::io(path)(error)
+        }
+    };
     let Some((bytes, mode)) = after else {
-        hook(target).map_err(InstallError::io(path))?;
+        last_check(target).map_err(error)?;
         return remove_if_present(target);
     };
     if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
         create_dir(dir).map_err(InstallError::io(dir))?;
     }
-    write_atomic(target, bytes, mode, hook).map_err(InstallError::io(path))
+    write_atomic(target, bytes, mode, &mut last_check).map_err(error)
 }
 
 fn remove_if_present(path: &Path) -> Result<(), InstallError> {

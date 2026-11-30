@@ -108,6 +108,7 @@ const PAIRS: Pair[] = [
     ),
   ),
   { text: 'primary-text', background: 'primary-bg', label: 'primary-bg' },
+  { text: 'tooltip-text', background: 'tooltip-bg', label: 'tooltip-bg' },
   // Selected filter chips invert: page background as text on a text-colored chip.
   { text: 'bg', background: 'text', label: 'text (selected chip)' },
 ];
@@ -140,6 +141,9 @@ describe('design tokens', () => {
       'primary-bg',
       'primary-text',
       'btn-bg',
+      'tooltip-bg',
+      'tooltip-text',
+      'tooltip-border',
     ];
     for (const theme of ['light', 'dark'] as const) {
       expect([...tokens[theme].keys()].toSorted()).toEqual(expected.toSorted());

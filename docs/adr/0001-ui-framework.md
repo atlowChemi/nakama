@@ -79,8 +79,13 @@ Vue 3 with TypeScript, using single-file components and the Composition API.
     add a second linter against the oxlint convention, so it needs its own decision.
 - **Testing** uses Vitest with Vue Test Utils for components, and the same axe checks as every
   screen (PRD 06).
-- **Routing and state** (for example Vue Router and plain composables or Pinia) are chosen in FND-3,
-  keeping state close to the typed Tauri events.
+- **Routing and state** (for example Vue Router and plain composables or Pinia) were left open by
+  FND-3. SHL-2 chose:
+  - **Vue Router 4** with hash history. Routes are fragments of the app's one page
+    (`#/agents/<source>/<id>`), so the popover, notifications and search open them by name.
+  - **v4, not v5:** v5 adds file-based-routing build tooling as runtime dependencies the app does
+    not use. The API is the same, so moving later is a version bump.
+  - **State** stays in plain composables beside the typed Tauri events.
 - **Vapor Mode.** Vue 3.6's Vapor Mode compiles components to direct DOM updates without a virtual
   DOM (similar to Solid), opt in per component with `<script setup vapor>`, and mixes with ordinary
   components. It suits Nakama's hot paths: Home's live lists, the Agents list and long

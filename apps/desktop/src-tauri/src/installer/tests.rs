@@ -45,7 +45,18 @@ impl Home {
     }
 
     fn installer(&self) -> Installer {
-        let helper = PathBuf::from("/Applications/Nakama.app/Contents/MacOS/nakama");
+        self.installer_with(PathBuf::from(
+            "/Applications/Nakama.app/Contents/MacOS/nakama",
+        ))
+    }
+
+    /// An installer whose helper is in this test's directory and does not exist: the launch
+    /// check's view of a guard never depends on what is installed on the machine.
+    fn installer_here(&self) -> Installer {
+        self.installer_with(self.dir.path().join("Nakama.app/Contents/MacOS/nakama"))
+    }
+
+    fn installer_with(&self, helper: PathBuf) -> Installer {
         let paths = Paths::for_home(&self.home, helper);
         for path in [
             &paths.claude_config_dir,
@@ -473,7 +484,7 @@ fn committed_review_fixture_is_up_to_date() {
 /// Connects `home` with the `user-hooks.json` fixture and returns the installer.
 fn connected(home: &Home) -> Installer {
     fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
-    let installer = home.installer();
+    let installer = home.installer_here();
     let review = installer.preview(ReviewAction::Connect).unwrap();
     assert_eq!(
         applied(installer.confirm(&review.id).unwrap()),
@@ -557,10 +568,7 @@ fn a_confirm_that_fails_halfway_announces_the_new_status() {
         .status_after(&result)
         .expect("a failed write is announced");
     assert_eq!(status.state, ConnectionState::NeedsRepair);
-    assert_eq!(
-        super::menu::item_for(status.state),
-        ReviewAction::Disconnect
-    );
+    assert!(super::menu::items_for(status.state).contains(&ReviewAction::Disconnect));
 
     let expired = installer.confirm(&review.id);
     assert_eq!(
@@ -627,4 +635,340 @@ fn a_dev_build_on_the_real_home_warns_on_every_review() {
             format!("~/{}/installer", nakama_core::store::DATA_DIR)
         );
     }
+}
+
+/// `home`'s installer with the helper somewhere else: the app moved since Connect.
+fn moved(home: &Home) -> Installer {
+    let helper = home
+        .dir
+        .path()
+        .join("Applications/Moved.app/Contents/MacOS/nakama");
+    Installer::new(home.home.clone(), Paths::for_home(&home.home, helper))
+}
+
+/// The app moved: the launch check repairs the guard script, and the status it ends with says
+/// which file it repaired, with `~`.
+#[test]
+fn the_launch_check_repairs_a_moved_app_and_reports_it() {
+    let home = Home::new();
+    connected(&home);
+    let installer = moved(&home);
+    assert_eq!(installer.status().state, ConnectionState::NeedsRepair);
+    assert_eq!(installer.status().launch, None, "not checked yet");
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected);
+    let launch = status.launch.expect("checked");
+    assert_eq!(launch.repaired, ["~/.nakama/bin/nakama-hook"]);
+    assert_eq!(launch.problem, None);
+    assert!(
+        home.path("~/.nakama/bin/nakama-hook.nakama-backup")
+            .exists()
+    );
+    assert_eq!(installer.settled_status().launch, Some(launch));
+}
+
+/// An entry the user removed is listed in the status and not re-added by the launch check.
+#[test]
+fn the_status_lists_entries_the_user_removed() {
+    let home = Home::new();
+    let installer = connected(&home);
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.settings()).unwrap()).unwrap();
+    value["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("Notification");
+    let edited = serde_json::to_string_pretty(&value).unwrap();
+    fs::write(home.settings(), &edited).unwrap();
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(status.removed, ["Notification"]);
+    assert_eq!(status.launch.unwrap().repaired, Vec::<String>::new());
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), edited);
+}
+
+/// A guard script the user replaced is not repaired: the status says why, naming the file with
+/// `~`, and nothing is written.
+#[test]
+fn the_launch_check_reports_a_file_it_would_not_repair() {
+    let home = Home::new();
+    let installer = connected(&home);
+    let guard = home.path("~/.nakama/bin/nakama-hook");
+    fs::write(&guard, "#!/bin/sh\nexit 0\n").unwrap();
+    let files = home.files();
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::NeedsRepair);
+    let problem = status.launch.unwrap().problem.expect("a problem");
+    assert!(
+        problem.starts_with("~/.nakama/bin/nakama-hook is not as Nakama left it"),
+        "{problem}"
+    );
+    assert_eq!(home.files(), files, "nothing written");
+}
+
+/// App startup never waits for the launch check: `spawn_launch_check` returns while the check is
+/// still waiting (here, for a confirm holding the write lock), and the status reaches `done` once
+/// it ran.
+#[test]
+fn the_launch_check_never_blocks_startup() {
+    let home = Home::new();
+    connected(&home);
+    let installer = std::sync::Arc::new(moved(&home));
+    let (send, receive) = std::sync::mpsc::channel();
+
+    let writing = installer.lock();
+    let check = super::spawn_launch_check(std::sync::Arc::clone(&installer), move |status| {
+        send.send(status).unwrap();
+    })
+    .unwrap();
+    assert!(
+        receive
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "the check waits for the write in progress"
+    );
+    assert!(!check.is_finished());
+    drop(writing);
+
+    let status = receive
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    check.join().unwrap();
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(
+        status.launch.unwrap().repaired,
+        ["~/.nakama/bin/nakama-hook"]
+    );
+}
+
+/// `installer_status` waits while a write holds the lock (the launch check holds it from app
+/// start), so the first status the webview reads already has the check's result.
+#[test]
+fn the_status_command_waits_for_a_write_in_progress() {
+    use tauri::Manager;
+
+    let home = Home::new();
+    connected(&home);
+    let installer = std::sync::Arc::new(moved(&home));
+    let app = tauri::test::mock_app();
+    app.manage(super::InstallerState(Some(std::sync::Arc::clone(
+        &installer,
+    ))));
+    let writing = installer.lock();
+    let handle = app.handle().clone();
+    let status = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(super::installer_status(handle.state()))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!status.is_finished(), "the command waits");
+    drop(writing);
+    assert!(status.join().unwrap().is_ok());
+}
+
+/// A development build on the real home never repairs at launch: it moves nothing to its own
+/// helper, says why, and leaves the user to Connect from it, which warns.
+#[test]
+fn a_dev_build_on_the_real_home_never_repairs_at_launch() {
+    let home = Home::new();
+    connected(&home);
+    let dev = moved(&home).warning_dev_build(true);
+    let files = home.files();
+
+    let status = dev.check_on_launch();
+    assert_eq!(home.files(), files, "nothing written");
+    assert_eq!(status.state, ConnectionState::NeedsRepair);
+    let launch = status.launch.unwrap();
+    assert!(launch.repaired.is_empty());
+    assert_eq!(launch.problem.as_deref(), Some(super::DEV_BUILD_NO_REPAIR));
+    assert!(
+        dev.preview(ReviewAction::Connect)
+            .unwrap()
+            .dev_warning
+            .is_some()
+    );
+}
+
+/// The guard runs another build that still works: the launch check leaves it and says so.
+#[test]
+fn hooks_on_another_working_build_are_reported_not_moved() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let installer = connected(&home);
+    drop(installer);
+    // `connected` used the /Applications helper path; make "this" build another one, and give
+    // the guard a helper that exists.
+    let other = home.dir.path().join("Other.app/Contents/MacOS/nakama");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    let guard = home.path("~/.nakama/bin/nakama-hook");
+    fs::write(&guard, nakama_core::installer::guard_script(&other)).unwrap();
+    let files = home.files();
+
+    let status = moved(&home).check_on_launch();
+    assert_eq!(home.files(), files, "nothing written");
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(status.notices.len(), 1);
+    assert!(status.notices[0].starts_with("Claude Code’s hooks run another Nakama build"));
+}
+
+/// A file that keeps changing gets its own words, not the review's "changed since the preview".
+#[test]
+fn a_file_that_kept_changing_is_worded_for_the_launch() {
+    let error = nakama_core::installer::InstallError::Changed {
+        path: PathBuf::from("/x/.claude/settings.json"),
+    };
+    // The core's wording is for the review screen; the launch check words it itself.
+    assert!(error.to_string().contains("since the preview"));
+    let home = Home::new();
+    let text = super::launch_problem(error, &home.home);
+    assert!(
+        text.contains("kept changing while Nakama repaired it"),
+        "{text}"
+    );
+}
+
+/// Writes `text` at `path` in the home, creating its folder.
+fn put(home: &Home, display: &str, text: &str) {
+    let path = home.path(display);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// AC-6: with `allowManagedHooksOnly` in the managed settings, the Connect preview fails with a
+/// message naming the file, nothing is written, and the status lists the block. Disconnect still
+/// previews.
+#[test]
+fn managed_settings_block_connect_and_write_nothing() {
+    let home = Home::new();
+    fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
+    put(
+        &home,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json",
+        r#"{"allowManagedHooksOnly": true}"#,
+    );
+    let installer = home.installer();
+    let files = home.files();
+
+    let error = installer.preview(ReviewAction::Connect).unwrap_err();
+    assert_eq!(error.kind, InstallerErrorKind::HooksBlocked);
+    assert_eq!(
+        error.message,
+        "Claude Code is managed: ~/Library/Application Support/ClaudeCode/managed-settings.json \
+         sets allowManagedHooksOnly, so only hooks your organization deploys run. Nakama’s hooks \
+         would not run, so nothing was connected."
+    );
+    assert_eq!(home.files(), files, "nothing written");
+
+    let status = installer.status();
+    assert_eq!(status.state, ConnectionState::NotConnected);
+    assert_eq!(status.blocked.len(), 1);
+    assert_eq!(
+        status.blocked[0].reason,
+        super::HooksBlockedReason::ManagedHooksOnly
+    );
+    assert_eq!(
+        status.blocked[0].source,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json"
+    );
+    assert!(installer.preview(ReviewAction::Disconnect).is_ok());
+}
+
+/// The user's own `disableAllHooks`, set after Connect: the integration stays connected, and its
+/// status flags it.
+#[test]
+fn a_block_after_connect_is_flagged_in_the_status() {
+    let home = Home::new();
+    let installer = connected(&home);
+    assert!(installer.status().blocked.is_empty());
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.settings()).unwrap()).unwrap();
+    value["disableAllHooks"] = serde_json::Value::Bool(true);
+    fs::write(
+        home.settings(),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(
+        status.blocked[0].reason,
+        super::HooksBlockedReason::DisabledByUser
+    );
+    assert_eq!(
+        status.blocked[0].message,
+        "~/.claude/settings.json sets disableAllHooks, so Claude Code runs no hooks."
+    );
+}
+
+/// A managed settings file Claude Code cannot parse shows in the status's notices: Claude Code
+/// will not start with it.
+#[test]
+fn an_unparseable_managed_file_is_a_notice() {
+    let home = Home::new();
+    put(
+        &home,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json",
+        "{\"allowManagedHooksOnly\": tr",
+    );
+    let status = home.installer().status();
+    assert!(status.blocked.is_empty());
+    assert_eq!(status.notices.len(), 1);
+    assert!(
+        status.notices[0].starts_with(
+            "Claude Code cannot read its managed settings in \
+             ~/Library/Application Support/ClaudeCode/managed-settings.json"
+        ),
+        "{}",
+        status.notices[0]
+    );
+}
+
+/// `strictPluginOnlyCustomization` covering hooks blocks Connect too, with its own reason.
+#[test]
+fn plugin_only_customization_blocks_connect() {
+    let home = Home::new();
+    put(
+        &home,
+        "~/Library/Application Support/ClaudeCode/managed-settings.json",
+        r#"{"strictPluginOnlyCustomization": ["hooks"]}"#,
+    );
+    let installer = home.installer();
+    let error = installer.preview(ReviewAction::Connect).unwrap_err();
+    assert_eq!(error.kind, InstallerErrorKind::HooksBlocked);
+    assert!(
+        error.message.contains("strictPluginOnlyCustomization"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        installer.status().blocked[0].reason,
+        super::HooksBlockedReason::PluginOnly
+    );
+}
+
+/// Connect from a disk image is refused before any review: the error says to move Nakama to
+/// Applications, and nothing is written.
+#[test]
+fn connect_from_a_disk_image_is_refused() {
+    let home = Home::new();
+    fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
+    let installer = home.installer_with(PathBuf::from(
+        "/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama",
+    ));
+    let files = home.files();
+    let error = installer.preview(ReviewAction::Connect).unwrap_err();
+    assert_eq!(error.kind, InstallerErrorKind::TemporaryLocation);
+    assert_eq!(
+        error.message,
+        "Nakama is running from a temporary location \
+         (/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama); move it to Applications first, then \
+         connect from there"
+    );
+    assert_eq!(home.files(), files);
 }

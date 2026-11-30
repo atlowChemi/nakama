@@ -37,7 +37,9 @@ const { items, toggle } = useUnfold(
       </component>
       <p class="diff-backup" data-test="diff-backup">{{ backupText(file) }}</p>
     </header>
-    <div class="diff-scroll">
+    <!-- Long lines scroll sideways: focusable, so the keyboard can scroll it too (axe
+         scrollable-region-focusable, found in WebKit inside the shell). -->
+    <div class="diff-scroll" tabindex="0" role="group" :aria-labelledby="headingId">
       <table class="diff-table" data-test="diff-table">
         <caption class="visually-hidden">
           Changes to

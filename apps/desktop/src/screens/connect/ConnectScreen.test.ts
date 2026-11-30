@@ -6,7 +6,7 @@ import type { ConfirmOutcome, InstallerError, Review } from '../../bindings';
 import { axeViolations, rootElement } from '../../test-utils/axe';
 import ConnectScreen from './ConnectScreen.vue';
 import { connectReview, DEV_WARNING, status } from './fixtures';
-import { countsText } from './review';
+import { BLOCKED_HINT, BLOCKED_TITLE, countsText, TEMPORARY_HINT, TEMPORARY_TITLE } from './review';
 
 interface Calls {
   preview: unknown[];
@@ -232,6 +232,58 @@ describe('ConnectScreen', () => {
     expect(calls.preview).toHaveLength(2);
   });
 
+  it('blocks Connect when Claude Code would not run Nakama’s hooks', async () => {
+    const message =
+      'Claude Code is managed: ~/Library/Application Support/ClaudeCode/managed-settings.json sets allowManagedHooksOnly, so only hooks your organization deploys run. Nakama’s hooks would not run, so nothing was connected.';
+    const calls = mockInstaller({
+      previewError: {
+        kind: 'hooks_blocked',
+        message,
+        path: '~/Library/Application Support/ClaudeCode/managed-settings.json',
+      },
+    });
+    const view = await render();
+    const error = view.find('[data-test="error"]');
+    expect(error.find('[data-test="blocked"]').text()).toBe(BLOCKED_TITLE);
+    expect(error.text()).toContain(message);
+    expect(error.text()).toContain(BLOCKED_HINT);
+    const connect = view.find('[data-test="connect"]');
+    expect(connect.attributes('disabled')).toBeDefined();
+    await connect.trigger('click');
+    await flushPromises();
+    expect(calls.confirm).toEqual([]);
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+
+    const check = error.find('button');
+    expect(check.text()).toBe('Check again');
+    await check.trigger('click');
+    await flushPromises();
+    expect(calls.preview).toHaveLength(2);
+  });
+
+  it('refuses to connect from a temporary location, with no retry', async () => {
+    const calls = mockInstaller({
+      previewError: {
+        kind: 'temporary_location',
+        message:
+          'Nakama is running from a temporary location (/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama); move it to Applications first, then connect from there',
+        path: '/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama',
+      },
+    });
+    const view = await render();
+    const error = view.find('[data-test="error"]');
+    expect(error.find('[data-test="temporary"]').text()).toBe(TEMPORARY_TITLE);
+    expect(error.text()).toContain('move it to Applications first');
+    expect(error.text()).toContain(TEMPORARY_HINT);
+    expect(error.find('button').exists()).toBe(false);
+    const connect = view.find('[data-test="connect"]');
+    expect(connect.attributes('disabled')).toBeDefined();
+    await connect.trigger('click');
+    await flushPromises();
+    expect(calls.confirm).toEqual([]);
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
   it('says so when there is nothing to change', async () => {
     mockInstaller({
       preview: () => ({ ...connectReview(), files: [], added: 0, removed: 0, empty: true }),
@@ -327,6 +379,7 @@ describe('ConnectScreen', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
+  // CPU-bound: axe over both themes takes several seconds on a slow runner.
   it('passes axe in both themes, folded and unfolded', async () => {
     mockInstaller();
     const view = await render();
@@ -334,5 +387,5 @@ describe('ConnectScreen', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
     await view.find('[data-test="diff-fold"] button').trigger('click');
     expect(await axeViolations(rootElement(view))).toEqual([]);
-  });
+  }, 20_000);
 });

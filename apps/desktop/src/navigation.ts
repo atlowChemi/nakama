@@ -1,13 +1,11 @@
-import { nextTick, type Ref, ref } from 'vue';
+import { getCurrentScope, nextTick, onScopeDispose, type Ref, ref } from 'vue';
+import type { Router } from 'vue-router';
 
 import { events } from './bindings';
 import { listenInScope } from './installer/connection';
-
-/** The views the window shows until SHL-2 adds the shell and its routes. */
-export type View = 'home' | 'connect';
+import { ROUTES } from './shell/router';
 
 export interface Navigation {
-  readonly view: Readonly<Ref<View>>;
   /** Whether the Disconnect confirmation is open. */
   readonly disconnecting: Readonly<Ref<boolean>>;
   /** A short message for Home after Connect or Disconnect; null when there is none. */
@@ -31,16 +29,15 @@ export const DISCONNECTED_NOTICE =
   'Claude Code is disconnected. Nakama’s hooks and guard script are removed.';
 
 /**
- * The window's minimal navigation: Home, or the Connect review screen, and the Disconnect
- * confirmation over Home. Temporary, like its entry points (Home's empty state and the app menu,
- * through `connection_menu_picked`): SHL-2 brings the router and sidebar, INS-7a moves Connect and
- * Disconnect into Settings.
+ * The Connect and Disconnect flows on top of the router: the Connect review is the `connect` route,
+ * and the Disconnect confirmation opens over whatever screen is shown. They are reached from the
+ * sidebar's footer, Home's empty state and the app menu (through `connection_menu_picked`) until
+ * INS-7a moves them into Settings › Integrations.
  *
  * Only one review is open at a time: the backend keeps only the newest preview, so opening one
- * closes the other (whose preview is dropped), and neither opens while a confirm runs.
+ * closes the other (whose preview is dropped), and nothing leaves the review while a confirm runs.
  */
-export function useNavigation(): Navigation {
-  const view = ref<View>('home');
+export function useNavigation(router: Router): Navigation {
   const disconnecting = ref(false);
   const notice = ref<string | null>(null);
   let busy = false;
@@ -50,14 +47,17 @@ export function useNavigation(): Navigation {
     if (busy) return;
     disconnecting.value = false;
     notice.value = null;
-    view.value = 'connect';
+    void router.push({ name: ROUTES.connect });
   }
 
   function openDisconnect(): void {
     if (busy) return;
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     notice.value = null;
-    view.value = 'home';
+    // Leaving the review drops its preview, which the backend would replace anyway.
+    if (router.currentRoute.value.name === ROUTES.connect) {
+      void router.replace({ name: ROUTES.home });
+    }
     disconnecting.value = true;
   }
 
@@ -72,6 +72,19 @@ export function useNavigation(): Navigation {
     });
   }
 
+  // The review stays open until a running confirm reports its outcome.
+  const stopGuard = router.beforeEach((_to, from) => !(busy && from.name === ROUTES.connect));
+  // A notice belongs to the Home it was shown on.
+  const stopAfter = router.afterEach((to, _from, failure) => {
+    if (!failure && to.name !== ROUTES.home) notice.value = null;
+  });
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      stopGuard();
+      stopAfter();
+    });
+  }
+
   listenInScope(() =>
     events.connectionMenuPicked.listen((event) => {
       if (event.payload.action === 'connect') openConnect();
@@ -80,7 +93,6 @@ export function useNavigation(): Navigation {
   );
 
   return {
-    view,
     disconnecting,
     notice,
     openConnect,
@@ -88,8 +100,8 @@ export function useNavigation(): Navigation {
     closeDisconnect,
     home: (message = null) => {
       busy = false;
-      view.value = 'home';
       notice.value = message;
+      void router.push({ name: ROUTES.home });
     },
     dismissNotice: () => {
       notice.value = null;

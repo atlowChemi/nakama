@@ -6,6 +6,7 @@
 
 mod connect;
 mod guard_script;
+mod managed;
 mod repair;
 mod review;
 mod safety;
@@ -44,7 +45,11 @@ impl Home {
             &self.paths.nakama_dir,
             &self.paths.support_dir,
             &self.paths.helper,
-        ] {
+            &self.paths.managed_dir,
+        ]
+        .into_iter()
+        .chain(&self.paths.managed_preferences)
+        {
             assert!(
                 path.starts_with(root),
                 "{} escapes the test home",
