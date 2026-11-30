@@ -97,6 +97,8 @@ fn read_payload() -> Option<HookPayload> {
         io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
     })?
     .ok()?;
+    #[cfg(debug_assertions)]
+    crate::probe::record_stdin(&bytes);
     parse_payload(&mut bytes)
 }
 

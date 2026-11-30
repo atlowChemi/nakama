@@ -15,6 +15,8 @@
 
 mod deadline;
 mod hook;
+#[cfg(debug_assertions)]
+mod probe;
 mod timeout;
 mod transport;
 
@@ -36,7 +38,12 @@ fn main() {
     if args.next().is_some_and(|command| command == "hook")
         && let Some(hook_name) = args.next().and_then(|name| name.into_string().ok())
     {
+        // Debug builds only: a probe capture, when its folder exists (see `probe`).
+        #[cfg(debug_assertions)]
+        probe::start(&hook_name);
         hook::run(&hook_name);
+        #[cfg(debug_assertions)]
+        probe::finish(deadline::budget(HARD_DEADLINE));
     }
     process::exit(0);
 }
