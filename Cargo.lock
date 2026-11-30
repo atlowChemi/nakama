@@ -2188,11 +2188,16 @@ name = "nakama-helper"
 version = "0.0.0"
 dependencies = [
  "nakama-core",
+ "nakama-proc",
  "nakama-schema",
  "serde",
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "nakama-proc"
+version = "0.0.0"
 
 [[package]]
 name = "nakama-schema"

@@ -115,9 +115,9 @@ fn envelope() -> Envelope {
     Envelope {
         id: "00000000000000000000000000000001".into(),
         timestamp: Timestamp::from_micros(1_764_400_000_000_000),
-        pid: 4242,
         origin: Origin {
             tool: ReportingTool::ClaudeCode,
+            pid: 4242,
             project_dir: Some("/work/project".into()),
             host_session_id: Some("local_00000000-0000-4000-8000-000000000001".into()),
             host_title: Some("Fix flaky test".into()),
@@ -770,6 +770,35 @@ fn reads_grok_camel_case_payloads() {
     assert!(summary.starts_with("ls -la"), "{summary}");
     assert!(!summary.contains("PRIVATE"), "{summary}");
 
-    // The same field under both names is not read, so neither can stand in for the other.
-    assert!(parse_payload(&mut br#"{"session_id": "a", "sessionId": "b"}"#.to_vec()).is_none());
+    // Both forms: the event still goes out, and the snake_case form wins.
+    let event = map_json(
+        "PreToolUse",
+        &json!({
+            "session_id": "snake-session",
+            "sessionId": "camel-session",
+            "tool_name": "Read",
+            "toolName": "Bash",
+            "tool_input": {"file_path": "/work/a.txt"},
+            "toolInput": {"command": "PRIVATE"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(event.session.id, "snake-session");
+    let EventBody::ToolStarted(body) = event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(body.tool_name, "Read");
+    assert_eq!(body.summary.as_deref(), Some("/work/a.txt"));
+
+    // A camelCase field fills in only the snake_case one that is missing.
+    let event = map_json(
+        "PreToolUse",
+        &json!({"session_id": "snake-session", "toolName": "Bash", "toolInput": {"command": "ls"}}),
+    )
+    .unwrap();
+    assert_eq!(event.session.id, "snake-session");
+    let EventBody::ToolStarted(body) = event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(body.tool_name, "Bash");
 }

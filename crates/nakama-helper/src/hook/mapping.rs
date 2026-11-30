@@ -48,9 +48,8 @@ pub struct Envelope {
     pub id: String,
     /// When the helper saw the hook.
     pub timestamp: Timestamp,
-    /// The agent's PID: the helper's parent (PRD 04 FR-5).
-    pub pid: u32,
-    /// The tool that ran the hook and the environment it forwards: project folder
+    /// The tool that ran the hook, the agent's PID (PRD 04 FR-5) and the environment it
+    /// forwards: project folder
     /// (`CLAUDE_PROJECT_DIR`, PRD 04 FR-5a), host session id and title ([`desktop`]), the
     /// session that started it, and the inbox socket when it is the agent's (FR-6, FR-14).
     /// Decided in [`super::guards`] (spec question Q28).
@@ -79,6 +78,10 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         last_message_preview,
         error,
         reason,
+        // Already moved into the `snake_case` fields ([`HookPayload::with_camel_case`]).
+        camel_session_id: _,
+        camel_tool_name: _,
+        camel_tool_input: _,
     } = payload;
     let session_id = session_id?;
     let body = match hook_name {
@@ -156,10 +159,10 @@ fn event(
     let Envelope {
         id,
         timestamp,
-        pid,
         origin:
             Origin {
                 tool,
+                pid,
                 project_dir,
                 host_session_id,
                 host_title,

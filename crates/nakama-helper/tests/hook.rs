@@ -93,6 +93,23 @@ fn helper(args: &[&str], home: &Path, socket: Option<&Path>) -> Command {
     command
 }
 
+/// `script` run by `sh -c`, with `$0` the helper and [`helper`]'s environment: a hook command that
+/// does not `exec` the helper.
+fn in_shell(script: &str, home: &Path, socket: &Path) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", script, BINARY])
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CLAUDE_PID", std::process::id().to_string())
+        .env("NAKAMA_SOCKET", socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// `command` run as another tool runs a hook it imported from Claude Code: no `CLAUDE_PID`.
 fn not_claude_code(mut command: Command) -> Command {
     command.env_remove("CLAUDE_PID");
@@ -978,4 +995,56 @@ fn a_scrubbed_environment_still_forwards() {
     assert_eq!(event.session.id, "session-1");
     assert_eq!(event.inbox_socket, None);
     assert_eq!(event.project_dir, None);
+}
+
+#[test]
+fn a_hook_command_that_does_not_exec_still_reports_the_session() {
+    // `sh -c '…; :'` keeps the shell as the helper's parent. The session id names this session, so
+    // the run is still Claude Code's own, and its agent is `CLAUDE_PID` (this test process).
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let received = reading_listener(&socket);
+    let mut command = delivering(in_shell(r#""$0" hook Stop; :"#, &dir.0, &socket));
+    command.envs([
+        ("CLAUDE_CODE_SESSION_ID", "session-1"),
+        ("CLAUDE_PROJECT_DIR", "/work/project"),
+        (
+            "CLAUDE_CODE_HOST_SESSION_ID",
+            "local_00000000-0000-4000-8000-000000000001",
+        ),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", own_inbox_socket().as_str()),
+    ]);
+    let (output, _) = run(command, PAYLOAD.as_bytes());
+    assert_silent_success(&output);
+    let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(event.tool, ReportingTool::ClaudeCode);
+    assert_eq!(event.pid, Some(std::process::id()));
+    assert_eq!(event.project_dir.as_deref(), Some("/work/project"));
+    assert!(event.host_session_id.is_some());
+    assert_eq!(event.inbox_socket, Some(own_inbox_socket()));
+}
+
+#[test]
+fn an_orphaned_helper_still_reports_its_agent() {
+    // The shell that starts the helper exits first, so `launchd` adopts the helper before it reads
+    // its parent. `CLAUDE_PID` still names the agent (this test process).
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let payload = dir.0.join("payload.json");
+    std::fs::write(&payload, PAYLOAD).unwrap();
+    let received = reading_listener(&socket);
+    let mut command = delivering(in_shell(
+        r#"(sleep 0.3; exec "$0" hook Stop < "$1") & exit 0"#,
+        &dir.0,
+        &socket,
+    ));
+    command
+        .arg(&payload)
+        .env("CLAUDE_PROJECT_DIR", "/work/project");
+    let (output, _) = run(command, b"");
+    assert_silent_success(&output);
+    let event = single_event(&received.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert_eq!(event.tool, ReportingTool::ClaudeCode);
+    assert_eq!(event.pid, Some(std::process::id()));
+    assert_eq!(event.project_dir.as_deref(), Some("/work/project"));
 }

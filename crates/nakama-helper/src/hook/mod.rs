@@ -15,7 +15,6 @@ mod guards;
 mod lenient;
 mod mapping;
 mod payload;
-mod process_name;
 mod summary;
 mod surrogates;
 
@@ -43,6 +42,9 @@ const NO_DECISION: &[u8] = b"{}";
 /// Runs one hook: reads the payload, maps it and sends it. Never fails, and prints nothing except
 /// [`NO_DECISION`] for `PermissionRequest`.
 pub fn run(hook_name: &str) {
+    // The guard `exec`s the helper, so its parent is the agent (FR-5). Read first: an async hook
+    // can wait seconds for stdin, and an agent that exits meanwhile leaves `launchd` as the parent.
+    let parent = std::os::unix::process::parent_id();
     if hook_name == PERMISSION_REQUEST {
         let mut stdout = io::stdout().lock();
         // A closed stdout is Claude Code's concern; the helper still exits 0.
@@ -52,18 +54,15 @@ pub fn run(hook_name: &str) {
     let Some(payload) = read_payload(budgets.stdin) else {
         return;
     };
-    // The guard `exec`s the helper, so its parent is the agent (FR-5).
-    let pid = std::os::unix::process::parent_id();
     let origin = guards::origin(
         non_empty_env,
-        pid,
+        parent,
         payload.session_id.as_deref(),
-        process_name::of,
+        guards::Process::of,
     );
     let envelope = Envelope {
         id: event_id(),
         timestamp: Timestamp::now(),
-        pid,
         origin,
     };
     let Some(event) = mapping::to_event(hook_name, payload, envelope) else {
@@ -103,9 +102,9 @@ fn parse_payload(json: &mut [u8]) -> Option<HookPayload> {
     replace_lone_surrogates(json);
     let mut deserializer = serde_json::Deserializer::from_slice(json);
     // Any other JSON value reads as `None`, so an array is never read as the fields in order.
-    let payload = lenient::object(&mut deserializer).ok()??;
+    let payload: HookPayload = lenient::object(&mut deserializer).ok()??;
     deserializer.end().ok()?;
-    Some(payload)
+    Some(payload.with_camel_case())
 }
 
 /// An environment variable's value, unless it is unset, empty or not valid UTF-8.

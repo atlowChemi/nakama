@@ -15,6 +15,8 @@ use super::*;
 const AGENT: u32 = 4242;
 /// A Claude Code session whose shell started the agent.
 const OUTER: u32 = 1717;
+/// A shell between Claude Code and the helper: a hook command that does not `exec`.
+const WRAPPER: u32 = 5151;
 const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 const OUTER_SESSION: &str = "00000000-0000-4000-8000-000000000009";
 const HOST: &str = "local_00000000-0000-4000-a000-000000000001";
@@ -28,27 +30,51 @@ fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     move |name| vars.get(name).filter(|value| !value.is_empty()).cloned()
 }
 
-/// Places a run whose process name must not be needed.
+/// Places a run whose parent is [`AGENT`] and whose process must not be read.
 fn place(vars: &[(&str, &str)]) -> Origin {
-    origin(env(vars), AGENT, Some(SESSION), |_| {
-        panic!("the environment says what ran the hook; no process name is read")
+    place_from(vars, AGENT)
+}
+
+/// Places a run whose parent is `parent` and whose process must not be read.
+fn place_from(vars: &[(&str, &str)], parent: u32) -> Origin {
+    origin(env(vars), parent, Some(SESSION), |_| {
+        panic!("the environment says what ran the hook; the process table is not read")
     })
 }
 
-/// Places a run whose agent is named `name`, and says whether the name was read.
-fn place_named(vars: &[(&str, &str)], name: Option<&str>) -> (Origin, bool) {
+/// Places a run whose parent, [`AGENT`], is `process`; says whether the process was read.
+fn place_process(vars: &[(&str, &str)], process: &Process) -> (Origin, bool) {
     let asked = Cell::new(false);
     let origin = origin(env(vars), AGENT, Some(SESSION), |pid| {
         assert_eq!(pid, AGENT);
         asked.set(true);
-        name.map(str::to_owned)
+        process.clone()
     });
     (origin, asked.get())
+}
+
+/// A process with this name and executable path.
+fn process(name: Option<&str>, path: Option<&str>) -> Process {
+    Process {
+        name: name.map(str::to_owned),
+        path: path.map(str::to_owned),
+    }
+}
+
+/// An agent nothing names: an executable that is not Claude Code's.
+fn acme() -> Process {
+    process(Some("acme-agent"), Some("/opt/acme/bin/acme-agent"))
 }
 
 fn other(name: &str) -> ReportingTool {
     ReportingTool::OtherAgent {
         name: name.to_owned(),
+    }
+}
+
+fn unknown(name: &str) -> ReportingTool {
+    ReportingTool::Unknown {
+        process_name: Some(name.to_owned()),
     }
 }
 
@@ -59,6 +85,10 @@ fn session(id: &str) -> SessionKey {
     }
 }
 
+fn socket(pid: u32) -> String {
+    format!("/tmp/cc-socks/{pid}.sock")
+}
+
 /// A Claude Desktop session's own hook run, as HKH-P1 recorded it.
 fn desktop() -> Vec<(&'static str, String)> {
     vec![
@@ -67,10 +97,7 @@ fn desktop() -> Vec<(&'static str, String)> {
         ("CLAUDE_CODE_HOST_SESSION_ID", HOST.into()),
         ("CLAUDE_CODE_SESSION_ID", SESSION.into()),
         ("CLAUDE_PROJECT_DIR", "/work/project".into()),
-        (
-            "CLAUDE_CODE_MESSAGING_SOCKET",
-            format!("/tmp/cc-socks/{AGENT}.sock"),
-        ),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", socket(AGENT)),
         // Set by Desktop, and changes nothing here.
         ("CLAUDE_CODE_SIMPLE", "0".into()),
     ]
@@ -86,10 +113,7 @@ fn inherited_from_desktop() -> Vec<(&'static str, String)> {
         ("CLAUDE_CODE_SESSION_NAME", "Outer title".into()),
         ("CLAUDE_CODE_SESSION_ID", OUTER_SESSION.into()),
         ("CLAUDE_PROJECT_DIR", "/work/outer".into()),
-        (
-            "CLAUDE_CODE_MESSAGING_SOCKET",
-            format!("/tmp/cc-socks/{OUTER}.sock"),
-        ),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", socket(OUTER)),
     ]
 }
 
@@ -110,19 +134,22 @@ fn borrowed<'a>(vars: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a st
         .collect()
 }
 
+/// The Desktop session's own origin.
+fn desktop_origin() -> Origin {
+    Origin {
+        tool: ReportingTool::ClaudeCode,
+        pid: AGENT,
+        project_dir: Some("/work/project".into()),
+        host_session_id: Some(HOST.into()),
+        host_title: None,
+        parent_session: None,
+        inbox_socket: Some(socket(AGENT)),
+    }
+}
+
 #[test]
 fn a_desktop_session_is_claude_code_with_its_environment() {
-    assert_eq!(
-        place(&borrowed(&desktop())),
-        Origin {
-            tool: ReportingTool::ClaudeCode,
-            project_dir: Some("/work/project".into()),
-            host_session_id: Some(HOST.into()),
-            host_title: None,
-            parent_session: None,
-            inbox_socket: Some(format!("/tmp/cc-socks/{AGENT}.sock")),
-        }
-    );
+    assert_eq!(place(&borrowed(&desktop())), desktop_origin());
 }
 
 #[test]
@@ -141,33 +168,87 @@ fn a_terminal_session_is_claude_code() {
 }
 
 #[test]
-fn a_background_job_is_labelled_and_tied_to_its_dispatcher() {
+fn a_run_through_a_wrapper_is_still_the_agents_own() {
+    // A hook command that does not `exec` (`sh -c '…; :'`): the shell is the helper's parent, but
+    // the variables name this very session, so the agent is `CLAUDE_PID`.
+    assert_eq!(place_from(&borrowed(&desktop()), WRAPPER), desktop_origin());
+
+    // A wrapper with no `CLAUDE_PID` to name the agent: still Claude Code, with the wrapper's PID.
+    let vars = with(desktop(), &[("CLAUDE_PID", "")]);
+    let origin = place_from(&borrowed(&vars), WRAPPER);
+    assert_eq!(origin.tool, ReportingTool::ClaudeCode);
+    assert_eq!(origin.pid, WRAPPER);
+    assert_eq!(origin.host_session_id.as_deref(), Some(HOST));
+    // The socket is named after a PID that is not the wrapper's.
+    assert_eq!(origin.inbox_socket, None);
+}
+
+#[test]
+fn an_orphaned_hook_still_reports_its_agent() {
+    // The agent exited before the helper read its parent, so `launchd` adopted the helper.
+    assert_eq!(place_from(&borrowed(&desktop()), 1), desktop_origin());
+    // Without the session id, `CLAUDE_PID` alone names it.
+    let vars = with(desktop(), &[("CLAUDE_CODE_SESSION_ID", "")]);
+    assert_eq!(place_from(&borrowed(&vars), 1), desktop_origin());
+
+    // Another agent's markers are set: `CLAUDE_PID` is not its PID, so it is not taken.
+    let vars = with(
+        inherited_from_desktop(),
+        &[("DEVIN_PROJECT_DIR", "/work/devin")],
+    );
+    let origin = place_from(&borrowed(&vars), 1);
+    assert_eq!(origin.tool, other("Devin"));
+    assert_eq!(origin.pid, 1);
+}
+
+#[test]
+fn a_session_is_never_its_own_parent() {
+    // `CLAUDE_PID` is not the parent, but the session id is the payload's: its own run, never a
+    // run started from itself.
+    let vars = with(desktop(), &[("CLAUDE_PID", &OUTER.to_string())]);
+    let origin = place(&borrowed(&vars));
+    assert_eq!(origin.tool, ReportingTool::ClaudeCode);
+    assert_eq!(origin.pid, OUTER);
+    assert_eq!(origin.parent_session, None);
+}
+
+#[test]
+fn a_background_job_is_labelled_but_not_tied_to_a_dispatcher() {
     let job = with(
         desktop(),
         &[("CLAUDE_JOB_DIR", "/home/user/.claude/jobs/job-1")],
     );
-    // Claude Code names the job's own session: no dispatcher to tie it to.
     let origin = place(&borrowed(&job));
     assert_eq!(origin.tool, ReportingTool::ClaudeCodeBackgroundJob);
     assert_eq!(origin.parent_session, None);
 
-    // The job's environment still names the session that dispatched it.
-    let dispatched = with(job, &[("CLAUDE_CODE_SESSION_ID", OUTER_SESSION)]);
-    let origin = place(&borrowed(&dispatched));
+    // Its environment names another session: no capture says it is the dispatcher, so no link.
+    let other_session = with(job.clone(), &[("CLAUDE_CODE_SESSION_ID", OUTER_SESSION)]);
+    let origin = place(&borrowed(&other_session));
     assert_eq!(origin.tool, ReportingTool::ClaudeCodeBackgroundJob);
-    assert_eq!(origin.parent_session, Some(session(OUTER_SESSION)));
+    assert_eq!(origin.parent_session, None);
 
-    // An empty job folder is no job, and a session is never its own parent.
-    let empty = with(
-        desktop(),
+    // An empty job folder is no job.
+    let empty = with(desktop(), &[("CLAUDE_JOB_DIR", "")]);
+    assert_eq!(place(&borrowed(&empty)).tool, ReportingTool::ClaudeCode);
+}
+
+#[test]
+fn a_claude_code_run_from_a_background_jobs_shell_is_labelled_a_background_job() {
+    // Known limitation: `CLAUDE_JOB_DIR` is inherited, so a `claude -p` a job runs is reported as
+    // background work too.
+    let nested = with(
+        inherited_from_desktop(),
         &[
-            ("CLAUDE_JOB_DIR", ""),
-            ("CLAUDE_CODE_SESSION_ID", OUTER_SESSION),
+            ("CLAUDE_JOB_DIR", "/home/user/.claude/jobs/job-1"),
+            ("CLAUDE_PID", "4242"),
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
         ],
     );
-    let origin = place(&borrowed(&empty));
-    assert_eq!(origin.tool, ReportingTool::ClaudeCode);
-    assert_eq!(origin.parent_session, None);
+    assert_eq!(
+        place(&borrowed(&nested)).tool,
+        ReportingTool::ClaudeCodeBackgroundJob
+    );
 }
 
 #[test]
@@ -203,6 +284,7 @@ fn each_known_importer_is_labelled_by_name() {
             place(&vars),
             Origin {
                 tool: other(name),
+                pid: AGENT,
                 project_dir: project_dir.map(str::to_owned),
                 host_session_id: None,
                 host_title: None,
@@ -215,6 +297,17 @@ fn each_known_importer_is_labelled_by_name() {
 }
 
 #[test]
+fn an_importer_marker_wins_over_an_inherited_entry_point() {
+    // An importer started from an old Claude Code's shell (no `CLAUDE_PID`): the entry point is
+    // inherited, the marker is the importer's own.
+    let vars = [
+        ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+        ("DEVIN_PROJECT_DIR", "/work/devin"),
+    ];
+    assert_eq!(place(&vars).tool, other("Devin"));
+}
+
+#[test]
 fn an_importer_started_from_a_claude_code_session_is_still_itself() {
     let vars = with(
         inherited_from_desktop(),
@@ -224,6 +317,7 @@ fn an_importer_started_from_a_claude_code_session_is_still_itself() {
         place(&borrowed(&vars)),
         Origin {
             tool: other("Devin"),
+            pid: AGENT,
             project_dir: Some("/work/devin".into()),
             // Desktop's host id, title and inbox are the outer session's, never this agent's.
             host_session_id: None,
@@ -249,14 +343,13 @@ fn a_claude_code_session_started_inside_an_importer_is_claude_code() {
 
 #[test]
 fn an_unknown_importer_is_labelled_by_process_name() {
-    let (origin, asked) = place_named(&[], Some("acme-agent"));
+    let (origin, asked) = place_process(&[], &acme());
     assert!(asked);
     assert_eq!(
         origin,
         Origin {
-            tool: ReportingTool::Unknown {
-                process_name: Some("acme-agent".into()),
-            },
+            tool: unknown("acme-agent"),
+            pid: AGENT,
             project_dir: None,
             host_session_id: None,
             host_title: None,
@@ -265,26 +358,25 @@ fn an_unknown_importer_is_labelled_by_process_name() {
         }
     );
 
-    // Its name cannot be read: still unknown, never Claude Code.
-    let (origin, _) = place_named(&[], None);
+    // Its process cannot be read: still unknown, never Claude Code.
+    let (origin, _) = place_process(&[], &Process::default());
     assert_eq!(origin.tool, ReportingTool::Unknown { process_name: None });
 
     // It sets Claude Code's project folder for the hooks it imports, and nothing says it was
     // inherited.
-    let (origin, _) = place_named(&[("CLAUDE_PROJECT_DIR", "/work/acme")], Some("acme-agent"));
+    let (origin, _) = place_process(&[("CLAUDE_PROJECT_DIR", "/work/acme")], &acme());
     assert_eq!(origin.project_dir.as_deref(), Some("/work/acme"));
 }
 
 #[test]
 fn an_unknown_importer_started_from_a_claude_code_session_forwards_nothing_inherited() {
-    let (origin, asked) = place_named(&borrowed(&inherited_from_desktop()), Some("acme-agent"));
+    let (origin, asked) = place_process(&borrowed(&inherited_from_desktop()), &acme());
     assert!(asked);
     assert_eq!(
         origin,
         Origin {
-            tool: ReportingTool::Unknown {
-                process_name: Some("acme-agent".into()),
-            },
+            tool: unknown("acme-agent"),
+            pid: AGENT,
             project_dir: None,
             host_session_id: None,
             host_title: None,
@@ -295,16 +387,91 @@ fn an_unknown_importer_started_from_a_claude_code_session_forwards_nothing_inher
 }
 
 #[test]
-fn claude_by_process_name_is_claude_code() {
-    let (origin, asked) = place_named(&[], Some("claude"));
-    assert!(asked);
-    assert_eq!(origin.tool, ReportingTool::ClaudeCode);
+fn claude_codes_executable_is_claude_code() {
+    for (name, path, claude_code) in [
+        // Desktop's bundled Claude Code.
+        (
+            Some("claude"),
+            Some(
+                "/Applications/Claude.app/Contents/Resources/claude-code/claude.app/Contents/MacOS/claude",
+            ),
+            true,
+        ),
+        // The native installer's: the process name is the version.
+        (
+            Some("2.1.332"),
+            Some("/home/user/.local/share/claude/versions/2.1.332"),
+            true,
+        ),
+        (
+            Some("2.2.0-beta.1"),
+            Some("/home/user/.local/share/claude/versions/2.2.0-beta.1"),
+            true,
+        ),
+        (Some("claude"), Some("/opt/homebrew/bin/claude"), true),
+        // npm's: Node.js runs it.
+        (Some("node"), Some("/opt/homebrew/bin/node"), false),
+        // Near misses.
+        (Some("claude-foo"), Some("/usr/local/bin/claude-foo"), false),
+        (Some("claude"), Some("/usr/local/bin/claude-foo"), false),
+        (Some("xclaude"), Some("/usr/local/bin/xclaude"), false),
+        (
+            Some("latest"),
+            Some("/home/user/.local/share/claude/versions/latest"),
+            false,
+        ),
+        (
+            Some("2"),
+            Some("/home/user/.local/share/claude/versions/2"),
+            false,
+        ),
+        (
+            Some("2..1"),
+            Some("/home/user/.local/share/claude/versions/2..1"),
+            false,
+        ),
+        (
+            Some("v2.1.332"),
+            Some("/home/user/.local/share/claude/versions/v2.1.332"),
+            false,
+        ),
+        (
+            Some("2.1.332-"),
+            Some("/home/user/.local/share/claude/versions/2.1.332-"),
+            false,
+        ),
+        (
+            Some("2.1.332"),
+            Some("/home/user/.local/share/notclaude/versions/2.1.332"),
+            false,
+        ),
+        (
+            Some("2.1.332"),
+            Some("/home/user/.local/share/claude/version/2.1.332"),
+            false,
+        ),
+        (Some("2.1.332"), Some("2.1.332"), false),
+        // No path: only the name `claude` counts.
+        (Some("claude"), None, true),
+        (Some("claude-foo"), None, false),
+        (Some("my-claude"), None, false),
+        (Some("2.1.332"), None, false),
+    ] {
+        let (origin, asked) = place_process(&[], &process(name, path));
+        assert!(asked);
+        let expected = if claude_code {
+            ReportingTool::ClaudeCode
+        } else {
+            unknown(name.unwrap())
+        };
+        assert_eq!(origin.tool, expected, "{name:?} {path:?}");
+    }
 }
 
 #[test]
 fn an_inherited_socket_path_is_dropped() {
     // A nested Claude Code session (a `claude -p` in a Desktop session's shell) sets its own
-    // `CLAUDE_PID` but kept the outer session's inbox socket.
+    // `CLAUDE_PID` and session id, but kept the outer session's inbox socket.
     let nested = with(
         inherited_from_desktop(),
         &[("CLAUDE_PID", "4242"), ("CLAUDE_CODE_SESSION_ID", SESSION)],
@@ -352,6 +519,7 @@ fn a_scrubbed_environment_still_reports_claude_code() {
         place(&vars),
         Origin {
             tool: ReportingTool::ClaudeCode,
+            pid: AGENT,
             project_dir: None,
             host_session_id: None,
             host_title: None,
@@ -360,31 +528,38 @@ fn a_scrubbed_environment_still_reports_claude_code() {
         }
     );
 
-    // `CLAUDE_PID` is gone but the rest survived: still forwarded, socket included.
-    let vars = with(desktop(), &[("CLAUDE_PID", "")]);
+    // `CLAUDE_PID` and the session id are gone but the rest survived: still forwarded.
+    let vars = with(
+        desktop(),
+        &[("CLAUDE_PID", ""), ("CLAUDE_CODE_SESSION_ID", "")],
+    );
     let origin = place(&borrowed(&vars));
     assert_eq!(origin.tool, ReportingTool::ClaudeCode);
     assert_eq!(origin.host_session_id.as_deref(), Some(HOST));
     assert!(origin.inbox_socket.is_some());
 
-    // Nothing left at all: the agent's name still says Claude Code.
-    let (origin, _) = place_named(&[("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1")], Some("claude"));
+    // Nothing left at all: the agent's executable still says Claude Code, native install included.
+    let (origin, _) = place_process(
+        &[("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1")],
+        &process(
+            Some("2.1.332"),
+            Some("/home/user/.local/share/claude/versions/2.1.332"),
+        ),
+    );
     assert_eq!(origin.tool, ReportingTool::ClaudeCode);
 }
 
 #[test]
 fn a_claude_pid_that_is_not_a_plain_pid_is_not_the_agent() {
+    let node = process(Some("node"), Some("/opt/homebrew/bin/node"));
     for claude_pid in ["abc", " 4242", "4242 ", "+4242", "-4242", "0", "4242.0"] {
-        let vars = with(desktop(), &[("CLAUDE_PID", claude_pid)]);
-        let (origin, asked) = place_named(&borrowed(&vars), Some("node"));
-        assert!(asked, "{claude_pid:?}");
-        assert_eq!(
-            origin.tool,
-            ReportingTool::Unknown {
-                process_name: Some("node".into())
-            },
-            "{claude_pid:?}"
+        let vars = with(
+            desktop(),
+            &[("CLAUDE_PID", claude_pid), ("CLAUDE_CODE_SESSION_ID", "")],
         );
+        let (origin, asked) = place_process(&borrowed(&vars), &node);
+        assert!(asked, "{claude_pid:?}");
+        assert_eq!(origin.tool, unknown("node"), "{claude_pid:?}");
         assert_eq!(origin.inbox_socket, None, "{claude_pid:?}");
     }
 }
