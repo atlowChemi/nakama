@@ -177,7 +177,8 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   As built (`hook/guards.rs`): a run is Claude Code's own when `CLAUDE_PID` is the helper's parent
   (ING-P1: all 160 recorded hook runs), or when `CLAUDE_CODE_SESSION_ID` is the payload's
   `session_id` (a hook command that does not `exec` the helper; the agent is then `CLAUDE_PID`).
-  The parent is read before stdin, and a helper `launchd` adopted takes `CLAUDE_PID`. An own run is
+  The parent is read before stdin, and a helper `launchd` adopted takes `CLAUDE_PID` only when
+  no session id in the environment marks the variables as another session's. An own run is
   Claude Code, or a background job when `CLAUDE_JOB_DIR` is set (inherited by a job's shell
   commands, so a `claude -p` a job runs counts as one too). Otherwise a known agent's hook marker
   names it (Grok `GROK_HOOK_EVENT` or `GROK_SESSION_ID`, Devin `DEVIN_PROJECT_DIR`, Cursor

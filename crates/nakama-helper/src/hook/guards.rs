@@ -36,8 +36,10 @@
 //!
 //! **Its PID** is the helper's parent, read before anything else, or `CLAUDE_PID` for an own run
 //! through a wrapper (above). A helper whose parent is already `launchd` (PID 1), because the agent
-//! exited before the helper started, takes `CLAUDE_PID` as its parent unless another agent's
-//! markers are set.
+//! exited before the helper started, is still placed by its session id when that is set. With no
+//! session id, it takes `CLAUDE_PID` as its parent, unless another agent's markers are set. A
+//! session id that is not the payload's means the variables were inherited, so `CLAUDE_PID` is
+//! another session's agent and is never taken: that session's inbox socket must not be attached.
 //!
 //! **What travels with it.** A Claude Code run (1, 3, 4) forwards the project folder, the host
 //! session id and title, and the inbox socket, each only if set. Another agent or an unknown tool
@@ -195,7 +197,12 @@ pub fn origin(
         .find(|agent| agent.markers.iter().any(|marker| var(marker).is_some()));
     // The agent exited before the helper read its parent: the environment still names it.
     let parent = match claude_pid {
-        Some(claude_pid) if parent == LAUNCHD && known.is_none() => claude_pid,
+        // A session id in the environment that is not the payload's marks the variables as
+        // inherited (an own run's is the payload's, placed by the session id below), so
+        // `CLAUDE_PID` is another session's and never taken.
+        Some(claude_pid) if parent == LAUNCHD && known.is_none() && env_session.is_none() => {
+            claude_pid
+        }
         _ => parent,
     };
 

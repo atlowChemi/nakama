@@ -1048,3 +1048,41 @@ fn an_orphaned_helper_still_reports_its_agent() {
     assert_eq!(event.pid, Some(std::process::id()));
     assert_eq!(event.project_dir.as_deref(), Some("/work/project"));
 }
+
+#[test]
+fn an_orphaned_tool_started_from_a_session_never_gets_its_inbox() {
+    // A tool started from a session's shell (its `CLAUDE_PID`, session id and socket are that
+    // session's: this test process's) whose helper `launchd` adopts: it never takes that session's
+    // agent, nor its inbox socket.
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let payload = dir.0.join("payload.json");
+    std::fs::write(&payload, PAYLOAD).unwrap();
+    let received = reading_listener(&socket);
+    let mut command = delivering(in_shell(
+        r#"(sleep 0.3; exec "$0" hook Stop < "$1") & exit 0"#,
+        &dir.0,
+        &socket,
+    ));
+    command.arg(&payload).envs([
+        ("CLAUDE_CODE_SESSION_ID", "outer-session"),
+        ("CLAUDE_PROJECT_DIR", "/work/outer"),
+        (
+            "CLAUDE_CODE_HOST_SESSION_ID",
+            "local_00000000-0000-4000-8000-000000000001",
+        ),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", own_inbox_socket().as_str()),
+    ]);
+    let (output, _) = run(command, b"");
+    assert_silent_success(&output);
+    let event = single_event(&received.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert!(
+        matches!(event.tool, ReportingTool::Unknown { .. }),
+        "{:?}",
+        event.tool
+    );
+    assert_eq!(event.inbox_socket, None);
+    assert_eq!(event.host_session_id, None);
+    assert_eq!(event.project_dir, None);
+    assert_eq!(event.pid, Some(1));
+}

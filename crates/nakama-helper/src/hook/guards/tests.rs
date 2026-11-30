@@ -202,6 +202,37 @@ fn an_orphaned_hook_still_reports_its_agent() {
 }
 
 #[test]
+fn an_orphaned_tool_started_from_a_session_never_takes_its_agent() {
+    // An unknown tool started from a Desktop session's shell, adopted by `launchd` before it read
+    // its parent: `CLAUDE_PID` and the socket are the outer session's, and its session id is not
+    // the payload's.
+    let asked = Cell::new(false);
+    let origin = origin(
+        env(&borrowed(&inherited_from_desktop())),
+        1,
+        Some(SESSION),
+        |pid| {
+            assert_eq!(pid, 1);
+            asked.set(true);
+            Process::default()
+        },
+    );
+    assert!(asked.get());
+    assert_eq!(
+        origin,
+        Origin {
+            tool: ReportingTool::Unknown { process_name: None },
+            pid: 1,
+            project_dir: None,
+            host_session_id: None,
+            host_title: None,
+            parent_session: Some(session(OUTER_SESSION)),
+            inbox_socket: None,
+        }
+    );
+}
+
+#[test]
 fn a_session_is_never_its_own_parent() {
     // `CLAUDE_PID` is not the parent, but the session id is the payload's: its own run, never a
     // run started from itself.
