@@ -137,9 +137,17 @@ pub fn start(config: &IngestConfig) -> Running {
 /// Like [`start`], also calling `on_change` after the server's own bookkeeping of each change.
 pub fn start_with(
     config: &IngestConfig,
+    on_change: impl FnMut(&[SessionState]) + Send + 'static,
+) -> Running {
+    start_server(IngestServer::bind(config).expect("bind"), config, on_change)
+}
+
+/// Like [`start_with`], for a server already bound with `config` (and set up further).
+pub fn start_server(
+    server: IngestServer,
+    config: &IngestConfig,
     mut on_change: impl FnMut(&[SessionState]) + Send + 'static,
 ) -> Running {
-    let server = IngestServer::bind(config).expect("bind");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

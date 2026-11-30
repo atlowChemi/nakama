@@ -75,6 +75,7 @@
 
 mod connection;
 mod line;
+mod live;
 mod socket;
 mod writer;
 
@@ -93,8 +94,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::reducer::SessionState;
-use crate::store::{self, Store, StoreError};
+use crate::store::{self, Intake, NoIntake, Store, StoreError};
 
+pub use live::LiveIntake;
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
 
 /// How long [`IngestServer::run`] waits, by default, for open connections to finish after it is
@@ -162,6 +164,8 @@ pub struct IngestServer {
     shutdown_grace: Option<Duration>,
     max_connections: usize,
     line_progress_timeout: Duration,
+    /// What the store asks about each event beyond the event ([`IngestServer::with_intake`]).
+    intake: Box<dyn Intake + Send>,
     // Last: removes the socket file, then releases the lock, after everything above is closed.
     socket: socket::SocketGuard,
 }
@@ -187,8 +191,17 @@ impl IngestServer {
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
             line_progress_timeout: config.line_progress_timeout,
+            intake: Box::new(NoIntake),
             socket,
         })
+    }
+
+    /// Has the store ask `intake` about each event: its session's launching app, and whether the
+    /// session is ignored ([`Store::append_all_with`]). Without one, it asks nothing.
+    #[must_use]
+    pub fn with_intake(mut self, intake: impl Intake + Send + 'static) -> Self {
+        self.intake = Box::new(intake);
+        self
     }
 
     /// The socket this server listens on.
@@ -224,11 +237,12 @@ impl IngestServer {
             shutdown_grace,
             max_connections,
             line_progress_timeout,
+            intake,
             mut socket,
         } = self;
         let counters = Arc::new(Counters::default());
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let writer = writer::spawn(store, Box::new(on_change), Arc::clone(&counters))?;
+        let writer = writer::spawn(store, intake, Box::new(on_change), Arc::clone(&counters))?;
         let mut connections = Connections {
             tasks: JoinSet::new(),
             next_id: 0,

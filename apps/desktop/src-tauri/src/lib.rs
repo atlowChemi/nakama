@@ -2,6 +2,7 @@
 //! server that receives agent events.
 
 mod commands;
+mod ignore;
 mod ingest;
 mod installer;
 mod sessions;
@@ -19,6 +20,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::app_info::<tauri::Wry>,
             sessions::list_sessions,
             sessions::get_session,
+            ignore::get_ignore_list,
+            ignore::set_ignore_list,
             installer::installer_status,
             installer::installer_preview,
             installer::installer_confirm::<tauri::Wry>,
@@ -52,6 +55,21 @@ pub fn run() {
         ingest::Startup::AlreadyRunning => return,
         ingest::Startup::Unavailable => None,
     };
+    // The ignore list (PRD 03 FR-18), next to the database, shared by the store and the bridge.
+    let ignore = std::sync::Arc::new(database_path.as_ref().map_or_else(
+        nakama_core::ignore::Ignore::default,
+        |path| {
+            nakama_core::ignore::Ignore::load(
+                path.with_file_name(nakama_core::ignore::IGNORE_FILE),
+                std::env::home_dir(),
+            )
+        },
+    ));
+    let server = server.map(|server| {
+        server.with_intake(nakama_core::ingest::LiveIntake::new(std::sync::Arc::clone(
+            &ignore,
+        )))
+    });
 
     let builder = specta_builder();
     let app = tauri::Builder::default()
@@ -98,7 +116,8 @@ pub fn run() {
                 // Where Desktop sessions were placed, read once here (one small table).
                 let places = sessions::Places::remembering(worktrees, memory);
                 let reader =
-                    sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places));
+                    sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places))
+                        .with_ignore(ignore);
                 let handle = app.handle().clone();
                 let on_change = sessions::changes(&reader, move |changed: sessions::SessionsChanged| {
                     if let Err(error) = changed.emit(&handle) {

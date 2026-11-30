@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::Counters;
 use crate::reducer::SessionState;
-use crate::store::Store;
+use crate::store::{Intake, Store};
 
 /// Batches waiting for the store. When the queue is full, connections wait to submit, which
 /// slows producers down instead of growing memory.
@@ -52,6 +52,7 @@ pub(super) enum SubmitError {
 /// Starts the store thread, which owns `store`.
 pub(super) fn spawn(
     mut store: Store,
+    mut intake: Box<dyn Intake + Send>,
     mut on_change: OnChange,
     counters: Arc<Counters>,
 ) -> io::Result<Writer> {
@@ -62,7 +63,13 @@ pub(super) fn spawn(
             // Panics in `on_change` are caught below, so reaching this means the store itself
             // panicked. Say so at once: every later batch is lost until the app restarts.
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
-                apply_all(&mut jobs, &mut store, &mut on_change, &counters);
+                apply_all(
+                    &mut jobs,
+                    &mut store,
+                    intake.as_mut(),
+                    &mut on_change,
+                    &counters,
+                );
             }));
             if let Err(payload) = run {
                 tracing::error!(
@@ -81,11 +88,12 @@ pub(super) fn spawn(
 fn apply_all(
     jobs: &mut mpsc::Receiver<Job>,
     store: &mut Store,
+    intake: &mut dyn Intake,
     on_change: &mut OnChange,
     counters: &Counters,
 ) {
     while let Some(job) = jobs.blocking_recv() {
-        let result = match store.append_all(&job.events) {
+        let result = match store.append_all_with(&job.events, intake) {
             Ok(changed) => {
                 Counters::bump(&counters.batches);
                 Counters::add(

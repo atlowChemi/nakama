@@ -11,7 +11,7 @@ use nakama_schema::{
 use rusqlite::Connection;
 
 use super::{
-    DATA_DIR, DATABASE_FILE, STATE_FORMAT, Store, StoreError, append_in, default_path,
+    DATA_DIR, DATABASE_FILE, NoIntake, STATE_FORMAT, Store, StoreError, append_in, default_path,
     latest_version, migrations, source_name, status_name,
 };
 use crate::reducer::{Status, reduce, replay};
@@ -775,7 +775,7 @@ fn a_reader_sees_committed_state_while_an_append_is_in_progress() {
     writer.append(&prompt("e1", 1_000)).expect("append");
 
     let tx = writer.write().expect("begin");
-    append_in(&tx, &finished("e2", 2_000)).expect("append in progress");
+    append_in(&tx, &finished("e2", 2_000), &mut NoIntake).expect("append in progress");
 
     let started = std::time::Instant::now();
     let reader = Store::open(&path).expect("open reader while the write lock is held");

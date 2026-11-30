@@ -17,6 +17,13 @@
 //! Nothing is rejected for its size (spec question Q30): an event is stored whole, however long
 //! its fields are.
 //!
+//! What the events cannot say comes through an [`Intake`]: the app that launched each session's
+//! process, resolved once per process and kept with the session ([`SessionState::launch`]), and
+//! the ignore list, whose sessions' events are dropped before they are stored
+//! ([`crate::ignore`]). [`Store::append`] and [`Store::append_all`] use none ([`NoIntake`]); the
+//! ingest server passes its own to [`Store::append_all_with`]. The launch is not in the events, so
+//! a replay or rebuild carries each session's over from its stored row.
+//!
 //! Sessions started from another one are linked to it through the host app's session ids
 //! ([`links`]): the link is part of the same transaction as the event that completes it, and
 //! replay links them the same way.
@@ -25,6 +32,7 @@
 //! access to it.
 
 mod folders;
+mod intake;
 mod links;
 mod migrations;
 
@@ -32,6 +40,7 @@ mod migrations;
 mod tests;
 
 pub use folders::{FOLDERS_FILE, FolderMemory};
+pub use intake::{Intake, NoIntake};
 pub use migrations::latest_version;
 
 use std::collections::HashMap;
@@ -178,7 +187,7 @@ impl Store {
     /// event's own session is returned; [`Store::append_all`] returns them all.
     pub fn append(&mut self, event: &SessionEvent) -> Result<Option<SessionState>, StoreError> {
         let tx = self.write()?;
-        let changed = append_in(&tx, event)?;
+        let changed = append_in(&tx, event, &mut NoIntake)?;
         tx.commit()?;
         Ok(changed.into_iter().next())
     }
@@ -196,11 +205,25 @@ impl Store {
         &mut self,
         events: impl IntoIterator<Item = &'a SessionEvent>,
     ) -> Result<Vec<SessionState>, StoreError> {
+        self.append_all_with(events, &mut NoIntake)
+    }
+
+    /// [`Store::append_all`], asking `intake` for each event's launching app and whether its
+    /// session is ignored. An ignored session's event is neither stored nor applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::append_all`].
+    pub fn append_all_with<'a>(
+        &mut self,
+        events: impl IntoIterator<Item = &'a SessionEvent>,
+        intake: &mut dyn Intake,
+    ) -> Result<Vec<SessionState>, StoreError> {
         let tx = self.write()?;
         let mut changed: Vec<SessionState> = Vec::new();
         let mut index: HashMap<SessionKey, usize> = HashMap::new();
         for event in events {
-            for state in append_in(&tx, event)? {
+            for state in append_in(&tx, event, intake)? {
                 if let Some(&at) = index.get(state.key()) {
                     changed[at] = state;
                 } else {
@@ -286,7 +309,8 @@ impl Store {
 }
 
 /// Every session's state rebuilt from the stored events, ordered like [`Store::sessions`], with
-/// the host session index those events build ([`links`]).
+/// the host session index those events build ([`links`]). Each session keeps the launch its
+/// stored row has: it is not in the events.
 fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex), StoreError> {
     let mut index = links::MemoryIndex::default();
     let mut statement = conn.prepare("SELECT event FROM events ORDER BY seq")?;
@@ -302,6 +326,13 @@ fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex
         }
     }
     let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
+    let mut launches = intake::stored_launches(conn)?;
+    for state in &mut sessions {
+        let key = (source_name(state.key().source), state.key().id.clone());
+        if let Some(launch) = launches.remove(&key) {
+            state.set_launch(Some(launch));
+        }
+    }
     sessions.sort_by(|a, b| {
         b.last_event_at()
             .cmp(&a.last_event_at())
@@ -341,7 +372,19 @@ fn state_format(conn: &Connection) -> Result<Option<i64>, StoreError> {
 /// Stores `event` unless its id is stored already, then applies it, links it ([`links`]) and
 /// saves every session that changed: the event's own first, then any it linked. Empty for a
 /// duplicate.
-fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionState>, StoreError> {
+///
+/// Asks `intake` first: an event of an ignored session is dropped, and the session's launching app
+/// is resolved when its process is new ([`intake::launch`]).
+fn append_in(
+    tx: &Transaction<'_>,
+    event: &SessionEvent,
+    intake: &mut dyn Intake,
+) -> Result<Vec<SessionState>, StoreError> {
+    let before = load_session(tx, &event.session)?;
+    let launch = intake::launch(before.as_ref(), event, intake);
+    if intake::ignored(before.as_ref(), event, launch.as_ref(), intake) {
+        return Ok(Vec::new());
+    }
     let inserted = tx.execute(
         "INSERT INTO events (id, source, session_id, timestamp_us, kind, event)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -358,8 +401,8 @@ fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionSt
     if inserted == 0 {
         return Ok(Vec::new());
     }
-    let before = load_session(tx, &event.session)?;
     let mut state = reduce(before.clone(), event);
+    state.set_launch(launch);
     let linked = links::link(&mut links::SqlIndex(tx), event, before.as_ref(), &mut state)?;
     save_session(tx, &state)?;
     for other in &linked {

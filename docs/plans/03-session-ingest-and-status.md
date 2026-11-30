@@ -126,7 +126,10 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Build:** Resolve the launching app by walking the agent process's ancestry (libproc) to the
   nearest app bundle or known terminal; store it with the session. Apply an ignore list (working
   directory prefix or launcher) to session lists and notifications.
-- **Touches:** `crates/nakama-core/src/launcher*`, `crates/nakama-core/src/ignore*`
+- **Touches:** `crates/nakama-core/src/launcher*`, `crates/nakama-core/src/ignore*`, the store's
+  intake (`store/intake*`), the UI bridge (`sessions/`) and typed commands for the list (Settings
+  comes in INS-7b). Ignored sessions' events are not stored (spec question Q47); see
+  [the ignore list](../ignore-list.md).
 - **Tests:** Ancestry fixtures map to Claude Desktop, Terminal, an IDE and another launcher; ignored
   sessions are excluded from lists and notifications.
 - **Done when:** PRD 03 AC-9 and AC-10 pass.

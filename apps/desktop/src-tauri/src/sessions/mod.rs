@@ -19,6 +19,16 @@
 //! a quiet spell goes out at once, then at most one event per [`coalesce::INTERVAL`], and the last
 //! change always goes out. Each event carries the newest summary of every session that changed
 //! since the previous one, so the UI updates without listing again.
+//!
+//! # Ignored sessions
+//!
+//! Sessions the ignore list matches (PRD 03 FR-18, [`nakama_core::ignore`]) never leave the
+//! bridge: `list_sessions` and `get_session` leave them out, and a change event names them under
+//! `hidden` instead of sending their summary, so the UI drops one it already shows (a session
+//! whose repository resolved onto an ignored folder after it was first sent). The list is read
+//! for every summary. When it changes ([`SessionReader::refilter`]), every session is sent again
+//! with the next event: visible ones as summaries, ignored ones under `hidden`. The menu bar and
+//! notifications must take their sessions from here, so they never see an ignored one either.
 
 pub mod coalesce;
 
@@ -31,6 +41,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use nakama_core::ignore::{Ignore, Matcher};
+use nakama_core::launcher::{Launcher, LauncherKind};
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
 use nakama_core::store::{FolderMemory, Store, StoreError};
 use nakama_core::worktree::{Look, Resolution, Worktrees};
@@ -111,6 +123,44 @@ pub struct Worktree {
     pub branch: Option<String>,
 }
 
+/// What kind of app launched a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchingAppKind {
+    /// Claude Desktop.
+    ClaudeDesktop,
+    /// A terminal app, or a terminal multiplexer or remote shell (`tmux`, `ssh`).
+    Terminal,
+    /// An IDE or editor.
+    Ide,
+    /// Any other app, such as another agent app.
+    Other,
+}
+
+/// The app that launched a session (PRD 03 FR-17), found by walking the agent process's ancestry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct LaunchingApp {
+    /// What kind of app it is.
+    pub kind: LaunchingAppKind,
+    /// Its name as shown, such as `Claude Desktop`, `Terminal` or `VS Code`; for another app, its
+    /// bundle's name.
+    pub name: String,
+}
+
+impl From<&Launcher> for LaunchingApp {
+    fn from(launcher: &Launcher) -> Self {
+        Self {
+            kind: match launcher.kind {
+                LauncherKind::ClaudeDesktop => LaunchingAppKind::ClaudeDesktop,
+                LauncherKind::Terminal => LaunchingAppKind::Terminal,
+                LauncherKind::Ide => LaunchingAppKind::Ide,
+                LauncherKind::Other => LaunchingAppKind::Other,
+            },
+            name: launcher.name.clone(),
+        }
+    }
+}
+
 /// The error marker a failed turn leaves on an Idle session (PRD 03 FR-11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct TurnError {
@@ -153,6 +203,10 @@ pub struct SessionSummary {
     pub project: Option<ProjectLocation>,
     /// The tool whose hooks report the session (Claude Code, a background job, another agent).
     pub tool: Option<ReportingTool>,
+    /// The app that launched the session (Claude Desktop, a terminal, an IDE, another app).
+    /// `null` when it is not known: the process was gone when the session was first seen, or
+    /// nothing in its ancestry is known.
+    pub launcher: Option<LaunchingApp>,
     /// The session that started this one: linked through Claude Desktop's session ids (a session
     /// started with Desktop's `start_session`), else as its producer reported it (a background
     /// job's dispatcher). Look it up by key among the other summaries; it may not be there.
@@ -192,6 +246,7 @@ impl From<&SessionState> for SessionSummary {
             start_cwd: facts.start_cwd.get().cloned(),
             project: None,
             tool: facts.tool.get().cloned(),
+            launcher: state.launcher().map(LaunchingApp::from),
             parent: state.parent().cloned(),
             running_tool: state.running_tool().map(|tool| RunningTool {
                 tool_name: tool.tool_name.clone(),
@@ -227,6 +282,29 @@ impl SessionSummary {
         summary.project = placement(state, places).map(|(_, location)| location);
         summary
     }
+
+    /// [`Self::resolved`], unless the ignore list hides the session ([`hidden`]).
+    pub fn visible(state: &SessionState, places: &Places, ignore: &Matcher) -> Option<Self> {
+        let summary = Self::resolved(state, places);
+        (!hidden(state, &summary, ignore)).then_some(summary)
+    }
+}
+
+/// Whether the ignore list hides a session: by its project folder, the folder it started in, the
+/// repository Home groups it under (as far as it has resolved), or its launcher.
+fn hidden(state: &SessionState, summary: &SessionSummary, ignore: &Matcher) -> bool {
+    if ignore.is_empty() {
+        return false;
+    }
+    let facts = state.facts();
+    let project = summary.project.as_ref();
+    let folders = [
+        facts.project_dir.get().map(String::as_str),
+        facts.start_cwd.get().map(String::as_str),
+        project.map(|project| project.key.as_str()),
+        project.map(|project| project.path.as_str()),
+    ];
+    ignore.hides(folders.into_iter().flatten(), state.launcher())
 }
 
 /// Where Home puts sessions: their folders as [`Worktrees`] resolves them, and the repository
@@ -545,6 +623,10 @@ fn refresh_worktrees<'a>(states: impl IntoIterator<Item = &'a SessionState>, pla
 pub struct SessionsChanged {
     /// The sessions that changed, each with its newest summary.
     pub sessions: Vec<SessionSummary>,
+    /// Sessions the ignore list now hides: drop each one shown with this key. Never in
+    /// `sessions`. Left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<SessionKey>,
 }
 
 /// Why a session command failed.
@@ -575,6 +657,8 @@ impl From<StoreError> for SessionsError {
 pub struct SessionReader {
     store: Option<Arc<Mutex<Store>>>,
     places: Arc<Places>,
+    /// The ignore list in effect, read for every summary.
+    ignore: Arc<Ignore>,
     /// Where the states a command read are reported, once [`changes`] has started: so a session
     /// that has not changed since the app started is still sent again when its folder resolves.
     seen: Arc<OnceLock<mpsc::WeakUnboundedSender<Change>>>,
@@ -597,6 +681,7 @@ impl SessionReader {
             Ok(store) => Self {
                 store: Some(Arc::new(Mutex::new(store))),
                 places,
+                ignore: Arc::default(),
                 seen: Arc::default(),
             },
             Err(error) => {
@@ -611,8 +696,21 @@ impl SessionReader {
         Self {
             store: None,
             places: Arc::default(),
+            ignore: Arc::default(),
             seen: Arc::default(),
         }
+    }
+
+    /// Hides the sessions `ignore` lists, as it changes. Without it, nothing is hidden.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: Arc<Ignore>) -> Self {
+        self.ignore = ignore;
+        self
+    }
+
+    /// The ignore list in effect.
+    pub fn ignore(&self) -> &Arc<Ignore> {
+        &self.ignore
     }
 
     /// Runs `read` on Tauri's blocking pool, with the connection to itself.
@@ -649,9 +747,10 @@ impl SessionReader {
         // a folder's answer can arrive, and send them again when it does.
         self.report_seen(states.clone());
         refresh_worktrees(&states, &self.places);
+        let ignore = self.ignore.matcher();
         Ok(states
             .iter()
-            .map(|state| SessionSummary::resolved(state, &self.places))
+            .filter_map(|state| SessionSummary::visible(state, &self.places, &ignore))
             .collect())
     }
 
@@ -661,15 +760,31 @@ impl SessionReader {
         // Before queueing the folder: see `list`.
         self.report_seen(state.iter().cloned().collect());
         refresh_worktrees(&state, &self.places);
+        let ignore = self.ignore.matcher();
         Ok(state
             .as_ref()
-            .map(|state| SessionSummary::resolved(state, &self.places)))
+            .and_then(|state| SessionSummary::visible(state, &self.places, &ignore)))
+    }
+
+    /// Sends every session again with the next change event, after the ignore list changed:
+    /// visible ones as summaries, ignored ones under `hidden` (module docs). Does nothing before
+    /// the change events have started.
+    pub async fn refilter(&self) -> Result<(), SessionsError> {
+        let states = self.states().await?;
+        self.report_seen(states);
+        self.tell(Change::Refilter);
+        Ok(())
     }
 
     /// Hands states a command read to the change events, if they have started.
     fn report_seen(&self, states: Vec<SessionState>) {
+        self.tell(Change::Seen(states));
+    }
+
+    /// Tells the change events, if they have started.
+    fn tell(&self, change: Change) {
         if let Some(seen) = self.seen.get().and_then(mpsc::WeakUnboundedSender::upgrade) {
-            let _ = seen.send(Change::Seen(states));
+            let _ = seen.send(change);
         }
     }
 }
@@ -712,7 +827,9 @@ pub fn changes(
     let (sender, receiver) = mpsc::unbounded_channel();
     let places = Arc::clone(&reader.places);
     let cache = Arc::clone(&places);
-    let summarize = move |state: &SessionState| SessionSummary::resolved(state, &cache);
+    let ignore = Arc::clone(&reader.ignore);
+    let summarize =
+        move |state: &SessionState| SessionSummary::visible(state, &cache, &ignore.matcher());
     let indexed = Arc::clone(&places);
     async_runtime::spawn(coalesce::run(
         receiver,

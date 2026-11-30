@@ -35,6 +35,7 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     ...folder(`${HOME}/work/alpha`),
     project: null,
     tool: { kind: 'claude_code' },
+    launcher: null,
     parent: null,
     running_tool: null,
     attention: null,

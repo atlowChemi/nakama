@@ -151,7 +151,7 @@ fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, Sess
         let task = tokio::spawn(coalesce::run(
             receiver,
             INTERVAL,
-            |state: &SessionState| SessionSummary::from(state),
+            |state: &SessionState| Some(SessionSummary::from(state)),
             |state: &SessionState| Places::default().folders(state),
             move |changed| {
                 emitted.send((start.elapsed(), changed)).unwrap();
@@ -437,7 +437,7 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 19, "{fields:?}");
+    assert_eq!(fields.len(), 20, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
@@ -1630,7 +1630,7 @@ fn a_resume_whose_first_folder_resolves_later_is_sent_again() {
         let task = tokio::spawn(coalesce::run(
             receiver,
             INTERVAL,
-            move |state: &SessionState| SessionSummary::resolved(state, &summarize_places),
+            move |state: &SessionState| Some(SessionSummary::resolved(state, &summarize_places)),
             move |state: &SessionState| index_places.folders(state),
             move |changed| out_tx.send(changed).unwrap(),
         ));
@@ -1732,3 +1732,5 @@ fn a_folder_on_a_stuck_mount_is_passed_over_in_time() {
     assert_eq!(joined.path, other.display().to_string());
     *STUCK_GATE.lock().unwrap() = true;
 }
+
+mod ignore;

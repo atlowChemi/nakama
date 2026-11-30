@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::is_end_of_turn;
 use super::order::{Fact, OrderKey, Seen, StartFact};
+use crate::launcher::Launcher;
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -540,6 +541,22 @@ pub struct SessionState {
     last_event: (OrderKey, EventKind),
     facts: SessionFacts,
     marks: Marks,
+    /// The app that launched the session, as the store resolved it from the agent's process
+    /// ([`Launch`]). Not set by events: kept with the stored session, and carried over when the
+    /// store rebuilds it from its events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch: Option<Launch>,
+}
+
+/// The launching app of a session's process (PRD 03 FR-17), as the store resolved it when it first
+/// saw the process: by its PID, so it is resolved once per process, and again only when a
+/// `session.started` reports another one (a resume elsewhere).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launch {
+    /// The agent process it was resolved for.
+    pub pid: u32,
+    /// The launching app; `None` when the process was gone or nothing in its ancestry is known.
+    pub launcher: Option<Launcher>,
 }
 
 impl SessionState {
@@ -690,6 +707,23 @@ impl SessionState {
         changed
     }
 
+    /// The app that launched the session, when it is known.
+    #[must_use]
+    pub fn launcher(&self) -> Option<&Launcher> {
+        self.launch.as_ref()?.launcher.as_ref()
+    }
+
+    /// The launching app as the store resolved it, and for which process.
+    #[must_use]
+    pub const fn launch(&self) -> Option<&Launch> {
+        self.launch.as_ref()
+    }
+
+    /// Records the launching app the store resolved for the session's process.
+    pub fn set_launch(&mut self, launch: Option<Launch>) {
+        self.launch = launch;
+    }
+
     /// A session created by its first event (FR-9), before that event is applied.
     pub(super) fn new(event: &SessionEvent) -> Self {
         Self {
@@ -701,6 +735,7 @@ impl SessionState {
             last_event: (OrderKey::of(event), event.body.event_kind()),
             facts: SessionFacts::default(),
             marks: Marks::default(),
+            launch: None,
         }
     }
 

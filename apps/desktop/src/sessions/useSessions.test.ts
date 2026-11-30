@@ -31,6 +31,7 @@ function summary(
     start_cwd: '/work/nakama',
     project: null,
     tool: { kind: 'claude_code' },
+    launcher: null,
     parent: null,
     running_tool: null,
     attention: null,
@@ -69,6 +70,16 @@ let scope: EffectScope;
 function emit(...sessions: SessionSummary[]): void {
   if (!handler) throw new Error('nothing is listening');
   handler({ event: 'sessions-changed', id: 1, payload: { sessions } });
+}
+
+/** Delivers a `sessions_changed` event that also hides the sessions with these ids. */
+function emitHiding(hidden: string[], ...sessions: SessionSummary[]): void {
+  if (!handler) throw new Error('nothing is listening');
+  handler({
+    event: 'sessions-changed',
+    id: 1,
+    payload: { sessions, hidden: hidden.map((id) => ({ source: 'claude-code', id })) },
+  });
 }
 
 function start(): Sessions {
@@ -156,6 +167,33 @@ describe('useSessions', () => {
     expect(sessions.byId.value.get('claude-code:b')?.status).toBe('working');
     expect(sessions.byId.value.get('claude-code:a')).toEqual(summary('a', 30));
     expect(ids(sessions)).toEqual(['b', 'a']);
+  });
+
+  it('drops the sessions the ignore list hides, and shows them again when sent', async () => {
+    bindings.listSessions.mockResolvedValue([summary('a', 30), summary('b', 10)]);
+    const sessions = start();
+    await flushPromises();
+
+    emitHiding(['a', 'unknown'], summary('b', 40));
+    expect(ids(sessions)).toEqual(['b']);
+    expect(sessions.byId.value.get('claude-code:b')?.last_event_at).toBe(40);
+
+    // The list changed back: the session is sent again, as a summary.
+    emit(summary('a', 30));
+    expect(ids(sessions)).toEqual(['b', 'a']);
+  });
+
+  it('applies hidden sessions held back while the list is in flight', async () => {
+    const list = deferred<SessionSummary[]>();
+    bindings.listSessions.mockReturnValue(list.promise);
+    const sessions = start();
+    await flushPromises();
+
+    emitHiding(['a']);
+    list.resolve([summary('a', 30), summary('b', 10)]);
+    await flushPromises();
+
+    expect(ids(sessions)).toEqual(['b']);
   });
 
   it('stops listening when its scope ends', async () => {
