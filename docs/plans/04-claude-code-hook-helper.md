@@ -59,6 +59,32 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Done when:** The write-up answers the probe question and proposes the dedup key (spec question
   Q4).
 
+### HKH-P1b · Second capture: compaction, sub-agents, elicitation, AskUserQuestion
+
+- **Issue:** [#189](https://github.com/atlowChemi/nakama/issues/189)
+- **Kind:** probe
+- **Stage:** M2
+- **Blocked by:** none
+- **Build:** The rest of HKH-P1, whose capture ran without seven hooks installed and left no record
+  of its `AskUserQuestion` and `/compact` steps (`/compact` was not run). A second debug-helper
+  capture in a Desktop Code session and a terminal session using the default permission mode, with
+  `Elicitation`, `ElicitationResult`, `PostToolBatch`, `PreCompact`, `PostCompact`, `SubagentStart`
+  and `SubagentStop` added by hand (Nakama-helper entries like the others) for the capture and
+  removed after it. Scenarios: a manual `/compact` while idle, and a compaction mid-turn if
+  auto-compaction can be triggered (does `SessionStart` `compact` fire mid-turn, and does `Stop` or
+  `PostCompact` follow?); `AskUserQuestion` answered, and dismissed with Esc; a turn that runs a
+  sub-agent, with a permission prompt inside it (agent fields on `PermissionRequest`); an MCP
+  elicitation accepted and declined (an MCP server that elicits; a small test server in
+  `docs/probes/scripts/` if none is at hand); a permission Claude Code denies on its own (a deny
+  rule); parallel tool calls with two permission prompts open at once (Q7 rule 2). Record each
+  launcher's Claude Code version (Desktop's bundled one and the terminal's, Q45).
+- **Touches:** `docs/probes/HKH-P1b-second-capture.md`, `docs/probes/fixtures/hkh-p1b/`
+- **Tests:** Recorded sanitized payloads become fixtures for HKH-3 and HKH-6.
+- **Done when:** The write-up says, per Claude Code version, which of the seven hooks fire and with
+  which fields, whether `SessionStart` `compact` fires mid-turn and what follows it,
+  `AskUserQuestion`'s payload and resolution, and whether two permission prompts can be open at
+  once and what ties a sub-agent's `PermissionRequest` to its call.
+
 ### HKH-P2 · Probe: `agent_needs_input` versus Desktop `wrap_up`
 
 - **Issue:** [#22](https://github.com/atlowChemi/nakama/issues/22)
@@ -77,16 +103,36 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Issue:** [#23](https://github.com/atlowChemi/nakama/issues/23)
 - **Kind:** task
 - **Stage:** M2
-- **Blocked by:** HKH-2, HKH-P1
+- **Blocked by:** HKH-2, HKH-P1; HKH-P1b for the `AskUserQuestion`, `Elicitation` and
+  `PostToolBatch` parts only
 - **Build:** `PermissionRequest` and `Notification` (`permission_prompt`) to `attention.requested`
   (permission, with tool and summary), forward only (holding is RPL-1); `PreToolUse` for
   `AskUserQuestion` to `attention.requested` (question with options); `Elicitation` and
   `ElicitationResult` to a question attention and its resolution; `PostToolBatch` settling waits that
   fired no `Post*` hook; matching `PermissionRequest` to its open `PreToolUse` (bounded number of open
   calls) and the dedup key from HKH-P1, so the backend records one attention. `PermissionRequest`
-  prints `{}` on every path (in place since HKH-2, which prints it before reading stdin).
+  prints `{}` on every path (in place since HKH-2, which prints it before reading stdin). From
+  [HKH-P1](../probes/HKH-P1-permission-events.md): `PermissionRequest` has no `tool_use_id` and, in a
+  main-agent call, no agent fields; it follows its `PreToolUse` within 6 to 221 ms with the same
+  `session_id`, `prompt_id`, `tool_name` and a byte-identical `tool_input`. So the helper adds a
+  digest of the raw `tool_input` bytes (never the input) to `tool.started` and to the permission
+  `attention.requested`, and the backend keys the attention by the matched call's `tool_use_id`
+  (no match: session and `prompt_id`; `prompt_id` can be absent). The match works from both sides,
+  in either arrival order, like the host links in `store/links.rs`: `PreToolUse` is async and
+  `PermissionRequest` is waited for (Q34), so `attention.requested` can arrive before its
+  `tool.started`; a later `tool.started` with the same session, `prompt_id`, tool name and digest
+  re-keys the open attention to its `tool_use_id`. `Notification`
+  (`permission_prompt`) fires only when the prompt is still open after 6 s and carries only
+  `session_id` and `prompt_id`: it updates that attention, and opens one only when none is open.
+  Deny and Esc fire no hook, so the attention closes on the next `turn.started` (Q7). `idle_prompt`
+  and `auth_success` stay unmapped. The `AskUserQuestion`, `Elicitation` and `PostToolBatch` parts
+  were not captured (not run, or hooks not installed) and wait for HKH-P1b; the permission part can
+  go first.
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
-- **Tests:** Golden tests from HKH-P1 fixtures; both hooks for one prompt produce one attention.
+- **Tests:** Golden tests from the HKH-P1 fixtures (`docs/probes/fixtures/hkh-p1/`); both hooks for
+  one prompt produce one attention; a `PermissionRequest` whose `PreToolUse` was lost still opens
+  one; a `PermissionRequest` that arrives before its `tool.started` is re-keyed to the call when it
+  arrives; a denied prompt stays open until the next prompt.
 - **Done when:** A permission prompt or question in a real session shows the session as Needs you.
 
 ### HKH-4 · Desktop enrichment
@@ -96,12 +142,22 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Stage:** M2
 - **Blocked by:** HKH-2, HKH-P2
 - **Build:** One isolated module: `wrap_up` question and options so the next `Stop` maps to Needs you
-  (question); `update_plan` to a `session.updated` with plan steps and progress; or the
-  `agent_needs_input` path if HKH-P2 says so. The module (`hook/desktop.rs`) already exists: it
-  reads Desktop's host session id and title from the environment (PRD 04 FR-5b) and the session a
-  start tool started (FR-9a).
+  (question); `update_plan` to a `session.updated` with plan steps and progress. The module
+  (`hook/desktop.rs`) already exists: it reads Desktop's host session id and title from the
+  environment (PRD 04 FR-5b) and the session a start tool started (FR-9a). From
+  [HKH-P2](../probes/HKH-P2-agent-needs-input.md): `agent_needs_input` never fires in Desktop, so
+  there is no alternative path. Desktop calls `wrap_up` at the end of most turns; only a call with a
+  non-empty `ask` is a question (`actions[].label` are the options, `blocked: true` came with it), and
+  one with `recap` only is ignored. It arrives about 1.4 s before `Stop`; when the turn ends without
+  `Stop` (Desktop's Stop button), the pending question is dropped at the next `turn.started`. A
+  clicked option arrives as a `UserPromptSubmit` whose prompt is its label. Titles (spec question
+  Q44): `CLAUDE_CODE_SESSION_NAME` was never set; Desktop's generated title comes in
+  `session_title` on `UserPromptSubmit` from the second prompt and on `SessionStart` (`resume`),
+  which HKH-2 already forwards; treat Desktop's placeholder "New session" as no title.
 - **Touches:** `crates/nakama-helper/src/hook/desktop*`
-- **Tests:** PRD 04 AC-6 with fixtures.
+- **Tests:** PRD 04 AC-6 with fixtures (`docs/probes/fixtures/hkh-p2/`): a `wrap_up` with `ask` then
+  `Stop` is Needs you with options; a `recap`-only `wrap_up` then `Stop` is Idle; "New session"
+  gives no title.
 - **Done when:** A Desktop question shows as Needs you with options, and plan progress is stored.
 
 ### HKH-5 · Tool detection and environment guards
@@ -129,12 +185,14 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Issue:** [#132](https://github.com/atlowChemi/nakama/issues/132)
 - **Kind:** task
 - **Stage:** M2
-- **Blocked by:** HKH-2, HKH-P1
+- **Blocked by:** HKH-2, HKH-P1b
 - **Build:** Map `PostCompact` (ending a turn that a manual compaction left open) and `SubagentStart`
-  and `SubagentStop` (running sub-agents on the session) as confirmed by HKH-P1; leave `PreCompact`
-  unmapped.
+  and `SubagentStop` (running sub-agents on the session) as confirmed by HKH-P1b; leave `PreCompact`
+  unmapped. HKH-P1's capture did not have these hooks installed and `/compact` was not run, so none
+  of this is confirmed yet; HKH-P1b captures it, and also checks HKH-2's assumption about
+  `SessionStart` with `source: "compact"`.
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
-- **Tests:** Golden tests from HKH-P1 fixtures; a manual compaction without `Stop` leaves the session
+- **Tests:** Golden tests from HKH-P1b fixtures; a manual compaction without `Stop` leaves the session
   Idle, not Working.
 - **Done when:** Sessions no longer stick in Working after a manual compaction, and sub-agent activity
   shows on the session.

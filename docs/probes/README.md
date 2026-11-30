@@ -5,7 +5,8 @@ built. Each probe is a `kind:probe` issue and ends in one write-up here, named a
 (`ING-P1-desktop-liveness.md`).
 
 Throwaway scripts used by a probe go in `scripts/`. Fixtures taken from real sessions must be
-stripped of prompts, file paths, repository names and anything private before they are committed.
+stripped of prompts, file paths, repository names and anything private before they are committed;
+sanitized capture timelines go in [`fixtures/`](fixtures/README.md).
 
 ## Write-up template
 
