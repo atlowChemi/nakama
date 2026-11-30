@@ -167,3 +167,108 @@ impl<T: Clone> StartFact<T> {
         self.first.set_first(value.clone(), at);
     }
 }
+
+/// The distinct values a session's events carried, such as the folders it worked in, and which
+/// of them the current run carried (from the newest `session.started` on), in the order it first
+/// carried them.
+///
+/// The [`Seen::CAP`] values seen most recently are kept. Which ones those are, and whether each
+/// was seen in the current run, is the same whatever order the events arrive in. So is the order
+/// of the current run's values, except when a `session.started` arrives after events of its own
+/// run: a value those events carried that was seen before that start too is then ordered by its
+/// newest event (the run's first sighting of it is not kept).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen<T> {
+    /// Ordered by value.
+    values: Vec<Sighting<T>>,
+    /// The newest `session.started` seen: where the current run begins.
+    run: Option<OrderKey>,
+}
+
+/// One value [`Seen`] keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Sighting<T> {
+    value: T,
+    /// The newest event that carried it.
+    last: OrderKey,
+    /// The oldest event of the current run that carried it; `None` when the run has not.
+    in_run: Option<OrderKey>,
+}
+
+impl<T> Default for Seen<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            run: None,
+        }
+    }
+}
+
+impl<T: Clone + Ord> Seen<T> {
+    /// How many values are kept.
+    pub const CAP: usize = 16;
+
+    /// Every value kept, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.values.iter().map(|seen| &seen.value)
+    }
+
+    /// The values the current run carried, by its first event that carried each, oldest first
+    /// (then by value).
+    pub fn in_run(&self) -> impl Iterator<Item = &T> {
+        let mut values: Vec<_> = self
+            .values
+            .iter()
+            .filter_map(|seen| seen.in_run.map(|at| (at, &seen.value)))
+            .collect();
+        values.sort();
+        values.into_iter().map(|(_, value)| value)
+    }
+
+    /// Records the value an event carried, if any; `starts_run` when the event is a
+    /// `session.started`.
+    pub(crate) fn add(&mut self, value: Option<&T>, at: OrderKey, starts_run: bool) {
+        if starts_run && self.run.is_none_or(|run| at > run) {
+            self.run = Some(at);
+            for seen in &mut self.values {
+                if seen.in_run.is_none_or(|first| first < at) {
+                    // Events of the new run that arrived before its start: the newest one stands
+                    // in for the first.
+                    seen.in_run = (seen.last >= at).then_some(seen.last);
+                }
+            }
+        }
+        let Some(value) = value else {
+            return;
+        };
+        let in_run = self.run.is_none_or(|run| at >= run).then_some(at);
+        match self.values.binary_search_by(|seen| seen.value.cmp(value)) {
+            Ok(index) => {
+                let seen = &mut self.values[index];
+                seen.last = seen.last.max(at);
+                seen.in_run = match (seen.in_run, in_run) {
+                    (Some(first), Some(at)) => Some(first.min(at)),
+                    (first, at) => first.or(at),
+                };
+            }
+            Err(index) => self.values.insert(
+                index,
+                Sighting {
+                    value: value.clone(),
+                    last: at,
+                    in_run,
+                },
+            ),
+        }
+        if self.values.len() > Self::CAP
+            && let Some(stalest) = self
+                .values
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (a.last, &a.value).cmp(&(b.last, &b.value)))
+                .map(|(index, _)| index)
+        {
+            self.values.remove(stalest);
+        }
+    }
+}

@@ -24,12 +24,14 @@
 //! The store owns one SQLite connection and is not `Sync`; the ingest server (ING-3) serializes
 //! access to it.
 
+mod folders;
 mod links;
 mod migrations;
 
 #[cfg(test)]
 mod tests;
 
+pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use migrations::latest_version;
 
 use std::collections::HashMap;
@@ -61,7 +63,9 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 3: the `project_dir` and `start_cwd` facts.
 /// - 4: the `host_session_id`, `host_title`, `child_sessions`, `start_source` and `host_link`
 ///   facts. The rebuild also fills the host session index (`session_hosts`, `session_children`).
-pub const STATE_FORMAT: i64 = 4;
+/// - 5: the `cwds` fact. It was written as 4 in parallel with the facts above, so 5 makes a
+///   database written by either rebuild.
+pub const STATE_FORMAT: i64 = 5;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

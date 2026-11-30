@@ -92,7 +92,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use order::{Fact, OrderKey, StartFact, precedence};
+pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
     Attention, HostLink, ParentLink, RunningTool, SessionFacts, SessionState, StartedSession,
     Status, Subagent, TurnError,
