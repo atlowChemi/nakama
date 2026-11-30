@@ -221,6 +221,9 @@ importers:
       vue:
         specifier: 3.5.46
         version: 3.5.46(tsrs@7.1.0-beta.tsrs5)
+      vue-router:
+        specifier: 4.6.5
+        version: 4.6.5(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
     devDependencies:
       '@tauri-apps/cli':
         specifier: 2.12.6
@@ -844,6 +847,9 @@ packages:
     peerDependencies:
       typescript: '>=7.1.0-beta'
 
+  '@vue/devtools-api@6.6.4':
+    resolution: {integrity: sha512-sGhTPMuXqZ1rVOk32RylztWkfXTRhuS7vgAKv0zjqk8gbsHkJ7xfFf+jbySxt7tWObEJwyKaHMikV/WGDiQm8g==}
+
   '@vue/language-core@4.0.0-alpha.3':
     resolution: {integrity: sha512-I/losDE82eI4f3OjO5UGDzTrsLdR8sMeSuBqwK54Lo0WcmZ2tY0QyhLrclNbSXEXIsZ8Vae/cXZWhSGJqY8dGw==}
     peerDependencies:
@@ -1282,6 +1288,11 @@ packages:
   vue-component-type-helpers@3.3.14:
     resolution: {integrity: sha512-Pq3+OnbCiPCHk0R7KSZrx+j/XXaUn2kSQ1epxq60w8CPbByLjC1EJgV51n4WY851sTXUVzsNMuitywdkdVyKjA==}
 
+  vue-router@4.6.5:
+    resolution: {integrity: sha512-HBoGqixpB2ej1kI17NotdOatUdKIsi3yfOQ5vhwAhcoHk90+JtwtIy7MEeOqdPi1+npmQVMEu5F+Hvw+3TU48w==}
+    peerDependencies:
+      vue: ^3.5.0
+
   vue@3.5.46:
     resolution: {integrity: sha512-0kW5CgfjMPBqmH158049SaE1muufp+K/ZyrwvSEwrwYky6QB7zL2y8kXfruneKb9O12eh0xAJL6CVSpzb9o0Kg==}
     peerDependencies:
@@ -1665,6 +1676,8 @@ snapshots:
       path-browserify: 1.0.1
       typescript: tsrs@7.1.0-beta.tsrs5
 
+  '@vue/devtools-api@6.6.4': {}
+
   '@vue/language-core@4.0.0-alpha.3(tsrs@7.1.0-beta.tsrs5)':
     dependencies:
       '@volar/language-core': 3.0.0-alpha.0
@@ -2033,6 +2046,11 @@ snapshots:
       - msw
 
   vue-component-type-helpers@3.3.14: {}
+
+  vue-router@4.6.5(vue@3.5.46(tsrs@7.1.0-beta.tsrs5)):
+    dependencies:
+      '@vue/devtools-api': 6.6.4
+      vue: 3.5.46(tsrs@7.1.0-beta.tsrs5)
 
   vue@3.5.46(tsrs@7.1.0-beta.tsrs5):
     dependencies:

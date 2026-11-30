@@ -1,5 +1,6 @@
-//! The app menu's Connect and Disconnect items: the temporary way to reach them in M1, until the
-//! sidebar (SHL-2) and Settings' Integrations section (INS-7a) exist. Remove this module then.
+//! The app menu's Connect and Disconnect items: the temporary way to reach them until Settings'
+//! Integrations section (INS-7a) exists. The sidebar (SHL-2) offers Connect only, so Disconnect is
+//! reached from here alone. Remove this module with INS-7a.
 //!
 //! The app menu (the one named Nakama) holds "Connect Claude Code…" while Claude Code is not
 //! connected and "Disconnect Claude Code…" while it is. Picking one sends

@@ -1,0 +1,307 @@
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { flushPromises, type VueWrapper } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { ConfirmOutcome, ConnectionStatus, SessionSummary } from '../bindings';
+import { connectReview, status } from '../screens/connect/fixtures';
+import { summary } from '../screens/home/fixtures';
+import { setTheme } from '../styles/theme';
+import { mountApp } from '../test-utils/app';
+import { axeViolations } from '../test-utils/axe';
+import { sessionPath } from './router';
+import { startShell } from './startup';
+import { STORAGE_KEYS } from './storage';
+
+let wrapper: VueWrapper | null = null;
+let confirm: () => ConfirmOutcome | Promise<ConfirmOutcome> = () => ({
+  outcome: 'applied',
+  status: status('connected'),
+});
+
+function mockBackend(
+  state: ConnectionStatus['state'] = 'connected',
+  sessions: SessionSummary[] = [],
+): void {
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'list_sessions':
+          return sessions;
+        case 'installer_status':
+          return status(state);
+        case 'installer_preview':
+          return connectReview();
+        case 'installer_confirm':
+          return confirm();
+        default:
+          return null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+async function render(path = '/') {
+  const mounted = await mountApp(path);
+  ({ wrapper } = mounted);
+  return mounted;
+}
+
+/** A launch's URL and history, recording the route the shell starts on. */
+function launch(url: string) {
+  const replaceState = vi.fn<History['replaceState']>();
+  startShell(new URL(url), { state: null, replaceState });
+  return replaceState.mock.calls.map((call) => call[2]);
+}
+
+/** Unmounts the window, as quitting does, and starts it again from what it saved. */
+async function restart(path = '/') {
+  wrapper?.unmount();
+  wrapper = null;
+  setTheme('system');
+  launch('tauri://localhost/');
+  return render(path);
+}
+
+function heading(view: VueWrapper): string {
+  return view.find('main h1').text();
+}
+
+function current(view: VueWrapper): string[] {
+  return view.findAll('[data-test="sidebar"] [aria-current="page"]').map((link) => link.text());
+}
+
+describe('the window shell', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    confirm = () => ({ outcome: 'applied', status: status('connected') });
+    wrapper?.unmount();
+    wrapper = null;
+    clearMocks();
+    localStorage.clear();
+    setTheme('system');
+  });
+
+  it.each([
+    ['/', 'Home', 'Home'],
+    ['/summary', 'Summary', 'Summary'],
+    ['/agents', 'Agents', 'Agents'],
+    ['/usage', 'Usage', 'Usage'],
+    ['/stats', 'Stats', 'Stats'],
+    ['/settings', 'Settings', 'Settings'],
+    ['/connect', 'Connect Claude Code', 'Settings'],
+  ])(
+    'renders %s inside the shell, with no axe violations in either theme',
+    async (path, title, section) => {
+      mockBackend();
+      const { wrapper: view } = await render(path);
+
+      expect(view.find('[data-test="sidebar"]').exists()).toBe(true);
+      expect(heading(view)).toBe(title);
+      expect(current(view)).toEqual([section]);
+      expect(await axeViolations(document.body)).toEqual([]);
+    },
+  );
+
+  it('says what is coming on the screens later plans build', async () => {
+    mockBackend();
+    const { wrapper: view } = await render('/usage');
+
+    expect(view.find('[data-test="placeholder-usage"]').text()).toContain(
+      'API-equivalent cost estimate',
+    );
+  });
+
+  it('opens a session route from a deep link, under Agents', async () => {
+    mockBackend();
+    const { wrapper: view } = await render(sessionPath('claude-code', 'session-1'));
+
+    expect(heading(view)).toBe('Agents');
+    expect(current(view)).toEqual(['Agents']);
+    expect(view.find('[data-test="placeholder-session"] code').text()).toBe('session-1');
+  });
+
+  it('opens Home for a route it does not know', async () => {
+    mockBackend();
+    const { wrapper: view } = await render('/no-such-screen');
+
+    expect(heading(view)).toBe('Home');
+  });
+
+  it('moves between screens from the sidebar', async () => {
+    mockBackend();
+    const { wrapper: view, router } = await render();
+
+    await view.find('[data-test="nav-stats"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/stats');
+    expect(heading(view)).toBe('Stats');
+    expect(current(view)).toEqual(['Stats']);
+
+    await view.find('[data-test="nav-settings"]').trigger('click');
+    await flushPromises();
+    expect(heading(view)).toBe('Settings');
+  });
+
+  it('reaches every sidebar control with Tab, in order, as real links and buttons', async () => {
+    mockBackend('not_connected');
+    const { wrapper: view } = await render();
+
+    const focusable = [
+      ...view
+        .find('[data-test="sidebar"]')
+        .element.querySelectorAll<HTMLElement>('a[href], button'),
+    ];
+    expect(
+      focusable.map((element) => element.textContent.trim() || element.getAttribute('aria-label')),
+    ).toEqual([
+      'Collapse sidebar',
+      'Home',
+      'Summary',
+      'Agents',
+      'Usage',
+      'Stats',
+      'Connect Claude Code',
+      'Settings',
+    ]);
+    for (const element of focusable) {
+      // No element is taken out of, or reordered in, the Tab sequence.
+      expect(element.getAttribute('tabindex')).toBeNull();
+      element.focus();
+      expect(document.activeElement).toBe(element);
+    }
+    const links = focusable.filter((element) => element instanceof HTMLAnchorElement);
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/',
+      '/summary',
+      '/agents',
+      '/usage',
+      '/stats',
+      '/connect',
+      '/settings',
+    ]);
+  });
+
+  it('collapses to an icon rail and keeps the choice after a restart', async () => {
+    mockBackend();
+    const { wrapper: view } = await render();
+    const toggle = view.find('[data-test="sidebar-toggle"]');
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+
+    await toggle.trigger('click');
+    expect(view.find('.sidebar--rail').exists()).toBe(true);
+    expect(view.find('[data-test="sidebar-toggle"]').attributes('aria-label')).toBe(
+      'Expand sidebar',
+    );
+    // The labels stay as the links' names.
+    expect(view.find('[data-test="nav-usage"]').text()).toBe('Usage');
+    expect(await axeViolations(document.body)).toEqual([]);
+
+    const restarted = (await restart()).wrapper;
+    expect(restarted.find('.sidebar--rail').exists()).toBe(true);
+    await restarted.find('[data-test="sidebar-toggle"]').trigger('click');
+    expect(localStorage.getItem(STORAGE_KEYS.sidebarCollapsed)).toBe('false');
+  });
+
+  it('keeps the appearance choice after a restart', async () => {
+    mockBackend();
+    const { wrapper: view } = await render('/settings');
+
+    await view.find('[data-test="appearance-dark"]').setValue(true);
+    expect(document.documentElement.dataset['theme']).toBe('dark');
+
+    const restarted = (await restart('/settings')).wrapper;
+    expect(document.documentElement.dataset['theme']).toBe('dark');
+    const dark = restarted.find('[data-test="appearance-dark"]').element;
+    expect(dark instanceof HTMLInputElement && dark.checked).toBe(true);
+  });
+
+  it('reopens on the last screen shown, unless opened on a route', async () => {
+    mockBackend();
+    const { router } = await render();
+    await router.push(sessionPath('claude-code', 'session-1'));
+    // Connect is a one-off flow: reopening goes back to the screen before it.
+    await router.push('/connect');
+
+    expect(launch('tauri://localhost/')).toEqual(['#/agents/claude-code/session-1']);
+    expect(launch('tauri://localhost/#/')).toEqual(['#/agents/claude-code/session-1']);
+    // Opened on a route (a deep link): that route wins.
+    expect(launch('tauri://localhost/#/stats')).toEqual([]);
+  });
+
+  it('shows the Needs you count on Home', async () => {
+    mockBackend('connected', [
+      summary('a', { status: 'needs_you' }),
+      summary('b', { status: 'needs_you' }),
+      summary('c', { status: 'working' }),
+      summary('d', { status: 'idle' }),
+    ]);
+    const { wrapper: view } = await render('/stats');
+
+    expect(view.find('[data-test="needs-you-badge"]').text()).toBe('2');
+    expect(view.find('[data-test="nav-home"]').attributes('aria-label')).toBe(
+      'Home, 2 sessions need you',
+    );
+  });
+
+  it('shows no badge when nothing needs you', async () => {
+    mockBackend('connected', [summary('d', { status: 'idle' })]);
+    const { wrapper: view } = await render();
+
+    expect(view.find('[data-test="needs-you-badge"]').exists()).toBe(false);
+    expect(view.find('[data-test="nav-home"]').attributes('aria-label')).toBe('Home');
+  });
+
+  it('lists Claude Code under Connected once it is connected', async () => {
+    mockBackend('connected');
+    const { wrapper: view } = await render();
+
+    expect(view.find('[data-test="sources"]').text()).toBe('Claude Code · hooks');
+    expect(view.find('[data-test="sidebar-connect"]').exists()).toBe(false);
+  });
+
+  it('offers Connect from the footer when nothing is connected', async () => {
+    mockBackend('not_connected');
+    const { wrapper: view } = await render('/stats');
+
+    expect(view.find('[data-test="sources"]').text()).toContain('Nothing connected yet');
+    await view.find('[data-test="sidebar-connect"]').trigger('click');
+    await flushPromises();
+    expect(heading(view)).toBe('Connect Claude Code');
+  });
+
+  it('keeps the review open while a confirm runs, even from the sidebar', async () => {
+    const pending = Promise.withResolvers<ConfirmOutcome>();
+    confirm = () => pending.promise;
+    mockBackend('not_connected');
+    const { wrapper: view } = await render('/connect');
+
+    await view.find('[data-test="connect"]').trigger('click');
+    await flushPromises();
+    await view.find('[data-test="nav-stats"]').trigger('click');
+    await flushPromises();
+    expect(heading(view)).toBe('Connect Claude Code');
+
+    pending.resolve({ outcome: 'applied', status: status('connected') });
+    await flushPromises();
+    expect(heading(view)).toBe('Home');
+    expect(view.find('[data-test="sources"]').text()).toBe('Claude Code · hooks');
+  });
+
+  it('clears the Connect notice once you leave Home', async () => {
+    mockBackend('not_connected');
+    const { wrapper: view } = await render('/connect');
+    await view.find('[data-test="connect"]').trigger('click');
+    await flushPromises();
+    expect(view.find('[data-test="home-notice"]').exists()).toBe(true);
+
+    await view.find('[data-test="nav-summary"]').trigger('click');
+    await flushPromises();
+    await view.find('[data-test="nav-home"]').trigger('click');
+    await flushPromises();
+    expect(view.find('[data-test="home-notice"]').exists()).toBe(false);
+  });
+});
