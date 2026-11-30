@@ -69,6 +69,12 @@ impl JsonPath {
         Some((JsonPath(parent.to_vec()), last))
     }
 
+    /// Whether `prefix` is this path or one of its ancestors.
+    #[must_use]
+    pub fn starts_with(&self, prefix: &JsonPath) -> bool {
+        self.0.starts_with(&prefix.0)
+    }
+
     pub(super) fn prefix(&self, len: usize) -> JsonPath {
         JsonPath(self.0[..len].to_vec())
     }
@@ -145,6 +151,23 @@ impl EditMarker {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.created.is_empty() && self.filled.is_empty() && self.replaced.is_empty()
+    }
+
+    /// Every path something is recorded for, in no particular order.
+    pub fn paths(&self) -> impl Iterator<Item = &JsonPath> {
+        self.created
+            .iter()
+            .chain(self.filled.iter().map(|f| &f.path))
+            .chain(self.replaced.iter().map(|r| &r.path))
+    }
+
+    /// Forgets every record at `path` or under it: the caller took out what Nakama had there, so
+    /// a later Disconnect must not treat the key, or the text inside it, as Nakama's. A key the
+    /// user writes there later is then theirs.
+    pub fn forget_under(&mut self, path: &JsonPath) {
+        self.created.retain(|p| !p.starts_with(path));
+        self.filled.retain(|f| !f.path.starts_with(path));
+        self.replaced.retain(|r| !r.path.starts_with(path));
     }
 
     pub(super) fn record_created(&mut self, path: JsonPath) {

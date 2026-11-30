@@ -379,6 +379,25 @@ describe('ConnectScreen', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
+  it('names the probe switch and its extra hooks on a development build', async () => {
+    mockInstaller();
+    const plain = await render();
+    expect(plain.find('[data-test="probe-hooks"]').exists()).toBe(false);
+    plain.unmount();
+
+    const probe_hooks = {
+      variable: 'NAKAMA_PROBE_EXTRA_HOOKS',
+      events: ['Elicitation', 'PreCompact', 'SubagentStop'],
+    };
+    mockInstaller({ preview: () => ({ ...connectReview(), probe_hooks }) });
+    const view = await render();
+    const note = view.find('[data-test="probe-hooks"]');
+    expect(note.find('code').text()).toBe('NAKAMA_PROBE_EXTRA_HOOKS=1');
+    expect(note.text()).toContain('Elicitation, PreCompact, SubagentStop');
+    expect(note.text()).toContain('start Nakama without it, then Disconnect and Connect again');
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
   // CPU-bound: axe over both themes takes several seconds on a slow runner.
   it('passes axe in both themes, folded and unfolded', async () => {
     mockInstaller();

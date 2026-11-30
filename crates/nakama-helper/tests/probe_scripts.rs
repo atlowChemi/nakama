@@ -281,3 +281,149 @@ fn the_capture_script_turns_capture_on_and_off_and_its_self_test_catches_a_helpe
         });
     assert!(moved, "the captures are kept");
 }
+
+/// `elicit-mcp.py` (HKH-P1b) over its stdio, as an MCP client drives it.
+struct ElicitServer {
+    child: Killed,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<Value>,
+}
+
+impl ElicitServer {
+    fn start(wait_seconds: &str) -> Self {
+        let mut child = Command::new("python3")
+            .arg("-I")
+            .arg(scripts().join("elicit-mcp.py"))
+            .env("PROBE_ELICIT_WAIT_SECONDS", wait_seconds)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("python3 runs");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, lines) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                if sender.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            child: Killed(child),
+            stdin,
+            lines,
+        }
+    }
+
+    fn send_raw(&mut self, text: &str) {
+        use std::io::Write;
+        writeln!(self.stdin, "{text}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn send(&mut self, message: &Value) {
+        self.send_raw(&message.to_string());
+    }
+
+    fn recv(&self) -> Value {
+        self.lines
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a reply")
+    }
+
+    /// `initialize` with the elicitation capability, asking for `version`.
+    fn initialize(&mut self, version: &str) -> Value {
+        self.send(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": version, "capabilities": {"elicitation": {}},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+        );
+        let reply = self.recv();
+        self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        reply
+    }
+
+    /// Calls the tool with request id `id` and returns the form request it sends.
+    fn call(&mut self, id: u64) -> Value {
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "ask_color", "arguments": {}}}));
+        let form = self.recv();
+        assert_eq!(form["method"], "elicitation/create");
+        form
+    }
+}
+
+fn tool_text(reply: &Value) -> &str {
+    reply["result"]["content"][0]["text"].as_str().unwrap()
+}
+
+#[test]
+fn elicit_server_answers_accept_and_decline() {
+    let mut server = ElicitServer::start("120");
+    let init = server.initialize("2025-06-18");
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    server.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    assert_eq!(server.recv()["result"]["tools"][0]["name"], "ask_color");
+
+    let form = server.call(3);
+    // A ping while the form is open is still answered.
+    server.send(&json!({"jsonrpc": "2.0", "id": 4, "method": "ping"}));
+    assert_eq!(
+        server.recv(),
+        json!({"jsonrpc": "2.0", "id": 4, "result": {}})
+    );
+    server.send(&json!({"jsonrpc": "2.0", "id": form["id"],
+        "result": {"action": "accept", "content": {"color": "green"}}}));
+    let reply = server.recv();
+    assert_eq!(reply["id"], 3);
+    assert_eq!(
+        tool_text(&reply),
+        r#"action: accept, content: {"color": "green"}"#
+    );
+
+    let form = server.call(5);
+    server.send(&json!({"jsonrpc": "2.0", "id": form["id"], "result": {"action": "decline"}}));
+    assert_eq!(tool_text(&server.recv()), "action: decline, content: null");
+    drop(server.child);
+}
+
+/// A cancelled call or a form left unanswered ends the wait, and the server takes requests again.
+#[test]
+fn elicit_server_never_stays_busy() {
+    let mut server = ElicitServer::start("1");
+    server.initialize("2025-06-18");
+
+    server.call(2);
+    server.send(
+        &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": 2, "reason": "user pressed Esc"}}),
+    );
+    let reply = server.recv();
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"]["isError"], true);
+
+    server.call(3);
+    let started = Instant::now();
+    let reply = server.recv();
+    assert_eq!(reply["id"], 3);
+    assert!(tool_text(&reply).contains("within 1 s"), "{reply}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    server.send(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}));
+    assert_eq!(server.recv()["id"], 4);
+}
+
+/// The server pins the protocol version it implements, and skips what is not a JSON object.
+#[test]
+fn elicit_server_pins_its_version_and_skips_junk() {
+    let mut server = ElicitServer::start("120");
+    server.send_raw("[1, 2]");
+    server.send_raw("not json");
+    server.send_raw("42");
+    let init = server.initialize("2099-01-01");
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+}

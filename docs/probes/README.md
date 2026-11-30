@@ -61,6 +61,14 @@ can record them; a release build has no capture code at all (`crates/nakama-help
 - **The captures are private work data.** They hold whole prompts, tool input and output. Keep
   them outside the repository; only sanitized fixtures are committed.
 
+**Extra hooks (HKH-P1b).** A development build started with `NAKAMA_PROBE_EXTRA_HOOKS=1` also
+installs `Elicitation`, `ElicitationResult`, `PostToolBatch`, `PreCompact`, `PostCompact`,
+`SubagentStart` and `SubagentStop` on Connect (sync; the helper maps none of them), so a capture can
+record them without editing `settings.json` by hand. A build without the switch leaves them alone
+on launch and removes them on Disconnect, or on a Connect after one. Steps:
+[HKH-P1b](HKH-P1b-second-capture.md#to-run). [`elicit-mcp.py`](scripts/elicit-mcp.py) is a
+standard-library MCP server whose one tool asks the user for input, to make `Elicitation` fire.
+
 Scripts: [`probe-capture.sh`](scripts/probe-capture.sh) `on` / `off` / `status` creates the folder
 (and checks the helper captures), starts [`probe-liveness-watch.py`](scripts/probe-liveness-watch.py)
 (kqueue `NOTE_EXIT` on each hook's process chain and `CLAUDE_PID`, for ING-P1: exit times only, as

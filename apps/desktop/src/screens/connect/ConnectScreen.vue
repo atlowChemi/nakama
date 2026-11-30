@@ -101,6 +101,14 @@ function leave(): void {
 
     <template v-if="review && !loading">
       <DevBuildWarning v-if="review.dev_warning" action="connect" :warning="review.dev_warning" />
+      <p v-if="review.probe_hooks" class="connect-notice" data-test="probe-hooks">
+        <!-- One flex item, so the inline code stays in the sentence. -->
+        <span>
+          Development build: <code>{{ review.probe_hooks.variable }}=1</code> is set, so this
+          Connect also adds hooks for a probe capture: {{ review.probe_hooks.events.join(', ') }}.
+          To remove them, start Nakama without it, then Disconnect and Connect again.
+        </span>
+      </p>
       <p v-if="!review.installed" class="connect-notice" data-test="not-installed">
         Claude Code’s settings folder was not found on this Mac. Connecting creates it, and sessions
         report once Claude Code runs.

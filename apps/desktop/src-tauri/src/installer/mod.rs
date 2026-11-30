@@ -68,6 +68,19 @@ use tauri_specta::Event;
 #[cfg(debug_assertions)]
 pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
 
+/// Environment variable that, in debug builds only, makes Connect also install the hooks a probe
+/// capture needs (`1` to set; HKH-P1b): `Elicitation`, `ElicitationResult`, `PostToolBatch`,
+/// `PreCompact`, `PostCompact`, `SubagentStart` and `SubagentStop`. Repair leaves them as they are
+/// with or without it; a Connect without it removes them. Release builds ignore it.
+#[cfg(debug_assertions)]
+pub const PROBE_EXTRA_HOOKS_ENV: &str = "NAKAMA_PROBE_EXTRA_HOOKS";
+
+/// Whether [`PROBE_EXTRA_HOOKS_ENV`]'s value turns the probe's extra hooks on: exactly `1`.
+#[cfg(debug_assertions)]
+fn probe_switch_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
 /// The launch check's problem on a development build pointed at the real home, when something
 /// needs a repair.
 const DEV_BUILD_NO_REPAIR: &str = "This development build does not repair your real Claude Code \
@@ -271,6 +284,16 @@ pub struct DevBuildWarning {
     pub records: String,
 }
 
+/// Shown on a Connect review from a development build started with [`PROBE_EXTRA_HOOKS_ENV`]:
+/// the extra hooks it also installs for a probe capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ProbeHooksNote {
+    /// The variable that turned them on.
+    pub variable: String,
+    /// The extra hook events, in install order.
+    pub events: Vec<String>,
+}
+
 /// A preview for the review screen. Confirm it with its `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct Review {
@@ -292,6 +315,8 @@ pub struct Review {
     pub empty: bool,
     /// Set on a development build pointed at the real home; `null` otherwise.
     pub dev_warning: Option<DevBuildWarning>,
+    /// Set on a Connect from a development build with the probe's extra hooks; `null` otherwise.
+    pub probe_hooks: Option<ProbeHooksNote>,
 }
 
 /// What a confirm did.
@@ -421,6 +446,10 @@ pub struct Installer {
     next_id: AtomicU64,
     /// A development build editing the real home: every review carries a [`DevBuildWarning`].
     dev_build: bool,
+    /// A development build started with [`PROBE_EXTRA_HOOKS_ENV`]: Connect also installs the
+    /// probe's extra hooks. Development builds only.
+    #[cfg(debug_assertions)]
+    probe_extra_hooks: bool,
 }
 
 impl Installer {
@@ -435,7 +464,32 @@ impl Installer {
             launch: Mutex::new(None),
             next_id: AtomicU64::new(1),
             dev_build: false,
+            #[cfg(debug_assertions)]
+            probe_extra_hooks: false,
         }
+    }
+
+    /// Makes Connect also install the probe's extra hooks (HKH-P1b). Development builds only.
+    #[cfg(debug_assertions)]
+    #[must_use]
+    pub fn with_probe_extra_hooks(mut self, on: bool) -> Self {
+        self.probe_extra_hooks = on;
+        self
+    }
+
+    /// What a Connect review says about the probe's extra hooks; `None` without them.
+    #[cfg_attr(not(debug_assertions), allow(clippy::unused_self))]
+    fn probe_hooks(&self, action: ReviewAction) -> Option<ProbeHooksNote> {
+        #[cfg(debug_assertions)]
+        if self.probe_extra_hooks && action == ReviewAction::Connect {
+            use nakama_core::installer::targets::claude_hooks::PROBE_EXTRA_EVENTS;
+            return Some(ProbeHooksNote {
+                variable: PROBE_EXTRA_HOOKS_ENV.to_owned(),
+                events: PROBE_EXTRA_EVENTS.iter().map(|&e| e.to_owned()).collect(),
+            });
+        }
+        let _ = action;
+        None
     }
 
     /// Marks this installer as a development build editing the real home, so every review warns
@@ -461,11 +515,19 @@ impl Installer {
     pub fn from_env() -> Option<Self> {
         let helper = helper_path();
         #[cfg(debug_assertions)]
+        let probe = probe_switch_on(std::env::var_os(PROBE_EXTRA_HOOKS_ENV).as_deref());
+        #[cfg(debug_assertions)]
+        if probe {
+            tracing::warn!(
+                "{PROBE_EXTRA_HOOKS_ENV} is set: Connect also installs the probe's extra hooks"
+            );
+        }
+        #[cfg(debug_assertions)]
         if let Some(home) = std::env::var_os(INSTALLER_HOME_ENV).filter(|home| !home.is_empty()) {
             let home = PathBuf::from(home);
             tracing::info!(home = %home.display(), "installer uses a fake home");
             let paths = Paths::for_home(&home, helper);
-            return Some(Self::new(home, paths));
+            return Some(Self::new(home, paths).with_probe_extra_hooks(probe));
         }
         let home = std::env::home_dir()?;
         let paths = Paths::from_env(helper)?;
@@ -478,10 +540,17 @@ impl Installer {
                  NAKAMA_INSTALLER_HOME to a test folder to use a sandbox"
             );
         }
-        Some(Self::new(home, paths).warning_dev_build(dev_build))
+        let installer = Self::new(home, paths).warning_dev_build(dev_build);
+        #[cfg(debug_assertions)]
+        let installer = installer.with_probe_extra_hooks(probe);
+        Some(installer)
     }
 
     fn integration(&self) -> Integration {
+        #[cfg(debug_assertions)]
+        if self.probe_extra_hooks {
+            return Integration::claude_code_with_probe_hooks(&self.paths, self.version, true);
+        }
         Integration::claude_code(&self.paths, self.version)
     }
 
@@ -715,6 +784,7 @@ impl Installer {
         .to_lowercase();
         let mut review = review(&id, action, &plan, &self.home, self.installed());
         review.dev_warning = self.dev_warning();
+        review.probe_hooks = self.probe_hooks(action);
         *slot = Some(Pending { id, action, plan });
         review
     }
@@ -854,6 +924,7 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
         removed: count(removed),
         empty: plan.is_empty(),
         dev_warning: None,
+        probe_hooks: None,
         findings: plan
             .findings
             .iter()

@@ -7,6 +7,8 @@
 mod connect;
 mod guard_script;
 mod managed;
+#[cfg(debug_assertions)]
+mod probe_hooks;
 mod repair;
 mod review;
 mod safety;
@@ -72,6 +74,13 @@ impl Home {
 
     fn claude_code(&self) -> Integration {
         Integration::claude_code(&self.paths, None)
+    }
+
+    /// Claude Code with the probe's extra hooks (HKH-P1b), as a development build started with
+    /// `NAKAMA_PROBE_EXTRA_HOOKS=1` plans it.
+    #[cfg(debug_assertions)]
+    fn claude_code_probe(&self) -> Integration {
+        Integration::claude_code_with_probe_hooks(&self.paths, None, true)
     }
 
     fn claude_code_at(&self, version: ClaudeCodeVersion) -> Integration {

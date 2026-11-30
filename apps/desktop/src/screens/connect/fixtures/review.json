@@ -1360,5 +1360,6 @@
   "removed": 0,
   "findings": [],
   "empty": false,
-  "dev_warning": null
+  "dev_warning": null,
+  "probe_hooks": null
 }
