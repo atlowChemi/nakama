@@ -247,47 +247,6 @@ All answered.
   the window is open so ⌘Tab and Mission Control work.
 - **Blocks:** SHL-3.
 
-### Q31 · Button and target size: 36 px (design) or 44 px (spec)
-
-- **Spec:** "Text contrast at least 4.5:1, targets at least 44 px" (visual language; PRD 06, FR-15).
-- **Design:** Buttons are 36 px tall (secondary and primary buttons, segmented controls), the Connect
-  button and the composer's Send are 40 px, and sidebar rows are 40 px. Only the sidebar toggle is
-  44 px.
-- **Issue:** Following the boards gives most targets under 44 px; following the spec makes buttons
-  visibly larger than designed. FND-4 ships `.btn` at the design's 36 px until this is answered.
-- **Proposal:** Keep the 36 px visible button and give every control a hit area of at least 44 px
-  (padding or a transparent `::before` that extends past the visible edge, without overlapping
-  neighbours). Rows and toggles that are 40 px grow to 44 px.
-- **Blocks:** SHL-1.
-
-### Q33 · Large payloads and the 150 ms stdin budget
-
-- **Spec:** The helper "exits 0 within a few hundred milliseconds in every case" (PRD 04, FR-3).
-  HKH-1 set the budgets: 150 ms to read and parse stdin, 100 ms each to connect and write, and a
-  400 ms watchdog. Q30 removed the payload size cap.
-- **Issue:** A `Write` of a large file carries its content twice (input and response), so its
-  `PostToolUse` payload can be many MiB. Measured with the release helper on a 16 MiB `Write`
-  payload, 50 runs each, on a 16-core Mac (2026-11-29):
-  - written through a pipe, as Claude Code does: 4 of 50 events lost with no added load (load
-    average about 40 from other processes), 5 of 50 lost under one busy loop per core (load average
-    about 97). Each lost run stopped at the 150 ms stdin budget.
-  - read from a file: every event arrived, both times, so parsing is not the bottleneck; moving
-    16 MiB through a pipe is.
-
-  A lost `tool.finished` leaves the session showing the tool as running, still Working, until its
-  next event.
-
-- **Options:**
-  1. Keep 150 ms for every hook. Only multi-MiB payloads are at risk, and the next event repairs
-     the session's status.
-  2. A larger stdin budget for `PostToolUse` and `PostToolUseFailure` only (for example 300 ms,
-     still inside the 400 ms watchdog). Every other hook keeps 150 ms. Costs a large write up to
-     150 ms more of the session's time, only when it is that large.
-  3. Raise every budget, the watchdog included (for example 300 ms stdin, 600 ms watchdog). Simple,
-     but stretches "a few hundred milliseconds" for every hook.
-- **Proposal:** Option 2.
-- **Blocks:** No task. The helper keeps 150 ms until this is answered.
-
 ## Answered
 
 ### Q2 · Socket framing and the return channel
@@ -404,6 +363,22 @@ All answered.
   line cap protects memory, and a line over it is rejected and logged loudly. The UI truncates for
   display.
 
+### Q31 · Button and target size: 36 px (design) or 44 px (spec)
+
+- **Spec:** "Text contrast at least 4.5:1, targets at least 44 px" (visual language; PRD 06, FR-15).
+- **Design:** Buttons are 36 px tall (secondary and primary buttons, segmented controls), the Connect
+  button and the composer's Send are 40 px, and sidebar rows are 40 px. Only the sidebar toggle is
+  44 px.
+- **Issue:** Following the boards gives most targets under 44 px; following the spec makes buttons
+  visibly larger than designed. FND-4 ships `.btn` at the design's 36 px until this is answered.
+- **Proposal:** Keep the 36 px visible button and give every control a hit area of at least 44 px
+  (padding or a transparent `::before` that extends past the visible edge, without overlapping
+  neighbours). Rows and toggles that are 40 px grow to 44 px.
+- **Blocks:** SHL-1.
+- **Answer (2026-11-30):** As proposed. Buttons stay 36 px tall as designed; every control gets a
+  hit area of at least 44 px (padding or a transparent `::before` past the visible edge, never
+  overlapping a neighbour); 40 px rows and toggles grow to 44 px.
+
 ### Q26 · pnpm Cargo support
 
 - **Spec:** "pnpm as the single entry point … `cargo.enabled` … Documented, experimental."
@@ -445,6 +420,46 @@ All answered.
     event.
   - FR-6 now reads: a rebuild equals the stored state for every session whose events are all kept.
   - Ended sessions are still deleted 7 days after ending.
+
+### Q33 · Large payloads and the 150 ms stdin budget
+
+- **Spec:** The helper "exits 0 within a few hundred milliseconds in every case" (PRD 04, FR-3).
+  HKH-1 set the budgets: 150 ms to read and parse stdin, 100 ms each to connect and write, and a
+  400 ms watchdog. Q30 removed the payload size cap.
+- **Issue:** A `Write` of a large file carries its content twice (input and response), so its
+  `PostToolUse` payload can be many MiB. Measured with the release helper on a 16 MiB `Write`
+  payload, 50 runs each, on a 16-core Mac (2026-11-29):
+  - written through a pipe, as Claude Code does: 4 of 50 events lost with no added load (load
+    average about 40 from other processes), 5 of 50 lost under one busy loop per core (load average
+    about 97). Each lost run stopped at the 150 ms stdin budget.
+  - read from a file: every event arrived, both times, so parsing is not the bottleneck; moving
+    16 MiB through a pipe is.
+
+  A lost `tool.finished` leaves the session showing the tool as running, still Working, until its
+  next event.
+
+- **Options:**
+  1. Keep 150 ms for every hook. Only multi-MiB payloads are at risk, and the next event repairs
+     the session's status.
+  2. A larger stdin budget for `PostToolUse` and `PostToolUseFailure` only (for example 300 ms,
+     still inside the 400 ms watchdog). Every other hook keeps 150 ms. Costs a large write up to
+     150 ms more of the session's time, only when it is that large.
+  3. Raise every budget, the watchdog included (for example 300 ms stdin, 600 ms watchdog). Simple,
+     but stretches "a few hundred milliseconds" for every hook.
+- **Proposal:** Option 2.
+- **Blocks:** No task. The helper keeps 150 ms until this is answered.
+- **Answer (2026-11-30):** None of the options as listed. The budget follows whether Claude Code
+  waits for the hook (the installer's async rule, Q34):
+  - **Async hooks** (every non-decision hook except `Stop`, `StopFailure` and `SessionEnd`,
+    including `PostToolUse` and `PostToolUseFailure`): Claude Code does not wait for them, so a
+    longer budget costs the session nothing. Stdin budget 5 s, watchdog raised to match.
+  - **Hooks Claude Code waits for** (`Stop`, `StopFailure`, `SessionEnd`; `PermissionRequest`
+    keeps its hold-time limit): 150 ms stdin and the 400 ms watchdog, unchanged. Their payloads
+    are small.
+  - The helper picks the budget from the hook name with the same rule the installer uses. Goal:
+    no event is lost to a budget; the only remaining loss is an async hook cancelled because the
+    session exits (Q34) or a killed process.
+  - Built in HKH-8.
 
 ### Q34 · Async hooks are cancelled when the session ends
 

@@ -64,7 +64,8 @@ language, theming, navigation, search and accessibility rules every screen inher
   (PRD 03, FR-18b), whose look is set by a design task (spec question Q29), and a label for the tool
   that reports a session when it is not Claude Code.
 - **FR-14** Inter for interface text; JetBrains Mono for paths, commands, ids, times and numbers.
-- **FR-15** Text contrast at least 4.5:1, targets at least 44 px, real buttons and links, visible
+- **FR-15** Text contrast at least 4.5:1, targets at least 44 px (buttons drawn 36 px tall, with
+  a 44 px hit area around them; spec question Q31), real buttons and links, visible
   focus, and full keyboard use (sidebar, filters, cards, popover, palette).
 - **FR-16** Relative times ("4m", "1h") update live without re-rendering whole screens.
 - **FR-17** App icon (dark default and light variant, 16 to 1024 px) and the menu bar template image,
