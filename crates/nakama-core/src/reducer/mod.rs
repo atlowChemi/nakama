@@ -52,7 +52,8 @@
 //! In order of priority:
 //!
 //! - **Ended** while the newest `session.ended` is newer than the newest `session.started`. Ended
-//!   has no way out except a newer `session.started` (a resumed session).
+//!   has no way out except a newer `session.started` (a resumed session), or, after a stale end
+//!   ([`STALE_REASON`]), any newer event.
 //! - **Needs you** while the newest attention is open (below).
 //! - **Working** while the newest activity is newer than the newest turn end (`turn.finished`,
 //!   `turn.failed` or `session.started`).
@@ -94,9 +95,15 @@ mod tests;
 
 pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
-    Attention, BaseChild, HostLink, ParentLink, RunningTool, SessionBase, SessionFacts,
+    Attention, BaseChild, BaseFolder, HostLink, ParentLink, RunningTool, SessionBase, SessionFacts,
     SessionState, StartedSession, Status, Subagent, TurnError,
 };
+
+/// The `session.ended` reason of a stale end, which the backend writes for a session that went
+/// silent with nothing to watch its process (PRD 03 FR-16, `crate::retention`). Unlike any other
+/// end, it is soft: any newer event revives the session, since a stale session may only have
+/// been quiet (spec question Q49).
+pub const STALE_REASON: &str = "stale";
 
 use nakama_schema::{QuestionOrigin, SessionEvent};
 

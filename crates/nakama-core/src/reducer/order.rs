@@ -35,6 +35,22 @@ impl OrderKey {
         }
     }
 
+    /// A key from its parts, as [`OrderKey::timestamp`] and [`OrderKey::precedence`] give them,
+    /// for one the store kept.
+    #[must_use]
+    pub(crate) const fn from_parts(timestamp: Timestamp, precedence: u8) -> Self {
+        Self {
+            timestamp,
+            precedence,
+        }
+    }
+
+    /// The tie-break rank of the event's kind ([`precedence`]).
+    #[must_use]
+    pub const fn precedence(self) -> u8 {
+        self.precedence
+    }
+
     /// The event's timestamp.
     #[must_use]
     pub const fn timestamp(self) -> Timestamp {
@@ -222,6 +238,28 @@ impl<T> Default for Seen<T> {
 impl<T: Clone + Ord> Seen<T> {
     /// How many values are kept.
     pub const CAP: usize = 16;
+
+    /// Every value kept, with its newest event and, when the current run carried it, the run's
+    /// first event that did: what a session's stored facts keep of it (spec question Q32).
+    pub(crate) fn sightings(&self) -> impl Iterator<Item = (&T, OrderKey, Option<OrderKey>)> {
+        self.values
+            .iter()
+            .map(|seen| (&seen.value, seen.last, seen.in_run))
+    }
+
+    /// Puts back a value as [`Seen::sightings`] gave it, into a `Seen` with no run yet.
+    pub(crate) fn seed(&mut self, value: T, last: OrderKey, in_run: Option<OrderKey>) {
+        if let Err(index) = self.values.binary_search_by(|seen| seen.value.cmp(&value)) {
+            self.values.insert(
+                index,
+                Sighting {
+                    value,
+                    last,
+                    in_run,
+                },
+            );
+        }
+    }
 
     /// Every value kept, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = &T> {

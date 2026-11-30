@@ -26,6 +26,16 @@ impl VacuumStep {
     }
 }
 
+/// The condition on a `sessions` row that it has been Ended since before the parameter `param`:
+/// since before Nakama stored its end (`ended_seen_us`), so a producer's clock cannot shorten it.
+fn ended_before(param: &str) -> String {
+    format!("status = 'ended' AND ended_seen_us < {param}")
+}
+
+/// Sources this build knows, as stored: a row of another is never picked, so it cannot fill a
+/// batch.
+const KNOWN_SOURCES: &str = "source IN ('claude-code', 'opencode')";
+
 /// The batch size as an SQLite integer.
 fn limit(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
@@ -78,8 +88,9 @@ impl Store {
     }
 
     /// Deletes up to `limit` of `key`'s events, oldest first, in one transaction, and marks the
-    /// session as trimmed. Returns how many were deleted. Used before deleting an ended session,
-    /// so its row goes in a short transaction of its own.
+    /// session as trimmed, while the session is still Ended since before `before`: once an event
+    /// resumed it, nothing more is deleted. Returns how many were deleted. Used before deleting
+    /// an ended session, so its row goes in a short transaction of its own.
     ///
     /// # Errors
     ///
@@ -87,23 +98,36 @@ impl Store {
     pub fn delete_session_events(
         &mut self,
         key: &SessionKey,
+        before: Timestamp,
         limit: usize,
     ) -> Result<usize, StoreError> {
-        retry_busy(|| self.delete_session_events_once(key, limit))
+        retry_busy(|| self.delete_session_events_once(key, before, limit))
     }
 
     fn delete_session_events_once(
         &mut self,
         key: &SessionKey,
+        before: Timestamp,
         limit: usize,
     ) -> Result<usize, StoreError> {
         let tx = self.write()?;
         let deleted = tx.execute(
-            "DELETE FROM events WHERE seq IN (
-                 SELECT seq FROM events WHERE source = ?1 AND session_id = ?2
-                 ORDER BY seq LIMIT ?3
-             )",
-            params![source_name(key.source), key.id, self::limit(limit)],
+            &format!(
+                "DELETE FROM events WHERE seq IN (
+                     SELECT seq FROM events WHERE source = ?1 AND session_id = ?2
+                     ORDER BY seq LIMIT ?3
+                 ) AND EXISTS (
+                     SELECT 1 FROM sessions
+                     WHERE source = ?1 AND session_id = ?2 AND {}
+                 )",
+                ended_before("?4")
+            ),
+            params![
+                source_name(key.source),
+                key.id,
+                self::limit(limit),
+                micros(before)
+            ],
         )?;
         if deleted > 0 {
             base::mark_trimmed(&tx, key)?;
@@ -112,7 +136,8 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Up to `limit` sessions that have been Ended since before `before`, longest ago first.
+    /// Up to `limit` sessions that have been Ended since before `before` (since before Nakama
+    /// stored their end), longest ago first.
     ///
     /// # Errors
     ///
@@ -122,12 +147,13 @@ impl Store {
         before: Timestamp,
         limit: usize,
     ) -> Result<Vec<SessionKey>, StoreError> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare(&format!(
             "SELECT source, session_id FROM sessions
-             WHERE status = 'ended' AND COALESCE(ended_at_us, status_since_us) < ?1
-             ORDER BY COALESCE(ended_at_us, status_since_us), source, session_id
+             WHERE {} AND {KNOWN_SOURCES}
+             ORDER BY ended_seen_us, source, session_id
              LIMIT ?2",
-        )?;
+            ended_before("?1")
+        ))?;
         let rows = statement.query_map(params![micros(before), self::limit(limit)], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -145,6 +171,10 @@ impl Store {
     /// resumed it since it was picked): its remaining events, its row and its rows of the host
     /// session index, all in one transaction. Returns the sessions deleted.
     ///
+    /// The host sessions each one reported, and when it first did, stay in
+    /// `deleted_host_reports` while their host session holds another session, so a session
+    /// nested in it stays nested once its owner is gone ([`super::links`]).
+    ///
     /// Delete most of a session's events first ([`Store::delete_session_events`]), so this
     /// transaction stays short.
     ///
@@ -160,18 +190,29 @@ impl Store {
         let mut deleted = Vec::new();
         for key in keys {
             let (source, id) = (source_name(key.source), key.id.as_str());
-            let due = tx
+            let state: Option<String> = tx
                 .query_row(
-                    "SELECT 1 FROM sessions
-                     WHERE source = ?1 AND session_id = ?2 AND status = 'ended'
-                       AND COALESCE(ended_at_us, status_since_us) < ?3",
+                    &format!(
+                        "SELECT state FROM sessions
+                         WHERE source = ?1 AND session_id = ?2 AND {}",
+                        ended_before("?3")
+                    ),
                     params![source, id, micros(before)],
-                    |_| Ok(()),
+                    |row| row.get(0),
                 )
-                .optional()?
-                .is_some();
-            if !due {
+                .optional()?;
+            let Some(state) = state else {
                 continue;
+            };
+            // The host sessions it reported, kept for ownership ([`super::links`]).
+            let state: SessionState = serde_json::from_str(&state)?;
+            for (host, at) in &state.facts().host_reports {
+                tx.execute(
+                    "INSERT INTO deleted_host_reports
+                         (host_session_id, source, session_id, first_us, first_precedence)
+                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+                    params![host, source, id, micros(at.timestamp()), at.precedence()],
+                )?;
             }
             for sql in [
                 "DELETE FROM events WHERE source = ?1 AND session_id = ?2",
@@ -182,6 +223,15 @@ impl Store {
                 tx.execute(sql, params![source, id])?;
             }
             deleted.push(key.clone());
+        }
+        // Ownership only matters while a host session still has a session.
+        if !deleted.is_empty() {
+            tx.execute(
+                "DELETE FROM deleted_host_reports WHERE host_session_id NOT IN (
+                     SELECT host_session_id FROM session_hosts
+                 )",
+                [],
+            )?;
         }
         tx.commit()?;
         Ok(deleted)

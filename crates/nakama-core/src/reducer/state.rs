@@ -8,8 +8,8 @@ use nakama_schema::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::is_end_of_turn;
 use super::order::{Fact, OrderKey, Seen, StartFact};
+use super::{STALE_REASON, is_end_of_turn};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -344,6 +344,13 @@ struct Marks {
     attention: Option<Attention>,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
+    /// The newest `session.ended` is a stale end ([`STALE_REASON`]): newer activity revives the
+    /// session.
+    #[serde(default)]
+    ended_soft: bool,
+    /// The newest event other than `session.ended`.
+    #[serde(default)]
+    alive: Option<OrderKey>,
 }
 
 impl Marks {
@@ -364,8 +371,11 @@ impl Marks {
             .max(self.turn_failed_key)
     }
 
+    /// Ended while the newest `session.ended` is newer than the newest `session.started`, unless
+    /// it was a stale end and an event since showed the session alive.
     fn ended(&self) -> bool {
         self.session_ended > self.session_started
+            && !(self.ended_soft && self.alive > self.session_ended)
     }
 
     fn running(&self) -> bool {
@@ -450,9 +460,17 @@ impl Marks {
     }
 
     fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
+        if !matches!(event.body, EventBody::SessionEnded(_)) {
+            bump(&mut self.alive, at);
+        }
         match &event.body {
             EventBody::SessionStarted(_) => bump(&mut self.session_started, at),
-            EventBody::SessionEnded(_) => bump(&mut self.session_ended, at),
+            EventBody::SessionEnded(body) => {
+                if Some(at) >= self.session_ended {
+                    self.ended_soft = body.reason.as_deref() == Some(STALE_REASON);
+                }
+                bump(&mut self.session_ended, at);
+            }
             EventBody::TurnStarted(_) => {
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
@@ -535,9 +553,10 @@ impl Marks {
 /// ([`SessionState::from_base`]) and replays its kept events on top. Each fact is given the key of
 /// the session's first event, so any kept event that carries a newer value replaces it, as it
 /// would have replaced the deleted one; the project folder, starting working directory and host
-/// session count as set by a `session.started`, so only a kept `session.started` moves them.
-/// Status is not kept, except Ended: a session active within the event window still has its
-/// latest turn, and one silent for longer reads Idle until its next event.
+/// session count as set by a `session.started`, so only a kept `session.started` moves them. The
+/// host session reports and the folders worked in keep their own keys. Status is not kept, except
+/// Ended: a session active within the event window still has its latest turn, and one silent for
+/// longer reads Idle until its next event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionBase {
     /// The session's key.
@@ -574,8 +593,35 @@ pub struct SessionBase {
     pub parent_session: Option<SessionKey>,
     /// Path of the transcript file.
     pub transcript_path: Option<String>,
+    /// Path of the session's inbox socket.
+    pub inbox_socket: Option<String>,
+    /// The agent's permission mode.
+    pub permission_mode: Option<String>,
+    /// The agent's reasoning effort.
+    pub effort: Option<String>,
+    /// The start of the last prompt.
+    pub last_prompt_preview: Option<String>,
+    /// The start of the agent's last message.
+    pub last_message_preview: Option<String>,
     /// Host sessions this session started, so the sessions they hold stay linked to it.
     pub child_sessions: Vec<BaseChild>,
+    /// Every host session id the session reported, with the key of the first event that did:
+    /// which host session it owns ([`SessionState::first_reported`]).
+    pub host_reports: Vec<(String, OrderKey)>,
+    /// The folders the session worked in ([`SessionFacts::cwds`]): where Home places a Claude
+    /// Desktop session.
+    pub cwds: Vec<BaseFolder>,
+}
+
+/// A folder a session worked in, as its [`SessionBase`] keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseFolder {
+    /// The folder.
+    pub folder: String,
+    /// The newest event that carried it.
+    pub last: OrderKey,
+    /// The first event of the current run that carried it, when the run did.
+    pub in_run: Option<OrderKey>,
 }
 
 /// A host session a session started, as its [`SessionBase`] keeps it.
@@ -778,6 +824,25 @@ impl SessionState {
             start_source: facts.start_source.get().cloned(),
             parent_session: facts.parent_session.get().cloned(),
             transcript_path: facts.transcript_path.get().cloned(),
+            inbox_socket: facts.inbox_socket.get().cloned(),
+            permission_mode: facts.permission_mode.get().cloned(),
+            effort: facts.effort.get().cloned(),
+            last_prompt_preview: facts.last_prompt_preview.get().cloned(),
+            last_message_preview: facts.last_message_preview.get().cloned(),
+            host_reports: facts
+                .host_reports
+                .iter()
+                .map(|(host, at)| (host.clone(), *at))
+                .collect(),
+            cwds: facts
+                .cwds
+                .sightings()
+                .map(|(folder, last, in_run)| BaseFolder {
+                    folder: folder.clone(),
+                    last,
+                    in_run,
+                })
+                .collect(),
             child_sessions: facts
                 .child_sessions
                 .iter()
@@ -813,6 +878,27 @@ impl SessionState {
         if let Some(host) = &base.host_session_id {
             facts.host_reports.insert(host.clone(), start);
         }
+        for (host, at) in &base.host_reports {
+            facts.host_reports.insert(host.clone(), *at);
+        }
+        for folder in &base.cwds {
+            facts
+                .cwds
+                .seed(folder.folder.clone(), folder.last, folder.in_run);
+        }
+        facts
+            .inbox_socket
+            .set_some(base.inbox_socket.as_ref(), start);
+        facts
+            .permission_mode
+            .set_some(base.permission_mode.as_ref(), start);
+        facts.effort.set_some(base.effort.as_ref(), start);
+        facts
+            .last_prompt_preview
+            .set_some(base.last_prompt_preview.as_ref(), start);
+        facts
+            .last_message_preview
+            .set_some(base.last_message_preview.as_ref(), start);
         facts.host_title.set_some(base.host_title.as_ref(), start);
         facts
             .start_source
@@ -840,6 +926,7 @@ impl SessionState {
         if let Some(ended_at) = base.ended_at {
             let ended = OrderKey::new(ended_at, EventKind::SessionEnded);
             marks.session_ended = Some(ended);
+            marks.ended_soft = base.end_reason.as_deref() == Some(STALE_REASON);
             facts.end_reason.set_some(base.end_reason.as_ref(), ended);
         }
         Self {

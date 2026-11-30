@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use super::{PassReport, RetentionConfig, STALE_REASON, Writer, is_stale, run_pass, synthetic_end};
 use crate::ingest::{IngestConfig, IngestServer};
-use crate::reducer::{SessionState, Status, reduce};
+use crate::reducer::{OrderKey, SessionState, Status, reduce};
 use crate::store::Store;
 
 const DAY_US: u64 = 24 * 60 * 60 * 1_000_000;
@@ -143,12 +143,29 @@ impl Db {
         }
     }
 
+    /// Stores `events` one by one, each as it happens: the clock reads its own time.
     fn append(&mut self, events: &[SessionEvent]) {
+        for event in events {
+            self.append_at(event.timestamp.as_micros(), std::slice::from_ref(event));
+        }
+    }
+
+    /// Stores `events` at `at` microseconds.
+    fn append_at(&mut self, at: u64, events: &[SessionEvent]) {
+        self.writer
+            .set_clock(Arc::new(move || Timestamp::from_micros(at)));
         self.writer.append_all(events).unwrap();
     }
 
     fn run(&mut self, config: &RetentionConfig) -> PassReport {
-        run_pass(&mut self.pass, &mut self.writer, config, now(), &|| false).unwrap()
+        self.run_at(NOW, config)
+    }
+
+    fn run_at(&mut self, at: u64, config: &RetentionConfig) -> PassReport {
+        self.writer
+            .set_clock(Arc::new(move || Timestamp::from_micros(at)));
+        let now = Timestamp::from_micros(at);
+        run_pass(&mut self.pass, &mut self.writer, config, now, &|| false).unwrap()
     }
 
     fn session(&self, id: &str) -> Option<SessionState> {
@@ -253,9 +270,23 @@ fn a_rebuild_after_deletion_keeps_facts_and_recent_status() {
     let mut desktop = started("working", "w1", NOW - 10 * DAY_US, Some(7));
     desktop.host_session_id = Some("host-1".to_owned());
     desktop.host_title = Some("Desktop title".to_owned());
+    desktop.inbox_socket = Some("/run/nakama/inbox-working.sock".to_owned());
+    // A first prompt, in another folder of the run.
+    let mut early = event(
+        "working",
+        "w1b",
+        NOW - 10 * DAY_US + 1,
+        Some(7),
+        EventBody::TurnStarted(TurnStarted {
+            prompt_preview: Some("Fix the parser".to_owned()),
+            ..TurnStarted::default()
+        }),
+    );
+    early.cwd = Some("/work/lib".to_owned());
     db.append(&[
         // Started ten days ago; its latest turn began an hour ago.
         desktop,
+        early,
         finished("working", "w2", NOW - 9 * DAY_US, Some(7)),
         prompt("working", "w3", NOW - HOUR_US, Some(7)),
         // Silent for longer than the window, its process still alive.
@@ -268,9 +299,16 @@ fn a_rebuild_after_deletion_keeps_facts_and_recent_status() {
     ]);
     let before = db.writer.sessions().unwrap();
     assert_eq!(db.session("silent").unwrap().status(), Status::Working);
+    let folders = |state: &SessionState| -> (Vec<String>, Vec<String>) {
+        let mut all: Vec<String> = state.facts().cwds.iter().cloned().collect();
+        all.sort();
+        (all, state.facts().cwds.in_run().cloned().collect())
+    };
+    let working_folders = folders(&db.session("working").unwrap());
+    assert_eq!(working_folders.1, ["/work/app/src", "/work/lib"]);
 
     let report = db.run(&config());
-    assert_eq!(report.deleted_events, 4);
+    assert_eq!(report.deleted_events, 5);
     db.writer.rebuild().unwrap();
 
     // All its events kept: exactly as stored (FR-6).
@@ -297,6 +335,16 @@ fn a_rebuild_after_deletion_keeps_facts_and_recent_status() {
         Timestamp::from_micros(NOW - 10 * DAY_US)
     );
     assert_eq!(working.start_source(), Some("startup"));
+    // What places it on Home and what Home shows without a title.
+    assert_eq!(folders(&working), working_folders);
+    assert_eq!(
+        text(facts.inbox_socket.get()),
+        Some("/run/nakama/inbox-working.sock")
+    );
+    assert_eq!(
+        text(facts.last_prompt_preview.get()),
+        Some("Fix the parser")
+    );
 
     // Silent for longer: its facts, and Idle until its next event (Q32).
     let silent = db.session("silent").unwrap();
@@ -639,6 +687,7 @@ fn the_server_runs_a_pass_at_startup_and_reports_deleted_sessions() {
     let database = dir.path().join("data/nakama.db");
     {
         let mut store = Store::open(&database).unwrap();
+        store.set_clock(Arc::new(|| Timestamp::from_micros(NOW - 9 * DAY_US)));
         store
             .append_all(&[
                 started("gone", "g1", NOW - 10 * DAY_US, Some(1)),
@@ -686,6 +735,324 @@ fn the_server_runs_a_pass_at_startup_and_reports_deleted_sessions() {
     assert_eq!(store.session(&key("gone")).unwrap(), None);
     assert_eq!(
         store.session(&key("stale")).unwrap().unwrap().status(),
+        Status::Ended
+    );
+}
+
+#[test]
+fn a_session_resumed_during_the_pass_keeps_its_events() {
+    let mut db = Db::new();
+    db.append(&[
+        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        prompt("s1", "b", NOW - 10 * DAY_US + 1, Some(1)),
+        prompt("s1", "c", NOW - 10 * DAY_US + 2, Some(1)),
+        ended("s1", "d", NOW - 9 * DAY_US),
+    ]);
+    let cutoff = Timestamp::from_micros(NOW - 7 * DAY_US);
+    assert_eq!(db.pass.ended_before(cutoff, 10).unwrap(), [key("s1")]);
+    // The pass deletes a first batch; then the session resumes.
+    assert_eq!(
+        db.pass
+            .delete_session_events(&key("s1"), cutoff, 1)
+            .unwrap(),
+        1
+    );
+    db.append_at(NOW, &[started("s1", "e", NOW, Some(2))]);
+    assert_eq!(
+        db.pass
+            .delete_session_events(&key("s1"), cutoff, 10)
+            .unwrap(),
+        0
+    );
+    assert_eq!(db.event_ids("s1"), ["b", "c", "d", "e"]);
+    // A redelivered event is still a duplicate.
+    assert_eq!(
+        db.writer
+            .append(&prompt("s1", "c", NOW - 10 * DAY_US + 2, Some(1)))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_session_whose_events_were_partly_deleted_rebuilds_from_its_facts() {
+    let mut db = Db::new();
+    db.append(&[
+        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        prompt("s1", "b", NOW - 10 * DAY_US + 1, Some(1)),
+        ended("s1", "c", NOW - 9 * DAY_US),
+    ]);
+    let cutoff = Timestamp::from_micros(NOW - 7 * DAY_US);
+    // Interrupted after its first batch, before the session itself was deleted.
+    assert_eq!(
+        db.pass
+            .delete_session_events(&key("s1"), cutoff, 1)
+            .unwrap(),
+        1
+    );
+    db.writer.rebuild().unwrap();
+    let state = db.session("s1").unwrap();
+    assert_eq!(state.title(), Some("Fix the parser"));
+    assert_eq!(
+        state.first_event_at(),
+        Timestamp::from_micros(NOW - 10 * DAY_US)
+    );
+    assert_eq!(state.status(), Status::Ended);
+}
+
+/// Events of the Claude Desktop session `id` in host session `host`, started with `source`.
+fn in_host(id: &str, event_id: &str, at: u64, host: &str, source: &str) -> SessionEvent {
+    let mut event = started(id, event_id, at, Some(1));
+    event.host_session_id = Some(host.to_owned());
+    event.host_title = Some("Desktop title".to_owned());
+    if let EventBody::SessionStarted(body) = &mut event.body {
+        body.title = None;
+        body.source = Some(source.to_owned());
+    }
+    event
+}
+
+#[test]
+fn a_nested_session_stays_nested_once_its_owner_is_deleted() {
+    let mut db = Db::new();
+    db.append(&[
+        in_host("owner", "o1", NOW - 10 * DAY_US, "host-a", "startup"),
+        ended("owner", "o2", NOW - 9 * DAY_US),
+        // A `claude -p` from the owner's shell, which inherited its host session id.
+        in_host("nested", "n1", NOW - HOUR_US, "host-a", "startup"),
+    ]);
+    let nested = db.session("nested").unwrap();
+    assert!(nested.facts().host_link.nested);
+    assert_eq!(nested.title(), None);
+
+    let report = db.run(&config());
+    assert_eq!(report.deleted_sessions, [key("owner")]);
+
+    // Its events are all kept: a rebuild leaves it exactly as stored (FR-6).
+    db.writer.rebuild().unwrap();
+    assert_eq!(db.session("nested").as_ref(), Some(&nested));
+    // And a new event of it does not promote it.
+    let mut next = prompt("nested", "n2", NOW, Some(1));
+    next.host_session_id = Some("host-a".to_owned());
+    db.append(&[next]);
+    assert!(db.session("nested").unwrap().facts().host_link.nested);
+}
+
+#[test]
+fn a_trimmed_owner_that_moved_on_keeps_its_first_host_session() {
+    let mut db = Db::new();
+    let mut moved = prompt("owner", "o3", NOW - HOUR_US, Some(2));
+    moved.host_session_id = Some("host-b".to_owned());
+    db.append(&[
+        in_host("owner", "o1", NOW - 10 * DAY_US, "host-a", "startup"),
+        // Resumed in another host session.
+        in_host("owner", "o2", NOW - 9 * DAY_US, "host-b", "resume"),
+        moved,
+        in_host("nested", "n1", NOW - 2 * DAY_US, "host-a", "startup"),
+    ]);
+    let nested = db.session("nested").unwrap();
+    assert!(nested.facts().host_link.nested);
+
+    db.run(&config());
+    db.writer.rebuild().unwrap();
+
+    assert_eq!(db.session("nested").as_ref(), Some(&nested));
+    let owner = db.session("owner").unwrap();
+    assert_eq!(owner.host_session_id(), Some("host-b"));
+    assert_eq!(
+        owner.first_reported("host-a").map(OrderKey::timestamp),
+        Some(Timestamp::from_micros(NOW - 10 * DAY_US))
+    );
+}
+
+#[test]
+fn deleting_ended_sessions_uses_the_index_and_drops_their_children_rows() {
+    let mut db = Db::new();
+    let mut call = event(
+        "parent",
+        "p2",
+        NOW - 9 * DAY_US,
+        Some(1),
+        EventBody::ToolFinished(ToolFinished {
+            tool_use_id: Some("call-1".to_owned()),
+            tool_name: "start_session".to_owned(),
+            outcome: ToolOutcome::Succeeded,
+            child_session: Some(ChildSession {
+                host_session_id: "host-child".to_owned(),
+                title: None,
+            }),
+        }),
+    );
+    call.host_session_id = Some("host-parent".to_owned());
+    db.append(&[
+        in_host("parent", "p1", NOW - 10 * DAY_US, "host-parent", "startup"),
+        call,
+        ended("parent", "p3", NOW - 9 * DAY_US + 1),
+    ]);
+    assert_eq!(db.count("SELECT COUNT(*) FROM session_children"), 1);
+
+    assert_eq!(db.run(&config()).deleted_sessions, [key("parent")]);
+    assert_eq!(db.count("SELECT COUNT(*) FROM session_children"), 0);
+    assert_eq!(db.count("SELECT COUNT(*) FROM session_hosts"), 0);
+    // No other session is left in its host sessions: nothing kept for ownership.
+    assert_eq!(db.count("SELECT COUNT(*) FROM deleted_host_reports"), 0);
+
+    let conn = Connection::open(&db.path).unwrap();
+    for table in ["session_hosts", "session_children"] {
+        let plan: String = conn
+            .query_row(
+                &format!(
+                    "EXPLAIN QUERY PLAN DELETE FROM {table}
+                     WHERE source = 'claude-code' AND session_id = 'x'"
+                ),
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("INDEX"), "{table}: {plan}");
+    }
+}
+
+#[test]
+fn an_ended_session_keeps_its_end_once_the_end_event_is_deleted() {
+    let mut db = Db::new();
+    db.append(&[
+        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        ended("s1", "b", NOW - 5 * DAY_US),
+    ]);
+    let config = RetentionConfig {
+        events: Duration::from_hours(48),
+        ended_sessions: Duration::from_hours(30 * 24),
+        ..config()
+    };
+    assert_eq!(db.run(&config).deleted_events, 2);
+    db.writer.rebuild().unwrap();
+    let state = db.session("s1").unwrap();
+    assert_eq!(state.status(), Status::Ended);
+    assert_eq!(text(state.facts().end_reason.get()), Some("logout"));
+    assert_eq!(
+        state.status_since(),
+        Timestamp::from_micros(NOW - 5 * DAY_US)
+    );
+}
+
+#[test]
+fn retention_counts_from_when_events_and_ends_were_stored() {
+    let mut db = Db::new();
+    // Dated a month ahead by a producer's clock, stored at NOW.
+    db.append_at(NOW, &[prompt("ahead", "f1", NOW + 30 * DAY_US, Some(1))]);
+    // Dated a month back, stored at NOW.
+    db.append_at(
+        NOW,
+        &[
+            started("behind", "b1", NOW - 31 * DAY_US, Some(1)),
+            ended("behind", "b2", NOW - 30 * DAY_US),
+        ],
+    );
+
+    let report = db.run_at(NOW + HOUR_US, &config());
+    assert!(
+        report.deleted_sessions.is_empty(),
+        "ended an hour ago, as stored"
+    );
+    assert_eq!(db.event_ids("ahead"), ["f1"]);
+
+    // A rebuild keeps when the end was stored.
+    db.writer
+        .set_clock(Arc::new(|| Timestamp::from_micros(NOW + 6 * DAY_US)));
+    db.writer.rebuild().unwrap();
+
+    let report = db.run_at(NOW + 7 * DAY_US + 1, &config());
+    assert_eq!(report.deleted_sessions, [key("behind")]);
+    assert!(db.event_ids("ahead").is_empty(), "aged out as stored");
+}
+
+#[test]
+fn rows_of_unknown_sources_never_fill_a_batch() {
+    let mut db = Db::new();
+    db.append(&[
+        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        ended("s1", "b", NOW - 9 * DAY_US),
+    ]);
+    let conn = Connection::open(&db.path).unwrap();
+    for n in 0..3 {
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, status, status_since_us,
+                 first_event_at_us, last_event_at_us, state, ended_seen_us)
+             VALUES ('another-agent', ?1, 'ended', 0, 0, 0, '{}', 0)",
+            [format!("x{n}")],
+        )
+        .unwrap();
+    }
+    let cutoff = Timestamp::from_micros(NOW - 7 * DAY_US);
+    assert_eq!(db.pass.ended_before(cutoff, 1).unwrap(), [key("s1")]);
+}
+
+#[test]
+fn a_stale_session_that_works_again_is_revived_and_kept() {
+    let mut db = Db::new();
+    db.append(&[prompt("quiet", "a", NOW - 2 * DAY_US, None)]);
+    assert_eq!(db.run(&config()).ended_stale, 1);
+    assert_eq!(db.session("quiet").unwrap().status(), Status::Ended);
+
+    // It was only quiet: its next turn revives it.
+    db.append(&[prompt("quiet", "b", NOW + HOUR_US, None)]);
+    let state = db.session("quiet").unwrap();
+    assert_eq!(state.status(), Status::Working);
+    assert_eq!(
+        state.facts().end_reason.get().map(String::as_str),
+        Some("stale")
+    );
+
+    // A week later it is not deleted as an ended session.
+    let report = db.run_at(NOW + 8 * DAY_US, &config());
+    assert!(report.deleted_sessions.is_empty());
+    assert!(db.session("quiet").is_some());
+    // Silent a week since, it was ended as stale again; a rebuild agrees.
+    let status = db.session("quiet").unwrap().status();
+    assert_eq!(status, Status::Ended);
+    db.writer.rebuild().unwrap();
+    assert_eq!(db.session("quiet").unwrap().status(), status);
+}
+
+#[test]
+fn only_a_stale_end_is_soft() {
+    let quiet = reduce(None, &prompt("s1", "a", NOW - 2 * DAY_US, None));
+    let stale = reduce(
+        Some(quiet),
+        &synthetic_end(
+            &reduce(None, &prompt("s1", "a", NOW - 2 * DAY_US, None)),
+            STALE_REASON,
+            now(),
+        ),
+    );
+    // An older event, arriving late, does not revive it.
+    let late = reduce(
+        Some(stale.clone()),
+        &finished("s1", "late", NOW - DAY_US, None),
+    );
+    assert_eq!(late.status(), Status::Ended);
+    // A newer one does, whatever it is.
+    for event in [
+        prompt("s1", "p", NOW + 1, None),
+        finished("s1", "f", NOW + 1, None),
+        permission("s1", "q", NOW + 1),
+    ] {
+        assert_ne!(
+            reduce(Some(stale.clone()), &event).status(),
+            Status::Ended,
+            "{}",
+            event.id
+        );
+    }
+    // A hook's end stays hard: only a `session.started` reopens it.
+    let logged_out = reduce(None, &ended("s1", "e", NOW));
+    let after = reduce(Some(logged_out), &prompt("s1", "p", NOW + 1, Some(1)));
+    assert_eq!(after.status(), Status::Ended);
+    // A hard end after a stale one is hard again.
+    let hard = reduce(Some(stale), &ended("s1", "e", NOW + 2));
+    assert_eq!(
+        reduce(Some(hard), &prompt("s1", "p2", NOW + 3, None)).status(),
         Status::Ended
     );
 }

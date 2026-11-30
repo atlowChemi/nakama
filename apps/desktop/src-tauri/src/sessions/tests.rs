@@ -1941,3 +1941,48 @@ fn deleted_sessions_are_forgotten_and_sent_to_the_ui() {
     }
     assert!(memory.placements().is_empty());
 }
+
+#[test]
+fn deleted_keys_are_bounded_and_keep_the_newest() {
+    let mut deleted = DeletedKeys::default();
+    let numbered = |n: usize| SessionKey {
+        source: Source::ClaudeCode,
+        id: format!("d{n}"),
+    };
+    for n in 0..DeletedKeys::CAP + 10 {
+        deleted.insert(numbered(n));
+    }
+    assert_eq!(deleted.len(), DeletedKeys::CAP);
+    assert!(!deleted.contains(&numbered(9)));
+    assert!(deleted.contains(&numbered(10)));
+    assert!(deleted.contains(&numbered(DeletedKeys::CAP + 9)));
+    assert!(deleted.remove(&numbered(10)));
+    assert!(!deleted.contains(&numbered(10)));
+    assert_eq!(deleted.len(), DeletedKeys::CAP - 1);
+}
+
+#[test]
+fn a_forgotten_session_is_not_placed_again_until_it_comes_back() {
+    let dir = TempDir::new().unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&app]);
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(
+        dir.path().join("folders.db"),
+    ));
+    let places = Places::remembering(worktrees, Arc::clone(&memory));
+    let state = nakama_core::reducer::reduce(None, &worked_in("e1", 1_000, Some(&app), &app));
+
+    // A summary built from a state read before the delete, after the delete.
+    places.forget(std::slice::from_ref(state.key()));
+    let shown = SessionSummary::resolved(&state, &places).project;
+    assert!(shown.is_some(), "still shown where it would go");
+    assert!(places.joined().is_empty(), "but not placed");
+
+    // An event started it anew.
+    places.revive([state.key()]);
+    SessionSummary::resolved(&state, &places);
+    assert_eq!(places.joined().len(), 1);
+    drop(places);
+    assert_eq!(memory.placements().len(), 1);
+}

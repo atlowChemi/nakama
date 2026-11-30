@@ -30,7 +30,7 @@ use nakama_schema::SessionKey;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
-use super::{SessionSummary, SessionsChanged, SessionsRemoved};
+use super::{DeletedKeys, SessionSummary, SessionsChanged, SessionsRemoved};
 
 /// The shortest time between two events: at most five per second.
 pub const INTERVAL: Duration = Duration::from_millis(200);
@@ -101,7 +101,7 @@ struct Sessions {
     pending: Vec<SessionKey>,
     queued: HashSet<SessionKey>,
     /// Sessions retention deleted, so a state read before the delete cannot bring one back.
-    deleted: HashSet<SessionKey>,
+    deleted: DeletedKeys,
     /// Deleted sessions not sent to the UI yet.
     removed: Vec<SessionKey>,
 }

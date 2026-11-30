@@ -7,12 +7,16 @@
 //!    [`STALE_REASON`]), stored and applied like any event, so a rebuild reproduces it. Sessions
 //!    with a PID are left to liveness (ING-5), which watches the process and ends the session when
 //!    it exits: liveness decides that a process is gone, staleness only covers sessions nothing
-//!    can watch. Both end a session the same way ([`synthetic_end`]).
-//! 2. **Ended sessions** are deleted [`RetentionConfig::ended_sessions`] after they ended: their
-//!    events in batches first, then the row and its host session index rows.
-//! 3. **Events** older than [`RetentionConfig::events`] are deleted by age, in batches. Their
-//!    sessions keep the facts set once as plain columns, and are marked so a rebuild starts them
-//!    from those ([`crate::store`]).
+//!    can watch. Both end a session the same way ([`synthetic_end`]). A stale end is soft: any
+//!    newer event revives the session (spec question Q49), so a session that was only quiet is
+//!    never kept Ended, nor deleted, while it works.
+//! 2. **Ended sessions** are deleted [`RetentionConfig::ended_sessions`] after Nakama stored their
+//!    end: their events in batches first (none once an event resumed the session), then the row
+//!    and its host session index rows. A producer's clock never shortens this.
+//! 3. **Events** older than [`RetentionConfig::events`] are deleted by age, in batches, aged by
+//!    their timestamp but never by one later than when they were stored, so an event dated in the
+//!    future still ages out. Their sessions keep the facts set once as plain columns, and are
+//!    marked so a rebuild starts them from those ([`crate::store`]).
 //! 4. **Vacuum.** Freed pages go back to the file system with `PRAGMA incremental_vacuum`, at most
 //!    [`RetentionConfig::vacuum_pages`] per step and [`RetentionConfig::vacuum_steps`] steps per
 //!    pass; the next pass goes on where this one stopped.
@@ -43,8 +47,10 @@ use nakama_schema::{
 use crate::reducer::{SessionState, Status};
 use crate::store::{Store, StoreError};
 
-/// The `session.ended` reason staleness writes.
-pub const STALE_REASON: &str = "stale";
+pub use crate::reducer::STALE_REASON;
+
+/// Ended sessions deleted per write on the ingest server's store thread, at most.
+const SESSIONS_PER_DELETE: usize = 50;
 
 /// One day.
 const DAY: Duration = Duration::from_hours(24);
@@ -267,8 +273,11 @@ pub fn run_pass(
     let mut deleted_events = 0;
     let ended_before = ago(now, config.ended_sessions);
     let mut stopped = false;
+    // Fewer sessions per final delete than rows per batch: each one also deletes the session's
+    // index rows, on the ingest server's store thread.
+    let sessions_per_delete = batch.min(SESSIONS_PER_DELETE);
     'sessions: loop {
-        let keys = store.ended_before(ended_before, batch)?;
+        let keys = store.ended_before(ended_before, sessions_per_delete)?;
         if keys.is_empty() {
             break;
         }
@@ -278,7 +287,8 @@ pub fn run_pass(
                     stopped = true;
                     break 'sessions;
                 }
-                let deleted = store.delete_session_events(key, batch)?;
+                // Deletes nothing once an event resumed the session.
+                let deleted = store.delete_session_events(key, ended_before, batch)?;
                 deleted_events += deleted;
                 if deleted < batch {
                     break;
@@ -287,7 +297,7 @@ pub fn run_pass(
             }
         }
         let deleted = writer.delete_ended(keys.clone(), ended_before)?;
-        let more = keys.len() == batch && !deleted.is_empty();
+        let more = keys.len() == sessions_per_delete && !deleted.is_empty();
         deleted_sessions.extend(deleted);
         if !more {
             break;

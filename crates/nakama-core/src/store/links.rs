@@ -14,7 +14,9 @@
 //!   every process started from its shell (a `claude -p`, a background job), which inherits the
 //!   variable. The host session's owner is the session that reported the id first, over all
 //!   history ([`SessionState::first_reported`]): it stays the owner after it moves to another host
-//!   session, so a nested session is never promoted because the owner left. A session that
+//!   session, so a nested session is never promoted because the owner left. Nor once retention
+//!   deleted it: a deleted session's first reports stay in `deleted_host_reports` while its host
+//!   session holds another session, and count here. A session that
 //!   reports the id as its own ([`SessionState::host_session_id`]) belongs to the host session
 //!   when it is the owner, or when Desktop started it there under a new session id: its
 //!   `session.started` source is `clear` (`/clear`) or `resume` (Desktop resuming a session, such
@@ -50,6 +52,8 @@ pub(super) trait Index {
     fn sessions_of(&self, host: &str) -> Result<Vec<SessionKey>, StoreError>;
     /// The sessions that started `host`, in key order.
     fn parents_of(&self, host: &str) -> Result<Vec<SessionKey>, StoreError>;
+    /// Deleted sessions that reported `host`, with the key of their first report.
+    fn deleted_reports(&self, host: &str) -> Result<Vec<(OrderKey, SessionKey)>, StoreError>;
     /// A session's current state.
     fn load(&self, key: &SessionKey) -> Result<Option<SessionState>, StoreError>;
 }
@@ -140,6 +144,15 @@ fn recompute(
         }
         if state.host_session_id() == Some(host) {
             sessions.push(state);
+        }
+    }
+    // A deleted session that reported it first still owns it, so a nested session stays nested.
+    for (at, key) in index.deleted_reports(host)? {
+        let earlier = owner.as_ref().is_none_or(|(first, owner)| {
+            at < *first || (at == *first && key_order(&key, owner).is_lt())
+        });
+        if earlier {
+            owner = Some((at, key));
         }
     }
     let first = owner.map(|(_, key)| key);
@@ -252,9 +265,42 @@ impl Index for SqlIndex<'_> {
         )
     }
 
+    fn deleted_reports(&self, host: &str) -> Result<Vec<(OrderKey, SessionKey)>, StoreError> {
+        let mut statement = self.0.prepare(
+            "SELECT source, session_id, first_us, first_precedence FROM deleted_host_reports
+             WHERE host_session_id = ?1",
+        )?;
+        let rows = statement.query_map([host], read_deleted)?;
+        let mut reports = Vec::new();
+        for row in rows {
+            reports.extend(row?);
+        }
+        Ok(reports)
+    }
+
     fn load(&self, key: &SessionKey) -> Result<Option<SessionState>, StoreError> {
         load_session(self.0, key)
     }
+}
+
+/// A row of `deleted_host_reports` (source, session id, first report); `None` for a source this
+/// build does not know.
+fn read_deleted(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<(OrderKey, SessionKey)>> {
+    let Some(source) = super::source_from_name(&row.get::<_, String>(0)?) else {
+        return Ok(None);
+    };
+    let at: i64 = row.get(2)?;
+    let at = OrderKey::from_parts(
+        nakama_schema::Timestamp::from_micros(u64::try_from(at).unwrap_or(0)),
+        row.get(3)?,
+    );
+    Ok(Some((
+        at,
+        SessionKey {
+            source,
+            id: row.get(1)?,
+        },
+    )))
 }
 
 /// The index in memory, for a replay: the sessions replayed so far and both tables.
@@ -263,6 +309,8 @@ pub(super) struct MemoryIndex {
     pub(super) sessions: HashMap<SessionKey, SessionState>,
     pub(super) hosts: HashMap<String, Vec<SessionKey>>,
     pub(super) children: HashMap<String, Vec<SessionKey>>,
+    /// `deleted_host_reports`, by host session: not derived from events, so read as stored.
+    pub(super) deleted: HashMap<String, Vec<(OrderKey, SessionKey)>>,
 }
 
 /// Adds `key` to `host`'s list in `table`, kept in key order. Whether it is new.
@@ -295,12 +343,32 @@ impl Index for MemoryIndex {
         Ok(self.children.get(host).cloned().unwrap_or_default())
     }
 
+    fn deleted_reports(&self, host: &str) -> Result<Vec<(OrderKey, SessionKey)>, StoreError> {
+        Ok(self.deleted.get(host).cloned().unwrap_or_default())
+    }
+
     fn load(&self, key: &SessionKey) -> Result<Option<SessionState>, StoreError> {
         Ok(self.sessions.get(key).cloned())
     }
 }
 
 impl MemoryIndex {
+    /// Reads the host sessions deleted sessions reported (`deleted_host_reports`), which a replay
+    /// cannot rebuild.
+    pub(super) fn load_deleted(&mut self, conn: &Connection) -> Result<(), StoreError> {
+        let mut statement = conn.prepare(
+            "SELECT source, session_id, first_us, first_precedence, host_session_id
+             FROM deleted_host_reports",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Some(report) = read_deleted(row)? {
+                self.deleted.entry(row.get(4)?).or_default().push(report);
+            }
+        }
+        Ok(())
+    }
+
     /// Adds the stored rows of the sessions whose events retention trimmed: the events that added
     /// them may be gone, so a replay would not add them again (spec question Q32). Returns the
     /// host sessions those rows name, for [`MemoryIndex::relink`] once the replay is done.

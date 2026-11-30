@@ -98,10 +98,23 @@ pub fn default_path() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join(DATABASE_FILE))
 }
 
+/// What the store reads the time from: [`Timestamp::now`], or a fake clock in tests.
+pub type Clock = std::sync::Arc<dyn Fn() -> Timestamp + Send + Sync>;
+
 /// The event log and current session state, in one SQLite database.
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    clock: StoreClock,
+}
+
+/// The store's [`Clock`], in a type that can be `Debug`.
+struct StoreClock(Clock);
+
+impl fmt::Debug for StoreClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Clock")
+    }
 }
 
 impl Store {
@@ -158,9 +171,22 @@ impl Store {
         // Both steps re-check their work under the write lock, so retrying them after
         // SQLITE_BUSY is safe.
         retry_busy(|| migrations::run(&mut conn, migrations::MIGRATIONS))?;
-        let mut store = Self { conn };
+        let mut store = Self {
+            conn,
+            clock: StoreClock(std::sync::Arc::new(Timestamp::now)),
+        };
         retry_busy(|| store.check_state_format())?;
         Ok(store)
+    }
+
+    /// Reads the time from `clock` instead of the system clock: when an event or an end is
+    /// stored, which retention counts from. For tests.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = StoreClock(clock);
+    }
+
+    fn now(&self) -> Timestamp {
+        (self.clock.0)()
     }
 
     /// Rebuilds `sessions` when they were written in another [`STATE_FORMAT`], or by a build that
@@ -170,11 +196,12 @@ impl Store {
         if state_format(&self.conn)? == Some(STATE_FORMAT) {
             return Ok(());
         }
+        let now = self.now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if state_format(&tx)? != Some(STATE_FORMAT) {
-            rebuild_in(&tx)?;
+            rebuild_in(&tx, now)?;
         }
         tx.commit()?;
         Ok(())
@@ -192,8 +219,9 @@ impl Store {
     /// Sessions the event linked to it (children of a starting call) are saved too, but only the
     /// event's own session is returned; [`Store::append_all`] returns them all.
     pub fn append(&mut self, event: &SessionEvent) -> Result<Option<SessionState>, StoreError> {
+        let now = self.now();
         let tx = self.write()?;
-        let changed = append_in(&tx, event)?;
+        let changed = append_in(&tx, event, now)?;
         tx.commit()?;
         Ok(changed.into_iter().next())
     }
@@ -211,11 +239,12 @@ impl Store {
         &mut self,
         events: impl IntoIterator<Item = &'a SessionEvent>,
     ) -> Result<Vec<SessionState>, StoreError> {
+        let now = self.now();
         let tx = self.write()?;
         let mut changed: Vec<SessionState> = Vec::new();
         let mut index: HashMap<SessionKey, usize> = HashMap::new();
         for event in events {
-            for state in append_in(&tx, event)? {
+            for state in append_in(&tx, event, now)? {
                 if let Some(&at) = index.get(state.key()) {
                     changed[at] = state;
                 } else {
@@ -286,8 +315,9 @@ impl Store {
     ///
     /// On a database or serialization error. Nothing changes then.
     pub fn rebuild(&mut self) -> Result<(), StoreError> {
+        let now = self.now();
         let tx = self.write()?;
-        rebuild_in(&tx)?;
+        rebuild_in(&tx, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -321,6 +351,7 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
             .insert(base.key.clone(), SessionState::from_base(&base));
     }
     let trimmed_hosts = index.load_trimmed(conn)?;
+    index.load_deleted(conn)?;
     let mut statement = conn.prepare("SELECT event FROM events ORDER BY seq")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -352,16 +383,32 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
     })
 }
 
-/// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`].
-fn rebuild_in(tx: &Transaction<'_>) -> Result<(), StoreError> {
+/// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`]. A session still
+/// Ended keeps when its end was stored; one ended before that was recorded counts from `now`.
+fn rebuild_in(tx: &Transaction<'_>, now: Timestamp) -> Result<(), StoreError> {
     let Replayed {
         sessions,
         index,
         trimmed,
     } = replay_in(tx)?;
+    let seen: Vec<(String, String, i64)> = {
+        let mut statement = tx.prepare(
+            "SELECT source, session_id, ended_seen_us FROM sessions
+             WHERE ended_seen_us IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
     tx.execute("DELETE FROM sessions", [])?;
     for state in &sessions {
-        save_session(tx, state)?;
+        save_session(tx, state, now)?;
+    }
+    for (source, id, ended_seen) in &seen {
+        tx.execute(
+            "UPDATE sessions SET ended_seen_us = ?3
+             WHERE source = ?1 AND session_id = ?2 AND status = 'ended'",
+            params![source, id, ended_seen],
+        )?;
     }
     for key in &trimmed {
         base::mark_trimmed(tx, key)?;
@@ -389,7 +436,14 @@ fn state_format(conn: &Connection) -> Result<Option<i64>, StoreError> {
 /// Stores `event` unless its id is stored already, then applies it, links it ([`links`]) and
 /// saves every session that changed: the event's own first, then any it linked. Empty for a
 /// duplicate.
-fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionState>, StoreError> {
+///
+/// `now` is when it is stored. Retention ages the event by its timestamp, but never by one later
+/// than `now`: an event a producer dated in the future still ages out.
+fn append_in(
+    tx: &Transaction<'_>,
+    event: &SessionEvent,
+    now: Timestamp,
+) -> Result<Vec<SessionState>, StoreError> {
     let inserted = tx.execute(
         "INSERT INTO events (id, source, session_id, timestamp_us, kind, event)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -398,7 +452,7 @@ fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionSt
             event.id,
             source_name(event.session.source),
             event.session.id,
-            micros(event.timestamp),
+            micros(event.timestamp.min(now)),
             event.body.kind(),
             serde_json::to_string(event)?,
         ],
@@ -409,9 +463,9 @@ fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionSt
     let before = load_session(tx, &event.session)?;
     let mut state = reduce(before.clone(), event);
     let linked = links::link(&mut links::SqlIndex(tx), event, before.as_ref(), &mut state)?;
-    save_session(tx, &state)?;
+    save_session(tx, &state, now)?;
     for other in &linked {
-        save_session(tx, other)?;
+        save_session(tx, other, now)?;
     }
     let mut changed = Vec::with_capacity(1 + linked.len());
     changed.push(state);

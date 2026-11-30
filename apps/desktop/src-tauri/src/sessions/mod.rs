@@ -34,7 +34,7 @@ use coalesce::Change;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -249,6 +249,64 @@ pub struct Places {
     saver: Option<Saver>,
     /// The folder database `saver` writes to, pruned by [`reconcile`].
     memory: Option<Arc<FolderMemory>>,
+    /// Sessions retention deleted: never placed again, so a summary built from a state read
+    /// before the delete cannot save a placement [`Places::forget`] just dropped. A new
+    /// committed state clears its key ([`Places::revive`]).
+    forgotten: Mutex<DeletedKeys>,
+}
+
+/// The keys of the sessions retention deleted most recently, at most [`DeletedKeys::CAP`]: what
+/// keeps a state read just before a delete from bringing the session back. Only recent deletes
+/// matter, since such a state is in flight for moments, so the oldest keys are dropped.
+#[derive(Debug, Default)]
+pub struct DeletedKeys {
+    keys: HashSet<SessionKey>,
+    order: VecDeque<SessionKey>,
+}
+
+impl DeletedKeys {
+    /// How many keys are kept.
+    pub const CAP: usize = 4096;
+
+    /// Records a deleted session.
+    pub fn insert(&mut self, key: SessionKey) {
+        if self.keys.insert(key.clone()) {
+            self.order.push_back(key);
+        }
+        while self.order.len() > Self::CAP {
+            if let Some(oldest) = self.order.pop_front() {
+                self.keys.remove(&oldest);
+            }
+        }
+    }
+
+    /// Forgets a deleted session that came back; whether it was recorded.
+    pub fn remove(&mut self, key: &SessionKey) -> bool {
+        let removed = self.keys.remove(key);
+        if removed {
+            self.order.retain(|kept| kept != key);
+        }
+        removed
+    }
+
+    /// Whether `key` was deleted.
+    #[must_use]
+    pub fn contains(&self, key: &SessionKey) -> bool {
+        self.keys.contains(key)
+    }
+
+    /// How many keys are kept.
+    #[cfg(test)]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Whether none are.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
 }
 
 /// Where a Desktop session was first placed on a repository's card.
@@ -335,6 +393,7 @@ impl Places {
             joined: Mutex::default(),
             saver: None,
             memory: None,
+            forgotten: Mutex::default(),
         }
     }
 
@@ -357,17 +416,39 @@ impl Places {
             joined: Mutex::new(joined),
             saver: Some(Saver::start(Arc::clone(&memory))),
             memory: Some(memory),
+            forgotten: Mutex::default(),
         }
     }
 
-    /// Forgets where each of `keys` was placed, here and in the folder database: retention
-    /// deleted them. Never waits on the disk.
+    /// Forgets where each of `keys` was placed, here and in the folder database, and places them
+    /// no more until they come back ([`Self::revive`]): retention deleted them. Never waits on
+    /// the disk.
     pub fn forget(&self, keys: &[SessionKey]) {
+        let mut forgotten = self.forgotten();
         let mut joined = self.joined();
         for key in keys {
+            forgotten.insert(key.clone());
             joined.remove(key);
             self.save(key, None);
         }
+    }
+
+    /// Places sessions retention deleted again, once a new event started them anew.
+    pub fn revive<'a>(&self, keys: impl IntoIterator<Item = &'a SessionKey>) {
+        let mut forgotten = self.forgotten();
+        if forgotten.is_empty() {
+            return;
+        }
+        for key in keys {
+            forgotten.remove(key);
+        }
+    }
+
+    fn forgotten(&self) -> std::sync::MutexGuard<'_, DeletedKeys> {
+        // Each step is an insert or a remove, so the set is consistent after any panic.
+        self.forgotten
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn joined(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, Joined>> {
@@ -487,6 +568,10 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
         folder: by.clone(),
         location: resolution.into(),
     };
+    // A session retention deleted: shown where it would go, never saved there.
+    if places.forgotten().contains(state.key()) {
+        return Some((by, new.location));
+    }
     places.save(state.key(), Some(&new));
     let location = new.location.clone();
     joined.insert(state.key().clone(), new);
@@ -772,6 +857,8 @@ pub fn changes(
     let removed = sender.clone();
     let removing = reader.clone();
     let on_change = move |changed: Vec<SessionState>| {
+        // A deleted session that an event started anew is placed again.
+        places.revive(changed.iter().map(SessionState::key));
         refresh_worktrees(&changed, &places);
         // Fails only once the task is gone, when nobody is listening any more.
         let _ = sender.send(Change::Committed(changed));
