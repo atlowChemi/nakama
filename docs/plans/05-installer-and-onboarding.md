@@ -120,7 +120,12 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   shell command line before it and for a fresh Connect with the version unknown, while installed
   entries keep their form then) and installs every non-decision hook except `Stop`, `StopFailure`
   and `SessionEnd` as `async` (Q34) on every version; this task reads the version and gates the
-  rest.
+  rest. From [HKH-P1](../probes/HKH-P1-permission-events.md): Claude Code 2.1.331 delivered every
+  hook Nakama installs today; the seven additional hooks were not installed in that capture and
+  are still unknown. Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
+  terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
+  for both versions (spec question Q45). Hook payloads carry no Claude Code version, and
+  `CLAUDE_CODE_EXECPATH` was in no record.
 - **Touches:** `crates/nakama-core/src/installer/targets/claude_hooks*`
 - **Tests:** Plans for a table of versions, including an unreadable version and a downgrade; the
   review diff shows only the planned hooks.
