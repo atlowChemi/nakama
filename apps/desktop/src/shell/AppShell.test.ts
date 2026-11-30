@@ -71,12 +71,18 @@ function heading(view: VueWrapper): string {
 }
 
 function current(view: VueWrapper): string[] {
-  return view.findAll('[data-test="sidebar"] [aria-current="page"]').map((link) => link.text());
+  // The sections marked current, by their label (Home's link also holds its count).
+  return view
+    .findAll('[data-test="sidebar"] [aria-current="page"]')
+    .map((link) => computeAccessibleName(link.element).split(',')[0] ?? '');
 }
 
 /** The sidebar's elements in order, with what identifies them, to compare two layouts. */
 function sidebarOutline(view: VueWrapper): string[] {
-  return [...view.find('[data-test="sidebar"]').element.querySelectorAll('*')].map(
+  // Tooltips live at the end of the sidebar (its landmark) only while it is a rail.
+  return [
+    ...view.find('[data-test="sidebar"]').element.querySelectorAll('*:not([data-test="tooltip"])'),
+  ].map(
     (element) =>
       `${element.tagName}.${element.getAttribute('data-test') ?? ''}.${element.className}`,
   );
@@ -109,12 +115,22 @@ describe('the window shell', () => {
   ])(
     'renders %s inside the shell, with no axe violations in either theme',
     async (path, title, section) => {
-      mockBackend();
+      // A session that needs you, so Home's badge and its name are checked too.
+      mockBackend('connected', [summary('a', { status: 'needs_you' })]);
       const { wrapper: view } = await render(path);
 
       expect(view.find('[data-test="sidebar"]').exists()).toBe(true);
       expect(heading(view)).toBe(title);
       expect(current(view)).toEqual([section]);
+      expect(await axeViolations(document.body)).toEqual([]);
+
+      // And as a rail, with a tooltip open: it stays inside a landmark.
+      await view.find('[data-test="sidebar-toggle"]').trigger('click');
+      await flushPromises();
+      fakeTooltipTimers();
+      hover(view.find('[data-test="nav-home"]').element);
+      expect(openTooltipText()).toBe('Home, 1 session needs you');
+      vi.useRealTimers();
       expect(await axeViolations(document.body)).toEqual([]);
     },
   );
@@ -200,11 +216,13 @@ describe('the window shell', () => {
     mockBackend();
     const { wrapper: view } = await render();
     const toggle = () => view.find('[data-test="sidebar-toggle"]');
-    expect(toggle().attributes('aria-expanded')).toBe('true');
+    // One signal: the name says what pressing it does (no aria-expanded to contradict it).
+    expect(computeAccessibleName(toggle().element)).toBe('Collapse sidebar');
+    expect(toggle().attributes('aria-expanded')).toBeUndefined();
 
     await toggle().trigger('click');
+    await flushPromises();
     expect(view.find('.sidebar--rail').exists()).toBe(true);
-    expect(toggle().attributes('aria-expanded')).toBe('false');
     expect(computeAccessibleName(toggle().element)).toBe('Expand sidebar');
     // Icons only: each link's name is its tooltip, once.
     expect(computeAccessibleName(view.find('[data-test="nav-usage"]').element)).toBe('Usage');
@@ -238,7 +256,8 @@ describe('the window shell', () => {
       'nav-settings',
       'sidebar-toggle',
     ]);
-    expect(view.find('[data-test="sources-section"]').classes()).toContain('fade--hide');
+    // The footer fades but stays readable in the rail; only its link leaves the Tab order.
+    expect(view.find('[data-test="sources-section"]').classes()).not.toContain('fade--hide');
   });
 
   it('names each icon with a tooltip in the rail, and shows none when expanded', async () => {
@@ -303,7 +322,7 @@ describe('the window shell', () => {
     ]);
     const { wrapper: view } = await render('/stats');
 
-    expect(view.find('[data-test="needs-you-badge"]').text()).toBe('2');
+    expect(view.find('[data-test="needs-you-badge"]').attributes('data-count')).toBe('2');
     expect(computeAccessibleName(view.find('[data-test="nav-home"]').element)).toBe(
       'Home, 2 sessions need you',
     );

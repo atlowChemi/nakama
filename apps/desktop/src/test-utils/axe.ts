@@ -14,22 +14,31 @@ export function rootElement(wrapper: { readonly element: unknown }): Element {
 
 /**
  * Runs axe over a mounted element in both themes (PRD 06 AC-7) and returns the violations, each
- * tagged with the theme it was found in. Mount with `attachTo: document.body` first.
+ * tagged with the theme it was found in. Mount with `attachTo: document.body` first. Pass
+ * `document.body` to check a whole page, landmarks included.
  *
  * Under happy-dom nothing is laid out, so axe reports color contrast as incomplete rather than as a
  * violation; tests/tokens.test.ts checks every token pair for contrast instead.
  */
 export async function axeViolations(element: Element): Promise<string[]> {
+  // A whole page (the app mounted on <body>) must keep all content in landmarks (`region`); a
+  // component checked on its own has no page around it, so that rule cannot apply to it.
+  const page = element === document.body;
   const root = document.documentElement;
   const before = root.dataset.theme;
   const found: string[] = [];
   try {
     for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
       root.dataset.theme = theme;
-      // Components are not pages, so page-level rules (landmarks, a main heading) do not apply.
       // oxlint-disable-next-line no-await-in-loop -- axe refuses to run twice at once
       const results = await axe.run(element, {
-        rules: { region: { enabled: false }, 'page-has-heading-one': { enabled: false } },
+        rules: {
+          region: { enabled: page },
+          'page-has-heading-one': { enabled: false },
+          // Experimental in axe, so off by default: a name that does not start with the visible
+          // label breaks voice control (WCAG 2.5.3).
+          'label-content-name-mismatch': { enabled: true },
+        },
       });
       for (const violation of results.violations) {
         const targets = violation.nodes.map((node) => node.target.join(' ')).join(', ');

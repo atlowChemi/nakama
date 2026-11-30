@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
-import { homeLabel, needsYouCount, sourceLines } from './sidebar';
+import { BADGE_MAX, badgeText, homeLabel, needsYouCount, sourceLines } from './sidebar';
 
 describe('needsYouCount', () => {
   it('counts only Needs you: Idle, Working and Ended never count', () => {
@@ -26,13 +26,25 @@ describe('homeLabel', () => {
   });
 });
 
+describe('badgeText', () => {
+  it('caps the count at 99+', () => {
+    expect(badgeText(1)).toBe('1');
+    expect(badgeText(BADGE_MAX)).toBe('99');
+    expect(badgeText(BADGE_MAX + 1)).toBe('99+');
+    expect(badgeText(122)).toBe('99+');
+  });
+});
+
 describe('sourceLines', () => {
-  it('lists Claude Code once connected, noting a pending repair', () => {
+  it('lists Claude Code once connected', () => {
     expect(sourceLines(status('connected'), null)).toEqual([
       { kind: 'connected', name: 'Claude Code', via: 'hooks', note: null },
     ]);
+  });
+
+  it('asks for attention when the launch check could not repair the connection', () => {
     expect(sourceLines(status('needs_repair'), null)).toEqual([
-      { kind: 'connected', name: 'Claude Code', via: 'hooks', note: 'Repaired at next launch' },
+      { kind: 'attention', name: 'Claude Code', note: 'Needs attention' },
     ]);
   });
 

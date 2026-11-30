@@ -9,7 +9,16 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const SOURCES = {
   sidebar: readFileSync(join(SRC, 'shell', 'AppSidebar.vue'), 'utf8'),
   tooltip: readFileSync(join(SRC, 'components', 'tooltip', 'Tooltip.vue'), 'utf8'),
+  appearance: readFileSync(join(SRC, 'screens', 'settings', 'AppearanceSetting.vue'), 'utf8'),
+  base: readFileSync(join(SRC, 'styles', 'base.css'), 'utf8'),
 };
+
+/** The declarations of the first rule for exactly `selector` in `css`, without whitespace. */
+function rule(css: string, selector: string): string {
+  const escaped = selector.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  const match = new RegExp(String.raw`(?:^|\n)${escaped}\s*\{([^}]*)\}`).exec(css);
+  return (match?.[1] ?? '').replaceAll(/\s+/g, '');
+}
 
 /** A component's `<style>` block. */
 function styleOf(source: string): string {
@@ -51,5 +60,29 @@ describe('motion', () => {
     expect(inside).toMatch(new RegExp(`transition:[^;]*\\b${property}\\b`));
     // The timing comes from the design tokens.
     expect(inside).toContain('var(--ease-standard)');
+  });
+});
+
+// Happy-dom has no layout and does not apply component styles, so these rules are checked as
+// written; the measurements in real WebKit are recorded in the PR.
+describe('rules only a browser applies', () => {
+  it('takes the rail footer link out of the Tab order', () => {
+    expect(rule(styleOf(SOURCES.sidebar), '.sidebar--rail .fade--hide')).toContain(
+      'visibility:hidden',
+    );
+  });
+
+  it('gives the 36 px appearance segments a 44 px hit area (Q31)', () => {
+    const input = rule(styleOf(SOURCES.appearance), '.segment-input');
+    // A native radio ignores insets; only an explicit size stretches it.
+    expect(input).toContain('appearance:none');
+    expect(input).toContain('top:-7px');
+    expect(input).toContain('height:calc(100%+14px)');
+    expect(input).toContain('width:100%');
+  });
+
+  it('gives every 36 px button a 44 px hit area (Q31)', () => {
+    expect(rule(SOURCES.base, '.btn::before')).toContain('inset:-5px0');
+    expect(rule(SOURCES.base, '.btn')).toContain('min-height:36px');
   });
 });

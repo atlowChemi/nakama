@@ -16,7 +16,8 @@ let closedAt = Number.NEGATIVE_INFINITY;
 let listening = false;
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || !current) return;
+  // An IME uses Esc to cancel a composition; that Esc is not for the tooltip.
+  if (event.key !== 'Escape' || event.isComposing || !current) return;
   // Esc dismisses the tooltip only: a dialog or review behind it stays open.
   event.stopPropagation();
   event.preventDefault();

@@ -21,13 +21,13 @@ interface Item {
 let wrapper: VueWrapper | null = null;
 let escapesSeen = 0;
 
-/** Buttons with tooltips, inside an element that counts the Esc presses reaching it. */
+/** Buttons with tooltips, in a landmark that counts the Esc presses reaching it. */
 async function render(items: readonly Item[]): Promise<VueWrapper> {
   const Harness = defineComponent({
     setup() {
       return () =>
         h(
-          'div',
+          'main',
           {
             onKeydown: (event: KeyboardEvent) => {
               if (event.key === 'Escape') escapesSeen += 1;
@@ -51,7 +51,8 @@ async function render(items: readonly Item[]): Promise<VueWrapper> {
     },
   });
   wrapper = mount(Harness, { attachTo: document.body });
-  // The tooltips bind their listeners once their elements are in place.
+  // The tooltips find their landmark, then bind their listeners once their elements are in place.
+  await nextTick();
   await nextTick();
   return wrapper;
 }
@@ -60,6 +61,12 @@ function button(id: string): HTMLButtonElement {
   const element = document.querySelector(`[data-test="${id}"]`);
   if (!(element instanceof HTMLButtonElement)) throw new Error(`no button ${id}`);
   return element;
+}
+
+/** Hovers a button until its tooltip opens. */
+function hoverOpen(id: string): void {
+  button(id).dispatchEvent(new Event('pointerenter'));
+  vi.advanceTimersByTime(SHOW_DELAY_MS);
 }
 
 function tooltipElement(): HTMLElement {
@@ -212,5 +219,113 @@ describe('Tooltip', () => {
     vi.useRealTimers();
 
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+  it('stays open on a focused trigger while the pointer passes over it', async () => {
+    await render([ICON]);
+    button('icon').focus();
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    expect(openTooltipText()).toBe('Usage');
+
+    button('icon').dispatchEvent(new Event('pointerenter'));
+    button('icon').dispatchEvent(new Event('pointerleave'));
+    vi.advanceTimersByTime(HIDE_GRACE_MS * 4);
+    expect(openTooltipText()).toBe('Usage');
+    tooltipElement().dispatchEvent(new Event('pointerenter'));
+    tooltipElement().dispatchEvent(new Event('pointerleave'));
+    vi.advanceTimersByTime(HIDE_GRACE_MS * 4);
+    expect(openTooltipText()).toBe('Usage');
+
+    // Neither focus nor pointer: it closes.
+    button('icon').blur();
+    vi.advanceTimersByTime(HIDE_GRACE_MS);
+    expect(openTooltipText()).toBeNull();
+  });
+
+  it('stays open under the pointer when focus moves away', async () => {
+    await render([ICON]);
+    button('icon').focus();
+    button('icon').dispatchEvent(new Event('pointerenter'));
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    button('icon').blur();
+    vi.advanceTimersByTime(HIDE_GRACE_MS * 4);
+    expect(openTooltipText()).toBe('Usage');
+  });
+
+  it('opens at once for a moment after one closed, then waits again', async () => {
+    await render([ICON, SAVE]);
+    hoverOpen('icon');
+    button('icon').dispatchEvent(new Event('pointerleave'));
+    vi.advanceTimersByTime(HIDE_GRACE_MS);
+    expect(openTooltipText()).toBeNull();
+
+    // Within the warm window: no delay.
+    vi.advanceTimersByTime(WARM_MS - HIDE_GRACE_MS - 1);
+    button('save').dispatchEvent(new Event('pointerenter'));
+    expect(openTooltipText()).toBe('Saves a copy first');
+  });
+
+  it('takes Esc for itself, but not while an input method is composing', async () => {
+    await render([ICON]);
+    hoverOpen('icon');
+
+    const composing = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    });
+    button('icon').dispatchEvent(composing);
+    expect(openTooltipText()).toBe('Usage');
+    expect(composing.defaultPrevented).toBe(false);
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    button('icon').dispatchEvent(escape);
+    expect(openTooltipText()).toBeNull();
+    expect(escape.defaultPrevented).toBe(true);
+  });
+
+  it('is a manual popover, shown and hidden in the top layer', async () => {
+    const toggle = vi.fn<(force?: boolean) => boolean>(() => true);
+    vi.stubGlobal('HTMLElement', HTMLElement);
+    Object.defineProperty(HTMLElement.prototype, 'togglePopover', {
+      configurable: true,
+      value: toggle,
+    });
+    try {
+      await render([ICON]);
+      hoverOpen('icon');
+      expect(tooltipElement().getAttribute('popover')).toBe('manual');
+      expect(toggle).toHaveBeenLastCalledWith(true);
+      button('icon').dispatchEvent(new Event('pointerleave'));
+      vi.advanceTimersByTime(HIDE_GRACE_MS);
+      expect(toggle).toHaveBeenLastCalledWith(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'togglePopover');
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('lives in the landmark of its trigger, outside the trigger', async () => {
+    await render([ICON]);
+    const tip = document.querySelector('[data-test="tooltip"]');
+    expect(tip?.parentElement?.tagName).toBe('MAIN');
+    expect(button('icon').contains(tip)).toBe(false);
+  });
+
+  it('stops listening when it unmounts', async () => {
+    await render([ICON]);
+    const trigger = button('icon');
+    const removed = vi.spyOn(trigger, 'removeEventListener');
+    wrapper?.unmount();
+    wrapper = null;
+    expect(removed.mock.calls.map(([name]) => name).toSorted()).toEqual([
+      'focusin',
+      'focusout',
+      'pointerenter',
+      'pointerleave',
+    ]);
+    trigger.dispatchEvent(new Event('pointerenter'));
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    expect(openTooltipText()).toBeNull();
   });
 });

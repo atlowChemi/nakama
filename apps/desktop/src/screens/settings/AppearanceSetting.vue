@@ -66,12 +66,17 @@ function pick(value: ThemeChoice): void {
   display: inline-flex;
 }
 
-/* The input is the target: it covers its segment and reaches 7 px above and below it, so the
-   36 px control has a 44 px hit area (Q31). Segments sit side by side, so targets never overlap. */
+/* The input is the target (Q31): sized explicitly, since WebKit draws a native radio at its own
+   12 px whatever its insets, it covers its segment and reaches 7 px above and below it, so the 36 px
+   control has a 44 px hit area. Segments sit side by side, so targets never overlap. */
 .segment-input {
   position: absolute;
-  inset: -7px 0;
+  top: -7px;
+  left: 0;
+  width: 100%;
+  height: calc(100% + 14px);
   margin: 0;
+  appearance: none;
   opacity: 0;
   cursor: pointer;
 }

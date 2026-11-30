@@ -8,7 +8,7 @@ import {
   watch,
 } from 'vue';
 
-import { closestFocusable, isTruncated } from './truncation';
+import { closestFocusable, isTruncated, tooltipHost } from './truncation';
 import { type TooltipPlacement, useTooltip } from './useTooltip';
 
 const props = withDefaults(
@@ -44,7 +44,7 @@ const id = useId();
 const trigger = shallowRef<HTMLElement | null>(null);
 const tip = useTemplateRef<HTMLElement>('tip');
 
-const { close } = useTooltip(trigger, tip, {
+useTooltip(trigger, tip, {
   enabled: () => !props.disabled,
   shouldOpen: () =>
     !props.onlyWhenTruncated || (trigger.value !== null && isTruncated(trigger.value)),
@@ -52,12 +52,11 @@ const { close } = useTooltip(trigger, tip, {
   focusTarget: (element) => (props.onFocusWithin ? closestFocusable(element) : element),
 });
 
-watch(
-  () => props.disabled,
-  (disabled) => {
-    if (disabled) close();
-  },
-);
+/** The trigger's landmark, once it is known: the tooltip lives there (see the template). */
+const host = shallowRef<HTMLElement | null>(null);
+watch(trigger, (element) => {
+  host.value = element ? tooltipHost(element) : null;
+});
 
 /** Attributes for the trigger: what links it to the tooltip. */
 const attrs = computed<{ 'aria-labelledby'?: string; 'aria-describedby'?: string }>(() => {
@@ -75,10 +74,13 @@ function setTrigger(element: Element | ComponentPublicInstance | null): void {
 
 <template>
   <slot :trigger="setTrigger" :attrs />
-  <!-- In <body>, so the tooltip is never part of its trigger's name or a click on its link. -->
-  <Teleport to="body">
+  <!--
+    At the end of the trigger's landmark: inside it, so the page keeps all content in landmarks,
+    but outside the trigger and any link around it, so it is never part of their name or a click
+    on them. It opens as a popover in the top layer, so nothing there clips it.
+  -->
+  <Teleport v-if="host && !disabled" :to="host">
     <span
-      v-if="!disabled"
       :id
       ref="tip"
       role="tooltip"

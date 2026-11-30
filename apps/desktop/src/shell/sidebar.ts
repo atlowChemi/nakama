@@ -52,10 +52,21 @@ export function needsYouCount(sessions: readonly SessionSummary[]): number {
   return sessions.reduce((count, session) => count + (session.status === 'needs_you' ? 1 : 0), 0);
 }
 
-/** Home's accessible name with its badge, so the count is heard as well as seen. */
+/**
+ * Home's accessible name with its badge, so the count is heard as well as seen. It starts with the
+ * visible label, so voice control ("click Home") matches it.
+ */
 export function homeLabel(count: number): string {
   if (count === 0) return 'Home';
   return `Home, ${count} ${count === 1 ? 'session needs' : 'sessions need'} you`;
+}
+
+/** The most the badge shows; more reads "99+" (the name says the exact count). */
+export const BADGE_MAX = 99;
+
+/** The badge's text. */
+export function badgeText(count: number): string {
+  return count > BADGE_MAX ? `${BADGE_MAX}+` : String(count);
 }
 
 /** One line of the sidebar's "Connected" footer. */
@@ -67,6 +78,7 @@ export type SourceLine =
       readonly via: string;
       readonly note: string | null;
     }
+  | { readonly kind: 'attention'; readonly name: string; readonly note: string }
   | { readonly kind: 'none' }
   | { readonly kind: 'error'; readonly text: string };
 
@@ -74,12 +86,8 @@ const COULD_NOT_CHECK: SourceLine = { kind: 'error', text: 'Couldn’t check Cla
 
 const CLAUDE_CODE: Readonly<Record<ConnectionStatus['state'], SourceLine>> = {
   connected: { kind: 'connected', name: 'Claude Code', via: 'hooks', note: null },
-  needs_repair: {
-    kind: 'connected',
-    name: 'Claude Code',
-    via: 'hooks',
-    note: 'Repaired at next launch',
-  },
+  // The launch check (INS-4) could not repair Nakama's entries: Connect reviews and rewrites them.
+  needs_repair: { kind: 'attention', name: 'Claude Code', note: 'Needs attention' },
   not_connected: { kind: 'none' },
   error: COULD_NOT_CHECK,
 };
@@ -87,6 +95,8 @@ const CLAUDE_CODE: Readonly<Record<ConnectionStatus['state'], SourceLine>> = {
 /**
  * The footer's lines from the installer's status. Claude Code is the only source so far; OpenCode
  * and the others add their lines as their plans connect them.
+ *
+ * TODO(INS-5, #181): show `blocked` (managed settings that stop hooks) once the status reports it.
  */
 export function sourceLines(
   status: ConnectionStatus | null,

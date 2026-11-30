@@ -37,9 +37,8 @@ export interface TooltipOptions {
 function setShown(element: HTMLElement, shown: boolean): void {
   if (shown) element.dataset['open'] = 'true';
   else delete element.dataset['open'];
-  if (typeof element.showPopover !== 'function') return;
-  if (shown && !element.matches(':popover-open')) element.showPopover();
-  if (!shown && element.matches(':popover-open')) element.hidePopover();
+  // With `force`, it does nothing when the popover is already in that state.
+  if (typeof element.togglePopover === 'function') element.togglePopover(shown);
 }
 
 /** Adds `events` to `element`; returns what removes them. */
@@ -120,6 +119,12 @@ export function useTooltip(
     release(handle);
   }
 
+  // Why it is open: the pointer is over the trigger or the tooltip, or focus is on the trigger.
+  // It closes only when neither holds (WCAG 1.4.13): a pointer passing over a focused trigger
+  // does not close its tooltip, nor does focus leaving one the pointer still rests on.
+  let hovered = false;
+  let focused = false;
+
   function scheduleShow(): void {
     clearTimeout(hideTimer);
     hideTimer = undefined;
@@ -129,13 +134,38 @@ export function useTooltip(
   }
 
   function scheduleHide(): void {
+    if (hovered || focused) return;
     clearTimeout(showTimer);
     showTimer = undefined;
     if (!open.value || hideTimer !== undefined) return;
-    hideTimer = setTimeout(hide, HIDE_GRACE_MS);
+    hideTimer = setTimeout(() => {
+      if (!hovered && !focused) hide();
+    }, HIDE_GRACE_MS);
   }
 
-  function keepOpen(): void {
+  function pointerIn(): void {
+    hovered = true;
+    scheduleShow();
+  }
+
+  function pointerOut(): void {
+    hovered = false;
+    scheduleHide();
+  }
+
+  function focusIn(): void {
+    focused = true;
+    scheduleShow();
+  }
+
+  function focusOut(): void {
+    focused = false;
+    scheduleHide();
+  }
+
+  /** The pointer moved onto the open tooltip: it stays (hoverable content). */
+  function tooltipIn(): void {
+    hovered = true;
     clearTimeout(hideTimer);
     hideTimer = undefined;
   }
@@ -145,13 +175,15 @@ export function useTooltip(
     ([anchor, floating], _previous, onCleanup) => {
       if (!anchor || !floating) return;
       floating.setAttribute('popover', 'manual');
-      const unbind = [
-        bind(anchor, { pointerenter: scheduleShow, pointerleave: scheduleHide }),
-        bind(floating, { pointerenter: keepOpen, pointerleave: scheduleHide }),
-      ];
       const focusable = options.focusTarget?.(anchor) ?? anchor;
-      unbind.push(bind(focusable, { focusin: scheduleShow, focusout: scheduleHide }));
+      const unbind = [
+        bind(anchor, { pointerenter: pointerIn, pointerleave: pointerOut }),
+        bind(floating, { pointerenter: tooltipIn, pointerleave: pointerOut }),
+        bind(focusable, { focusin: focusIn, focusout: focusOut }),
+      ];
       onCleanup(() => {
+        hovered = false;
+        focused = false;
         hide();
         for (const stop of unbind) stop();
       });

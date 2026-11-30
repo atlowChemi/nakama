@@ -6,7 +6,14 @@ import Tooltip from '../components/tooltip/Tooltip.vue';
 import NakamaLogo from './NakamaLogo.vue';
 import { ROUTES } from './router';
 import ShellIcon from './ShellIcon.vue';
-import { homeLabel, NAV_ITEMS, SETTINGS_ITEM, type SourceLine, toggleLabel } from './sidebar';
+import {
+  badgeText,
+  homeLabel,
+  NAV_ITEMS,
+  SETTINGS_ITEM,
+  type SourceLine,
+  toggleLabel,
+} from './sidebar';
 
 const props = defineProps<{
   /** Shown as an icon rail. */
@@ -63,23 +70,26 @@ function nameOf(section: string, label: string): string {
               :href
               class="nav-link"
               :aria-current="current === item.section ? 'page' : undefined"
-              :aria-label="
-                !collapsed && item.section === 'home' && needsYou > 0
-                  ? homeLabel(needsYou)
-                  : undefined
-              "
               :data-test="`nav-${item.section}`"
               @click="navigate"
             >
               <ShellIcon :name="item.section" />
-              <span class="nav-label fade">{{ item.label }}</span>
+              <!-- With a count, Home's name is one text: its visible label first (WCAG 2.5.3),
+                   then the count, which the badge shows. -->
+              <span v-if="item.section === 'home' && needsYou > 0" class="nav-label fade"
+                ><span aria-hidden="true">{{ item.label }}</span
+                ><span class="visually-hidden">{{ homeLabel(needsYou) }}</span></span
+              >
+              <span v-else class="nav-label fade">{{ item.label }}</span>
+              <!-- Drawn by CSS from data-count, not text: the name has the exact count, and a
+                   capped "99+" in the text would not match it (WCAG 2.5.3). -->
               <span
                 v-if="item.section === 'home' && needsYou > 0"
                 class="badge tabular"
                 aria-hidden="true"
+                :data-count="badgeText(needsYou)"
                 data-test="needs-you-badge"
-                >{{ needsYou }}</span
-              >
+              ></span>
             </a>
           </RouterLink>
         </Tooltip>
@@ -87,11 +97,9 @@ function nameOf(section: string, label: string): string {
     </ul>
 
     <div class="sidebar-bottom">
-      <section
-        class="sources fade fade--hide"
-        aria-labelledby="sources-heading"
-        data-test="sources-section"
-      >
+      <!-- Faded out in the rail but still read, so the connection stays known; only its link
+           leaves the Tab order there. -->
+      <section class="sources fade" aria-labelledby="sources-heading" data-test="sources-section">
         <h2 id="sources-heading" class="overline sources-heading">Connected</h2>
         <ul class="sources-list" role="list" data-test="sources">
           <li v-for="(line, index) in sources" :key="index" class="source">
@@ -103,6 +111,21 @@ function nameOf(section: string, label: string): string {
               </span>
               <span v-if="line.note" class="source-note">{{ line.note }}</span>
             </template>
+            <template v-if="line.kind === 'attention'">
+              <span class="source-line">
+                <span class="source-name">{{ line.name }}</span>
+                <span class="source-via">{{ ` · ${line.note}` }}</span>
+              </span>
+              <RouterLink v-slot="{ href }" :to="{ name: ROUTES.connect }" custom>
+                <a
+                  :href
+                  class="source-connect fade--hide"
+                  data-test="sidebar-connect"
+                  @click.prevent="emit('connect')"
+                  >Review and reconnect</a
+                >
+              </RouterLink>
+            </template>
             <span v-if="line.kind === 'checking'" class="source-note">Checking…</span>
             <span v-if="line.kind === 'error'" class="source-note">{{ line.text }}</span>
             <template v-if="line.kind === 'none'">
@@ -110,7 +133,7 @@ function nameOf(section: string, label: string): string {
               <RouterLink v-slot="{ href }" :to="{ name: ROUTES.connect }" custom>
                 <a
                   :href
-                  class="source-connect"
+                  class="source-connect fade--hide"
                   data-test="sidebar-connect"
                   @click.prevent="emit('connect')"
                   >Connect Claude Code</a
@@ -159,8 +182,6 @@ function nameOf(section: string, label: string): string {
               v-bind="tip.attrs"
               type="button"
               class="nav-link toggle"
-              aria-controls="sidebar"
-              :aria-expanded="!collapsed"
               data-test="sidebar-toggle"
               @click="emit('toggle')"
             >
@@ -237,7 +258,6 @@ function nameOf(section: string, label: string): string {
   text-align: start;
   text-decoration: none;
   white-space: nowrap;
-  overflow: hidden;
 }
 
 .nav-link:hover {
@@ -252,9 +272,11 @@ function nameOf(section: string, label: string): string {
   box-shadow: inset 0 0 0 1px var(--color-border);
 }
 
+/* Only the label is clipped (as the rail narrows), never the row: the badge must stay whole. */
 .nav-label {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 /* Text that fades out in the rail. It stays in the DOM, so rows never change height. */
@@ -262,7 +284,7 @@ function nameOf(section: string, label: string): string {
   opacity: 0;
 }
 
-/* Content that is also unreachable in the rail (the footer's Connect link). */
+/* Content that is also out of reach in the rail (the footer's link): hidden, so Tab skips it. */
 .sidebar--rail .fade--hide {
   visibility: hidden;
 }
@@ -285,9 +307,15 @@ function nameOf(section: string, label: string): string {
   transform: translate(-100%, -50%);
 }
 
+.badge::after {
+  content: attr(data-count);
+}
+
+/* On the icon's corner: from x = 12 + 16 = 28, even "99+" (37 px in WebKit) ends at 65, clear of
+   the rail's 1 px border at 67. Same size as expanded, so only its position moves. */
 .sidebar--rail .badge {
   top: 2px;
-  left: 24px;
+  left: 16px;
   transform: none;
 }
 
