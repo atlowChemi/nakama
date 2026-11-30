@@ -76,6 +76,9 @@ describe('rules only a browser applies', () => {
     expect(rule(shell, '.shell')).toContain('overflow:hidden');
     expect(rule(shell, '.shell-main')).toContain('overflow:auto');
     expect(rule(shell, '.shell-main')).toContain('min-height:0');
+    // No rubber-banding (macOS WebKit) on the page or the main area: the sidebar never moves.
+    expect(rule(SOURCES.base, 'html,\nbody')).toContain('overscroll-behavior:none');
+    expect(rule(shell, '.shell-main')).toContain('overscroll-behavior:contain');
   });
 
   it('keeps the connection dot whole in the rail; only its text is clipped', () => {

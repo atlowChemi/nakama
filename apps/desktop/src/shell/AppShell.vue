@@ -59,5 +59,8 @@ const { disconnecting } = navigation;
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  /* Its scroll ends here: at the top or bottom it never chains to the page (which would bounce
+     the whole window, sidebar included). Its own bounce moves only its content. */
+  overscroll-behavior: contain;
 }
 </style>
