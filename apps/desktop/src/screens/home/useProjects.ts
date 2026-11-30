@@ -11,6 +11,7 @@ import {
   leftHomeHorizon,
   type Project,
 } from './projects';
+import { type ExpiryHold, useExpiryHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
 
 /**
@@ -42,38 +43,30 @@ export interface Projects {
   readonly error: Readonly<Ref<SessionsError | null>>;
   /**
    * Holds back sessions leaving Home while the pointer or keyboard focus is in the section, so
-   * rows do not move under it (PRD 07 FR-8). Call with `true` when it enters, `false` when it
-   * leaves; what left meanwhile goes then. Other changes (new sessions, status changes) still
-   * show at once.
+   * rows do not move under it (PRD 07 FR-8); bind its handlers on the section. Other changes (new
+   * sessions, status changes) still show at once.
    */
-  readonly holdPointer: (inside: boolean) => void;
-  /** The section's `focusin` and `focusout`: moving focus between its rows keeps the hold. */
-  readonly holdFocus: (event: FocusEvent) => void;
+  readonly hold: Pick<ExpiryHold, 'onPointer' | 'onFocus'>;
 }
 
 /**
  * The Projects section's data, kept live from `sessions_changed` through the sessions Home shares
  * ({@link useHomeSessions}).
  * Call it in a component's setup: it stops listening when the component unmounts. `connection`
- * says whether Claude Code is connected, for the empty state; unknown until INS-3.
+ * says whether Claude Code is connected, for the empty state; unknown until INS-3. `section` is
+ * the section's element, for the hold ({@link useExpiryHold}).
  */
-export function useProjects(connection: MaybeRefOrGetter<ConnectionState> = 'unknown'): Projects {
+export function useProjects(
+  connection: MaybeRefOrGetter<ConnectionState> = 'unknown',
+  section: Readonly<Ref<HTMLElement | null>> = ref(null),
+): Projects {
   const { sessions, loading, error } = useHomeSessions();
   const home = useHomeDir();
   const now = useNow();
-  // While the pointer or focus is in the section, the clock that sessions leave Home by stops at
-  // the time it entered; sessions that ended long before still never show.
-  const inside = { pointer: false, focus: false };
-  const heldAt = ref<number | null>(null);
-  const hold = (): void => {
-    if (!inside.pointer && !inside.focus) heldAt.value = null;
-    else heldAt.value ??= now.value;
-  };
+  const { clock, onPointer, onFocus } = useExpiryHold(section, now);
   // Ended sessions leave Home an hour after they end, live: the horizon is the last instant one
   // left, so the cards regroup when another leaves rather than on every tick of the clock.
-  const horizon = computed(() =>
-    leftHomeHorizon(sessions.value, (heldAt.value ?? now.value) * 1000),
-  );
+  const horizon = computed(() => leftHomeHorizon(sessions.value, clock.value * 1000));
   const projects = computed(() =>
     groupProjects(sessions.value, { home: home.value, nowUs: horizon.value }),
   );
@@ -84,18 +77,6 @@ export function useProjects(connection: MaybeRefOrGetter<ConnectionState> = 'unk
     empty,
     loading,
     error,
-    holdPointer: (over) => {
-      inside.pointer = over;
-      hold();
-    },
-    holdFocus: (event) => {
-      const { currentTarget, relatedTarget } = event;
-      inside.focus =
-        event.type === 'focusin' ||
-        (currentTarget instanceof Node &&
-          relatedTarget instanceof Node &&
-          currentTarget.contains(relatedTarget));
-      hold();
-    },
+    hold: { onPointer, onFocus },
   };
 }

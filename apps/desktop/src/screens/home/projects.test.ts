@@ -789,6 +789,12 @@ describe('ended sessions leave Home after an hour (HOM-7)', () => {
       expect(at(1)).toBe(NOW_US + MINUTE_US);
     });
 
+    it('is moved by ended sessions only, however long a live one has been idle', () => {
+      const idle = summary('idle', { status: 'idle', status_since: 0 });
+      expect(leftHomeHorizon([idle], NOW_US)).toBe(Number.NEGATIVE_INFINITY);
+      expect(leftHomeHorizon([idle, endedAgo('a', 61)], NOW_US)).toBe(NOW_US - MINUTE_US);
+    });
+
     it('is minus infinity when no session has left', () => {
       expect(leftHomeHorizon([endedAgo('a', 30), summary('idle')], NOW_US)).toBe(
         Number.NEGATIVE_INFINITY,

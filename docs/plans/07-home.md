@@ -104,11 +104,11 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Blocked by:** HOM-1
 - **Build:** A session leaves Home one hour after it ended (`ENDED_ON_HOME_US`), top-level or nested,
   and a project card leaves with its last session, replacing the 24-hour project TTL. "N more ended"
-  counts only ended sessions still on Home. Removal is live on the clock and waits while the pointer
-  or focus is in Projects (PRD 07 FR-8). The Idle card's "ended today" still counts the whole day.
+  counts only ended sessions still on Home. Removal is live on the clock and waits, at most 45
+  seconds, while the pointer or focus is in Projects (PRD 07 FR-8). The Idle card's "ended today"
+  still counts the whole day.
 - **Touches:** `apps/desktop/src/screens/home/**`, `docs/prd/07-home.md`, `docs/plans/07-home.md`
 - **Tests:** Ended 59 minutes ago is shown and 61 minutes ago is not; the boundary passes live as the
   clock ticks; a project with only expired sessions is gone and a live session keeps its card; nested
   ended children follow the rule; "N more ended" excludes expired sessions.
-- **Done when:** Home never shows a session that ended more than an hour ago, except while the
-  pointer or focus holds it in place.
+- **Done when:** Home never shows a session that ended more than an hour and 45 seconds ago.

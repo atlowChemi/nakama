@@ -22,21 +22,24 @@ const emit = defineEmits<{
   connect: [];
 }>();
 
-const { projects, empty, loading, error, holdPointer, holdFocus } = useProjects(
+const { projects, empty, loading, error, hold } = useProjects(
   () => props.connection,
+  useTemplateRef<HTMLElement>('section'),
 );
 const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
 </script>
 
 <template>
   <section
+    ref="section"
     class="projects"
     aria-labelledby="projects-heading"
     :aria-busy="loading"
-    @pointerenter="holdPointer(true)"
-    @pointerleave="holdPointer(false)"
-    @focusin="holdFocus"
-    @focusout="holdFocus"
+    @pointerenter="hold.onPointer"
+    @pointermove="hold.onPointer"
+    @pointerleave="hold.onPointer"
+    @focusin="hold.onFocus"
+    @focusout="hold.onFocus"
   >
     <!-- Sessions that end leave an hour later; while the pointer or focus is here, they wait. -->
     <h2 id="projects-heading">Projects</h2>
