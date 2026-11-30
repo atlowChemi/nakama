@@ -2,10 +2,11 @@
 import { computed } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 
+import Tooltip from '../components/tooltip/Tooltip.vue';
 import NakamaLogo from './NakamaLogo.vue';
 import { ROUTES } from './router';
 import ShellIcon from './ShellIcon.vue';
-import { homeLabel, NAV_ITEMS, SETTINGS_ITEM, type SourceLine } from './sidebar';
+import { homeLabel, NAV_ITEMS, SETTINGS_ITEM, type SourceLine, toggleLabel } from './sidebar';
 
 const props = defineProps<{
   /** Shown as an icon rail. */
@@ -20,10 +21,20 @@ const emit = defineEmits<{ toggle: []; connect: [] }>();
 
 const route = useRoute();
 const current = computed(() => route.meta.section);
-const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'));
+const toggleText = computed(() => toggleLabel(props.collapsed));
+
+/** An item's name: its label, and for Home the Needs you count. */
+function nameOf(section: string, label: string): string {
+  return section === 'home' ? homeLabel(props.needsYou) : label;
+}
 </script>
 
 <template>
+  <!--
+    One layout for both widths: every row keeps its place, the sidebar's width animates and the
+    text fades, so nothing moves vertically when it collapses. In the rail, a tooltip names each
+    icon (and is its accessible name).
+  -->
   <nav
     id="sidebar"
     class="sidebar"
@@ -31,53 +42,56 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
     aria-label="Sidebar"
     data-test="sidebar"
   >
-    <div class="sidebar-top">
-      <div class="brand">
-        <NakamaLogo />
-        <span class="brand-name" :class="{ 'visually-hidden': collapsed }">Nakama</span>
-      </div>
-      <button
-        type="button"
-        class="toggle"
-        :aria-label="toggleLabel"
-        :title="toggleLabel"
-        aria-controls="sidebar"
-        :aria-expanded="!collapsed"
-        data-test="sidebar-toggle"
-        @click="emit('toggle')"
-      >
-        <ShellIcon name="sidebar" />
-      </button>
+    <div class="brand">
+      <NakamaLogo />
+      <span class="brand-name fade">Nakama</span>
     </div>
 
     <ul class="nav-list" role="list">
       <li v-for="item in NAV_ITEMS" :key="item.section">
-        <RouterLink v-slot="{ href, navigate }" :to="{ name: item.route }" custom>
-          <a
-            :href
-            class="nav-link"
-            :aria-current="current === item.section ? 'page' : undefined"
-            :aria-label="item.section === 'home' ? homeLabel(needsYou) : undefined"
-            :title="collapsed ? item.label : undefined"
-            :data-test="`nav-${item.section}`"
-            @click="navigate"
-          >
-            <ShellIcon :name="item.section" />
-            <span class="nav-label">{{ item.label }}</span>
-            <span
-              v-if="item.section === 'home' && needsYou > 0"
-              class="badge tabular"
-              aria-hidden="true"
-              data-test="needs-you-badge"
-              >{{ needsYou }}</span
+        <Tooltip
+          v-slot="tip"
+          :text="nameOf(item.section, item.label)"
+          mode="label"
+          placement="right"
+          :disabled="!collapsed"
+        >
+          <RouterLink v-slot="{ href, navigate }" :to="{ name: item.route }" custom>
+            <a
+              :ref="tip.trigger"
+              v-bind="tip.attrs"
+              :href
+              class="nav-link"
+              :aria-current="current === item.section ? 'page' : undefined"
+              :aria-label="
+                !collapsed && item.section === 'home' && needsYou > 0
+                  ? homeLabel(needsYou)
+                  : undefined
+              "
+              :data-test="`nav-${item.section}`"
+              @click="navigate"
             >
-          </a>
-        </RouterLink>
+              <ShellIcon :name="item.section" />
+              <span class="nav-label fade">{{ item.label }}</span>
+              <span
+                v-if="item.section === 'home' && needsYou > 0"
+                class="badge tabular"
+                aria-hidden="true"
+                data-test="needs-you-badge"
+                >{{ needsYou }}</span
+              >
+            </a>
+          </RouterLink>
+        </Tooltip>
       </li>
     </ul>
 
     <div class="sidebar-bottom">
-      <section v-if="!collapsed" class="sources" aria-labelledby="sources-heading">
+      <section
+        class="sources fade fade--hide"
+        aria-labelledby="sources-heading"
+        data-test="sources-section"
+      >
         <h2 id="sources-heading" class="overline sources-heading">Connected</h2>
         <ul class="sources-list" role="list" data-test="sources">
           <li v-for="(line, index) in sources" :key="index" class="source">
@@ -107,24 +121,64 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
         </ul>
       </section>
 
-      <RouterLink v-slot="{ href, navigate }" :to="{ name: SETTINGS_ITEM.route }" custom>
-        <a
-          :href
-          class="nav-link"
-          :aria-current="current === SETTINGS_ITEM.section ? 'page' : undefined"
-          :title="collapsed ? SETTINGS_ITEM.label : undefined"
-          data-test="nav-settings"
-          @click="navigate"
-        >
-          <ShellIcon name="settings" />
-          <span class="nav-label">{{ SETTINGS_ITEM.label }}</span>
-        </a>
-      </RouterLink>
+      <ul class="nav-list" role="list">
+        <li>
+          <Tooltip
+            v-slot="tip"
+            :text="SETTINGS_ITEM.label"
+            mode="label"
+            placement="right"
+            :disabled="!collapsed"
+          >
+            <RouterLink v-slot="{ href, navigate }" :to="{ name: SETTINGS_ITEM.route }" custom>
+              <a
+                :ref="tip.trigger"
+                v-bind="tip.attrs"
+                :href
+                class="nav-link"
+                :aria-current="current === SETTINGS_ITEM.section ? 'page' : undefined"
+                data-test="nav-settings"
+                @click="navigate"
+              >
+                <ShellIcon name="settings" />
+                <span class="nav-label fade">{{ SETTINGS_ITEM.label }}</span>
+              </a>
+            </RouterLink>
+          </Tooltip>
+        </li>
+        <li>
+          <Tooltip
+            v-slot="tip"
+            :text="toggleText"
+            mode="label"
+            placement="right"
+            :disabled="!collapsed"
+          >
+            <button
+              :ref="tip.trigger"
+              v-bind="tip.attrs"
+              type="button"
+              class="nav-link toggle"
+              aria-controls="sidebar"
+              :aria-expanded="!collapsed"
+              data-test="sidebar-toggle"
+              @click="emit('toggle')"
+            >
+              <ShellIcon name="sidebar" />
+              <span class="nav-label fade">{{ toggleText }}</span>
+            </button>
+          </Tooltip>
+        </li>
+      </ul>
     </div>
   </nav>
 </template>
 
 <style scoped>
+/*
+ * Geometry shared by both widths: 12 px padding, rows 13 px in from it, so an 18 px icon sits at
+ * x = 25..43, centred in the 68 px rail. Collapsing changes only the width (and fades text).
+ */
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -134,58 +188,25 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
   padding: 12px 12px 16px;
   border-right: 1px solid var(--color-border);
   background: var(--color-side);
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
 .sidebar--rail {
   width: 68px;
-  align-items: center;
-  padding-inline: 12px;
-}
-
-.sidebar-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 44px;
-}
-
-.sidebar--rail .sidebar-top {
-  flex-direction: column;
 }
 
 .brand {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
+  min-height: 44px;
   padding-left: 8px;
   font-size: var(--text-md);
   font-weight: var(--weight-heading);
   letter-spacing: var(--tracking-snug);
-}
-
-.sidebar--rail .brand {
-  padding-left: 0;
-}
-
-/* The sidebar toggle is 44 px, as designed. */
-.toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-muted);
-}
-
-.toggle:hover {
-  background: var(--color-surface-2);
-  color: var(--color-text);
+  white-space: nowrap;
 }
 
 .nav-list,
@@ -200,16 +221,23 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
 
 /* Rows are drawn 40 px; Q31 grows them to 44 px. */
 .nav-link {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 13px;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--color-muted);
   font-size: var(--text-base);
   font-weight: var(--weight-medium);
+  text-align: start;
   text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .nav-link:hover {
@@ -221,34 +249,29 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
 .nav-link[aria-current='page'] {
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: 0 0 0 1px var(--color-border);
+  box-shadow: inset 0 0 0 1px var(--color-border);
 }
 
 .nav-label {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.sidebar--rail .nav-link {
-  position: relative;
-  justify-content: center;
-  width: 44px;
-  padding: 0;
+/* Text that fades out in the rail. It stays in the DOM, so rows never change height. */
+.sidebar--rail .fade {
+  opacity: 0;
 }
 
-.sidebar--rail .nav-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+/* Content that is also unreachable in the rail (the footer's Connect link). */
+.sidebar--rail .fade--hide {
+  visibility: hidden;
 }
 
-/* Needs you count: amber, the color that means needs you. */
+/* Needs you count: amber, the color that means needs you. At the row's end, or on the icon. */
 .badge {
+  position: absolute;
+  top: 50%;
+  left: calc(100% - 12px);
   min-width: 20px;
   padding: 1px 6px;
   border: 1px solid var(--color-amber-border);
@@ -259,15 +282,13 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
   font-weight: var(--weight-semibold);
   line-height: 16px;
   text-align: center;
+  transform: translate(-100%, -50%);
 }
 
 .sidebar--rail .badge {
-  position: absolute;
   top: 2px;
-  right: -2px;
-  min-width: 18px;
-  padding: 0 4px;
-  font-size: var(--text-2xs);
+  left: 24px;
+  transform: none;
 }
 
 .sidebar-bottom {
@@ -281,7 +302,8 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 12px;
+  padding: 0 13px;
+  white-space: nowrap;
 }
 
 .sources-heading {
@@ -314,5 +336,36 @@ const toggleLabel = computed(() => (props.collapsed ? 'Expand sidebar' : 'Collap
   align-items: center;
   min-height: 44px;
   font-weight: var(--weight-medium);
+}
+
+/* Motion only when it is welcome; with reduced motion the switch is instant. */
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar {
+    transition: width var(--duration-base) var(--ease-standard);
+  }
+
+  .fade {
+    transition: opacity var(--duration-base) var(--ease-standard);
+  }
+
+  .fade--hide {
+    transition:
+      opacity var(--duration-base) var(--ease-standard),
+      visibility 0s linear 0s;
+  }
+
+  /* Hidden only once faded out. */
+  .sidebar--rail .fade--hide {
+    transition:
+      opacity var(--duration-base) var(--ease-standard),
+      visibility 0s linear var(--duration-base);
+  }
+
+  .badge {
+    transition:
+      left var(--duration-base) var(--ease-standard),
+      top var(--duration-base) var(--ease-standard),
+      transform var(--duration-base) var(--ease-standard);
+  }
 }
 </style>

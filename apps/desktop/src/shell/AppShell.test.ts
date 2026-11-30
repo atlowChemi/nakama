@@ -1,13 +1,16 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, type VueWrapper } from '@vue/test-utils';
+import { computeAccessibleName } from 'dom-accessibility-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConfirmOutcome, ConnectionStatus, SessionSummary } from '../bindings';
+import { resetTooltips } from '../components/tooltip/controller';
 import { connectReview, status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
 import { setTheme } from '../styles/theme';
 import { mountApp } from '../test-utils/app';
 import { axeViolations } from '../test-utils/axe';
+import { fakeTooltipTimers, hover, openTooltipText, unhover } from '../test-utils/tooltip';
 import { sessionPath } from './router';
 import { startShell } from './startup';
 import { STORAGE_KEYS } from './storage';
@@ -71,12 +74,22 @@ function current(view: VueWrapper): string[] {
   return view.findAll('[data-test="sidebar"] [aria-current="page"]').map((link) => link.text());
 }
 
+/** The sidebar's elements in order, with what identifies them, to compare two layouts. */
+function sidebarOutline(view: VueWrapper): string[] {
+  return [...view.find('[data-test="sidebar"]').element.querySelectorAll('*')].map(
+    (element) =>
+      `${element.tagName}.${element.getAttribute('data-test') ?? ''}.${element.className}`,
+  );
+}
+
 describe('the window shell', () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
   afterEach(() => {
+    resetTooltips();
+    vi.useRealTimers();
     confirm = () => ({ outcome: 'applied', status: status('connected') });
     wrapper?.unmount();
     wrapper = null;
@@ -155,10 +168,7 @@ describe('the window shell', () => {
         .find('[data-test="sidebar"]')
         .element.querySelectorAll<HTMLElement>('a[href], button'),
     ];
-    expect(
-      focusable.map((element) => element.textContent.trim() || element.getAttribute('aria-label')),
-    ).toEqual([
-      'Collapse sidebar',
+    expect(focusable.map((element) => computeAccessibleName(element))).toEqual([
       'Home',
       'Summary',
       'Agents',
@@ -166,6 +176,7 @@ describe('the window shell', () => {
       'Stats',
       'Connect Claude Code',
       'Settings',
+      'Collapse sidebar',
     ]);
     for (const element of focusable) {
       // No element is taken out of, or reordered in, the Tab sequence.
@@ -188,22 +199,73 @@ describe('the window shell', () => {
   it('collapses to an icon rail and keeps the choice after a restart', async () => {
     mockBackend();
     const { wrapper: view } = await render();
-    const toggle = view.find('[data-test="sidebar-toggle"]');
-    expect(toggle.attributes('aria-expanded')).toBe('true');
+    const toggle = () => view.find('[data-test="sidebar-toggle"]');
+    expect(toggle().attributes('aria-expanded')).toBe('true');
 
-    await toggle.trigger('click');
+    await toggle().trigger('click');
     expect(view.find('.sidebar--rail').exists()).toBe(true);
-    expect(view.find('[data-test="sidebar-toggle"]').attributes('aria-label')).toBe(
-      'Expand sidebar',
-    );
-    // The labels stay as the links' names.
-    expect(view.find('[data-test="nav-usage"]').text()).toBe('Usage');
+    expect(toggle().attributes('aria-expanded')).toBe('false');
+    expect(computeAccessibleName(toggle().element)).toBe('Expand sidebar');
+    // Icons only: each link's name is its tooltip, once.
+    expect(computeAccessibleName(view.find('[data-test="nav-usage"]').element)).toBe('Usage');
     expect(await axeViolations(document.body)).toEqual([]);
 
     const restarted = (await restart()).wrapper;
     expect(restarted.find('.sidebar--rail').exists()).toBe(true);
     await restarted.find('[data-test="sidebar-toggle"]').trigger('click');
     expect(localStorage.getItem(STORAGE_KEYS.sidebarCollapsed)).toBe('false');
+  });
+
+  it('keeps every row in place: collapsing changes only width and text', async () => {
+    mockBackend('connected', [summary('a', { status: 'needs_you' })]);
+    const { wrapper: view } = await render();
+    const expanded = sidebarOutline(view);
+
+    await view.find('[data-test="sidebar-toggle"]').trigger('click');
+    const collapsed = sidebarOutline(view);
+    // The same elements in the same order: nothing is added, removed or moved, so no row can
+    // shift up or down. Only the sidebar's own class changes.
+    expect(collapsed.map((line) => line.replace(' sidebar--rail', ''))).toEqual(expanded);
+
+    // The toggle is the last control, at the bottom with Settings.
+    const controls = view.find('[data-test="sidebar"]').findAll('a[href], button');
+    expect(controls.map((control) => control.attributes('data-test'))).toEqual([
+      'nav-home',
+      'nav-summary',
+      'nav-agents',
+      'nav-usage',
+      'nav-stats',
+      'nav-settings',
+      'sidebar-toggle',
+    ]);
+    expect(view.find('[data-test="sources-section"]').classes()).toContain('fade--hide');
+  });
+
+  it('names each icon with a tooltip in the rail, and shows none when expanded', async () => {
+    mockBackend('connected', [summary('a', { status: 'needs_you' })]);
+    const { wrapper: view } = await render();
+    fakeTooltipTimers();
+    const link = (section: string) => view.find(`[data-test="nav-${section}"]`).element;
+
+    hover(link('stats'));
+    expect(openTooltipText()).toBeNull();
+    expect(link('stats').hasAttribute('aria-labelledby')).toBe(false);
+    unhover(link('stats'));
+
+    await view.find('[data-test="sidebar-toggle"]').trigger('click');
+    hover(link('stats'));
+    expect(openTooltipText()).toBe('Stats');
+    expect(computeAccessibleName(link('stats'))).toBe('Stats');
+    unhover(link('stats'));
+
+    hover(link('home'));
+    expect(openTooltipText()).toBe('Home, 1 session needs you');
+    expect(computeAccessibleName(link('home'))).toBe('Home, 1 session needs you');
+
+    // Expanding again closes it: the labels are back.
+    vi.useRealTimers();
+    await view.find('[data-test="sidebar-toggle"]').trigger('click');
+    expect(openTooltipText()).toBeNull();
   });
 
   it('keeps the appearance choice after a restart', async () => {
@@ -242,7 +304,7 @@ describe('the window shell', () => {
     const { wrapper: view } = await render('/stats');
 
     expect(view.find('[data-test="needs-you-badge"]').text()).toBe('2');
-    expect(view.find('[data-test="nav-home"]').attributes('aria-label')).toBe(
+    expect(computeAccessibleName(view.find('[data-test="nav-home"]').element)).toBe(
       'Home, 2 sessions need you',
     );
   });
@@ -252,7 +314,7 @@ describe('the window shell', () => {
     const { wrapper: view } = await render();
 
     expect(view.find('[data-test="needs-you-badge"]').exists()).toBe(false);
-    expect(view.find('[data-test="nav-home"]').attributes('aria-label')).toBe('Home');
+    expect(computeAccessibleName(view.find('[data-test="nav-home"]').element)).toBe('Home');
   });
 
   it('lists Claude Code under Connected once it is connected', async () => {

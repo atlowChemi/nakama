@@ -3,6 +3,7 @@ import { computed } from 'vue';
 
 import StatusPill from '../../components/status/StatusPill.vue';
 import RelativeTime from '../../components/time/RelativeTime.vue';
+import Tooltip from '../../components/tooltip/Tooltip.vue';
 import { sessionId } from '../../sessions/useSessions';
 import {
   childrenLabel,
@@ -14,7 +15,6 @@ import {
   startedFromText,
   worktreeLabel,
 } from './projects';
-import { vTruncatedTitle } from './truncatedTitle';
 
 const props = defineProps<{ node: SessionNode }>();
 
@@ -23,6 +23,10 @@ const title = computed(() => sessionTitle(session.value));
 const meta = computed(() => sessionMeta(session.value));
 const href = computed(() => sessionHref(session.value.key));
 const worktree = computed(() => worktreeLabel(session.value));
+/** The meta line as shown: the worktree's short name, then the activity. */
+const metaLine = computed(() =>
+  worktree.value ? `${worktree.value.text} · ${meta.value}` : meta.value,
+);
 </script>
 
 <template>
@@ -30,30 +34,36 @@ const worktree = computed(() => worktreeLabel(session.value));
     <a class="row" :href="href" data-test="session-row">
       <StatusPill class="row-status" :status="session.status" />
       <span class="row-text">
-        <!-- Text cut off with an ellipsis shows in full on hover. -->
-        <span v-truncated-title="title" class="row-title" data-test="session-title">{{
-          title
-        }}</span>
+        <!-- Text cut off with an ellipsis shows in full in a tooltip; screen readers already
+             get it in full, so the tooltips are hidden from them. -->
+        <Tooltip v-slot="tip" :text="title" mode="redundant" only-when-truncated on-focus-within>
+          <span :ref="tip.trigger" class="row-title" data-test="session-title">{{ title }}</span>
+        </Tooltip>
         <span v-if="node.parentTitle" class="visually-hidden" data-test="session-parent"
           >{{ startedFromText(node.parentTitle) }}.</span
         >
-        <span
+        <Tooltip
           v-if="node.startedFrom"
-          class="row-origin"
-          v-truncated-title="startedFromText(node.startedFrom)"
-          data-test="session-started-from"
-          >{{ startedFromText(node.startedFrom) }}</span
+          v-slot="tip"
+          :text="startedFromText(node.startedFrom)"
+          mode="redundant"
+          only-when-truncated
         >
-        <span v-truncated-title="meta" class="row-meta" data-test="session-meta-line">
-          <span
-            v-if="worktree"
-            class="row-worktree mono"
-            :title="worktree.description"
-            data-test="session-worktree"
-            ><span class="visually-hidden">{{ worktree.description }}</span
-            ><span aria-hidden="true">{{ worktree.text }}</span></span
-          ><span data-test="session-meta">{{ meta }}</span>
-        </span>
+          <span :ref="tip.trigger" class="row-origin" data-test="session-started-from">{{
+            startedFromText(node.startedFrom)
+          }}</span>
+        </Tooltip>
+        <Tooltip v-slot="line" :text="metaLine" mode="redundant" only-when-truncated>
+          <span :ref="line.trigger" class="row-meta" data-test="session-meta-line">
+            <Tooltip v-if="worktree" v-slot="tip" :text="worktree.description" mode="redundant">
+              <span :ref="tip.trigger" class="row-worktree mono" data-test="session-worktree"
+                ><span class="visually-hidden">{{ worktree.description }}</span
+                ><span aria-hidden="true">{{ worktree.text }}</span></span
+              >
+            </Tooltip>
+            <span data-test="session-meta">{{ meta }}</span>
+          </span>
+        </Tooltip>
       </span>
       <RelativeTime class="row-time" :since-us="session.status_since" data-test="session-time" />
     </a>

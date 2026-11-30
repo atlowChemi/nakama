@@ -42,6 +42,11 @@ export function useSidebarCollapsed(): { collapsed: Ref<boolean>; toggle: () => 
   };
 }
 
+/** The sidebar toggle's name: what pressing it does. */
+export function toggleLabel(collapsed: boolean): string {
+  return collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+}
+
 /** How many sessions need you, for Home's badge. Idle and Unread never count. */
 export function needsYouCount(sessions: readonly SessionSummary[]): number {
   return sessions.reduce((count, session) => count + (session.status === 'needs_you' ? 1 : 0), 0);
