@@ -137,3 +137,34 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   Idle, not Working.
 - **Done when:** Sessions no longer stick in Working after a manual compaction, and sub-agent activity
   shows on the session.
+
+### HKH-7 · Retry connect when the socket backlog is full
+
+- **Issue:** [#163](https://github.com/atlowChemi/nakama/issues/163)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** ING-3
+- **Build:** macOS caps the socket's accept backlog at 128, so in a burst of hook runs `connect` can
+  fail with `ECONNREFUSED` while the app is alive. Retry `connect` on `ECONNREFUSED` and `EAGAIN`
+  with a short backoff inside the 100 ms connect budget, only when the socket file exists; every
+  other error still fails fast.
+- **Touches:** `crates/nakama-helper/src/transport.rs`, `crates/nakama-helper/tests/`
+- **Tests:** A listener that refuses the first connects still receives the event within the budget;
+  a missing socket still returns within a few ms.
+- **Done when:** A burst of real helper processes larger than the backlog delivers every event.
+
+### HKH-8 · Stdin budget by hook kind
+
+- **Issue:** [#174](https://github.com/atlowChemi/nakama/issues/174)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HKH-2
+- **Build:** Spec question Q33. Hooks installed `async` (every non-decision hook except `Stop`,
+  `StopFailure` and `SessionEnd`) read stdin for up to 5 s, with the watchdog raised to match:
+  Claude Code does not wait for them, so a multi-MiB `PostToolUse` is never dropped. The hooks
+  Claude Code waits for keep 150 ms and the 400 ms watchdog. The installer and the helper share one
+  async rule.
+- **Touches:** `crates/nakama-helper/src/hook/**`, the shared async rule, `crates/nakama-helper/tests/`
+- **Tests:** A 16 MiB `PostToolUse` through a pipe, 50 runs under load, 50 of 50 delivered; a sync
+  hook still gives up at 150 ms; installer and helper agree on every hook name.
+- **Done when:** No event is lost to a stdin budget on async hooks, and sync hooks are no slower.

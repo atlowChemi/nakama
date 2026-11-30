@@ -136,7 +136,7 @@ On first launch Nakama detects installed tools (Claude Code, OpenCode, Codex, th
 - Neutral graphite (dark) and near-white (light) surfaces, following the system appearance with a manual override.
 - Color carries meaning only: **amber** = needs you, **blue** = working, **gray** = idle. Each status also has its own dot shape (solid, spinning ring, hollow ring), so status never relies on hue.
 - Inter for interface text, JetBrains Mono for paths, commands, ids, times and numbers.
-- Text contrast at least 4.5:1, targets at least 44 px, real buttons and links throughout, full keyboard use.
+- Text contrast at least 4.5:1, targets at least 44 px (buttons drawn 36 px tall, with a 44 px hit area; spec question Q31), real buttons and links throughout, full keyboard use.
 
 ## Integrations
 
