@@ -16,7 +16,7 @@ describe('connection', () => {
     expect(connectionFrom(null)).toBe('unknown');
     expect(connectionFrom(status('not_connected'))).toBe('none');
     expect(connectionFrom(status('connected'))).toBe('connected');
-    expect(connectionFrom(status('needs_repair'))).toBe('connected');
+    expect(connectionFrom(status('needs_repair'))).toBe('attention');
     expect(connectionFrom({ ...status('error'), message: 'unreadable' })).toBe('unknown');
   });
 

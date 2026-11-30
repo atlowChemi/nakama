@@ -144,6 +144,11 @@ export type ConnectionStatus = {
 	removed: string[],
 	/**  What this launch's check did; `null` until it has run. */
 	launch: LaunchCheck | null,
+	/**
+	 *  Things about the hooks worth knowing, in words: they run another Nakama build, or this one
+	 *  runs from a place that goes away.
+	 */
+	notices: string[],
 };
 
 /**

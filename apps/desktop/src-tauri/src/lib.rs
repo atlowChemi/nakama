@@ -74,7 +74,10 @@ pub fn run() {
                     installer::announce(&handle, status);
                 });
                 if let Err(error) = check {
+                    // Without its thread, read the state here once (no repair), so the menu does
+                    // not stay on Connect.
                     tracing::warn!(%error, "could not start the installer's launch check");
+                    installer::menu::update(app.handle(), installer.status().state);
                 }
             }
             app.manage(installer::InstallerState(installer));

@@ -45,7 +45,18 @@ impl Home {
     }
 
     fn installer(&self) -> Installer {
-        let helper = PathBuf::from("/Applications/Nakama.app/Contents/MacOS/nakama");
+        self.installer_with(PathBuf::from(
+            "/Applications/Nakama.app/Contents/MacOS/nakama",
+        ))
+    }
+
+    /// An installer whose helper is in this test's directory and does not exist: the launch
+    /// check's view of a guard never depends on what is installed on the machine.
+    fn installer_here(&self) -> Installer {
+        self.installer_with(self.dir.path().join("Nakama.app/Contents/MacOS/nakama"))
+    }
+
+    fn installer_with(&self, helper: PathBuf) -> Installer {
         let paths = Paths::for_home(&self.home, helper);
         for path in [
             &paths.claude_config_dir,
@@ -473,7 +484,7 @@ fn committed_review_fixture_is_up_to_date() {
 /// Connects `home` with the `user-hooks.json` fixture and returns the installer.
 fn connected(home: &Home) -> Installer {
     fs::write(home.settings(), fixture("user-hooks.json")).unwrap();
-    let installer = home.installer();
+    let installer = home.installer_here();
     let review = installer.preview(ReviewAction::Connect).unwrap();
     assert_eq!(
         applied(installer.confirm(&review.id).unwrap()),
@@ -557,10 +568,7 @@ fn a_confirm_that_fails_halfway_announces_the_new_status() {
         .status_after(&result)
         .expect("a failed write is announced");
     assert_eq!(status.state, ConnectionState::NeedsRepair);
-    assert_eq!(
-        super::menu::item_for(status.state),
-        ReviewAction::Disconnect
-    );
+    assert!(super::menu::items_for(status.state).contains(&ReviewAction::Disconnect));
 
     let expired = installer.confirm(&review.id);
     assert_eq!(
@@ -758,4 +766,68 @@ fn the_status_command_waits_for_a_write_in_progress() {
     assert!(!status.is_finished(), "the command waits");
     drop(writing);
     assert!(status.join().unwrap().is_ok());
+}
+
+/// A development build on the real home never repairs at launch: it moves nothing to its own
+/// helper, says why, and leaves the user to Connect from it, which warns.
+#[test]
+fn a_dev_build_on_the_real_home_never_repairs_at_launch() {
+    let home = Home::new();
+    connected(&home);
+    let dev = moved(&home).warning_dev_build(true);
+    let files = home.files();
+
+    let status = dev.check_on_launch();
+    assert_eq!(home.files(), files, "nothing written");
+    assert_eq!(status.state, ConnectionState::NeedsRepair);
+    let launch = status.launch.unwrap();
+    assert!(launch.repaired.is_empty());
+    assert_eq!(launch.problem.as_deref(), Some(super::DEV_BUILD_NO_REPAIR));
+    assert!(
+        dev.preview(ReviewAction::Connect)
+            .unwrap()
+            .dev_warning
+            .is_some()
+    );
+}
+
+/// The guard runs another build that still works: the launch check leaves it and says so.
+#[test]
+fn hooks_on_another_working_build_are_reported_not_moved() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let installer = connected(&home);
+    drop(installer);
+    // `connected` used the /Applications helper path; make "this" build another one, and give
+    // the guard a helper that exists.
+    let other = home.dir.path().join("Other.app/Contents/MacOS/nakama");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    let guard = home.path("~/.nakama/bin/nakama-hook");
+    fs::write(&guard, nakama_core::installer::guard_script(&other)).unwrap();
+    let files = home.files();
+
+    let status = moved(&home).check_on_launch();
+    assert_eq!(home.files(), files, "nothing written");
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(status.notices.len(), 1);
+    assert!(status.notices[0].starts_with("Claude Code’s hooks run another Nakama build"));
+}
+
+/// A file that keeps changing gets its own words, not the review's "changed since the preview".
+#[test]
+fn a_file_that_kept_changing_is_worded_for_the_launch() {
+    let error = nakama_core::installer::InstallError::Changed {
+        path: PathBuf::from("/x/.claude/settings.json"),
+    };
+    // The core's wording is for the review screen; the launch check words it itself.
+    assert!(error.to_string().contains("since the preview"));
+    let home = Home::new();
+    let text = super::launch_problem(error, &home.home);
+    assert!(
+        text.contains("kept changing while Nakama repaired it"),
+        "{text}"
+    );
 }

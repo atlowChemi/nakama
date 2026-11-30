@@ -431,15 +431,230 @@ fn the_repairs_list_keeps_the_newest() {
         targets: vec!["claude-code-hooks".to_owned()],
         kind: crate::installer::ChangeKind::Modify,
         backup: None,
+        written: format!("{at_ms}"),
     };
     for at in 0..KEEP as u64 + 10 {
-        log.record(&[repair(at)]).unwrap();
+        log.record_launch(&[repair(at)]).unwrap();
     }
     let list = log.load().unwrap();
     assert_eq!(list.len(), KEEP);
     assert_eq!(list[0].at_ms, 10);
+    assert_eq!(log.last_launch().unwrap().len(), 1);
     assert_eq!(
         super::mode(&home.paths.markers_dir().join("repairs.json")),
         0o600
     );
+}
+
+/// Points the hooks at an old guard path, as a stale install or something reverting a repair
+/// would.
+fn make_stale(home: &Home) {
+    let guard = home.paths.guard().to_string_lossy().into_owned();
+    home.write_settings(
+        &home
+            .read_settings()
+            .replace(&guard, "/Users/old/.nakama/bin/nakama-hook"),
+    );
+}
+
+/// Something undoes a repair after every launch: the next launch reports it instead of making
+/// the same repair again (which would overwrite the backup and fill the list). After a launch
+/// that needed no repair, a new drift is repaired again.
+#[test]
+fn a_repair_undone_since_the_last_launch_is_reported_not_repeated() {
+    let home = Home::new();
+    let integration = home.claude_code();
+    run(&integration, Action::Connect);
+    make_stale(&home);
+    assert_eq!(integration.repair_on_launch().repaired.len(), 1);
+    let backup = fs::read(crate::installer::files::backup_path(&home.settings())).unwrap();
+
+    make_stale(&home);
+    let reverted = home.read_settings();
+    let launch = integration.repair_on_launch();
+    assert!(
+        matches!(launch.error, Some(InstallError::Recurring { .. })),
+        "{launch:?}"
+    );
+    assert_eq!(home.read_settings(), reverted, "not repaired again");
+    assert_eq!(
+        fs::read(crate::installer::files::backup_path(&home.settings())).unwrap(),
+        backup,
+        "the backup is kept"
+    );
+    assert_eq!(integration.repairs().unwrap().len(), 1);
+    // Still reported on the launch after.
+    assert!(matches!(
+        integration.repair_on_launch().error,
+        Some(InstallError::Recurring { .. })
+    ));
+
+    // The user fixes it (a Connect); a later drift is repaired once more.
+    run(&integration, Action::Connect);
+    assert!(integration.repair_on_launch().error.is_none());
+    make_stale(&home);
+    let launch = integration.repair_on_launch();
+    assert_eq!(launch.error, None);
+    assert_eq!(launch.repaired.len(), 1);
+}
+
+/// A write by another program between the plan's check and the rename (Claude Code migrating its
+/// settings as it starts) is not overwritten: the apply stops with `Changed`.
+#[test]
+fn a_write_just_before_the_rename_is_not_overwritten() {
+    let home = Home::new();
+    home.write_settings(&fixture("user-hooks.json"));
+    let integration = home.claude_code();
+    let plan = integration.plan(Action::Connect).unwrap();
+    let settings = home.settings();
+    let concurrent = "{\"model\": \"from another program\"}\n";
+    let result = integration.apply_with(&plan, &mut |temp| {
+        if temp.to_string_lossy().contains("settings.json") {
+            fs::write(&settings, concurrent)?;
+        }
+        Ok(())
+    });
+    assert!(
+        matches!(result, Err(InstallError::Changed { .. })),
+        "{result:?}"
+    );
+    assert_eq!(home.read_settings(), concurrent);
+}
+
+/// The launch check plans again when a file changes under it, a few times, then gives up
+/// without writing over the other program.
+#[test]
+fn the_launch_check_retries_a_file_that_changed_then_gives_up() {
+    let home = Home::new();
+    let integration = home.claude_code();
+    run(&integration, Action::Connect);
+    make_stale(&home);
+    let settings = home.settings();
+
+    // Changed once: the second attempt repairs it.
+    let mut writes = 0;
+    let launch = integration.repair_on_launch_with(&mut |temp| {
+        if writes == 0 && temp.to_string_lossy().contains("settings.json") {
+            writes += 1;
+            let text = fs::read_to_string(&settings)?;
+            fs::write(&settings, format!("{text}\n"))?;
+        }
+        Ok(())
+    });
+    assert_eq!(launch.error, None);
+    assert_eq!(writes, 1);
+    assert!(!home.read_settings().contains("/Users/old/"));
+
+    // Changed every time: three attempts, then the error, and the other program's text stays.
+    let home = Home::new();
+    let integration = home.claude_code();
+    run(&integration, Action::Connect);
+    make_stale(&home);
+    let settings = home.settings();
+    let mut attempts = 0;
+    let launch = integration.repair_on_launch_with(&mut |temp| {
+        if temp.to_string_lossy().contains("settings.json") {
+            attempts += 1;
+            let text = fs::read_to_string(&settings)?;
+            fs::write(&settings, format!("{text} "))?;
+        }
+        Ok(())
+    });
+    assert!(
+        matches!(launch.error, Some(InstallError::Changed { .. })),
+        "{launch:?}"
+    );
+    assert_eq!(attempts, 3);
+    assert!(home.read_settings().contains("/Users/old/"));
+}
+
+/// Another Nakama build the guard runs is still there (a development build, another copy):
+/// repair leaves the guard pointing at it and reports it.
+#[test]
+fn repair_never_moves_the_hooks_away_from_a_working_build() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let other = home.dir.path().join("Other.app/Contents/MacOS/nakama");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut other_paths = home.paths.clone();
+    other_paths.helper = other.clone();
+    run(
+        &Integration::claude_code(&other_paths, None),
+        Action::Connect,
+    );
+    let guard = fs::read_to_string(home.paths.guard()).unwrap();
+
+    let this = home.claude_code();
+    let launch = this.repair_on_launch();
+    assert_eq!(launch.error, None);
+    assert!(launch.repaired.is_empty());
+    assert_eq!(fs::read_to_string(home.paths.guard()).unwrap(), guard);
+    assert_eq!(launch.health.targets[0].state, TargetState::Connected);
+    assert_eq!(
+        launch.health.targets[0].findings,
+        [Finding::OtherHelper {
+            target: GuardTarget::ID,
+            helper: other.clone(),
+        }]
+    );
+
+    // Once that build is gone, repair points the guard here.
+    fs::remove_file(&other).unwrap();
+    let launch = this.repair_on_launch();
+    assert_eq!(launch.repaired.len(), 1);
+    assert_eq!(
+        fs::read_to_string(home.paths.guard()).unwrap(),
+        guard_script(&home.paths.helper)
+    );
+}
+
+/// A build running from a disk image or an App Translocation copy never becomes the guard's
+/// helper on a repair: that place goes away. The integration needs attention instead.
+#[test]
+fn repair_never_points_the_guard_at_a_temporary_place() {
+    for helper in [
+        "/Volumes/Nakama/Nakama.app/Contents/MacOS/nakama",
+        "/private/var/folders/xy/T/AppTranslocation/0A1B/d/Nakama.app/Contents/MacOS/nakama",
+    ] {
+        let home = Home::new();
+        run(&home.claude_code(), Action::Connect);
+        let guard = fs::read_to_string(home.paths.guard()).unwrap();
+        let mut paths = home.paths.clone();
+        paths.helper = std::path::PathBuf::from(helper);
+        let integration = Integration::claude_code(&paths, None);
+
+        let launch = integration.repair_on_launch();
+        assert!(launch.repaired.is_empty(), "{helper}");
+        assert_eq!(fs::read_to_string(home.paths.guard()).unwrap(), guard);
+        assert_eq!(launch.health.targets[0].state, TargetState::NeedsRepair);
+        assert_eq!(
+            launch.health.targets[0].findings,
+            [Finding::TemporaryLocation {
+                target: GuardTarget::ID,
+                helper: paths.helper.clone(),
+            }]
+        );
+
+        // Not a deleted guard either.
+        fs::remove_file(home.paths.guard()).unwrap();
+        assert!(integration.repair_on_launch().repaired.is_empty());
+        assert!(!home.paths.guard().exists());
+    }
+}
+
+#[test]
+fn the_guards_helper_is_read_back() {
+    use super::super::guard::guard_helper;
+
+    for helper in [
+        "/Applications/Nakama.app/Contents/MacOS/nakama",
+        "/a b/it's/nakama",
+    ] {
+        let helper = std::path::Path::new(helper);
+        assert_eq!(guard_helper(&guard_script(helper)).as_deref(), Some(helper));
+    }
+    assert_eq!(guard_helper("#!/bin/sh\necho mine\n"), None);
 }
