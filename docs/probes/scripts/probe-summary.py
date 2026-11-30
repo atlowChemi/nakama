@@ -6,9 +6,9 @@ Usage: probe-summary.py CAPTURE_DIR [--timeline] [--values FIELD[,FIELD...]]
 Reads the capture files the debug helper wrote (see probe-capture.sh) and prints:
 
 - captures per session and hook (sessions as S1, S2, ... in order of first capture), and how many
-  records are incomplete (`complete: false`: the helper was cut short after reading stdin; a run
-  cut short before that leaves no record at all, so a missing record does not prove a hook did not
-  fire);
+  records are incomplete (`complete: false`: the helper was cut short after reading stdin) or have
+  no payload (stdin never closed, or the run ended while writing it). A helper killed before it
+  read stdin leaves no record at all, so a missing record does not prove a hook did not fire;
 - helper timings per hook: stdin read and whole run, median and maximum;
 - which payload fields appear in which hooks (top-level keys, and the keys one level inside
   objects, as `tool_input.command`), with how many captures of the hook had each;
@@ -126,7 +126,9 @@ def main():
             return 2
     captures = load(capture_dir)
     incomplete = sum(1 for r in captures if not r.get("complete"))
-    print(f"{len(captures)} captures in {capture_dir}, {incomplete} incomplete")
+    no_payload = sum(1 for r in captures if r["payload"] is None)
+    print(f"{len(captures)} captures in {capture_dir}, {incomplete} incomplete, "
+          f"{no_payload} without a readable payload")
     if not captures:
         return 0
 

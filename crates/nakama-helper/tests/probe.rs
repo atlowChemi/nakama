@@ -309,7 +309,14 @@ fn a_killed_run_leaves_its_first_record() {
     pipe.write_all(payload.as_bytes()).unwrap();
     drop(pipe);
     let waited = Instant::now();
-    while records(&capture).is_empty() && waited.elapsed() < Duration::from_secs(10) {
+    // The first record is written before the payload: wait for both.
+    while entries(&capture)
+        .iter()
+        .filter(|path| !path.file_name().unwrap().to_string_lossy().starts_with('.'))
+        .count()
+        < 2
+        && waited.elapsed() < Duration::from_secs(10)
+    {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(

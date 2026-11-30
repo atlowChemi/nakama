@@ -91,11 +91,12 @@ def main():
             # of slack keep a hook that ran while the watcher was starting.
             if record.get("started_at_us", 0) < started_us - STARTUP_SLACK_US:
                 continue
+            # The chain first, so the agent keeps its name and depth when it is also CLAUDE_PID.
+            for depth, process in enumerate(record.get("ancestors") or [{"pid": record.get("ppid")}]):
+                watch(process.get("pid"), depth, os.path.basename(process.get("exe") or ""), name)
             agent = (record.get("env_values") or {}).get("CLAUDE_PID", "")
             if agent.isdigit():
                 watch(int(agent), "CLAUDE_PID", "", name)
-            for depth, process in enumerate(record.get("ancestors") or [{"pid": record.get("ppid")}]):
-                watch(process.get("pid"), depth, os.path.basename(process.get("exe") or ""), name)
         for event in kq.control(None, 64, 0.25):
             if event.filter == select.KQ_FILTER_PROC and event.fflags & select.KQ_NOTE_EXIT:
                 # No exit status: see the module docs.

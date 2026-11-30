@@ -39,11 +39,16 @@ can record them; a release build has no capture code at all (`crates/nakama-help
   (`ENV_VALUE_ALLOWLIST`: entry point, host session id and title, project folder, job folder,
   executable path, Desktop and SDK versions, agent PID, Claude Code session id). Tokens, the
   account's email and UUIDs are recorded by name, never by value.
-- **Two steps.** As soon as stdin is read, the payload and a first record (`complete: false`) are
-  written on a thread of their own; after the hook is done, the full record (`complete: true`,
+- **Two steps.** As soon as stdin is read, a first record (`complete: false`) and then the payload
+  are written on a thread of their own; after the hook is done, the full record (`complete: true`,
   with the process chain) replaces it if time allows. A helper killed or out of time after reading
-  stdin leaves the first record. **A missing record does not prove a hook did not fire**: a run
-  that ended before reading stdin leaves nothing.
+  stdin leaves at least the first record (its payload may be missing if the run ended while
+  writing it). A run whose stdin never closed leaves a full record with no payload
+  (`stdin_file: null`). **A missing record does not prove a hook did not fire**: a helper killed
+  before it read stdin leaves nothing.
+- **The liveness watcher only watches processes seen in records written after `on`.** Before an
+  ING-P1 step that ends a session (Cmd+Q, Ctrl+C, closing a tab), make sure each session involved
+  has fired a hook since `on`, for example by sending it a prompt.
 - **It cannot change the session.** The payload is copied before parsing and written on its own
   thread; the full record is written after the event is delivered, only while the run is well
   inside its hard deadline. A failed or skipped write changes neither what is sent nor the exit

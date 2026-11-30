@@ -19,9 +19,11 @@
 #            self-test, which catches a helper rebuilt without the capture.
 #
 # Self-test: runs the helper once with an empty payload (it has no session, so nothing is sent),
-# checks it wrote a record, and removes that record. --helper defaults to this checkout's
-# target/debug/nakama, the helper `pnpm dev` points the hooks at. Anything that rebuilds it from
-# another branch (`cargo test`, `pnpm verify`, `pnpm dev` on a branch without the capture) turns
+# checks it wrote a record, and removes that record. By default the helper is the one the hooks
+# really run: the `helper=` line of Nakama's guard script, ~/.nakama/bin/nakama-hook, which
+# Connect points at the `nakama` next to the app it was made from (target/debug/nakama for
+# `pnpm dev`). --helper tests another one instead. Anything that rebuilds that helper from a
+# branch without the capture (`cargo test`, `pnpm verify`, `pnpm dev` on another branch) turns
 # capture off without a word, so run `status` now and then while capturing.
 #
 # Run it from a terminal app (Terminal, iTerm), not from inside a Claude session: quitting Claude
@@ -30,7 +32,7 @@ set -eu
 # Everything this script creates (the folder, the watcher's log and PID file) is private.
 umask 077
 
-usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
 command=$1
 shift
@@ -41,7 +43,8 @@ dir=$tmp/nakama-probe
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 watch_pid=$dir/.watcher.pid
-helper=$root/target/debug/nakama
+guard=$HOME/.nakama/bin/nakama-hook
+helper=
 self_test_hook=NakamaProbeSelfTest
 
 # GUI apps such as Claude Desktop get $TMPDIR from launchd: the per-user temporary folder. If this
@@ -69,8 +72,37 @@ stop_watcher() {
   rm -f "$watch_pid"
 }
 
+# The helper the guard script runs: its `helper='...'` line, single-quoted as Nakama writes it
+# (a quote inside is written '\''). Prints nothing if there is no such line.
+guard_helper() {
+  [ -f "$guard" ] || return 0
+  line=$(sed -n "s/^helper=//p" "$guard" | head -n 1)
+  case $line in
+  "'"*"'") ;;
+  *) return 0 ;;
+  esac
+  line=${line#\'}
+  line=${line%\'}
+  printf '%s\n' "$line" | sed "s/'\\\\''/'/g"
+}
+
 # Runs the helper once into the capture folder and reports whether it captured. Returns 1 if not.
 self_test() {
+  if [ -z "$helper" ]; then
+    helper=$(guard_helper)
+    if [ -z "$helper" ]; then
+      echo "WARNING: no helper found in $guard: Nakama is not connected, so no hook runs the helper. Connect from the pnpm dev app (or pass --helper to test one)" >&2
+      return 1
+    fi
+    echo "the hooks run $helper (from $guard)"
+    case $helper in
+    "$root"/target/debug/nakama) ;;
+    *) echo "note: that is not this checkout's target/debug/nakama ($root)" >&2 ;;
+    esac
+  fi
+  case $helper in
+  */Contents/MacOS/nakama) echo "WARNING: $helper is a packaged app's helper, a release build: it never captures. Connect from the pnpm dev app of the checkout you rebuilt" >&2 ;;
+  esac
   if [ ! -x "$helper" ]; then
     echo "warning: no helper at $helper; pass --helper with the helper your hooks run" >&2
     return 1
@@ -82,7 +114,7 @@ self_test() {
   if [ -n "$found" ]; then
     echo "self-test: $helper captures (test record written and removed)"
   else
-    echo "WARNING: $helper wrote no record: it is a release build or was built without the capture. Nothing is being captured. Rebuild it from a checkout with the capture (pnpm dev) and run status again" >&2
+    echo "WARNING: $helper wrote no record: it is a release build or was built without the capture. Nothing is being captured. Rebuild it from a checkout with the capture (pnpm dev), or Connect from the pnpm dev app of such a checkout, and run status again" >&2
     return 1
   fi
 }

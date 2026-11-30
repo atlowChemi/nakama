@@ -179,14 +179,65 @@ fn the_summary_reads_the_version_from_the_exec_path_and_prints_no_payload() {
     }
 }
 
-/// `probe-capture.sh` with `TMPDIR` in `dir`.
+/// `probe-capture.sh` with `TMPDIR` and `HOME` in `dir`.
 fn capture_script(dir: &TempDir, args: &[&str]) -> Output {
     Command::new("/bin/sh")
         .arg(scripts().join("probe-capture.sh"))
         .args(args)
         .env("TMPDIR", &dir.0)
+        .env("HOME", &dir.0)
         .output()
         .unwrap()
+}
+
+#[test]
+fn the_self_test_checks_the_helper_the_guard_runs() {
+    let dir = TempDir::new();
+    let capture = |args: &[&str]| {
+        let out = capture_script(&dir, args);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), text)
+    };
+    let (_, text) = capture(&["on", "--no-watch"]);
+    assert!(text.contains("Nakama is not connected"), "{text}");
+    let (code, _) = capture(&["status"]);
+    assert_eq!(code, Some(1), "no guard, nothing captured");
+
+    // The guard Nakama writes, pointing at the debug helper through a path that needs quoting.
+    let odd = dir.0.join("it's a dir");
+    std::fs::create_dir(&odd).unwrap();
+    std::os::unix::fs::symlink(BINARY, odd.join("nakama")).unwrap();
+    let bin = dir.0.join(".nakama/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("nakama-hook"),
+        nakama_core::installer::guard_script(&odd.join("nakama")),
+    )
+    .unwrap();
+    let (code, text) = capture(&["status"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("the hooks run {}", odd.join("nakama").display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("captures (test record written and removed)"),
+        "{text}"
+    );
+
+    // The guard pointing at a helper without the capture.
+    std::fs::write(
+        bin.join("nakama-hook"),
+        nakama_core::installer::guard_script(Path::new("/usr/bin/true")),
+    )
+    .unwrap();
+    let (code, text) = capture(&["status"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("wrote no record"), "{text}");
 }
 
 #[test]

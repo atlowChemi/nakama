@@ -23,11 +23,12 @@
 //!   account's email and UUIDs appear by name only. `complete` says whether the record is whole.
 //!
 //! **In two steps, so a cut-short run still leaves a trace.** As soon as stdin is read, a thread
-//! writes the `.stdin` file and a first record with `complete: false` (no process chain, no finish
-//! time), while the hook carries on. After the hook is done, the full record replaces it if time
-//! allows. A run killed, or out of time, after stdin was read leaves the first record. A run that
-//! never got that far leaves nothing, so **a missing record is not proof that a hook did not
-//! fire**.
+//! writes a first record with `complete: false` (no process chain, no finish time), then the
+//! `.stdin` file, while the hook carries on. After the hook is done, the full record replaces it if
+//! time allows. A run killed, or out of time, after stdin was read leaves at least the first record
+//! (its payload file may be missing if the run ended while writing it). A run whose stdin never
+//! closed leaves a full record with no payload. A run killed before stdin was read leaves nothing,
+//! so **a missing record is not proof that a hook did not fire**.
 //!
 //! **It cannot change the run.** The payload is copied before it is parsed and written on its own
 //! thread, which the hook never waits for; the full record is written after the hook has delivered
@@ -133,7 +134,7 @@ pub fn start(hook_name: &str) {
     }
 }
 
-/// Starts writing the raw stdin payload and the first record, on a thread the hook does not wait
+/// Starts writing the first record and the raw stdin payload, on a thread the hook does not wait
 /// for.
 pub fn record_stdin(bytes: &[u8]) {
     let Some(capture) = CAPTURE.get() else {
@@ -157,14 +158,20 @@ pub fn record_stdin(bytes: &[u8]) {
     let (done, written) = mpsc::sync_channel(1);
     // If the thread cannot start, no first record; the full record is still tried.
     let started = thread::Builder::new().spawn(move || {
-        if write_file(&folder, &format!("{base}.stdin"), &payload).is_ok() {
-            let _ = write_file(&folder, &format!("{base}.json"), &first.to_bytes(&base));
-        }
+        write_first(&folder, &base, &first, &payload);
         let _ = done.send(());
     });
     if started.is_ok() {
         *stdin = Some((size, read_at, written));
     }
+}
+
+/// Writes the first record, then the payload. The record comes first, small and quick, so a run
+/// cut short while a large payload is being written still leaves it; it stays if the payload
+/// cannot be written.
+fn write_first(folder: &Folder, base: &str, first: &Record, payload: &[u8]) {
+    let _ = write_file(folder, &format!("{base}.json"), &first.to_bytes(base));
+    let _ = write_file(folder, &format!("{base}.stdin"), payload);
 }
 
 /// Writes the full record of the capture in progress, if any, replacing the first one, unless less
@@ -510,6 +517,34 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).expect("mode");
         std::os::unix::fs::symlink(&target, &dir).expect("symlink");
         assert_eq!(found(Some(tmp.as_os_str())), None, "symlink");
+        fs::remove_dir_all(&tmp).expect("cleanup");
+    }
+
+    #[test]
+    fn the_first_record_is_kept_when_the_payload_cannot_be_written() {
+        let tmp = std::env::temp_dir().join(format!("nkp-first-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("tmp");
+        let folder = Folder {
+            path: tmp.clone(),
+            uid: fs::metadata(&tmp).expect("metadata").uid(),
+        };
+        // The payload's temporary file cannot be created: a directory holds its name.
+        fs::create_dir(tmp.join(".1-2-Stop.stdin.tmp")).expect("blocker");
+        let first = Record {
+            hook_name: "Stop".to_owned(),
+            started_at: SystemTime::now(),
+            stdin: Some((3, SystemTime::now())),
+            finished_at: None,
+            ancestors: None,
+        };
+        write_first(&folder, "1-2-Stop", &first, b"{ }");
+        let record: Value =
+            serde_json::from_slice(&fs::read(tmp.join("1-2-Stop.json")).expect("the record"))
+                .expect("JSON");
+        assert_eq!(record["complete"], false);
+        assert_eq!(record["stdin_bytes"], 3);
+        assert!(!tmp.join("1-2-Stop.stdin").exists());
         fs::remove_dir_all(&tmp).expect("cleanup");
     }
 
