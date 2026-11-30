@@ -22,7 +22,9 @@ const { disconnecting } = navigation;
         @connect="navigation.openConnect"
       />
     </div>
-    <main class="shell-main">
+    <!-- Focusable from script only (tabindex -1): it takes focus after each route change, so the
+         keyboard scrolls it. See mainFocus.ts. -->
+    <main class="shell-main" tabindex="-1" data-main>
       <RouterView />
       <!-- Tooltips of the screens: outside RouterView, so changing screens never touches them. -->
       <div data-tooltip-layer></div>
@@ -62,5 +64,11 @@ const { disconnecting } = navigation;
   /* Its scroll ends here: at the top or bottom it never chains to the page (which would bounce
      the whole window, sidebar included). Its own bounce moves only its content. */
   overscroll-behavior: contain;
+}
+
+/* Focused from script so the keyboard scrolls it; a ring around the whole screen would only
+   distract, and the controls inside keep theirs. */
+.shell-main:focus {
+  outline: none;
 }
 </style>

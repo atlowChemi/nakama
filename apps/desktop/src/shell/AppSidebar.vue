@@ -22,7 +22,7 @@ const props = defineProps<{
   collapsed: boolean;
   /** Sessions that need you, for Home's badge. */
   needsYou: number;
-  /** The "Connected" footer's lines. */
+  /** The "Connections" footer's lines. */
   sources: readonly SourceLine[];
 }>();
 
@@ -106,7 +106,7 @@ function nameOf(section: string, label: string): string {
         something to do is a link to the Connect review.
       -->
       <section class="sources" aria-labelledby="sources-heading" data-test="sources-section">
-        <h2 id="sources-heading" class="overline sources-heading fade">Connected</h2>
+        <h2 id="sources-heading" class="overline sources-heading fade">Connections</h2>
         <ul class="sources-list" role="list" data-test="sources">
           <li v-for="line in sources" :key="line.name">
             <Tooltip

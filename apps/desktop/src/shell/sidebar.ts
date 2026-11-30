@@ -76,7 +76,7 @@ export function badgeText(count: number): string {
 export type SourceTone = 'connected' | 'attention' | 'off';
 export type SourceShape = 'solid' | 'ring-dot' | 'ring' | 'dash';
 
-/** One line of the sidebar's "Connected" footer: one source and its connection. */
+/** One line of the sidebar's "Connections" footer: one source and its connection. */
 export interface SourceLine {
   /** The source, as shown: "Claude Code". */
   readonly name: string;

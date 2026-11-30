@@ -3,7 +3,12 @@ import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { computeAccessibleName } from 'dom-accessibility-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ConfirmOutcome, ConnectionStatus, SessionSummary } from '../bindings';
+import {
+  type ConfirmOutcome,
+  type ConnectionStatus,
+  events,
+  type SessionSummary,
+} from '../bindings';
 import { resetTooltips } from '../components/tooltip/controller';
 import { connectReview, status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
@@ -204,6 +209,45 @@ describe('the window shell', () => {
       window.removeEventListener('error', onError);
       logged.mockRestore();
     }
+  });
+
+  it('focuses the main area at launch and after each route change, so the keyboard scrolls it', async () => {
+    mockBackend();
+    const { wrapper: view } = await render();
+    const main = view.find('main').element;
+    expect(main.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(main);
+
+    const link = view.find('[data-test="nav-stats"]');
+    if (!(link.element instanceof HTMLElement)) throw new Error('no Stats link');
+    link.element.focus();
+    await link.trigger('click');
+    await flushPromises();
+    expect(heading(view)).toBe('Stats');
+    expect(document.activeElement).toBe(view.find('main').element);
+  });
+
+  it('leaves focus where a screen puts it inside the main area', async () => {
+    mockBackend('not_connected');
+    const { wrapper: view } = await render();
+    await view.find('[data-test="sidebar-connect"]').trigger('click');
+    await flushPromises();
+    // The Connect review focuses its own heading; the shell does not take it away.
+    expect(document.activeElement).toBe(view.find('main h1').element);
+  });
+
+  it('returns focus to the main area when a dialog had no opener', async () => {
+    mockBackend('connected');
+    const { wrapper: view } = await render();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    await events.connectionMenuPicked.emit({ action: 'disconnect' });
+    await flushPromises();
+    expect(document.querySelector('[data-test="disconnect-dialog"]')).not.toBeNull();
+    await view.find('[data-test="cancel"]').trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(view.find('main').element);
   });
 
   it('says what is coming on the screens later plans build', async () => {
