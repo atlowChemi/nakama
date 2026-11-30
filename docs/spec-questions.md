@@ -268,8 +268,9 @@ All answered.
 - **Spec:** "Nakama starts at login." A login launch and a manual launch are not told apart.
 - **Issue:** Opening the window at every login is intrusive, but a manual launch from Finder or
   Spotlight that shows nothing looks broken. A login launch through `SMAppService` may be
-  recognisable from the launch Apple event. SHL-P1 could not confirm it without registering a login
-  item (maintainer step M4).
+  recognisable from the launch Apple event. In SHL-P1 the event differed between a manual launch
+  (`prdt` empty) and a launch from a notification click (`prdt ilpb`), but a login launch was not
+  run; SHL-3 records it.
 - **Proposal:** A login launch shows only the menu bar item. A manual launch, or launching Nakama
   again while it runs, opens the window. If a login launch cannot be recognised, the window opens
   on launch only until onboarding is done.
@@ -281,11 +282,18 @@ All answered.
   permission shows in Settings (FR-8).
 - **Issue:** macOS asks once, in a system dialog, when the app requests permission. Asked at a bad
   moment, the answer is often no and hard to change later. Nothing is shown before permission is
-  granted.
+  granted. In SHL-P1's ad hoc build the dialog never appeared: the request failed with
+  "Notifications are not allowed for this application" until notifications were turned on in System
+  Settings by hand. A Developer ID build may behave differently (PKG-P1), but Nakama cannot rely on
+  the dialog either way.
 - **Options:**
-  1. At the end of onboarding, next to start at login, with a sentence on why.
-  2. The first time a session needs you (that first notification is lost).
-- **Proposal:** Option 1.
+  1. At the end of onboarding, next to start at login, with a sentence on why. Request permission;
+     if `getNotificationSettings` then reports denied or not determined, show why and a button that
+     opens System Settings › Notifications.
+  2. The first time a session needs you (that first notification is lost), with the same fallback.
+  3. No request; onboarding only explains and links to System Settings › Notifications.
+- **Proposal:** Option 1. The request costs nothing when the dialog does not appear, and the
+  fallback covers that case; Settings shows the same fallback while notifications are off (FR-8).
 - **Blocks:** SHL-4.
 
 ## Answered

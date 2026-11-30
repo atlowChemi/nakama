@@ -43,6 +43,10 @@ accepted:
 - The autostart plugin wrote its LaunchAgent only into the fake home.
 - No system setting was changed.
 
+The maintainer then ran the steps that need a person (M1 to M4, below) against the ad hoc bundle,
+launched with a fake home. Their results are folded into the observations and checked against the
+spike's log.
+
 Launch-time behaviour was measured with
 [`launch-type.sh`](scripts/menu-bar-spike/launch-type.sh), which launches the bundle through `open`
 (Launch Services, as a login item or Finder does) and samples `ApplicationType` every few
@@ -103,9 +107,13 @@ Scripted pass, the same in both build types (`NSApp` policy / `ApplicationType` 
   - Without `LSUIElement` the process starts as a regular app, so a short Dock icon is unavoidable.
   - A dev build has no `Info.plist`, so it always starts with a Dock icon.
 
-- **⌘Tab.** Foreground is what puts an app in the Dock and the ⌘Tab switcher; UIElement apps are in
-  neither. The switching works. Mission Control, and whether the app's menu bar appears after
-  switching to Regular, need the maintainer's eyes (M1).
+- **⌘Tab and Mission Control (M1, passed).** Foreground is what puts an app in the Dock and the
+  ⌘Tab switcher; UIElement apps are in neither.
+  - With the window open, the app showed in the Dock, ⌘Tab and Mission Control.
+  - After closing the window with the red button, the Dock icon and the ⌘Tab entry were gone, and
+    the menu bar icon stayed.
+  - Reopened from the menu bar icon, the app's menus showed at the top left straight away, with no
+    need to switch to another app and back.
 
 ### Close, quit and reopen
 
@@ -127,7 +135,11 @@ Scripted pass, the same in both build types (`NSApp` policy / `ApplicationType` 
   comes from AppKit's menu dispatch, outside that lock. The spike schedules it with
   `performSelector:withObject:afterDelay:`.
 - **Reopen.** `RunEvent::Reopen` fires on a Dock icon click, or on launching the app again from
-  Finder or Spotlight while it runs. The spike opens the window there (M1).
+  Finder or Spotlight while it runs. The spike opens the window there.
+  - It also fired (`has_visible_windows: true`) right after a notification banner click, a few
+    milliseconds after the notification delegate had already opened the window (M3).
+  - So opening the window has to be idempotent, and a `Reopen` must not undo or repeat a
+    navigation the notification click just made.
 
 ### Popover (for SHL-5)
 
@@ -138,15 +150,17 @@ Scripted pass, the same in both build types (`NSApp` policy / `ApplicationType` 
 - **Position from the click.** `tray.rect()` is in physical pixels and describes the item on one
   display's menu bar. Across runs it came from different displays (x = 1785 and x = −775), so
   SHL-5 should position from the rect in the click event.
-- **Focus is not reliable yet.**
+- **Focus: works with a real click (M2, passed).**
   - `set_focus()` is `makeKeyAndOrderFront` plus the deprecated `activateIgnoringOtherApps`.
-  - In the scripted runs the accessory app was once activated: the popover took focus and stayed.
-  - Another time it was refused: `Focused(false)` came 70 ms after showing, and the hide-on-blur
-    rule closed the popover.
-  - This is macOS 14+'s cooperative activation. A real click on the icon may behave differently
-    (M2).
-  - Two ways out for SHL-5: hide on blur only after the popover has had focus once, or use a
-    non-activating `NSPanel` (the `tauri-nspanel` crate, 2.1.1).
+  - In the scripted runs (no real click) activation was once refused: `Focused(false)` came 70 ms
+    after showing, and the hide-on-blur rule closed the popover. That is macOS 14+'s cooperative
+    activation refusing an activation no user input asked for.
+  - With real clicks, the maintainer found all five cases worked: a left click opens the popover
+    under the icon and it stays until a click elsewhere; it works with another app frontmost, on
+    the second display, and over a full-screen space; a right click shows Open Nakama and Quit.
+  - SHL-5 can keep the plain webview window with hide on blur. Hiding on blur only after the
+    popover has had focus once costs little and guards against the refused case.
+    A non-activating `NSPanel` (the `tauri-nspanel` crate, 2.1.1) is not needed for this.
 
 ### Start at login
 
@@ -154,8 +168,8 @@ Scripted pass, the same in both build types (`NSApp` policy / `ApplicationType` 
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | What it does         | Writes `~/Library/LaunchAgents/<name>.plist`: `Label` is the app name (not reverse-DNS), empty `AssociatedBundleIdentifiers`, the absolute executable path, `RunAtLoad`. Takes effect at the next login. | Registers the bundle with the system; it is listed under Open at Login.                             |
 | Dev build            | Works (the plist points into `target/debug`), verified in the fake home.                                                                                                                                 | `status` is `notFound`.                                                                             |
-| Ad hoc bundle        | Same.                                                                                                                                                                                                    | `status` is `notFound` before any registration. `register` not tried (M4).                          |
-| How it launches      | launchd runs the executable: no Apple event, but arguments (`--autostart`) can tell a login launch apart.                                                                                                | Through Launch Services; a login launch should carry `oapp` with `lgit` (M4).                       |
+| Ad hoc bundle        | Same.                                                                                                                                                                                                    | `notFound` before registering; `register` → `enabled`, listed; `unregister` → `notRegistered` (M4). |
+| How it launches      | launchd runs the executable: no Apple event, but arguments (`--autostart`) can tell a login launch apart.                                                                                                | Through Launch Services; a login launch should carry `oapp` with `lgit` (not verified, see M4).     |
 | App moved or updated | The path in the plist goes stale.                                                                                                                                                                        | Follows the bundle.                                                                                 |
 | Settings toggle      | "Enabled" means the file exists.                                                                                                                                                                         | `status()` reports enabled, requires approval, or not registered: FR-3's toggle can show the truth. |
 
@@ -166,8 +180,18 @@ Scripted pass, the same in both build types (`NSApp` policy / `ApplicationType` 
   - The LaunchAgent mode creates `~/Library/LaunchAgents` with a non-recursive `create_dir`: with a
     fake home that had no `Library`, `enable` failed with "No such file or directory". Real homes
     have `Library`.
-- **Launch Apple event.** A manual launch through `open` logged event `oapp` with `prdt` empty.
-  The spike logs this at every launch, so M4 shows whether a login launch is recognisable.
+- **SMAppService in the ad hoc bundle (M4, partly run).** From a copy in `~/Applications`:
+  - `register` returned no error and `status: enabled`. MenuBarSpike was listed under Login Items,
+    and macOS showed its own "Login item added" notification. No approval was needed.
+  - `unregister` returned `status: notRegistered`, and the entry was gone.
+  - `unregister` before any registration, while the status was `notFound`, failed with
+    `SMAppServiceErrorDomain` code 1, "Operation not permitted". The Settings toggle must treat
+    `notFound` as "off" and not call `unregister` then.
+  - Not run: the maintainer did not log out, so the login launch itself (PRD 06 AC-2), and the
+    Apple event it carries, are still unverified.
+- **Launch Apple event.** A manual launch through `open` or Finder logged event `oapp` with `prdt`
+  empty. A launch from a notification click logged `oapp` with `prdt` `ilpb` (M3). So the launch
+  reason is visible in the event; whether a login launch carries `lgit` is the open part of M4.
 
 ### Notifications
 
@@ -190,38 +214,61 @@ through Tauri's dependencies):
   ("bundleProxyForCurrentProcess is nil: mainBundle.bundleURL …/target/debug/") and the process
   aborts (exit 134). Code must check that the main bundle path ends in `.app` before touching it.
   `pnpm tauri dev` cannot exercise notifications.
-- **Ad hoc bundle: works.**
+- **Ad hoc bundle: works once notifications are allowed, but the permission prompt never
+  appeared.**
   - The delegate and a `needs-you` category (Allow once, Deny) install.
   - `getNotificationSettings` returns `notDetermined` without a prompt.
   - `addNotificationRequest` while `notDetermined` returns no error, shows nothing, and leaves the
     status at `notDetermined` (no prompt raised).
-  - Delivery, clicks and action buttons after permission is granted need the maintainer (M3).
+  - **Permission (M3).** `requestAuthorizationWithOptions` raised no Allow / Don't Allow dialog. It
+    returned `granted: false` with `UNErrorDomain` code 1, "Notifications are not allowed for this
+    application". The maintainer then turned notifications on for MenuBarSpike in System Settings ›
+    Notifications by hand, and every send after that was delivered. Requests made after that, in a
+    relaunched process, still returned the same error. The likely cause is the ad hoc signature
+    (no Team ID); PKG-P1 rechecks it in a Developer ID build.
+  - **Banner click (M3).** The delegate got `com.apple.UNNotificationDefaultActionIdentifier` for
+    `session-a:attention-1`, and the window opened on that session. A `Reopen` event followed
+    (see Close, quit and reopen).
+  - **Actions (M3).** Allow once arrived as action `allow`, and Deny as `deny`. In the spike both
+    also opened the window, because the delegate opens it for every response.
+  - **Repeats (M3).** Sending to session-a twice left one notification in Notification Center: the
+    same request identifier replaces the previous one.
+  - **Click after Quit (M3).** Clicking a notification after quitting relaunched the app. The new
+    process got the response 0.26 s after launch (the delegate is installed in `setup()`, at
+    0.26 s), and its launch Apple event was `oapp` with `prdt` `ilpb`.
+  - `willPresent` was called for every send while the window was in front, and the banner showed.
 - **Spike design, for SHL-4.**
   - The request identifier is the attention id, so adding the same id again replaces the
     notification instead of stacking a second one.
   - The thread identifier is the session id, which groups a session's notifications.
   - `willPresent` shows the banner even while Nakama is frontmost.
-  - `didReceive` opens the window and emits the session route.
+  - `didReceive` opens the window and emits the session route. For SHL-4 this should hold only for
+    the default action (a banner click). Allow once and Deny are answered without opening the
+    window, since notification actions are meant to run in the background (a design decision for
+    SHL-4).
+  - **Permission handling.** Nakama cannot rely on the system prompt appearing. It reads
+    `getNotificationSettings`; when the status is denied or still not determined after a request,
+    it shows an in-app explanation with a button that opens System Settings › Notifications.
 
 ### What works where
 
-| Check                                     | Dev (`tauri dev`)    | Ad hoc bundle                          | Needs Developer ID / notarization (PKG-P1)                               |
-| ----------------------------------------- | -------------------- | -------------------------------------- | ------------------------------------------------------------------------ |
-| Template tray icon, count, menu           | works                | works                                  | no                                                                       |
-| Dock policy switching, hide on close      | works                | works                                  | no                                                                       |
-| No Dock icon at launch (`LSUIElement`)    | no (no `Info.plist`) | works                                  | no                                                                       |
-| Popover window                            | works (focus: M2)    | works (focus: M2)                      | no                                                                       |
-| Login item, LaunchAgent plugin            | works (stale path)   | works                                  | Background Items attribution shows a developer only with a Team ID       |
-| Login item, SMAppService                  | no (`notFound`)      | status works; register: M4             | Login Items attribution; whether ad hoc rebuilds leave duplicate entries |
-| Notifications, `UNUserNotificationCenter` | no (aborts)          | settings work; delivery and clicks: M3 | whether permission survives updates and re-signing                       |
-| Notifications, plugin                     | posts as Terminal    | M5                                     | —                                                                        |
-| Gatekeeper                                | —                    | rejected (runs locally)                | yes, for any downloaded build                                            |
+| Check                                     | Dev (`tauri dev`)    | Ad hoc bundle                                                               | Needs Developer ID / notarization (PKG-P1)                                                     |
+| ----------------------------------------- | -------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Template tray icon, count, menu           | works                | works                                                                       | no                                                                                             |
+| Dock policy switching, hide on close      | works                | works; Dock, ⌘Tab, Mission Control, menus (M1)                              | no                                                                                             |
+| No Dock icon at launch (`LSUIElement`)    | no (no `Info.plist`) | works                                                                       | no                                                                                             |
+| Popover window                            | works                | works with real clicks, all displays and spaces (M2)                        | no                                                                                             |
+| Login item, LaunchAgent plugin            | works (stale path)   | works                                                                       | Background Items attribution shows a developer only with a Team ID                             |
+| Login item, SMAppService                  | no (`notFound`)      | register and unregister work (M4); login launch not verified                | Login Items attribution; whether ad hoc rebuilds leave duplicate entries                       |
+| Notifications, `UNUserNotificationCenter` | no (aborts)          | delivery, clicks, actions, replace, relaunch work once allowed by hand (M3) | whether the permission prompt appears (it did not ad hoc); whether permission survives updates |
+| Notifications, plugin                     | posts as Terminal    | not tried (M5 skipped)                                                      | —                                                                                              |
+| Gatekeeper                                | —                    | rejected (runs locally)                                                     | yes, for any downloaded build                                                                  |
 
-## Steps that need the maintainer
+## Maintainer steps and results
 
-They raise system dialogs or change login items, so they were left out of the runs. Build the spike
-first (see its README), then launch it with a fake home, so the autostart plugin's buttons cannot
-touch the real `~/Library/LaunchAgents`:
+These raise system dialogs or change login items, so they were left out of the scripted runs and
+run by the maintainer. Build the spike first (see its README), then launch it with a fake home, so
+the autostart plugin's buttons cannot touch the real `~/Library/LaunchAgents`:
 
 ```bash
 T=$(mktemp -d) && mkdir -p "$T/Library" && open -n --env HOME="$T" --env SPIKE_INITIAL_POLICY=accessory ~/Documents/repos/nakama-shl-p1/docs/probes/scripts/menu-bar-spike/target/release/bundle/macos/MenuBarSpike.app
@@ -229,37 +276,35 @@ T=$(mktemp -d) && mkdir -p "$T/Library" && open -n --env HOME="$T" --env SPIKE_I
 
 The log is in `$TMPDIR/menu-bar-spike.log`, and each line starts with the pid.
 
-- **M1 · Dock, ⌘Tab, Mission Control.**
+- **M1 · Dock, ⌘Tab, Mission Control: passed.**
   - With the window open: the Dock icon shows, ⌘Tab lists MenuBarSpike, Mission Control shows the
     window, and the app's menus show in the menu bar.
   - Close it with the red button: the Dock icon goes, ⌘Tab no longer lists it, and the menu bar
     icon stays.
-  - Reopen it from the menu bar icon's right-click menu, Open Nakama: do the app's menus appear
-    straight away, or only after clicking another app and back?
-- **M2 · Popover.**
-  - A left click on the icon opens the popover under it. Does it stay until you click elsewhere?
-  - Try it with another app frontmost, on the second display, and over a full-screen app's space.
+  - Reopen it from the menu bar icon: the app's menus appear straight away.
+- **M2 · Popover: passed, all five.**
+  - A left click on the icon opens the popover under it, and it stays until a click elsewhere.
+  - It works with another app frontmost, on the second display, and over a full-screen space.
   - A right click shows Open Nakama and Quit.
-- **M3 · Notifications.**
-  - Click "UN request permission" and allow it in the system dialog.
-  - Click "UN send (session-a)": a banner from MenuBarSpike should appear.
-  - Click the banner: the window opens with "Opened session" showing `session-a:attention-1`.
-  - Hover a new banner and use Allow once and Deny: which action is logged, and does the window
-    open?
-  - Send session-a twice: does Notification Center keep a single one?
-  - Quit from the menu bar icon, then click a notification still in Notification Center: does the
-    spike launch and log the response?
+- **M3 · Notifications: delivery and clicks passed; the permission prompt did not appear.**
+  - "UN request permission" raised no dialog and returned `UNErrorDomain` code 1. Notifications
+    were turned on by hand in System Settings › Notifications; after that every send was
+    delivered.
+  - Clicking a banner opened the window on `session-a:attention-1`, followed by a `Reopen` event.
+  - Allow once and Deny were logged as `allow` and `deny`; both opened the window.
+  - Sending session-a twice left a single notification in Notification Center.
+  - After Quit, clicking a notification relaunched the spike, which got the response 0.26 s after
+    launch, with launch event `oapp` / `prdt ilpb`.
   - Afterwards, remove MenuBarSpike in System Settings › Notifications.
-- **M4 · Login item, SMAppService.**
-  - Copy the bundle to `~/Applications`, launch that copy, and click "SMAppService register".
-    Record the resulting status (enabled or requires approval) and whether System Settings ›
-    General › Login Items & Extensions lists MenuBarSpike.
-  - For PRD 06 AC-2: log out and in. Is the spike running? What apple event does the log show for
-    the login launch?
-  - Then click "SMAppService unregister", check that the list no longer shows it, and delete the
-    copy.
-- **M5 · Plugin notification** (optional). In the bundle, click "plugin notification". Note whether
-  a permission dialog appears, and which app the banner is attributed to.
+- **M4 · Login item, SMAppService: register and unregister passed; the login launch was not run.**
+  - From a copy in `~/Applications`: "SMAppService register" gave `enabled`, System Settings ›
+    General › Login Items & Extensions listed MenuBarSpike, and macOS showed "Login item added".
+  - "SMAppService unregister" gave `notRegistered`, and the entry was gone. Unregister while
+    `notFound` fails with "Operation not permitted".
+  - Not run: log out and in (PRD 06 AC-2), and the Apple event of a login launch. This moves to
+    SHL-3's manual verification.
+- **M5 · Plugin notification: skipped.** The write-up already recommends `UNUserNotificationCenter`
+  over the plugin.
 
 ## Answer
 
@@ -268,19 +313,22 @@ Yes, with two direct macOS API calls.
 - **Works the same in dev and ad hoc builds.** The menu bar item with a template icon and a count,
   the Dock icon only while the window is open, and closing the window to the menu bar all work with
   Tauri 2.12's own APIs. Two details matter: `set_activation_policy` (not `set_dock_visibility`),
-  and `LSUIElement` plus `Accessory` set before `run()`.
+  and `LSUIElement` plus `Accessory` set before `run()`. The maintainer confirmed the Dock, ⌘Tab,
+  Mission Control and the popover by hand.
 - **The official plugins do not fit.** For the login item, use `SMAppService` directly: the
   autostart plugin only offers a LaunchAgent or AppleScript. For notifications, use
   `UNUserNotificationCenter` directly: the notification plugin uses the deprecated
   `NSUserNotification`, always reports permission as granted, loses clicks after a relaunch, and
-  posts as Terminal in dev.
+  posts as Terminal in dev. In the ad hoc bundle both direct APIs worked: register and unregister,
+  and delivery, clicks, actions, replacement and a click that relaunches the app.
 - **Both need an `.app` bundle.** They do not work in `pnpm tauri dev`, so SHL-3 and SHL-4 are
   developed and checked with `pnpm tauri build --debug --bundles app`.
 - **Not settled here:**
-  - ⌘Q always quits.
-  - The popover's focus behaviour needs a real click.
-  - Delivery, clicks and the login item itself are the maintainer steps above, and Developer ID
-    behaviour is PKG-P1's.
+  - ⌘Q always quits (Q41).
+  - The login launch itself (PRD 06 AC-2) and whether its Apple event tells it apart (Q42): SHL-3's
+    manual verification.
+  - The notification permission prompt never appeared in the ad hoc build; whether it appears in a
+    Developer ID build, and whether permission survives updates, is PKG-P1's.
 
 ## Consequences
 
@@ -288,9 +336,12 @@ Yes, with two direct macOS API calls.
   - **Dock icon.** `apps/desktop/src-tauri/Info.plist` with `LSUIElement` (Tauri merges it).
     Call `App::set_activation_policy(Accessory)` before `run()`, `Regular` when the window shows,
     and `Accessory` when it hides.
-  - **Close and quit.** Close hides the window. `Reopen` opens it. `Exit` flushes state.
+  - **Close and quit.** Close hides the window. `Reopen` opens it; opening is idempotent, since a
+    notification click also sends `Reopen`. `Exit` flushes state.
   - **Login item.** `SMAppService.mainApp` through `objc2-service-management`; the Settings toggle
-    reads `status()`.
+    reads `status()`, treats `notFound` as off, and never calls `unregister` then.
+  - **Manual verification.** Log out and in with the login item on (PRD 06 AC-2), and record the
+    launch Apple event, which Q42 depends on.
   - **Bundle only.** Without an `.app` bundle, both the login item and notifications are disabled
     with a note.
   - **Unsafe code.** The workspace denies `unsafe_code`, so the AppKit and ServiceManagement calls
@@ -300,13 +351,17 @@ Yes, with two direct macOS API calls.
   - Use `UNUserNotificationCenter` through `objc2-user-notifications`, not
     `tauri-plugin-notification`.
   - The request identifier is the attention id. Set the delegate while launching.
-  - FR-8 comes from `getNotificationSettings`.
-  - The permission request comes when Q43 decides.
-- **SHL-5** ([#43](https://github.com/atlowChemi/nakama/issues/43)): the webview popover is
-  feasible.
+  - A banner click opens the window on the session. The Allow once and Deny actions answer the
+    permission without opening the window.
+  - Do not rely on the permission prompt: FR-8 comes from `getNotificationSettings`, and when
+    notifications are denied or still not determined after a request, Nakama explains it in the
+    app with a button that opens System Settings › Notifications. When to request is Q43.
+- **SHL-5** ([#43](https://github.com/atlowChemi/nakama/issues/43)): the webview popover works with
+  real clicks, including over full-screen spaces and on a second display.
   - Position it from the click's rect.
-  - Handle focus as described above, or use a non-activating panel.
+  - Hide on blur, after the popover has had focus once.
   - Corners and vibrancy are a design detail for SHL-D1.
 - **PKG-P1** ([#119](https://github.com/atlowChemi/nakama/issues/119)), to check in a Developer ID
-  build: the last column of the table above.
+  build: the last column of the table above, first of all whether the notification permission
+  prompt appears.
 - **Spec questions:** a probe note on Q27 (both options are feasible), and new Q41, Q42 and Q43.
