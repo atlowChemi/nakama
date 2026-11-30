@@ -174,6 +174,20 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   environment scrub removed. Until this lands (M1), HKH-2 labels a hook run with `CLAUDE_JOB_DIR`
   set as a background job, with no `parent_session`, and labels every other run as Claude Code,
   including other tools that import the hooks.
+  As built (`hook/guards.rs`): a run is Claude Code's own when `CLAUDE_PID` is the helper's parent
+  (ING-P1: all 160 recorded hook runs); then the `CLAUDE_*` variables are its own, and
+  `CLAUDE_JOB_DIR` makes it a background job. Otherwise a known agent's hook marker names it (Grok
+  `GROK_HOOK_EVENT` or `GROK_SESSION_ID`, Devin `DEVIN_PROJECT_DIR`, Cursor `CURSOR_PROJECT_DIR`,
+  from their documentation, not captured), and it forwards none of Claude Code's variables. With no
+  `CLAUDE_PID` at all, `CLAUDE_CODE_ENTRYPOINT` (old version or scrubbed environment) or the process
+  name `claude` still means Claude Code; anything else is an unknown tool named by its parent's
+  process name (`proc_name`, no process started). A run whose inherited `CLAUDE_PID` is another
+  process names that Claude Code session (`CLAUDE_CODE_SESSION_ID`) as its `parent_session`. The
+  inbox socket is trusted only when its file is named after the agent's PID (`<pid>.sock`, seen in
+  Desktop's bundled Claude Code 2.1.331). Not yet confirmed by a capture: the terminal CLI's socket
+  name, the other agents' markers and payloads, and what a background job's environment says about
+  its dispatcher (so far no dispatcher is found unless the job keeps the dispatcher's
+  `CLAUDE_CODE_SESSION_ID`).
 - **Touches:** `crates/nakama-helper/src/hook/guards*`
 - **Tests:** Fixture environments for each case: background job labelled and tied to its dispatcher,
   each known importer labelled, an unknown importer labelled by process name, inherited socket path

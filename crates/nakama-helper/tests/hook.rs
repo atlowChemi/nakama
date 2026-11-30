@@ -74,12 +74,16 @@ impl Drop for TempDir {
 }
 
 /// The helper with a clean environment: `HOME` is `home`, and `NAKAMA_SOCKET` is `socket` if given.
+///
+/// It runs as Claude Code runs a hook: `CLAUDE_PID` is its parent, this test process (PRD 04
+/// FR-13). [`not_claude_code`] removes it.
 fn helper(args: &[&str], home: &Path, socket: Option<&Path>) -> Command {
     let mut command = Command::new(BINARY);
     command
         .args(args)
         .env_clear()
         .env("HOME", home)
+        .env("CLAUDE_PID", std::process::id().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -87,6 +91,17 @@ fn helper(args: &[&str], home: &Path, socket: Option<&Path>) -> Command {
         command.env("NAKAMA_SOCKET", socket);
     }
     command
+}
+
+/// `command` run as another tool runs a hook it imported from Claude Code: no `CLAUDE_PID`.
+fn not_claude_code(mut command: Command) -> Command {
+    command.env_remove("CLAUDE_PID");
+    command
+}
+
+/// This test process's inbox socket path, as Claude Code names it: after its PID (FR-14).
+fn own_inbox_socket() -> String {
+    format!("/tmp/cc-socks/{}.sock", std::process::id())
 }
 
 /// `command` with every time budget stretched to [`DELIVERY_DEADLINE_MS`] (debug builds only), so
@@ -454,7 +469,7 @@ fn reading_socket_receives_one_framed_batch() {
     let received = reading_listener(&socket);
     let mut command = delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket)));
     command
-        .env("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/inbox.sock")
+        .env("CLAUDE_CODE_MESSAGING_SOCKET", own_inbox_socket())
         .env("CLAUDE_CODE_MESSAGING_TOKEN", "never-forwarded-token");
     let (output, _) = run(command, PAYLOAD.as_bytes());
     assert_silent_success(&output);
@@ -478,7 +493,7 @@ fn reading_socket_receives_one_framed_batch() {
     assert_eq!(event.cwd.as_deref(), Some("/work"));
     // The helper's parent is this test process (FR-5).
     assert_eq!(event.pid, Some(std::process::id()));
-    assert_eq!(event.inbox_socket.as_deref(), Some("/tmp/inbox.sock"));
+    assert_eq!(event.inbox_socket, Some(own_inbox_socket()));
     assert_eq!(event.id.len(), 32);
     assert!(matches!(event.body, EventBody::TurnFinished(_)));
 }
@@ -847,4 +862,120 @@ fn installed_guard_keeps_the_agent_as_the_helpers_parent() {
             "exec form: {exec_form}"
         );
     }
+}
+
+/// Runs the helper for `Stop` with `env` set on top of [`helper`]'s, through `adjust`; returns the
+/// event it sent.
+fn event_with(env: &[(&str, &str)], adjust: impl FnOnce(Command) -> Command) -> SessionEvent {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let received = reading_listener(&socket);
+    let mut command = adjust(delivering(helper(&["hook", "Stop"], &dir.0, Some(&socket))));
+    command.envs(env.iter().copied());
+    let (output, _) = run(command, PAYLOAD.as_bytes());
+    assert_silent_success(&output);
+    single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap())
+}
+
+/// A PID that is not this test process: the Claude Code session a process inherited from.
+const OUTER_PID: &str = "1";
+
+#[test]
+fn known_importers_are_labelled_by_name() {
+    for (marker, value, name) in [
+        ("GROK_HOOK_EVENT", "Stop", "Grok"),
+        ("DEVIN_PROJECT_DIR", "/work/devin", "Devin"),
+        ("CURSOR_PROJECT_DIR", "/work/cursor", "Cursor"),
+    ] {
+        let event = event_with(
+            &[
+                (marker, value),
+                ("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/cc-socks/1.sock"),
+            ],
+            not_claude_code,
+        );
+        assert_eq!(
+            event.tool,
+            ReportingTool::OtherAgent {
+                name: name.to_owned()
+            },
+            "{marker}"
+        );
+        assert_eq!(event.inbox_socket, None, "{marker}");
+    }
+}
+
+#[test]
+fn an_unknown_importer_is_labelled_by_its_process_name() {
+    // The helper's parent is this test binary, which sets none of Claude Code's variables.
+    let event = event_with(&[], not_claude_code);
+    let ReportingTool::Unknown {
+        process_name: Some(name),
+    } = &event.tool
+    else {
+        panic!("{:?}", event.tool);
+    };
+    let binary = std::env::current_exe().unwrap();
+    let binary = binary.file_name().unwrap().to_str().unwrap();
+    assert!(
+        !name.is_empty() && binary.starts_with(name.as_str()),
+        "{name} / {binary}"
+    );
+}
+
+#[test]
+fn a_process_started_from_a_session_forwards_none_of_its_inherited_environment() {
+    let outer_socket = format!("/tmp/cc-socks/{OUTER_PID}.sock");
+    let inherited = [
+        ("CLAUDE_PID", OUTER_PID),
+        ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"),
+        ("CLAUDE_CODE_SESSION_ID", "outer-session"),
+        (
+            "CLAUDE_CODE_HOST_SESSION_ID",
+            "local_00000000-0000-4000-8000-000000000001",
+        ),
+        ("CLAUDE_PROJECT_DIR", "/work/outer"),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", outer_socket.as_str()),
+    ];
+    let event = event_with(&inherited, |command| command);
+    assert!(
+        matches!(event.tool, ReportingTool::Unknown { .. }),
+        "{:?}",
+        event.tool
+    );
+    assert_eq!(event.inbox_socket, None);
+    assert_eq!(event.host_session_id, None);
+    assert_eq!(event.project_dir, None);
+    assert_eq!(
+        event.parent_session.map(|parent| parent.id).as_deref(),
+        Some("outer-session")
+    );
+}
+
+#[test]
+fn an_inherited_socket_path_is_dropped() {
+    // A Claude Code session of its own (its `CLAUDE_PID` is the helper's parent) that kept another
+    // session's inbox socket.
+    let event = event_with(
+        &[("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/cc-socks/1.sock")],
+        |command| command,
+    );
+    assert_eq!(event.tool, ReportingTool::ClaudeCode);
+    assert_eq!(event.inbox_socket, None);
+}
+
+#[test]
+fn a_scrubbed_environment_still_forwards() {
+    // An environment scrub removed everything the helper reads but the entry point.
+    let event = event_with(
+        &[
+            ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1"),
+            ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+        ],
+        not_claude_code,
+    );
+    assert_eq!(event.tool, ReportingTool::ClaudeCode);
+    assert_eq!(event.session.id, "session-1");
+    assert_eq!(event.inbox_socket, None);
+    assert_eq!(event.project_dir, None);
 }

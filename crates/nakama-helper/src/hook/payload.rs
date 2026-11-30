@@ -7,6 +7,11 @@
 //! are read leniently ([`lenient`]): one of an unexpected type reads as absent.
 //!
 //! Adding a field here is what lets it leave the session, so each one needs a reason.
+//!
+//! Grok Build runs the hooks in `~/.claude/settings.json` too, with a camelCase payload
+//! (`sessionId`, `toolName`, `toolInput`, by its documentation). Those few fields are read under
+//! both names, so its runs are reported like the others (PRD 04 FR-12); a payload that carries a
+//! field under both names is not read.
 
 use serde::Deserialize;
 
@@ -18,7 +23,7 @@ use super::lenient;
 #[serde(default)]
 pub struct HookPayload {
     /// Every hook: the session the event belongs to.
-    #[serde(deserialize_with = "lenient::text")]
+    #[serde(alias = "sessionId", deserialize_with = "lenient::text")]
     pub session_id: Option<String>,
     /// Every hook: the session's working directory.
     #[serde(deserialize_with = "lenient::text")]
@@ -50,13 +55,13 @@ pub struct HookPayload {
     #[serde(rename = "prompt", deserialize_with = "lenient::prompt_preview")]
     pub prompt_preview: Option<String>,
     /// Tool hooks: the tool's name.
-    #[serde(deserialize_with = "lenient::text")]
+    #[serde(alias = "toolName", deserialize_with = "lenient::text")]
     pub tool_name: Option<String>,
     /// Tool hooks: the tool call's id.
     #[serde(deserialize_with = "lenient::text")]
     pub tool_use_id: Option<String>,
     /// Tool hooks: the few input fields a one-line summary is built from.
-    #[serde(deserialize_with = "lenient::object")]
+    #[serde(alias = "toolInput", deserialize_with = "lenient::object")]
     pub tool_input: Option<ToolInput>,
     /// `PostToolUse`: the Desktop session ids in the tool's response, and nothing else of it
     /// ([`SessionIds`]). Used only for Desktop's start tools ([`super::desktop`]), whose response

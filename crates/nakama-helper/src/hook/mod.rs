@@ -1,17 +1,21 @@
-//! Hook mode: `nakama hook <HookName>` (PRD 04 FR-1 to FR-7).
+//! Hook mode: `nakama hook <HookName>` (PRD 04 FR-1 to FR-7, FR-12 to FR-15).
 //!
 //! Reads the hook payload from stdin (capped in time, not in size) into its field allowlist
-//! ([`payload`]), turns it into one schema event ([`mapping`]) and sends it to Nakama as one
-//! framed batch. Every failure ends the run quietly: a missing or malformed payload sends nothing,
-//! and an unreachable app is not retried beyond a full backlog ([`transport`]).
+//! ([`payload`]), works out from the environment which tool ran the hook and what of the
+//! environment it may forward ([`guards`]), turns both into one schema event ([`mapping`]) and
+//! sends it to Nakama as one framed batch. Every failure ends the run quietly: a missing or
+//! malformed payload sends nothing, and an unreachable app is not retried beyond a full backlog
+//! ([`transport`]).
 //!
 //! The time budgets depend on the hook ([`Budgets::for_hook`], spec question Q33): short for the
 //! hooks Claude Code waits for, long for the ones it runs `async`.
 
 mod desktop;
+mod guards;
 mod lenient;
 mod mapping;
 mod payload;
+mod process_name;
 mod summary;
 mod surrogates;
 
@@ -19,7 +23,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
-use nakama_schema::{Batch, ReportingTool, Timestamp};
+use nakama_schema::{Batch, Timestamp};
 
 use crate::deadline::Budgets;
 use crate::timeout::run_with_timeout;
@@ -28,20 +32,6 @@ use crate::transport;
 use self::mapping::Envelope;
 use self::payload::HookPayload;
 use self::surrogates::replace_lone_surrogates;
-
-/// Environment variable holding the session's inbox socket path (PRD 04 FR-6).
-///
-/// `CLAUDE_CODE_MESSAGING_TOKEN`, its companion, is never read.
-const INBOX_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
-
-/// The session's project folder: the directory Claude Code was started in (PRD 04 FR-5a).
-///
-/// Claude Code sets it for every hook command, and unlike the payload's `cwd` it does not follow
-/// the shell when the session runs `cd`.
-const PROJECT_DIR_ENV: &str = "CLAUDE_PROJECT_DIR";
-
-/// Set in Claude Code background jobs and daemon workers (PRD 04 FR-13).
-const BACKGROUND_JOB_ENV: &str = "CLAUDE_JOB_DIR";
 
 /// The hook whose stdout is read as a permission decision (PRD 04 FR-4).
 const PERMISSION_REQUEST: &str = "PermissionRequest";
@@ -62,16 +52,19 @@ pub fn run(hook_name: &str) {
     let Some(payload) = read_payload(budgets.stdin) else {
         return;
     };
+    // The guard `exec`s the helper, so its parent is the agent (FR-5).
+    let pid = std::os::unix::process::parent_id();
+    let origin = guards::origin(
+        non_empty_env,
+        pid,
+        payload.session_id.as_deref(),
+        process_name::of,
+    );
     let envelope = Envelope {
         id: event_id(),
         timestamp: Timestamp::now(),
-        // The guard `exec`s the helper, so its parent is the agent (FR-5).
-        pid: std::os::unix::process::parent_id(),
-        project_dir: project_dir(),
-        host_session_id: desktop::host_session_id(),
-        host_title: desktop::host_title(),
-        inbox_socket: inbox_socket(),
-        tool: reporting_tool(),
+        pid,
+        origin,
     };
     let Some(event) = mapping::to_event(hook_name, payload, envelope) else {
         return;
@@ -113,29 +106,6 @@ fn parse_payload(json: &mut [u8]) -> Option<HookPayload> {
     let payload = lenient::object(&mut deserializer).ok()??;
     deserializer.end().ok()?;
     Some(payload)
-}
-
-/// The tool that ran the hook (spec question Q28): a Claude Code background job when
-/// [`BACKGROUND_JOB_ENV`] is set, otherwise Claude Code.
-///
-/// Other tools that import Claude Code's hooks are not told apart yet: HKH-5 adds them, and
-/// until then they are labelled Claude Code.
-fn reporting_tool() -> ReportingTool {
-    if std::env::var_os(BACKGROUND_JOB_ENV).is_some_and(|dir| !dir.is_empty()) {
-        ReportingTool::ClaudeCodeBackgroundJob
-    } else {
-        ReportingTool::ClaudeCode
-    }
-}
-
-/// The session's inbox socket path, if the agent set one.
-fn inbox_socket() -> Option<String> {
-    non_empty_env(INBOX_SOCKET_ENV)
-}
-
-/// The session's project folder, if the agent set one.
-fn project_dir() -> Option<String> {
-    non_empty_env(PROJECT_DIR_ENV)
 }
 
 /// An environment variable's value, unless it is unset, empty or not valid UTF-8.
