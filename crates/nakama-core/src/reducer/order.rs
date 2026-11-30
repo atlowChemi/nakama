@@ -1,6 +1,6 @@
 //! Ordering keys and last-writer-wins facts (spec question Q3).
 
-use nakama_schema::{EventBody, SessionEvent, Timestamp};
+use nakama_schema::{EventBody, EventKind, SessionEvent, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Where an event sits in its session's history: the producer's microsecond timestamp, then the
@@ -22,6 +22,16 @@ impl OrderKey {
         Self {
             timestamp: event.timestamp,
             precedence: precedence(&event.body),
+        }
+    }
+
+    /// The key of an event of `kind` at `timestamp`, for state that outlived its events (a
+    /// session's stored facts, spec question Q32).
+    #[must_use]
+    pub(crate) const fn new(timestamp: Timestamp, kind: EventKind) -> Self {
+        Self {
+            timestamp,
+            precedence: kind_precedence(kind),
         }
     }
 
@@ -52,17 +62,22 @@ impl OrderKey {
 /// the `turn.finished` that follows it.
 #[must_use]
 pub const fn precedence(body: &EventBody) -> u8 {
-    match body {
-        EventBody::SessionStarted(_) => 0,
-        EventBody::TurnStarted(_) => 1,
-        EventBody::SessionUpdated(_) => 2,
-        EventBody::ToolStarted(_) => 3,
-        EventBody::AttentionRequested(_) => 4,
-        EventBody::AttentionResolved(_) => 5,
-        EventBody::ToolFinished(_) => 6,
-        EventBody::TurnFailed(_) => 7,
-        EventBody::TurnFinished(_) => 8,
-        EventBody::SessionEnded(_) => 9,
+    kind_precedence(body.event_kind())
+}
+
+/// [`precedence`] by the event's kind alone.
+const fn kind_precedence(kind: EventKind) -> u8 {
+    match kind {
+        EventKind::SessionStarted => 0,
+        EventKind::TurnStarted => 1,
+        EventKind::SessionUpdated => 2,
+        EventKind::ToolStarted => 3,
+        EventKind::AttentionRequested => 4,
+        EventKind::AttentionResolved => 5,
+        EventKind::ToolFinished => 6,
+        EventKind::TurnFailed => 7,
+        EventKind::TurnFinished => 8,
+        EventKind::SessionEnded => 9,
     }
 }
 

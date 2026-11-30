@@ -5,14 +5,23 @@
 //! [reducer](crate::reducer) and saves the session's new state, all in one transaction: either
 //! the event and its effect are both saved, or neither is.
 //!
-//! Session state can always be rebuilt from the events (FR-6). Replay applies the events in the
-//! order they were stored, which is the order they were first applied in, so it reproduces the
-//! stored state exactly, including [`SessionState::status_since`], the one field that depends on
-//! arrival order.
+//! The `sessions` row is the source of truth; the events are a recent log, for ordering,
+//! deduplication and repair, that retention deletes by age (FR-5 to FR-7, spec question Q32,
+//! [`crate::retention`]). Each row keeps the facts set once (title, working directory, project
+//! folder, host session, parent, start time, transcript path) as plain columns
+//! ([`SessionBase`](crate::reducer::SessionBase)), which outlive the events that set them.
+//!
+//! Session state can be rebuilt by replaying the kept events (FR-6). Replay applies them in the
+//! order they were stored, which is the order they were first applied in. A session whose events
+//! are all kept is replayed from nothing, so its state comes out exactly as stored, including
+//! [`SessionState::status_since`], the one field that depends on arrival order. A session whose
+//! oldest events retention deleted (`events_trimmed`) starts from its stored facts instead, and
+//! its kept events are replayed on top: it keeps its facts, and its status when it was active
+//! within the event window. The host session index keeps such a session's rows too.
 //!
 //! The `sessions` table stores the reducer's state in its serde form, tagged with
 //! [`STATE_FORMAT`]. When the store opens a database whose sessions were written in another format,
-//! it rebuilds them from the events, which are the source of truth.
+//! it rebuilds them that way.
 //!
 //! Nothing is rejected for its size (spec question Q30): an event is stored whole, however long
 //! its fields are.
@@ -24,15 +33,20 @@
 //! The store owns one SQLite connection and is not `Sync`; the ingest server (ING-3) serializes
 //! access to it.
 
+mod base;
 mod folders;
 mod links;
 mod migrations;
+mod prune;
 
 #[cfg(test)]
 mod tests;
 
 pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use migrations::latest_version;
+pub use prune::VacuumStep;
+
+use base::save_session;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -65,7 +79,8 @@ pub const DATABASE_FILE: &str = "nakama.db";
 ///   facts. The rebuild also fills the host session index (`session_hosts`, `session_children`).
 /// - 5: the `cwds` fact. It was written as 4 in parallel with the facts above, so 5 makes a
 ///   database written by either rebuild.
-pub const STATE_FORMAT: i64 = 5;
+/// - 6: the plain fact columns (migration 3, ING-6), filled for every existing session.
+pub const STATE_FORMAT: i64 = 6;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -252,17 +267,18 @@ impl Store {
             .collect()
     }
 
-    /// Every session's state rebuilt from the stored events, without writing anything (FR-6).
-    /// Ordered like [`Store::sessions`], and equal to it.
+    /// Every session's state rebuilt from the kept events, on top of the stored facts of the
+    /// sessions whose oldest events were deleted, without writing anything (FR-6). Ordered like
+    /// [`Store::sessions`], and equal to it for every session whose events are all kept.
     ///
     /// # Errors
     ///
     /// On a database error, or when a stored event cannot be read.
     pub fn replay(&self) -> Result<Vec<SessionState>, StoreError> {
-        replay_in(&self.conn).map(|(sessions, _)| sessions)
+        replay_in(&self.conn).map(|replayed| replayed.sessions)
     }
 
-    /// Replaces the `sessions` table with the state replayed from the stored events, in one
+    /// Replaces the `sessions` table with the state replayed from the kept events ([`Store::replay`]), in one
     /// transaction that holds the write lock from the replay to the save. For a change of
     /// [`STATE_FORMAT`], and for recovery.
     ///
@@ -285,10 +301,26 @@ impl Store {
     }
 }
 
-/// Every session's state rebuilt from the stored events, ordered like [`Store::sessions`], with
-/// the host session index those events build ([`links`]).
-fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex), StoreError> {
+/// What a replay rebuilt: every session's state, ordered like [`Store::sessions`], the host
+/// session index, and the sessions that started from their stored facts.
+struct Replayed {
+    sessions: Vec<SessionState>,
+    index: links::MemoryIndex,
+    trimmed: Vec<SessionKey>,
+}
+
+/// Rebuilds every session from the kept events (module docs): a session whose events were
+/// trimmed starts from its stored facts and keeps its rows of the host session index.
+fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
     let mut index = links::MemoryIndex::default();
+    let mut trimmed = Vec::new();
+    for base in base::trimmed_bases(conn)? {
+        trimmed.push(base.key.clone());
+        index
+            .sessions
+            .insert(base.key.clone(), SessionState::from_base(&base));
+    }
+    let trimmed_hosts = index.load_trimmed(conn)?;
     let mut statement = conn.prepare("SELECT event FROM events ORDER BY seq")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -301,6 +333,11 @@ fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex
             index.sessions.insert(other.key().clone(), other);
         }
     }
+    // No kept event may touch a trimmed session's host session again, so its links are set here,
+    // from everything replayed.
+    for host in &trimmed_hosts {
+        index.relink(host)?;
+    }
     let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
     sessions.sort_by(|a, b| {
         b.last_event_at()
@@ -308,15 +345,26 @@ fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex
             .then_with(|| source_name(a.key().source).cmp(source_name(b.key().source)))
             .then_with(|| a.key().id.cmp(&b.key().id))
     });
-    Ok((sessions, index))
+    Ok(Replayed {
+        sessions,
+        index,
+        trimmed,
+    })
 }
 
 /// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`].
 fn rebuild_in(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let (sessions, index) = replay_in(tx)?;
+    let Replayed {
+        sessions,
+        index,
+        trimmed,
+    } = replay_in(tx)?;
     tx.execute("DELETE FROM sessions", [])?;
     for state in &sessions {
         save_session(tx, state)?;
+    }
+    for key in &trimmed {
+        base::mark_trimmed(tx, key)?;
     }
     index.save(tx)?;
     tx.execute(
@@ -382,31 +430,6 @@ fn load_session(conn: &Connection, key: &SessionKey) -> Result<Option<SessionSta
     Ok(state
         .map(|state| serde_json::from_str(&state))
         .transpose()?)
-}
-
-fn save_session(conn: &Connection, state: &SessionState) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO sessions
-             (source, session_id, status, status_since_us, first_event_at_us, last_event_at_us,
-              state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (source, session_id) DO UPDATE SET
-             status = excluded.status,
-             status_since_us = excluded.status_since_us,
-             first_event_at_us = excluded.first_event_at_us,
-             last_event_at_us = excluded.last_event_at_us,
-             state = excluded.state",
-        params![
-            source_name(state.key().source),
-            state.key().id,
-            status_name(state.status()),
-            micros(state.status_since()),
-            micros(state.first_event_at()),
-            micros(state.last_event_at()),
-            serde_json::to_string(state)?,
-        ],
-    )?;
-    Ok(())
 }
 
 /// Runs `step` again while SQLite reports the database busy, with a short backoff, until

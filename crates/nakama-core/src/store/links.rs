@@ -301,6 +301,59 @@ impl Index for MemoryIndex {
 }
 
 impl MemoryIndex {
+    /// Adds the stored rows of the sessions whose events retention trimmed: the events that added
+    /// them may be gone, so a replay would not add them again (spec question Q32). Returns the
+    /// host sessions those rows name, for [`MemoryIndex::relink`] once the replay is done.
+    pub(super) fn load_trimmed(&mut self, conn: &Connection) -> Result<Vec<String>, StoreError> {
+        let mut hosts = Vec::new();
+        for table in ["session_hosts", "session_children"] {
+            let mut statement = conn.prepare(&format!(
+                "SELECT t.host_session_id, t.source, t.session_id FROM {table} AS t
+                 JOIN sessions AS s ON s.source = t.source AND s.session_id = t.session_id
+                 WHERE s.events_trimmed = 1"
+            ))?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let host: String = row.get(0)?;
+                let Some(source) = super::source_from_name(&row.get::<_, String>(1)?) else {
+                    continue;
+                };
+                let key = SessionKey {
+                    source,
+                    id: row.get(2)?,
+                };
+                let rows = if table == "session_hosts" {
+                    &mut self.hosts
+                } else {
+                    &mut self.children
+                };
+                add(rows, &host, &key);
+                if !hosts.contains(&host) {
+                    hosts.push(host);
+                }
+            }
+        }
+        Ok(hosts)
+    }
+
+    /// Recomputes the links of every session in `host` ([`recompute`]): for a host session whose
+    /// sessions started from their stored facts, which no kept event may touch again.
+    pub(super) fn relink(&mut self, host: &str) -> Result<(), StoreError> {
+        let Some(mut current) = self
+            .sessions_of(host)?
+            .iter()
+            .find_map(|key| self.sessions.get(key).cloned())
+        else {
+            return Ok(());
+        };
+        let mut changed = Vec::new();
+        recompute(self, host, &mut current, &mut changed)?;
+        for state in std::iter::once(current).chain(changed) {
+            self.sessions.insert(state.key().clone(), state);
+        }
+        Ok(())
+    }
+
     /// Writes both tables, replacing what they held.
     pub(super) fn save(&self, conn: &Connection) -> Result<(), StoreError> {
         conn.execute("DELETE FROM session_hosts", [])?;

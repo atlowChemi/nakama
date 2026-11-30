@@ -94,8 +94,8 @@ mod tests;
 
 pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
-    Attention, HostLink, ParentLink, RunningTool, SessionFacts, SessionState, StartedSession,
-    Status, Subagent, TurnError,
+    Attention, BaseChild, HostLink, ParentLink, RunningTool, SessionBase, SessionFacts,
+    SessionState, StartedSession, Status, Subagent, TurnError,
 };
 
 use nakama_schema::{QuestionOrigin, SessionEvent};

@@ -42,6 +42,7 @@ export const events = {
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
+	sessionsRemoved: makeEvent<SessionsRemoved, SessionsRemoved>("sessions-removed"),
 };
 
 /* Types */
@@ -543,6 +544,15 @@ export type SessionsError =
 { kind: "storage"; 
 /**  What went wrong. */
 message: string };
+
+/**
+ *  Sessions retention deleted from the store (ING-6). Drop each one by its `key`; it comes back
+ *  only through a later `sessions_changed`, as a new session.
+ */
+export type SessionsRemoved = {
+	/**  The deleted sessions' keys. */
+	sessions: SessionKey[],
+};
 
 /**  The integration a session reports through. */
 export type Source = 

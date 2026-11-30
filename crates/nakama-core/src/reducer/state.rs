@@ -528,6 +528,67 @@ impl Marks {
     }
 }
 
+/// The facts a session keeps when the events that set them are deleted (spec question Q32): the
+/// plain columns of its `sessions` row, which do not change with the reducer's serde form.
+///
+/// A rebuild starts a session whose oldest events were deleted from its base
+/// ([`SessionState::from_base`]) and replays its kept events on top. Each fact is given the key of
+/// the session's first event, so any kept event that carries a newer value replaces it, as it
+/// would have replaced the deleted one; the project folder, starting working directory and host
+/// session count as set by a `session.started`, so only a kept `session.started` moves them.
+/// Status is not kept, except Ended: a session active within the event window still has its
+/// latest turn, and one silent for longer reads Idle until its next event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBase {
+    /// The session's key.
+    pub key: SessionKey,
+    /// The earliest event's timestamp: when the session started.
+    pub first_event_at: Timestamp,
+    /// The latest event's timestamp.
+    pub last_event_at: Timestamp,
+    /// The newest event's kind.
+    pub last_event_kind: EventKind,
+    /// When the session ended, while it is Ended.
+    pub ended_at: Option<Timestamp>,
+    /// Why it ended, while it is Ended and the agent gave a reason.
+    pub end_reason: Option<String>,
+    /// The tool whose hooks report the session.
+    pub tool: Option<ReportingTool>,
+    /// The agent process's PID.
+    pub pid: Option<u32>,
+    /// The agent's reported (custom) title.
+    pub title: Option<String>,
+    /// The host app's title.
+    pub host_title: Option<String>,
+    /// The working directory as of the newest event.
+    pub cwd: Option<String>,
+    /// The project folder the session was started in.
+    pub project_dir: Option<String>,
+    /// The working directory where the session started.
+    pub start_cwd: Option<String>,
+    /// The host app's session id the session reports as its own.
+    pub host_session_id: Option<String>,
+    /// Why the newest `session.started` started the session.
+    pub start_source: Option<String>,
+    /// The session that started this one, as its producer reported it.
+    pub parent_session: Option<SessionKey>,
+    /// Path of the transcript file.
+    pub transcript_path: Option<String>,
+    /// Host sessions this session started, so the sessions they hold stay linked to it.
+    pub child_sessions: Vec<BaseChild>,
+}
+
+/// A host session a session started, as its [`SessionBase`] keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseChild {
+    /// The started host session's id.
+    pub host_session_id: String,
+    /// The title the starting call gave it.
+    pub title: Option<String>,
+    /// When the starting call finished.
+    pub at: Timestamp,
+}
+
 /// A session's current state, built by applying its events with [`super::reduce`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionState {
@@ -688,6 +749,112 @@ impl SessionState {
         let changed = self.facts.host_link != link;
         self.facts.host_link = link;
         changed
+    }
+
+    /// The facts this session keeps when its events are deleted (spec question Q32).
+    #[must_use]
+    pub fn base(&self) -> SessionBase {
+        let facts = &self.facts;
+        let ended = self
+            .marks
+            .ended()
+            .then_some(self.marks.session_ended)
+            .flatten();
+        SessionBase {
+            key: self.key.clone(),
+            first_event_at: self.first_event_at,
+            last_event_at: self.last_event_at,
+            last_event_kind: self.last_event.1,
+            ended_at: ended.map(OrderKey::timestamp),
+            end_reason: ended.and(facts.end_reason.get().cloned()),
+            tool: facts.tool.get().cloned(),
+            pid: facts.pid.get().copied(),
+            title: facts.title.get().cloned(),
+            host_title: facts.host_title.get().cloned(),
+            cwd: facts.cwd.get().cloned(),
+            project_dir: facts.project_dir.get().cloned(),
+            start_cwd: facts.start_cwd.get().cloned(),
+            host_session_id: facts.host_session_id.get().cloned(),
+            start_source: facts.start_source.get().cloned(),
+            parent_session: facts.parent_session.get().cloned(),
+            transcript_path: facts.transcript_path.get().cloned(),
+            child_sessions: facts
+                .child_sessions
+                .iter()
+                .filter_map(|(host, fact)| {
+                    Some(BaseChild {
+                        host_session_id: host.clone(),
+                        title: fact.get()?.title.clone(),
+                        at: fact.key()?.timestamp(),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// A session as its [`SessionBase`] keeps it, for kept events to be applied on top (see
+    /// [`SessionBase`]).
+    #[must_use]
+    pub fn from_base(base: &SessionBase) -> Self {
+        let start = OrderKey::new(base.first_event_at, EventKind::SessionStarted);
+        let mut facts = SessionFacts::default();
+        facts.tool.set_some(base.tool.as_ref(), start);
+        facts.pid.set_some(base.pid.as_ref(), start);
+        facts.cwd.set_some(base.cwd.as_ref(), start);
+        facts
+            .project_dir
+            .set_some(base.project_dir.as_ref(), start, true);
+        facts
+            .start_cwd
+            .set_some(base.start_cwd.as_ref(), start, true);
+        facts
+            .host_session_id
+            .set_some(base.host_session_id.as_ref(), start, true);
+        if let Some(host) = &base.host_session_id {
+            facts.host_reports.insert(host.clone(), start);
+        }
+        facts.host_title.set_some(base.host_title.as_ref(), start);
+        facts
+            .start_source
+            .set_some(base.start_source.as_ref(), start);
+        facts
+            .parent_session
+            .set_some(base.parent_session.as_ref(), start);
+        facts.title.set_some(base.title.as_ref(), start);
+        facts
+            .transcript_path
+            .set_some(base.transcript_path.as_ref(), start);
+        for child in &base.child_sessions {
+            facts
+                .child_sessions
+                .entry(child.host_session_id.clone())
+                .or_default()
+                .set(
+                    StartedSession {
+                        title: child.title.clone(),
+                    },
+                    OrderKey::new(child.at, EventKind::ToolFinished),
+                );
+        }
+        let mut marks = Marks::default();
+        if let Some(ended_at) = base.ended_at {
+            let ended = OrderKey::new(ended_at, EventKind::SessionEnded);
+            marks.session_ended = Some(ended);
+            facts.end_reason.set_some(base.end_reason.as_ref(), ended);
+        }
+        Self {
+            key: base.key.clone(),
+            status: marks.status(),
+            status_since: base.ended_at.unwrap_or(base.last_event_at),
+            first_event_at: base.first_event_at,
+            last_event_at: base.last_event_at,
+            last_event: (
+                OrderKey::new(base.last_event_at, base.last_event_kind),
+                base.last_event_kind,
+            ),
+            facts,
+            marks,
+        }
     }
 
     /// A session created by its first event (FR-9), before that event is applied.
