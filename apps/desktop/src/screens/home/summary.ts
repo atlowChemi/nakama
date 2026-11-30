@@ -31,15 +31,16 @@ const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
 const AGENT_TOOLS = new Set(['Task', 'Agent']);
 
 /**
- * A shell command that runs tests: a test runner (`vitest`, `pytest`, `cargo nextest`), or a
- * package manager's or build tool's `test` task (`cargo test`, `pnpm test`, `go test ./...`,
- * `npm run test:unit`). A bare `test`, such as the shell builtin (`test -f x`) or a folder named
- * `test` (`ls test`), is not one.
+ * A shell command that runs tests: a test runner run as a command (`vitest`, `pnpm exec vitest`,
+ * `python -m pytest`, `cargo nextest`), or a package manager's or build tool's `test` task, flags
+ * before it included (`cargo test`, `pnpm --filter web test`, `go test ./...`,
+ * `npm run test:unit`). Not the shell's `test` (`test -f x`), a folder or file named after a runner
+ * (`ls test`, `cat vitest.config.ts`), or installing one (`pnpm add -D vitest`).
  */
 const TEST_COMMAND = new RegExp(
   [
-    String.raw`\b(?:vitest|jest|pytest|mocha|rspec|nextest|playwright\s+test)\b`,
-    String.raw`\b(?:cargo|go|npm|pnpm|yarn|bun|deno|dotnet|make|gradlew?|mvn|swift|zig|mix|rake|tox|nox)\s+(?:-\S+\s+)*(?:run\s+)?test(?:s|:\S*)?(?=$|[\s;&|)])`,
+    String.raw`(?:^|[;&|(]\s*|(?:^|\s)(?:exec|npx|pnpx|bunx|dlx|cargo|-m)\s+|\b(?:uv|poetry|pipenv)\s+run\s+)(?:\S*\/)?(?:vitest|jest|pytest|mocha|rspec|nextest|playwright\s+test)(?=$|[\s;&|)])`,
+    String.raw`\b(?:cargo|go|npm|pnpm|yarn|bun|deno|dotnet|make|gradlew?|mvn|swift|zig|mix|rake|tox|nox)\s+(?:--?[\w-]+(?:[=\s]+(?!(?:run\s+)?tests?(?:$|[\s:]))[^\s-]\S*)?\s+)*(?:run\s+)?test(?:s|:\S*)?(?=$|[\s;&|)])`,
   ].join('|'),
   'i',
 );
@@ -68,10 +69,10 @@ export function activityOf(session: SessionSummary): Activity {
  * session.
  */
 export function activityLine(working: readonly SessionSummary[]): string {
-  return activityParts(working).join(' · ');
+  return activityText(activityParts(working));
 }
 
-/** {@link activityLine}'s parts, each kept on one line when the card wraps the sub-line. */
+/** {@link activityLine}'s parts: one per activity, with its count. */
 export function activityParts(working: readonly SessionSummary[]): string[] {
   if (working.length === 0) return ['Nothing running'];
   const counts = new Map<Activity, number>();
@@ -174,6 +175,14 @@ export function homeSummary(
     projects: projects.size,
     line: summaryLine(needsYou.length, working.length, idle, projects.size),
   };
+}
+
+/**
+ * The Working card's sub-line as text: each "·" stays at the end of a line (a no-break space
+ * before it), so a wrapped line never starts with one.
+ */
+export function activityText(activities: readonly string[]): string {
+  return activities.join('\u00a0· ');
 }
 
 /** "7 ended today", the Idle card's sub-line; "None ended today" for none. */

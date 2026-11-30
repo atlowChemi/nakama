@@ -65,7 +65,10 @@ defineProps<{
 }
 
 .count-sub {
+  min-width: 0;
   color: var(--color-muted);
   font-size: var(--text-xs);
+  /* A sub-line wraps inside the card, breaking a word only when nothing else fits. */
+  overflow-wrap: anywhere;
 }
 </style>
