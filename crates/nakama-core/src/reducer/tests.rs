@@ -1367,3 +1367,74 @@ fn the_linked_parent_wins_over_the_reported_one_and_never_the_session_itself() {
     assert_eq!(state.parent(), Some(&parent("dispatcher")));
     assert!(!state.set_host_link(super::HostLink::default()));
 }
+
+/// The folders the current run worked in, in the order it first did.
+fn cwds(state: &SessionState) -> Vec<&str> {
+    state.facts().cwds.in_run().map(String::as_str).collect()
+}
+
+#[test]
+fn the_folders_worked_in_are_kept_oldest_first_whatever_the_arrival_order() {
+    let project = Some("/scratch/s1");
+    let events = [
+        in_folder(10, session_started(), project, "/scratch/s1"),
+        in_folder(20, tool_started(Some("a")), project, "/repos/app/src"),
+        in_folder(30, tool_started(Some("b")), project, "/repos/other"),
+        in_folder(40, tool_started(Some("c")), project, "/repos/app/src"),
+        in_folder(50, tool_started(Some("d")), project, "/scratch/s1"),
+    ];
+    for order in every_order(&events) {
+        assert_eq!(
+            cwds(&run(&order)),
+            ["/scratch/s1", "/repos/app/src", "/repos/other"]
+        );
+    }
+}
+
+#[test]
+fn only_the_folders_worked_in_most_recently_are_kept() {
+    use super::Seen;
+    let cap = Seen::<String>::CAP;
+    let events: Vec<_> = (0..cap + 4)
+        .map(|index| {
+            in_folder(
+                10 * (index as u64 + 1),
+                tool_started(None),
+                None,
+                &format!("/repos/r{index:02}"),
+            )
+        })
+        .collect();
+    let newest: Vec<_> = (4..cap + 4)
+        .map(|index| format!("/repos/r{index:02}"))
+        .collect();
+    let forward = run(&events);
+    let mut backward_events = events.clone();
+    backward_events.reverse();
+    let backward = run(&backward_events);
+    assert_eq!(cwds(&forward), newest);
+    assert_eq!(cwds(&backward), newest);
+}
+
+#[test]
+fn the_folders_of_the_current_run_are_those_seen_since_its_start() {
+    // Run 1 works in `app` and `old`; a resume (run 2) works in `app` again and in `new`.
+    let project = Some("/scratch/s1");
+    let events = [
+        in_folder(10, session_started(), project, "/scratch/s1"),
+        in_folder(20, tool_started(Some("a")), project, "/repos/old"),
+        in_folder(30, tool_started(Some("b")), project, "/repos/app"),
+        in_folder(100, session_started(), project, "/scratch/s1"),
+        in_folder(110, tool_started(Some("c")), project, "/repos/new"),
+        in_folder(120, tool_started(Some("d")), project, "/repos/app"),
+    ];
+    for order in every_order(&events) {
+        let state = run(&order);
+        // Run 2 first worked in `new`, then `app` (seen in run 1 too); `old` is not in run 2.
+        assert_eq!(cwds(&state), ["/scratch/s1", "/repos/new", "/repos/app"]);
+        assert_eq!(
+            state.run_started().map(|key| key.timestamp().as_micros()),
+            Some(100)
+        );
+    }
+}

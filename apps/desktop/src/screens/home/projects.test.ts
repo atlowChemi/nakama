@@ -574,6 +574,38 @@ describe('groupProjects nesting', () => {
     expect(startedFromText('Fix login bug')).toBe('Started from Fix login bug');
   });
 
+  it('names the parent of a Desktop child that joined a repository through its cwd', () => {
+    // Both started in per-session folders outside any repository. The child worked in `app`, so
+    // the backend placed it on `app`'s card; the parent stayed on its own folder's card.
+    const app = { key: '/repos/app', path: '/repos/app', worktree: null };
+    const sessions = [
+      summary('lead', { ...folder('/scratch/lead'), title: 'Fix login bug' }),
+      summary('child', {
+        ...folder('/scratch/child'),
+        cwd: '/repos/app',
+        project: app,
+        parent: key('lead'),
+      }),
+      summary('peer', { ...folder('/scratch/peer'), project: app, title: 'Review' }),
+      summary('nested', { ...folder('/scratch/nested'), project: app, parent: key('peer') }),
+    ];
+    const projects = groupProjects(sessions);
+    const card = projects.find((project) =>
+      project.rows.some((row) => row.session.key.id === 'child'),
+    );
+    expect(card?.path).toBe('/repos/app');
+    const byId = new Map(
+      projects
+        .flatMap((project) => project.rows.concat(project.rows.flatMap((row) => row.children)))
+        .map((row) => [row.session.key.id, row]),
+    );
+    expect(byId.get('child')?.startedFrom).toBe('Fix login bug');
+    expect(byId.get('child')?.parentTitle).toBeNull();
+    // A child that joined the same repository as its parent is nested under it.
+    expect(byId.get('nested')?.parentTitle).toBe('Review');
+    expect(byId.get('nested')?.startedFrom).toBeNull();
+  });
+
   it('orders rows by their most urgent session, and keeps cards alphabetical', () => {
     const sessions = [
       summary('ended-lead', { ...folder('/w/b'), status: 'ended', status_since: 10 }),

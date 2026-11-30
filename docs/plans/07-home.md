@@ -9,17 +9,24 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Kind:** task
 - **Stage:** M1
 - **Blocked by:** ING-4, SHL-1
-- **Build:** The Home screen's Projects section: sessions grouped by project folder (linked git
-  worktrees under their main worktree, rows labelled with the worktree's branch), each project
-  with name, path and status summary, each row with status pill, title, meta (the current tool, or
-  the last event's kind when none runs, and the end reason on an Ended row) and time in status,
-  updating live from `sessions_changed`. Sessions started from another one nest under it in the
-  same card, or name it ("Started from …") from another card (PRD 07 FR-5c); titles fall back from
-  the custom title to Desktop's to the latest prompt (FR-5d). The launcher in the meta line arrives with ING-7 and the
+- **Build:** The Home screen's Projects section: sessions grouped by project folder (every folder
+  in a git repository, linked worktrees and folders inside them included, under the repository's
+  main worktree, also once a worktree is deleted; rows labelled with the worktree's branch; a
+  Claude Desktop session's project folder in no repository gives way, once and for good, to the
+  first repository its current run works in), each project with name, path and status summary,
+  each row with status pill, title, meta (the current tool, or the last event's kind when none
+  runs, and the end reason on an Ended row) and time in status, updating live from
+  `sessions_changed`. Sessions started from another one nest under it in the same card, or name it
+  ("Started from …") from another card (PRD 07 FR-5c); titles fall back from the custom title to
+  Desktop's to the latest prompt (FR-5d). The launcher in the meta line arrives with ING-7 and the
   Unread state with HOM-5 (both M2).
 - **Touches:** `apps/desktop/src/screens/home/**`
 - **Tests:** Grouping and summary from a fixture; a status change event updates the row without
-  reload.
+  reload. Repository resolution on temporary folder layouts: subfolders of a main checkout and of
+  sibling and Claude Code worktrees, a deleted worktree (by its path, and by its saved answer
+  across a reopen), the walk-up bounds, a FIFO `.git`, and a project folder outside any
+  repository: a Desktop session joining the first repository worked in and never changing card
+  after, in every arrival order; a resume placed by its own run; a terminal session never moving.
 - **Done when:** A Claude Code session's status changes appear on Home within 1 second (the M1 demo).
 
 ### HOM-2 · Header and summary counts

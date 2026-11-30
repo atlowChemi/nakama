@@ -9,7 +9,7 @@ use nakama_schema::{
 use serde::{Deserialize, Serialize};
 
 use super::is_end_of_turn;
-use super::order::{Fact, OrderKey, StartFact};
+use super::order::{Fact, OrderKey, Seen, StartFact};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -134,6 +134,10 @@ pub struct SessionFacts {
     /// The working directory where the session started: Home's grouping key when no producer
     /// sent a project folder (older helpers, other agents). Never follows `cd`.
     pub start_cwd: StartFact<String>,
+    /// Every working directory the session's events reported, and those its current run reported,
+    /// in order: a Claude Desktop session whose project folder is in no repository is placed by
+    /// the first one of its current run that is (PRD 07 FR-5).
+    pub cwds: Seen<String>,
     /// The session that started this one, as its producer reported it (`parent_session`).
     pub parent_session: Fact<SessionKey>,
     /// The host app's id for the session this one runs in (Claude Desktop's `local_<uuid>`). Stays
@@ -196,6 +200,7 @@ impl SessionFacts {
             .set_some(event.project_dir.as_ref(), at, starts_session);
         self.start_cwd
             .set_some(event.cwd.as_ref(), at, starts_session);
+        self.cwds.add(event.cwd.as_ref(), at, starts_session);
         self.parent_session
             .set_some(event.parent_session.as_ref(), at);
         // A blank value from any producer reads as none, so it never hides a real one.
@@ -611,6 +616,13 @@ impl SessionState {
     #[must_use]
     pub const fn last_event_key(&self) -> OrderKey {
         self.last_event.0
+    }
+
+    /// The newest `session.started`: where the current run of the session (its process, or the
+    /// latest resume) begins. `None` when none was seen.
+    #[must_use]
+    pub const fn run_started(&self) -> Option<OrderKey> {
+        self.marks.session_started
     }
 
     /// Facts the events carried.

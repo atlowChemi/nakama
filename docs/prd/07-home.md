@@ -35,19 +35,47 @@ workstreams and agent panels.
   summary per project. The project folder is where the session was started (Claude Code's
   `CLAUDE_PROJECT_DIR`), else the working directory it started in; never its current working
   directory, which follows `cd`, so a session stays in one card for its whole life. A project
-  folder that is a linked git worktree (a sibling such as `~/repos/app-feature`, or a Claude Code
-  worktree under `<repo>/.claude/worktrees/<name>`) belongs to its repository's main worktree, so
-  one repository is one card; its rows show the worktree's branch (or name, when detached). The
-  backend resolves this from the folder's `.git` file without running `git`, on a few threads of
-  its own so a slow disk never delays ingest, Home or other folders, and sends the session again
-  once it knows.
+  folder in a git repository belongs to the repository's main worktree, so one repository is one
+  card: the repository's root, any folder inside it (`~/repos/app/docs/design`), a linked worktree
+  (a sibling such as `~/repos/app-feature`, or a Claude Code worktree under
+  `<repo>/.claude/worktrees/<name>`), and any folder inside a linked worktree. Rows in a linked
+  worktree show its branch (or name, when detached). The backend walks up from the folder to the
+  nearest `.git`, as git does, but never to the home directory or above it, never onto another
+  volume, and at most 40 folders up; a `.git` that is not a file or a git directory (a FIFO, an
+  empty folder) is passed over. It reads the `.git` file without running `git`, on a few threads
+  of its own so a slow disk never delays ingest, Home or other folders, and sends the session
+  again once it knows.
   Folders are compared with symlinks resolved, so one repository reached through two paths is
-  one card. Submodules, bare repositories and malformed files fall back to the folder itself; a
-  folder that cannot be read right now, or does not exist yet (a volume not mounted), is tried
-  again later. Cards are ordered by name, then
-  path, and status never moves them. Each row: status pill, title (FR-5d), meta
-  (launching app and current tool or last event, such as "Terminal · Edit · src/state.rs"), and
-  time in status. Rows open the conversation.
+  one card. Submodules and bare repositories' worktrees are their own card; a malformed `.git`
+  file, or a folder in no repository, falls back to the folder itself. A folder that cannot be
+  read right now, or does not exist yet (a volume not mounted), is tried again later.
+  - **Deleted folders.** Each folder's answer that places it in a repository is saved (in
+    `folders.db`, next to the session database), with the worktree's name and branch, so a
+    worktree deleted after its session keeps the session on its repository's card, and its rows
+    their label, across restarts. A definite, different answer from the disk replaces the saved
+    one, and a folder found in no repository has its saved answer dropped. After a repository
+    moves, a saved answer for a folder deleted before the move still names the old location.
+    With nothing saved, a deleted folder under `<repo>/.claude/worktrees/<name>` still belongs to
+    `<repo>`, when `<repo>` is a repository (or deleted too) below the home directory; a folder
+    that exists is always placed by the disk.
+  - **Claude Desktop sessions outside any repository.** When a Claude Desktop session's project
+    folder is in no repository (Desktop's per-session folder), the first folder of its current run
+    (its `cwd`s since the newest session start, in the order the run first worked in them) that
+    is in a repository takes its place. While an older folder of the run has not been looked at
+    yet, the session waits on its own folder's card, so which repository it joins never depends on
+    which folder resolved first. A folder that cannot be read is passed over, and so is one not
+    looked at within 10 seconds (a stuck mount). Once a session is on a repository's card it stays
+    there, whatever events arrive or folders resolve later (even if that folder later turns out to
+    be a plain folder or is deleted), until a resume (a session start newer than anything Nakama
+    had seen of it) changes its project folder; the resumed run is then placed by its own folders
+    only. Where each session was placed is saved (in `folders.db`), so a restart puts it on the
+    same card. Other sessions (a terminal session in `~/notes` that clones something, or a
+    `claude -p` nested in a Desktop session's shell) always stay on their project folder's card.
+    A session started from another one shows "Started from …" when the two end up on different
+    cards.
+  - **Order.** Cards are ordered by name, then path, and status never moves them.
+  - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
+    event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the
   Idle card shows how many are unread ("3 idle · 2 unread"). Rows show the tool when it is not
   Claude Code (PRD 03, FR-18a and FR-18b).

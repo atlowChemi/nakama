@@ -57,8 +57,8 @@ CREATE TABLE meta (
 ";
 
 /// Version 2: the host session index (`store::links`). Both tables are derived from the events
-/// and rebuilt with `sessions`; `STATE_FORMAT` 4 makes the first open after this migration
-/// rebuild them.
+/// and rebuilt with `sessions`; `STATE_FORMAT` 4 (and each later one) makes the first open after
+/// this migration rebuild them.
 const V2: &str = "
 -- Host app session ids (Claude Desktop's local_<uuid>) and the sessions whose events carried
 -- them. One host session can hold several sessions (`/clear` starts a new one).

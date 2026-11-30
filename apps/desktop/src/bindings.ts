@@ -405,8 +405,11 @@ export type SessionSummary = {
 	start_cwd: string | null,
 	/**
 	 *  Where Home puts the session: its project folder (`project_dir`, else `start_cwd`) as the
-	 *  backend resolved it, under the main worktree when it is a linked git worktree. `null` until
-	 *  the folder has been looked at; the session is sent again once it has.
+	 *  backend resolved it, under the repository's main worktree when it is in a git repository
+	 *  (a subfolder, a linked worktree). When a Claude Desktop session's project folder is in no
+	 *  repository, the first folder its current run worked in (`cwd`) that is in one takes its
+	 *  place, for good. `null` until the folder has been looked at; the session is sent again once
+	 *  it has.
 	 */
 	project: ProjectLocation | null,
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
