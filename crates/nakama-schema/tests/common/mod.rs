@@ -1,11 +1,11 @@
 //! Sample events shared by the integration tests. No real prompts, paths or repository names.
 
 use nakama_schema::{
-    AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, EventBody, Plan,
-    PlanStep, PlanStepStatus, QuestionOrigin, ReportingTool, SCHEMA_VERSION, SessionEnded,
-    SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source, SubagentActivity,
-    SubagentState, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished,
-    TurnStarted,
+    AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, ChildSession,
+    EventBody, Plan, PlanStep, PlanStepStatus, QuestionOrigin, ReportingTool, SCHEMA_VERSION,
+    SessionEnded, SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source,
+    SubagentActivity, SubagentState, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed,
+    TurnFinished, TurnStarted,
 };
 
 /// A session event with every envelope field set, carrying `body`.
@@ -22,6 +22,8 @@ pub fn event(id: &str, body: EventBody) -> SessionEvent {
         pid: Some(4242),
         cwd: Some("/tmp/project/src".to_owned()),
         project_dir: Some("/tmp/project".to_owned()),
+        host_session_id: Some("local_00000000-0000-4000-8000-000000000001".to_owned()),
+        host_title: Some("Fix login bug".to_owned()),
         parent_session: Some(SessionKey {
             source: Source::ClaudeCode,
             id: "session-0".to_owned(),
@@ -36,6 +38,7 @@ pub fn bodies() -> Vec<EventBody> {
     vec![
         EventBody::SessionStarted(SessionStarted {
             title: Some("Fix the parser".to_owned()),
+            source: Some("startup".to_owned()),
             transcript_path: Some("/tmp/transcript.jsonl".to_owned()),
             permission_mode: Some("default".to_owned()),
             effort: Some("high".to_owned()),
@@ -86,6 +89,10 @@ pub fn bodies() -> Vec<EventBody> {
             tool_use_id: Some("tool-1".to_owned()),
             tool_name: "Bash".to_owned(),
             outcome: ToolOutcome::Failed,
+            child_session: Some(ChildSession {
+                host_session_id: "local_00000000-0000-4000-8000-000000000002".to_owned(),
+                title: Some("Write the docs".to_owned()),
+            }),
         }),
         EventBody::AttentionRequested(AttentionRequested {
             tool_use_id: Some("tool-2".to_owned()),

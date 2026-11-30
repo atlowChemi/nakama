@@ -3,10 +3,13 @@
     "effort": "high",
     "kind": "session.started",
     "permission_mode": "default",
+    "source": "startup",
     "title": "Fix the parser",
     "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl"
   },
   "cwd": "/work/project",
+  "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+  "host_title": "Fix flaky test",
   "id": "00000000000000000000000000000001",
   "inbox_socket": "/tmp/cc-socks/4242.sock",
   "pid": 4242,

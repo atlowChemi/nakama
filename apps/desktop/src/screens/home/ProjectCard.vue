@@ -23,7 +23,7 @@ defineProps<{ project: Project }>();
       <span class="project-summary" data-test="project-summary">{{ project.summary }}</span>
     </header>
     <ul class="project-rows">
-      <SessionRow v-for="session in project.sessions" :key="sessionId(session.key)" :session />
+      <SessionRow v-for="row in project.rows" :key="sessionId(row.session.key)" :node="row" />
     </ul>
     <p v-if="project.hiddenEnded > 0" class="project-more" data-test="project-more">
       {{ hiddenEndedText(project.hiddenEnded) }}

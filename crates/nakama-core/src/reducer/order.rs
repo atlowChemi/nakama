@@ -95,6 +95,12 @@ impl<T> Fact<T> {
         self.slot.as_ref().map(|(_, key)| key.timestamp())
     }
 
+    /// The key of the event that set the current value.
+    #[must_use]
+    pub(crate) fn key(&self) -> Option<OrderKey> {
+        self.slot.as_ref().map(|(_, key)| *key)
+    }
+
     /// Sets the value unless a newer event already set one.
     pub(crate) fn set(&mut self, value: T, at: OrderKey) {
         if self.slot.as_ref().is_none_or(|(_, key)| at >= *key) {

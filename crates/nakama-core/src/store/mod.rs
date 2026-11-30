@@ -17,9 +17,14 @@
 //! Nothing is rejected for its size (spec question Q30): an event is stored whole, however long
 //! its fields are.
 //!
+//! Sessions started from another one are linked to it through the host app's session ids
+//! ([`links`]): the link is part of the same transaction as the event that completes it, and
+//! replay links them the same way.
+//!
 //! The store owns one SQLite connection and is not `Sync`; the ingest server (ING-3) serializes
 //! access to it.
 
+mod links;
 mod migrations;
 
 #[cfg(test)]
@@ -54,7 +59,9 @@ pub const DATABASE_FILE: &str = "nakama.db";
 ///
 /// - 2: `last_event` (ING-4).
 /// - 3: the `project_dir` and `start_cwd` facts.
-pub const STATE_FORMAT: i64 = 3;
+/// - 4: the `host_session_id`, `host_title`, `child_sessions`, `start_source` and `host_link`
+///   facts. The rebuild also fills the host session index (`session_hosts`, `session_children`).
+pub const STATE_FORMAT: i64 = 4;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -162,17 +169,21 @@ impl Store {
     /// # Errors
     ///
     /// On a database or serialization error. Nothing is saved then.
+    ///
+    /// Sessions the event linked to it (children of a starting call) are saved too, but only the
+    /// event's own session is returned; [`Store::append_all`] returns them all.
     pub fn append(&mut self, event: &SessionEvent) -> Result<Option<SessionState>, StoreError> {
         let tx = self.write()?;
-        let state = append_in(&tx, event)?;
+        let changed = append_in(&tx, event)?;
         tx.commit()?;
-        Ok(state)
+        Ok(changed.into_iter().next())
     }
 
     /// Stores and applies several events in one transaction, such as the events of one batch.
     ///
     /// Returns the new state of each session the events changed, once per session, in the order
-    /// the sessions were first changed. Duplicates are skipped as in [`Store::append`].
+    /// the sessions were first changed, including sessions an event linked to another (whose
+    /// newest event did not change). Duplicates are skipped as in [`Store::append`].
     ///
     /// # Errors
     ///
@@ -185,7 +196,7 @@ impl Store {
         let mut changed: Vec<SessionState> = Vec::new();
         let mut index: HashMap<SessionKey, usize> = HashMap::new();
         for event in events {
-            if let Some(state) = append_in(&tx, event)? {
+            for state in append_in(&tx, event)? {
                 if let Some(&at) = index.get(state.key()) {
                     changed[at] = state;
                 } else {
@@ -244,7 +255,7 @@ impl Store {
     ///
     /// On a database error, or when a stored event cannot be read.
     pub fn replay(&self) -> Result<Vec<SessionState>, StoreError> {
-        replay_in(&self.conn)
+        replay_in(&self.conn).map(|(sessions, _)| sessions)
     }
 
     /// Replaces the `sessions` table with the state replayed from the stored events, in one
@@ -270,33 +281,40 @@ impl Store {
     }
 }
 
-/// Every session's state rebuilt from the stored events, ordered like [`Store::sessions`].
-fn replay_in(conn: &Connection) -> Result<Vec<SessionState>, StoreError> {
-    let mut sessions: HashMap<SessionKey, SessionState> = HashMap::new();
+/// Every session's state rebuilt from the stored events, ordered like [`Store::sessions`], with
+/// the host session index those events build ([`links`]).
+fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex), StoreError> {
+    let mut index = links::MemoryIndex::default();
     let mut statement = conn.prepare("SELECT event FROM events ORDER BY seq")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let event: SessionEvent = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        let state = sessions.remove(&event.session);
-        sessions.insert(event.session.clone(), reduce(state, &event));
+        let before = index.sessions.remove(&event.session);
+        let mut state = reduce(before.clone(), &event);
+        let linked = links::link(&mut index, &event, before.as_ref(), &mut state)?;
+        index.sessions.insert(event.session.clone(), state);
+        for other in linked {
+            index.sessions.insert(other.key().clone(), other);
+        }
     }
-    let mut sessions: Vec<_> = sessions.into_values().collect();
+    let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
     sessions.sort_by(|a, b| {
         b.last_event_at()
             .cmp(&a.last_event_at())
             .then_with(|| source_name(a.key().source).cmp(source_name(b.key().source)))
             .then_with(|| a.key().id.cmp(&b.key().id))
     });
-    Ok(sessions)
+    Ok((sessions, index))
 }
 
 /// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`].
 fn rebuild_in(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let sessions = replay_in(tx)?;
+    let (sessions, index) = replay_in(tx)?;
     tx.execute("DELETE FROM sessions", [])?;
     for state in &sessions {
         save_session(tx, state)?;
     }
+    index.save(tx)?;
     tx.execute(
         "INSERT INTO meta (key, value) VALUES ('state_format', ?1)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -316,11 +334,10 @@ fn state_format(conn: &Connection) -> Result<Option<i64>, StoreError> {
         .optional()?)
 }
 
-/// Stores `event` unless its id is stored already, then applies it and saves the session.
-fn append_in(
-    tx: &Transaction<'_>,
-    event: &SessionEvent,
-) -> Result<Option<SessionState>, StoreError> {
+/// Stores `event` unless its id is stored already, then applies it, links it ([`links`]) and
+/// saves every session that changed: the event's own first, then any it linked. Empty for a
+/// duplicate.
+fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionState>, StoreError> {
     let inserted = tx.execute(
         "INSERT INTO events (id, source, session_id, timestamp_us, kind, event)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -335,11 +352,19 @@ fn append_in(
         ],
     )?;
     if inserted == 0 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let state = reduce(load_session(tx, &event.session)?, event);
+    let before = load_session(tx, &event.session)?;
+    let mut state = reduce(before.clone(), event);
+    let linked = links::link(&mut links::SqlIndex(tx), event, before.as_ref(), &mut state)?;
     save_session(tx, &state)?;
-    Ok(Some(state))
+    for other in &linked {
+        save_session(tx, other)?;
+    }
+    let mut changed = Vec::with_capacity(1 + linked.len());
+    changed.push(state);
+    changed.extend(linked);
+    Ok(changed)
 }
 
 fn load_session(conn: &Connection, key: &SessionKey) -> Result<Option<SessionState>, StoreError> {
@@ -437,6 +462,15 @@ const fn source_name(source: Source) -> &'static str {
     match source {
         Source::ClaudeCode => "claude-code",
         Source::OpenCode => "opencode",
+    }
+}
+
+/// The source named as [`source_name`] writes it; `None` for a name this build does not know.
+fn source_from_name(name: &str) -> Option<Source> {
+    match name {
+        "claude-code" => Some(Source::ClaudeCode),
+        "opencode" => Some(Source::OpenCode),
+        _ => None,
     }
 }
 

@@ -1,0 +1,22 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__ccd_session__start_session",
+  "tool_input": {
+    "title": "Look at session_id: local_00000000-0000-4000-8000-000000000003",
+    "prompt": "PRIVATE prompt: the whole task brief",
+    "background": "PRIVATE background",
+    "initiation": "user_asked",
+    "context": "fresh"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "Proposed \"Look at session_id: local_00000000-0000-4000-8000-000000000003\" (task_id: task_00000001). The user sees a card PRIVATE-details."
+    }
+  ],
+  "tool_use_id": "toolu_0002"
+}

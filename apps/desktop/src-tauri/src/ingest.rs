@@ -237,6 +237,8 @@ mod tests {
             pid: None,
             cwd: None,
             project_dir: None,
+            host_session_id: None,
+            host_title: None,
             parent_session: None,
             inbox_socket: None,
             body: EventBody::TurnStarted(TurnStarted::default()),

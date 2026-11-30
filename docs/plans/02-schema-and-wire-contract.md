@@ -10,7 +10,8 @@ Milestone: [02 Schema and wire contract](https://github.com/atlowChemi/nakama/mi
 - **Stage:** M1
 - **Blocked by:** FND-1
 - **Build:** In `nakama-schema`: `Batch`, the session event envelope (schema version, event id,
-  timestamp, session key, optional PID, working directory, parent session, inbox socket path) with a
+  timestamp, session key, optional PID, working directory, project folder, host session id and
+  title, parent session, inbox socket path) with a
   nested `body` tagged by `kind` for all ten event kinds; limit constants; newline-delimited framing
   helpers for producer-to-app batches.
 - **Touches:** `crates/nakama-schema/**`

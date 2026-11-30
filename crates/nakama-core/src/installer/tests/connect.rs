@@ -228,6 +228,28 @@ fn handler(home: &Home, event: &str) -> Value {
     handlers[0].clone()
 }
 
+/// Tool hooks have no `matcher`, so they fire for every tool, MCP tools included: the helper
+/// reads Claude Desktop's `mcp__ccd_session__start_session` from `PostToolUse` to link the session
+/// it starts (PRD 04 FR-9a).
+#[test]
+fn tool_hooks_match_every_tool() {
+    for version in [None, Some(ClaudeCodeVersion::new(2, 1, 322))] {
+        let home = Home::new();
+        home.write_settings("{}\n");
+        let integration = match version {
+            Some(version) => home.claude_code_at(version),
+            None => home.claude_code(),
+        };
+        run(&integration, Action::Connect);
+        let value: Value = serde_json::from_str(&home.read_settings()).unwrap();
+        for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
+            for group in value["hooks"][event].as_array().unwrap() {
+                assert!(group.get("matcher").is_none(), "{event}: {group}");
+            }
+        }
+    }
+}
+
 /// Q35: exec form from 2.1.139 and for an unknown version, a shell command line before it.
 #[test]
 fn the_hook_form_follows_the_version() {

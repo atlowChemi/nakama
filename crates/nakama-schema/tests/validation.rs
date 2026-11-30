@@ -467,6 +467,7 @@ fn the_schema_covers_every_wire_type_and_nests_the_body() {
         "ToolStarted",
         "ToolFinished",
         "ToolOutcome",
+        "ChildSession",
         "AttentionRequested",
         "AttentionRequest",
         "QuestionOrigin",

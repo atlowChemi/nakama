@@ -2,11 +2,11 @@
 //!
 //! | Hook                       | Event             | Body fields                                               |
 //! | -------------------------- | ----------------- | --------------------------------------------------------- |
-//! | `SessionStart`             | `session.started` | title, transcript path, permission mode, effort           |
+//! | `SessionStart`             | `session.started` | title, source, transcript path, permission mode, effort   |
 //! | `SessionStart` (`compact`) | `session.updated` | the same facts, without ending the turn                   |
 //! | `UserPromptSubmit`         | `turn.started`    | prompt id, prompt preview, title, permission mode, effort |
 //! | `PreToolUse`               | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
-//! | `PostToolUse`              | `tool.finished`   | tool call id, tool name, `succeeded`                      |
+//! | `PostToolUse`              | `tool.finished`   | tool call id, tool name, `succeeded`, started session     |
 //! | `PostToolUseFailure`       | `tool.finished`   | tool call id, tool name, `failed`                         |
 //! | `Stop`                     | `turn.finished`   | last message preview                                      |
 //! | `StopFailure`              | `turn.failed`     | error type                                                |
@@ -17,17 +17,25 @@
 //! turn, so a compaction sends only the session's facts, as `session.updated`. HKH-P1 confirms
 //! when it fires.
 //!
+//! A `PostToolUse` of one of Desktop's start tools ([`desktop::START_SESSION_TOOLS`]) also carries
+//! the session it started: the one Desktop session id its response names and the title from its
+//! input. A failed call (`PostToolUseFailure`), a response naming no id or several, and every
+//! other tool carry none.
+//!
 //! Every event also carries the session id, working directory, project folder
-//! (`CLAUDE_PROJECT_DIR`), agent PID, inbox socket and the tool that ran the hook. Other hooks send nothing until a later task maps them (attention in
+//! (`CLAUDE_PROJECT_DIR`), host session id and title (Desktop's, [`desktop`]), agent PID, inbox
+//! socket and the tool that ran the hook. Other hooks send nothing until a later task maps them (attention in
 //! HKH-3, Desktop enrichment in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read
 //! at all is decided in [`HookPayload`].
 
 use nakama_schema::{
-    EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
+    ChildSession, EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
     SessionStarted, SessionUpdated, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted,
     TurnFailed, TurnFinished, TurnStarted,
 };
 
+use super::desktop::{self, SessionIds};
+use super::lenient;
 use super::payload::HookPayload;
 use super::summary::summary;
 
@@ -42,6 +50,10 @@ pub struct Envelope {
     pub pid: u32,
     /// The session's project folder, from `CLAUDE_PROJECT_DIR` (PRD 04 FR-5a).
     pub project_dir: Option<String>,
+    /// The host app's session id, from `CLAUDE_CODE_HOST_SESSION_ID` ([`desktop`]).
+    pub host_session_id: Option<String>,
+    /// The host app's session title, from `CLAUDE_CODE_SESSION_NAME`, already cut ([`desktop`]).
+    pub host_title: Option<String>,
     /// The session's inbox socket path (PRD 04 FR-6).
     pub inbox_socket: Option<String>,
     /// The tool that ran the hook (spec question Q28).
@@ -66,6 +78,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         tool_name,
         tool_use_id,
         tool_input,
+        tool_response,
         last_message_preview,
         error,
         reason,
@@ -83,6 +96,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         }
         "SessionStart" => EventBody::SessionStarted(SessionStarted {
             title: session_title,
+            source,
             transcript_path,
             permission_mode,
             effort,
@@ -102,15 +116,28 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
                 tool_name,
             })
         }
-        "PostToolUse" | "PostToolUseFailure" => EventBody::ToolFinished(ToolFinished {
-            tool_use_id,
-            tool_name: tool_name?,
-            outcome: if hook_name == "PostToolUse" {
-                ToolOutcome::Succeeded
-            } else {
-                ToolOutcome::Failed
-            },
-        }),
+        "PostToolUse" | "PostToolUseFailure" => {
+            let tool_name = tool_name?;
+            let succeeded = hook_name == "PostToolUse";
+            let child_session = (succeeded && desktop::starts_session(&tool_name))
+                .then(|| {
+                    child_session(
+                        tool_input.and_then(|input| input.title).as_deref(),
+                        &tool_response,
+                    )
+                })
+                .flatten();
+            EventBody::ToolFinished(ToolFinished {
+                tool_use_id,
+                tool_name,
+                outcome: if succeeded {
+                    ToolOutcome::Succeeded
+                } else {
+                    ToolOutcome::Failed
+                },
+                child_session,
+            })
+        }
         "Stop" => EventBody::TurnFinished(TurnFinished {
             last_message_preview,
         }),
@@ -130,9 +157,21 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         pid: Some(envelope.pid),
         cwd,
         project_dir: envelope.project_dir,
+        host_session_id: envelope.host_session_id,
+        host_title: envelope.host_title,
         parent_session: None,
         inbox_socket: envelope.inbox_socket,
         body,
+    })
+}
+
+/// The session a Desktop start tool started: the id its response names, read with the call's
+/// full `title`, and that title cut like a host title.
+fn child_session(title: Option<&str>, response: &SessionIds) -> Option<ChildSession> {
+    let host_session_id = response.single(title)?;
+    Some(ChildSession {
+        host_session_id,
+        title: title.and_then(lenient::cap_host_title),
     })
 }
 

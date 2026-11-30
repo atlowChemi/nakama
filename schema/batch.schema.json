@@ -128,6 +128,26 @@
       },
       "type": "object"
     },
+    "ChildSession": {
+      "description": "A host app session that another session started (`child_session`).",
+      "properties": {
+        "host_session_id": {
+          "description": "The new session's host session id: the `host_session_id` its own events will carry.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The title it was started with, cut by the producer to\n`HOST_TITLE_CHARS`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host_session_id"
+      ],
+      "type": "object"
+    },
     "EventBody": {
       "description": "What happened in a session, tagged by `kind` and nested under the envelope's `body`.",
       "oneOf": [
@@ -462,6 +482,20 @@
             "null"
           ]
         },
+        "host_session_id": {
+          "description": "The id of the host app's session that runs this agent, such as Claude Desktop's\n`local_<uuid>` (`CLAUDE_CODE_HOST_SESSION_ID`). One host session can hold several agent\nsessions over its life (`/clear` starts a new one in the same process). The backend links a\nsession to the session that started it through this id (`child_session`).\nOptional: sessions not run by a host app, older producers and other agents leave it out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host_title": {
+          "description": "The host app's title for the session (`CLAUDE_CODE_SESSION_NAME`), such as the title Claude\nDesktop generated, as it stood when the agent process started. Cut by the producer to\n`HOST_TITLE_CHARS`. Optional, like `host_session_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "description": "Producer-generated id, unique per event; the backend drops an id it has already stored.",
           "type": "string"
@@ -559,6 +593,13 @@
         },
         "permission_mode": {
           "description": "The agent's permission mode, as the agent names it (for example `default` or `plan`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Why the session started, as the agent names it (Claude Code: `startup`, `resume` or\n`clear`). The backend uses it to tell a session started anew in a host session (`clear`)\nfrom one nested inside another session's process, which inherits its host session id.",
           "type": [
             "string",
             "null"
@@ -701,6 +742,17 @@
     "ToolFinished": {
       "description": "Body of `tool.finished`.",
       "properties": {
+        "child_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildSession"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The host app session this call started, when the call was the host's own tool for starting\none (Claude Desktop's `start_session` or `hand_off_to_session`) and it succeeded. Only the\nnew session's id and title are taken from the call; nothing else of its input or output."
+        },
         "outcome": {
           "$ref": "#/$defs/ToolOutcome",
           "description": "Whether the call succeeded. Tool output is never forwarded."

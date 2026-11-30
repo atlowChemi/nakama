@@ -31,7 +31,7 @@ function summary(
     start_cwd: '/work/nakama',
     project: null,
     tool: { kind: 'claude_code' },
-    parent_session: null,
+    parent: null,
     running_tool: null,
     attention: null,
     error: null,

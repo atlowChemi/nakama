@@ -63,6 +63,17 @@ export type Batch = {
 	messages: Message[],
 };
 
+/**  A host app session that another session started (`child_session`). */
+export type ChildSession = {
+	/**  The new session's host session id: the `host_session_id` its own events will carry. */
+	host_session_id: string,
+	/**
+	 *  The title it was started with, cut by the producer to
+	 *  `HOST_TITLE_CHARS`.
+	 */
+	title?: string | null,
+};
+
 /**  What happened in a session, tagged by `kind` and nested under the envelope's `body`. */
 export type EventBody = 
 /**  The session started or resumed (`SessionStart`). */
@@ -213,6 +224,20 @@ export type SessionEvent = {
 	 *  older producers and agents without one leave it out.
 	 */
 	project_dir?: string | null,
+	/**
+	 *  The id of the host app's session that runs this agent, such as Claude Desktop's
+	 *  `local_<uuid>` (`CLAUDE_CODE_HOST_SESSION_ID`). One host session can hold several agent
+	 *  sessions over its life (`/clear` starts a new one in the same process). The backend links a
+	 *  session to the session that started it through this id (`child_session`).
+	 *  Optional: sessions not run by a host app, older producers and other agents leave it out.
+	 */
+	host_session_id?: string | null,
+	/**
+	 *  The host app's title for the session (`CLAUDE_CODE_SESSION_NAME`), such as the title Claude
+	 *  Desktop generated, as it stood when the agent process started. Cut by the producer to
+	 *  `HOST_TITLE_CHARS`. Optional, like `host_session_id`.
+	 */
+	host_title?: string | null,
 	/**  The session that started this one, such as the dispatcher of a background job. */
 	parent_session?: SessionKey | null,
 	/**  Path of the session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), for replies. */
@@ -233,6 +258,12 @@ export type SessionKey = {
 export type SessionStarted = {
 	/**  The session's title, if one is set. */
 	title?: string | null,
+	/**
+	 *  Why the session started, as the agent names it (Claude Code: `startup`, `resume` or
+	 *  `clear`). The backend uses it to tell a session started anew in a host session (`clear`)
+	 *  from one nested inside another session's process, which inherits its host session id.
+	 */
+	source?: string | null,
 	/**  Path of the session's transcript file. */
 	transcript_path?: string | null,
 	/**  The agent's permission mode, as the agent names it (for example `default` or `plan`). */
@@ -297,6 +328,12 @@ export type ToolFinished = {
 	tool_name: string,
 	/**  Whether the call succeeded. Tool output is never forwarded. */
 	outcome: ToolOutcome,
+	/**
+	 *  The host app session this call started, when the call was the host's own tool for starting
+	 *  one (Claude Desktop's `start_session` or `hand_off_to_session`) and it succeeded. Only the
+	 *  new session's id and title are taken from the call; nothing else of its input or output.
+	 */
+	child_session?: ChildSession | null,
 };
 
 /**  How a tool call ended. */
