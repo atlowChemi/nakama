@@ -7,17 +7,25 @@
 //! | Budget   | Waited for ([`WAITED`]) | Async ([`ASYNC`]) |
 //! | -------- | ----------------------- | ----------------- |
 //! | stdin    | 150 ms                  | 5 s               |
-//! | connect  | 100 ms                  | 500 ms            |
-//! | write    | 100 ms                  | 500 ms            |
+//! | connect  | 100 ms                  | 100 ms            |
+//! | write    | 100 ms                  | 100 ms            |
 //! | watchdog | 400 ms                  | 6.5 s             |
 //!
 //! A hook Claude Code waits for holds up the session for as long as the helper runs, so it keeps
-//! the short budgets. Claude Code does not wait for an async hook, so its budgets are long enough
-//! that a multi-MiB payload or a briefly busy app never loses the event, and still bounded, so a
-//! stuck caller or app never leaves a helper behind. Unknown hook names get the short budgets.
+//! the short budgets. Claude Code does not wait for an async hook, so its stdin budget is long
+//! enough that a multi-MiB payload moving through the pipe is never lost, and still bounded, so a
+//! caller that never closes stdin never leaves a helper behind. Unknown hook names get the short
+//! budgets.
 //!
-//! The watchdog is the sum of the steps and a margin for parsing and starting up, so it ends only
-//! a run that a step's timeout failed to end.
+//! Only stdin differs. Connect and write stay at 100 ms for every hook: the async rule is inferred
+//! from the hook's name, and Claude Code may still run an "async" hook synchronously (a version
+//! that ignores `async`, a hand-edited entry), which would put a longer connect or write on the
+//! session's critical path for every prompt and tool call while the app is stale or hung. Stdin
+//! carries no such cost: Claude Code closes it as soon as the payload is written.
+//!
+//! The watchdog is the sum of the steps and a margin, so it ends only a run that a step's timeout
+//! failed to end: 50 ms for the waited-for hooks, whose payloads are small, and 1.3 s for the async
+//! hooks, to parse a multi-MiB payload that arrived late in the stdin budget.
 
 use std::time::Duration;
 
@@ -55,11 +63,12 @@ pub const WAITED: Budgets = Budgets {
     watchdog: Duration::from_millis(400),
 };
 
-/// For hooks installed `async`.
+/// For hooks installed `async`: a longer stdin budget and watchdog, the same connect and write
+/// budgets as [`WAITED`].
 pub const ASYNC: Budgets = Budgets {
     stdin: Duration::from_secs(5),
-    connect: Duration::from_millis(500),
-    write: Duration::from_millis(500),
+    connect: WAITED.connect,
+    write: WAITED.write,
     watchdog: Duration::from_millis(6_500),
 };
 
@@ -108,14 +117,18 @@ mod tests {
         }
     }
 
-    /// Q33: the hooks Claude Code waits for keep the budgets they had before HKH-8.
+    /// Q33: the hooks Claude Code waits for keep the budgets they had before HKH-8; async hooks
+    /// get a longer stdin budget and watchdog only.
     #[test]
-    fn waited_hooks_keep_the_short_budgets() {
+    fn only_stdin_and_the_watchdog_depend_on_the_hook() {
         assert_eq!(WAITED.stdin, Duration::from_millis(150));
         assert_eq!(WAITED.connect, Duration::from_millis(100));
         assert_eq!(WAITED.write, Duration::from_millis(100));
         assert_eq!(WAITED.watchdog, Duration::from_millis(400));
         assert_eq!(ASYNC.stdin, Duration::from_secs(5));
+        assert_eq!(ASYNC.connect, WAITED.connect);
+        assert_eq!(ASYNC.write, WAITED.write);
+        assert_eq!(ASYNC.watchdog, Duration::from_millis(6_500));
     }
 
     /// The installer writes a hook `async` exactly when the helper gives it the long budgets.

@@ -9,9 +9,15 @@
 //! milliseconds of each other, and the server starts accepting only once the test has seen a
 //! connect refused, so the backlog is known to be full. Every event must still land.
 //!
-//! The budgets are stretched (`NAKAMA_HOOK_DEADLINE_MS`), so the test does not depend on how
-//! fast a loaded machine schedules several hundred debug processes: without the retry, a refused
-//! connect drops its event however long the budget is.
+//! The helpers run with their real budgets, nothing stretched: the 100 ms connect budget is what
+//! the refused helpers retry within, and `SessionStart`'s 5 s stdin budget (an async hook, Q33) is
+//! what lets the first helpers wait while the rest start. Without the retry, about half the events
+//! are lost (128 of 256 when the test was written).
+//!
+//! Because the connect budget is real, a machine loaded enough to starve a helper for 100 ms loses
+//! its event, as the budget intends. Measured on a 16-core Mac: one run at a time with a busy loop
+//! per core passed 100 of 100; eight copies at once (2,048 helper processes, load average 150 to
+//! 250) lost events in 1 to 2 runs of 100. CI runs one copy.
 //!
 //! Its own test binary: it spawns hundreds of processes, which would hold copies of other tests'
 //! descriptors (see the ING-3 tests).
@@ -50,15 +56,25 @@ impl Drop for TempDir {
     }
 }
 
+/// Runs the helper once so the burst does not pay for macOS checking a new binary, which happens
+/// before the helper's own budgets start and would spread the burst out.
+fn warm_up() {
+    let status = Command::new(BINARY)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+}
+
 fn spawn_helper(home: &PathBuf, socket: &PathBuf) -> Child {
     Command::new(BINARY)
         .args(["hook", "SessionStart"])
         .env_clear()
         .env("HOME", home)
         .env("NAKAMA_SOCKET", socket)
-        // Long enough to start every helper while the first ones wait on stdin, and to retry while
-        // the server is held back.
-        .env("NAKAMA_HOOK_DEADLINE_MS", "60000")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -68,13 +84,14 @@ fn spawn_helper(home: &PathBuf, socket: &PathBuf) -> Child {
 
 /// Waits until the helpers have filled the backlog: a probe connect is refused.
 ///
-/// Probes are spaced out so the helpers, not the probes, fill it. A probe that gets in is kept, so
-/// it holds its place in the backlog; the server accepts it later and reads end of stream.
+/// Probes are a few milliseconds apart, well inside the helpers' 100 ms connect budget, and few
+/// enough that the helpers, not the probes, fill the backlog. A probe that gets in is kept, so it
+/// holds its place in the backlog; the server accepts it later and reads end of stream.
 fn wait_until_backlog_is_full(socket: &PathBuf) -> Vec<UnixStream> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut held = Vec::new();
     loop {
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(10));
         match UnixStream::connect(socket) {
             Ok(stream) => held.push(stream),
             Err(error) if error.kind() == ErrorKind::ConnectionRefused => return held,
@@ -93,20 +110,8 @@ fn a_burst_larger_than_the_backlog_delivers_every_event() {
     let config = IngestConfig::new(socket.clone(), dir.0.join("nakama.db"));
     // Bound and listening, but not accepting until `run`.
     let server = IngestServer::bind(&config).unwrap();
-
-    let mut helpers: Vec<Child> = (0..HELPERS).map(|_| spawn_helper(&home, &socket)).collect();
-    // Release them all at once.
-    for (index, helper) in helpers.iter_mut().enumerate() {
-        let payload = format!(
-            r#"{{"session_id":"burst-{index}","cwd":"/work","hook_event_name":"SessionStart","source":"startup"}}"#
-        );
-        let mut stdin = helper.stdin.take().unwrap();
-        stdin.write_all(payload.as_bytes()).unwrap();
-    }
-    let held = wait_until_backlog_is_full(&socket);
-    // Let the refused helpers retry against a full backlog for a while.
-    thread::sleep(Duration::from_millis(200));
-
+    // The server's thread and runtime are ready before the burst, so starting it is one message.
+    let (start, started) = mpsc::channel::<()>();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let (sender, changes) = mpsc::channel::<Vec<SessionState>>();
     let server = thread::spawn(move || {
@@ -114,6 +119,7 @@ fn a_burst_larger_than_the_backlog_delivers_every_event() {
             .enable_all()
             .build()
             .unwrap();
+        started.recv().unwrap();
         let stats = runtime
             .block_on(server.run(
                 move |states| {
@@ -126,6 +132,20 @@ fn a_burst_larger_than_the_backlog_delivers_every_event() {
             .unwrap();
         println!("{stats:?}");
     });
+
+    warm_up();
+    let mut helpers: Vec<Child> = (0..HELPERS).map(|_| spawn_helper(&home, &socket)).collect();
+    // Release them all at once.
+    for (index, helper) in helpers.iter_mut().enumerate() {
+        let payload = format!(
+            r#"{{"session_id":"burst-{index}","cwd":"/work","hook_event_name":"SessionStart","source":"startup"}}"#
+        );
+        let mut stdin = helper.stdin.take().unwrap();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let held = wait_until_backlog_is_full(&socket);
+    // The refused helpers are retrying now, inside their 100 ms connect budget.
+    start.send(()).unwrap();
     drop(held);
 
     for helper in &mut helpers {

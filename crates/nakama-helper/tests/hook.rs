@@ -29,6 +29,9 @@ const PAYLOAD: &str = r#"{"session_id":"session-1","cwd":"/work","hook_event_nam
 const NO_SOCKET_BUDGET: Duration = Duration::from_millis(50);
 /// AC-3: with a socket that accepts but never reads.
 const STUCK_SOCKET_BUDGET: Duration = Duration::from_millis(500);
+/// Q33: an async hook's stdin budget, and its watchdog (`src/deadline.rs`).
+const ASYNC_STDIN_BUDGET: Duration = Duration::from_secs(5);
+const ASYNC_WATCHDOG: Duration = Duration::from_millis(6_500);
 /// Every time budget, in milliseconds, for tests that wait for an event ([`delivering`]).
 const DELIVERY_DEADLINE_MS: &str = "30000";
 
@@ -305,6 +308,14 @@ fn waited_for_hooks_give_up_on_stdin_at_150_ms() {
         drop(stdin);
         drop(guard);
         assert_eq!(output.status.code(), Some(0), "{hook}");
+        // `PermissionRequest` prints its no-decision answer before reading stdin (FR-4).
+        let stdout: &[u8] = if hook == "PermissionRequest" {
+            b"{}"
+        } else {
+            b""
+        };
+        assert_eq!(output.stdout, stdout, "{hook}");
+        assert!(output.stderr.is_empty(), "{hook}: {output:?}");
         println!("{hook}, stdin open: {elapsed:?}");
         assert!(
             elapsed >= Duration::from_millis(150),
@@ -312,6 +323,32 @@ fn waited_for_hooks_give_up_on_stdin_at_150_ms() {
         );
         assert!(elapsed < STUCK_SOCKET_BUDGET, "{hook} took {elapsed:?}");
     }
+    assert_no_connection(&listener);
+}
+
+/// Q33: an async hook whose stdin never closes gives up at its 5 s stdin budget, inside its 6.5 s
+/// watchdog, and sends nothing. Real budgets: stretching them would stretch the watchdog too.
+#[test]
+fn async_hooks_give_up_on_stdin_within_their_watchdog() {
+    warm_up();
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let guard = one_helper_at_a_time();
+    let started = Instant::now();
+    let mut child = helper(&["hook", "PostToolUse"], &dir.0, Some(&socket))
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(br#"{"session_id":"#).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let elapsed = started.elapsed();
+    drop(stdin);
+    drop(guard);
+    assert_silent_success(&output);
+    println!("PostToolUse, stdin open: {elapsed:?}");
+    assert!(elapsed >= ASYNC_STDIN_BUDGET, "took {elapsed:?}");
+    assert!(elapsed < ASYNC_WATCHDOG, "took {elapsed:?}");
     assert_no_connection(&listener);
 }
 
