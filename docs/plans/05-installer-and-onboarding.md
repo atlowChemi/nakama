@@ -111,9 +111,9 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Issue:** [#133](https://github.com/atlowChemi/nakama/issues/133)
 - **Kind:** task
 - **Stage:** M2
-- **Blocked by:** INS-2, HKH-P1
+- **Blocked by:** INS-2, HKH-P1b
 - **Build:** Read the installed Claude Code version; install only the hooks it supports and delivers
-  reliably (from HKH-P1); retire entries an older version rejects; change nothing installed for a
+  reliably (from HKH-P1 and HKH-P1b); retire entries an older version rejects; change nothing installed for a
   known version when the version cannot be read; install hooks that never return a decision as
   `async` where supported. INS-2 already picks the hook form from the version
   (`targets::claude_hooks::hook_form`: exec form from 2.1.139, the first version with `args`; a
@@ -122,7 +122,7 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   and `SessionEnd` as `async` (Q34) on every version; this task reads the version and gates the
   rest. From [HKH-P1](../probes/HKH-P1-permission-events.md): Claude Code 2.1.331 delivered every
   hook Nakama installs today; the seven additional hooks were not installed in that capture and
-  are still unknown. Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
+  are HKH-P1b's. Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
   terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
   for both versions (spec question Q45). Hook payloads carry no Claude Code version, and
   `CLAUDE_CODE_EXECPATH` was in no record.

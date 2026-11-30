@@ -46,6 +46,10 @@ All answered.
   - The backend keys the attention by the `tool_use_id` of the newest open call with the same
     `prompt_id`, tool name and digest. With no match, the key is the session and `prompt_id`;
     `prompt_id` was missing on one retried turn.
+  - The match works from both sides, in either arrival order, like the host links in
+    `store/links.rs`. `PreToolUse` is async and `PermissionRequest` is waited for (Q34), so the
+    attention can arrive before its `tool.started`. A later `tool.started` with the same session,
+    `prompt_id`, tool name and digest re-keys the open attention to its `tool_use_id`.
   - The notification only updates an open attention with the same `prompt_id`. It opens one only
     when none is open.
 - **Blocks:** HKH-3.
@@ -334,7 +338,8 @@ All answered.
     prompt on, and on `SessionStart` (`resume`). It never arrives on `Stop`.
   - The helper already forwards `session_title`, so the title appears from the second prompt on. A
     one-prompt session never gets it.
-  - After `/clear`, the new process gets no title until it is resumed.
+  - After `/clear`, the new process had no title on its first prompt; its later prompts were not
+    observed (it next appeared resumed, with the title).
   - When the first turn is interrupted, Desktop sends its placeholder, "New session", which Nakama
     would show as the title.
 - **Options:**

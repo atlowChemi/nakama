@@ -80,7 +80,8 @@ HKH-P2) and the Desktop `sleep 60` in ING-P1's C3 (PR +170, N +6,173, allowed).
 - **`PermissionRequest` fires on every prompt**, right after `PreToolUse`: 6 to 16 ms in the
   terminal, 13 to 221 ms in Desktop. 12 of 12 prompts.
 - **`Notification` (`permission_prompt`) fires only for a prompt still open 6 seconds after
-  `PermissionRequest`**: 6,002 to 6,026 ms in all four cases (three Desktop, one terminal). Prompts
+  `PermissionRequest`**: 6,003 to 6,027 ms in all four cases (three Desktop, one terminal; times
+  rounded to the millisecond, as in the fixtures). Prompts
   answered or dismissed sooner (A1, A2, A4, the `Write`) got none. It is never the first signal.
 - **Answering:** Allow fires the tool's `PostToolUse` (or `PostToolUseFailure`) when the tool ends.
   **Deny and Esc fire no hook at all**, in both launchers: no `PostToolUse`, no
@@ -98,8 +99,9 @@ HKH-P2) and the Desktop `sleep 60` in ING-P1's C3 (PR +170, N +6,173, allowed).
   it would have created never appeared in either run.
 - **A6 and A7 left no record.** Neither run has an `AskUserQuestion` tool call, a `/compact`, a
   `SessionStart` with `source: "compact"`, or any hook from the Part A sessions between A5 and
-  Part B. Since every prompt fires `UserPromptSubmit`, the steps were most likely not run; they need
-  another capture.
+  Part B. The owner confirmed that A7 (`/compact`) was not run, and is not sure about A6; since
+  every prompt fires `UserPromptSubmit`, A6 was most likely not run either. Both are in HKH-P1b's
+  scenarios ([#189](https://github.com/atlowChemi/nakama/issues/189)).
 
 ### Payloads
 
@@ -161,8 +163,9 @@ describe one prompt and are tied by `session_id` and `prompt_id`; `PermissionReq
 `PreToolUse` by `session_id`, `prompt_id`, `tool_name` and a byte-identical `tool_input` (no
 `tool_use_id`, no agent fields in a main-agent call). Allow is visible as the tool's `Post*` hook;
 Deny, Esc and Desktop's Stop button fire nothing, so the only later signal is the next prompt. Not
-answered: the seven hooks that were not installed, `AskUserQuestion` (A6) and `/compact` with the
-`compact` source (A7). They need a second capture with those hooks added by hand.
+answered: the seven hooks that were not installed, `AskUserQuestion` (A6, most likely not run) and
+`/compact` with the `compact` source (A7, not run). They need a second capture with those hooks
+added by hand: HKH-P1b ([#189](https://github.com/atlowChemi/nakama/issues/189)).
 
 **Proposed dedup key (Q4).** One permission attention per tool call, keyed by the `tool_use_id` of
 the `PreToolUse` it matches:
@@ -172,24 +175,30 @@ the `PreToolUse` it matches:
    and the tool name. It never forwards the input itself.
 2. The backend matches a `PermissionRequest` to the newest open tool call of the session with the
    same `prompt_id` (or none, when both lack it), tool name and digest, and keys the attention by
-   that call's `tool_use_id`. With no match (the `PreToolUse` was lost), the key is the session and
-   `prompt_id`.
-3. `Notification` (`permission_prompt`) never opens a second attention: it updates the session's
+   that call's `tool_use_id`. With no match, the key is the session and `prompt_id`.
+3. The match works from both sides, in either arrival order, like the host links in
+   `store/links.rs`. `PreToolUse` is installed async and `PermissionRequest` is waited for (Q34), so
+   the attention can reach the backend before its `tool.started`. A later `tool.started` with the
+   same session, `prompt_id`, tool name and digest re-keys the open attention to its
+   `tool_use_id`; only a `PreToolUse` that never arrives leaves the fallback key.
+4. `Notification` (`permission_prompt`) never opens a second attention: it updates the session's
    open permission attention with the same `prompt_id` ("still waiting after 6 s"), and opens one
    keyed by session and `prompt_id` only when there is none (its `PermissionRequest` was lost).
-4. The attention closes on that call's `tool.finished`, the next `turn.started`, a turn end or a
+5. The attention closes on that call's `tool.finished`, the next `turn.started`, a turn end or a
    session event. Deny and Esc leave it open until then (Q7).
 
 ## Consequences
 
 - **HKH-3:** builds the dedup and matching above (plan updated); the permission fixtures here are
   its golden inputs. `Notification` `idle_prompt` and `auth_success` stay unmapped. The
-  `AskUserQuestion`, `Elicitation` and `PostToolBatch` parts wait for the second capture.
-- **Q4** gains the observed fields and the key above; **Q7** gains what an interrupt fires
-  (nothing), which settles ING-1's two rules: the attention stays scoped to its call, and only one
-  was ever open.
-- **HKH-6** and **INS-8:** nothing changes yet; both stay blocked on the second capture
-  (`PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop` and the other untested hooks).
+  `AskUserQuestion`, `Elicitation` and `PostToolBatch` parts wait for HKH-P1b.
+- **Q4** gains the observed fields and the key above. **Q7** gains what an interrupt fires
+  (nothing). What was seen matches ING-1's rule 1 (an attention is scoped to its tool call). Rule 2
+  (one attention at a time) was not tested: no two prompts were open at once, and parallel calls
+  were not run; HKH-P1b covers it.
+- **HKH-P1b** ([#189](https://github.com/atlowChemi/nakama/issues/189), new): the second capture.
+  **HKH-6** and **INS-8** now wait for it (`PreCompact`, `PostCompact`, `SubagentStart`,
+  `SubagentStop` and the other untested hooks).
   INS-8 also learns that Desktop runs its own Claude Code (2.1.331 here) beside the terminal's
   (spec question Q45).
 - **HKH-2:** `PostToolUse` of a background command returns at once; a `tool.finished` then does

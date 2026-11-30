@@ -44,7 +44,8 @@ Times in ms from the prompt:
 - `wrap_up` comes 1.4 s before `Stop`; its `PostToolUse` 7 ms after `PreToolUse` (`duration_ms`
   2 to 6 in all four calls). Both carry the full `tool_input`. MCP tool hooks also carry
   `mcp_server: { name: "ccd_turn", source: "sdk" }`.
-- **Every Part A turn in Desktop also called `wrap_up`**, with `recap` only (three calls). Desktop's
+- **Every completed Part A turn in Desktop also called `wrap_up`**, with `recap` only (three
+  calls; the denied and interrupted turns did not). Desktop's
   response text tells the two apart: with a question it says the question is shown in the next-step
   box; without one, that "nothing is pending" and no box is drawn. `blocked: true` appeared only
   with the question.
@@ -82,12 +83,12 @@ after a `Stop` and 60.0 s after a `/clear`, but not after an interrupt (HKH-P1).
 | --------------------------------------- | ------------ | ------------------------------ | ----------------------- |
 | S1, new                                 | no title     | the generated title (11 of 11) | —                       |
 | S3, new, first turn stopped             | no title     | `"New session"`                | `"New session"`         |
-| S6, S1's Desktop session after `/clear` | no title     | —                              | the generated title     |
+| S6, S1's Desktop session after `/clear` | no title     | not observed                   | the generated title     |
 
 So Desktop generates the title during or after the first turn and hands it to Claude Code with the
 next prompt. When its first turn is interrupted, it hands over its placeholder, "New session". After
-`/clear`, the new Claude Code session gets no title until it is resumed, although the Desktop
-session keeps its title.
+`/clear`, the new Claude Code session had no title on its first prompt, although the Desktop session
+kept its title; its later prompts were not observed (it next appeared resumed, with the title).
 
 - **Nakama already reads it.** The helper maps `session_title` to `title` on `session.started` and
   `turn.started`, and the reducer ranks that title first. So Nakama shows Desktop's title from the

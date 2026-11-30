@@ -18,7 +18,7 @@
 | C1   | Two new Desktop sessions: one stopped (its first turn), one archived                                              | S3, S4           |
 | C2   | `/clear` in the Part A Desktop session and in the Part A terminal session                                         | S1 → S6, S2 → S5 |
 | C3   | Two Desktop sessions: one idle (S3), one running `sleep 60 && touch <file>` in the background (S6); then ⌘Q, 10 s | S3, S6           |
-| C4   | Desktop relaunched; "hi again" sent (it reached both C3 sessions)                                                 | S3, S6           |
+| C4   | Desktop relaunched; "hello again" sent (it reached both C3 sessions)                                              | S3, S6           |
 | C5   | A terminal `claude` ended with Ctrl+C twice; then a new `claude` in the same tab, ended by closing the tab        | S5, S7           |
 
 Fixtures: [`fixtures/ing-p1/`](fixtures/ing-p1/), one per case, with the hooks and the watcher's
