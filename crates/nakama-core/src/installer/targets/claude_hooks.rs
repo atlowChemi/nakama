@@ -138,14 +138,9 @@ fn form_of(handler: &Value) -> HookForm {
 }
 
 /// Whether `event`'s entry is `async` (Q34): not for decision hooks, and not for the hooks that
-/// fire as a session ends.
-#[must_use]
-pub fn runs_async(event: &str) -> bool {
-    !matches!(
-        event,
-        "PermissionRequest" | "Stop" | "StopFailure" | "SessionEnd"
-    )
-}
+/// fire as a session ends. The rule lives in `nakama-schema`, so the helper picks its time budgets
+/// (Q33) from the same answer.
+pub use nakama_schema::hooks::runs_async;
 
 #[derive(Debug, Serialize)]
 struct Handler {

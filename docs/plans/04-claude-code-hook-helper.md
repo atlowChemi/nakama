@@ -28,9 +28,10 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   per-tool one-line summaries; preview truncation; PID from the parent; inbox socket path from
   `CLAUDE_CODE_MESSAGING_SOCKET`. Deserialize the payload into a typed struct of the allowlisted
   fields and skip everything else with `serde::de::IgnoredAny`, not into `serde_json::Value`, which
-  costs about 18 times the payload in memory. HKH-1's 400 ms watchdog applies to every hook; the
-  task that makes `PermissionRequest` wait for a decision (HKH-3 or RPL-1) must exempt it, since it
-  holds for the permission hold time (spec question Q2).
+  costs about 18 times the payload in memory. The hooks Claude Code waits for keep HKH-1's 400 ms
+  watchdog, and async hooks get a longer one that matches their 5 s stdin budget (HKH-8). The task
+  that makes `PermissionRequest` wait for a decision (HKH-3 or RPL-1) must still exempt it from the
+  400 ms watchdog, since it holds for the permission hold time (spec question Q2).
 - **Touches:** `crates/nakama-helper/src/hook/**`, fixtures
 - **Tests:** Golden tests per hook from sanitized fixtures; 1 MB `PostToolUse` output stripped; no
   field outside the allowlist; PID test running the guard through `sh -c`.
@@ -146,11 +147,13 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Blocked by:** ING-3
 - **Build:** macOS caps the socket's accept backlog at 128, so in a burst of hook runs `connect` can
   fail with `ECONNREFUSED` while the app is alive. Retry `connect` on `ECONNREFUSED` and `EAGAIN`
-  with a short backoff inside the 100 ms connect budget, only when the socket file exists; every
-  other error still fails fast.
+  with a short backoff inside the connect budget (100 ms, or 500 ms for async hooks, HKH-8), only
+  when the socket file exists; every other error still fails fast.
 - **Touches:** `crates/nakama-helper/src/transport.rs`, `crates/nakama-helper/tests/`
-- **Tests:** A listener that refuses the first connects still receives the event within the budget;
-  a missing socket still returns within a few ms.
+- **Tests:** A listener that refuses the first connects, and a full backlog, still receive the event
+  within the budget; a missing socket still returns within a few ms; 256 helper processes released
+  at once against an ING-3 server held back until its backlog is full all deliver
+  (`tests/burst.rs`).
 - **Done when:** A burst of real helper processes larger than the backlog delivers every event.
 
 ### HKH-8 · Stdin budget by hook kind
@@ -162,9 +165,12 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Build:** Spec question Q33. Hooks installed `async` (every non-decision hook except `Stop`,
   `StopFailure` and `SessionEnd`) read stdin for up to 5 s, with the watchdog raised to match:
   Claude Code does not wait for them, so a multi-MiB `PostToolUse` is never dropped. The hooks
-  Claude Code waits for keep 150 ms and the 400 ms watchdog. The installer and the helper share one
-  async rule.
-- **Touches:** `crates/nakama-helper/src/hook/**`, the shared async rule, `crates/nakama-helper/tests/`
+  Claude Code waits for keep 150 ms and the 400 ms watchdog. Async hooks also get 500 ms each to
+  connect and write (100 ms for the others), so a burst past the accept backlog still delivers
+  (Q33 records the risk). The installer and the helper share one async rule
+  (`nakama_schema::hooks`); unknown hook names get the short budgets.
+- **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-helper/src/deadline.rs`,
+  `crates/nakama-schema/src/hooks.rs`, the installer's `runs_async`, `crates/nakama-helper/tests/`
 - **Tests:** A 16 MiB `PostToolUse` through a pipe, 50 runs under load, 50 of 50 delivered; a sync
   hook still gives up at 150 ms; installer and helper agree on every hook name.
 - **Done when:** No event is lost to a stdin budget on async hooks, and sync hooks are no slower.

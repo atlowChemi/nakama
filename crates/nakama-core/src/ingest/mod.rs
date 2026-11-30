@@ -35,9 +35,10 @@
 //! at once; further producers wait in the kernel's queue until a slot frees. The kernel refuses a
 //! connect outright while that queue holds 128 connections (macOS's `kern.ipc.somaxconn`, which
 //! also caps `listen`). The server accepts tens of thousands of connections per second, so only a
-//! burst can reach that, but a producer that does not retry loses its batch then. Each line is capped at
-//! [`MAX_LINE_BYTES`] (16 MiB, spec question Q30) while it is read, so a longer line is never
-//! buffered: it is dropped and logged as an error, and the connection reads on from the next line.
+//! burst can reach that, but a producer that does not retry loses its batch then; the hook helper
+//! retries within its connect budget (HKH-7). Each line is capped at [`MAX_LINE_BYTES`] (16 MiB,
+//! spec question Q30) while it is read, so a longer line is never buffered: it is dropped and
+//! logged as an error, and the connection reads on from the next line.
 //! A line that has started must keep arriving: with no new bytes for
 //! [`IngestConfig::line_progress_timeout`], the partial line is dropped and the connection
 //! closed. Idle time between lines never times out, so a connection can wait for a reply.

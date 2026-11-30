@@ -508,6 +508,10 @@ All answered.
   - The helper picks the budget from the hook name with the same rule the installer uses. Goal:
     no event is lost to a budget; the only remaining loss is an async hook cancelled because the
     session exits (Q34) or a killed process.
+  - Connect and write for async hooks are raised to 500 ms so a burst past the accept backlog
+    still delivers; if a Claude Code version runs an async-installed hook synchronously, that hook
+    can take up to 800 ms longer (400 ms more each to connect and to write) when Nakama is down or
+    saturated (2026-11-30, review of HKH-7/HKH-8).
   - Built in HKH-8.
 
 ### Q34 · Async hooks are cancelled when the session ends

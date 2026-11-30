@@ -337,6 +337,13 @@ fn sync_and_async_per_event() {
         let handler = handler(&home, event);
         let expected = !sync.contains(&event);
         assert_eq!(runs_async(event), expected, "{event}");
+        // Listed in the shared rule (Q33): a hook missing from it would be installed sync.
+        let listed = if expected {
+            nakama_schema::hooks::ASYNC_HOOKS
+        } else {
+            nakama_schema::hooks::WAITED_HOOKS
+        };
+        assert!(listed.contains(&event), "{event}");
         assert_eq!(
             handler.get("async").and_then(Value::as_bool),
             expected.then_some(true),

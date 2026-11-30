@@ -3,7 +3,10 @@
 //! Reads the hook payload from stdin (capped in time, not in size) into its field allowlist
 //! ([`payload`]), turns it into one schema event ([`mapping`]) and sends it to Nakama as one
 //! framed batch. Every failure ends the run quietly: a missing or malformed payload sends nothing,
-//! and an unreachable app is not retried.
+//! and an unreachable app is not retried beyond a full backlog ([`transport`]).
+//!
+//! The time budgets depend on the hook ([`Budgets::for_hook`], spec question Q33): short for the
+//! hooks Claude Code waits for, long for the ones it runs `async`.
 
 mod desktop;
 mod lenient;
@@ -18,22 +21,13 @@ use std::time::Duration;
 
 use nakama_schema::{Batch, ReportingTool, Timestamp};
 
-use crate::deadline::budget;
+use crate::deadline::Budgets;
 use crate::timeout::run_with_timeout;
 use crate::transport;
 
 use self::mapping::Envelope;
 use self::payload::HookPayload;
 use self::surrogates::replace_lone_surrogates;
-
-/// Longest the helper spends reading and parsing the payload. Claude Code writes it and closes
-/// stdin at once; this covers a caller that never closes it.
-///
-/// The payload's size is not capped: it can carry a tool's whole output or a written file's
-/// content twice, which the helper never forwards. It is held once as bytes, and every field
-/// outside the allowlist is skipped while parsing without being copied. The event it maps to is
-/// small whatever the payload's size, so the wire's line cap (spec question Q30) still holds.
-const STDIN_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Environment variable holding the session's inbox socket path (PRD 04 FR-6).
 ///
@@ -64,7 +58,8 @@ pub fn run(hook_name: &str) {
         // A closed stdout is Claude Code's concern; the helper still exits 0.
         let _ = stdout.write_all(NO_DECISION).and_then(|()| stdout.flush());
     }
-    let Some(payload) = read_payload() else {
+    let budgets = Budgets::for_hook(Some(hook_name));
+    let Some(payload) = read_payload(budgets.stdin) else {
         return;
     };
     let envelope = Envelope {
@@ -85,14 +80,21 @@ pub fn run(hook_name: &str) {
         return;
     };
     // Nakama may be closed, slow or stuck; the event is simply not delivered.
-    let _ = transport::send_batch(path, &Batch::from(event));
+    let _ = transport::send_batch(path, &Batch::from(event), &budgets);
 }
 
-/// Reads stdin into the payload allowlist, within [`STDIN_TIMEOUT`].
+/// Reads stdin into the payload allowlist. Stdin must close within `budget` ([`Budgets::stdin`]):
+/// Claude Code writes the payload and closes it at once; the budget covers a large payload moving
+/// through the pipe, and a caller that never closes it.
+///
+/// The payload's size is not capped: it can carry a tool's whole output or a written file's
+/// content twice, which the helper never forwards. It is held once as bytes, and every field
+/// outside the allowlist is skipped while parsing without being copied. The event it maps to is
+/// small whatever the payload's size, so the wire's line cap (spec question Q30) still holds.
 ///
 /// `None` if stdin does not close in time or is not a JSON object.
-fn read_payload() -> Option<HookPayload> {
-    let mut bytes = run_with_timeout(budget(STDIN_TIMEOUT), || {
+fn read_payload(budget: Duration) -> Option<HookPayload> {
+    let mut bytes = run_with_timeout(budget, || {
         let mut bytes = Vec::new();
         io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
     })?
