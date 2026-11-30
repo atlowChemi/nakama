@@ -1076,10 +1076,12 @@ fn an_orphaned_tool_started_from_a_session_never_gets_its_inbox() {
     let (output, _) = run(command, b"");
     assert_silent_success(&output);
     let event = single_event(&received.recv_timeout(Duration::from_secs(10)).unwrap());
-    assert!(
-        matches!(event.tool, ReportingTool::Unknown { .. }),
-        "{:?}",
-        event.tool
+    // Its parent is root-owned `launchd`, which only the short process info names.
+    assert_eq!(
+        event.tool,
+        ReportingTool::Unknown {
+            process_name: Some("launchd".into())
+        }
     );
     assert_eq!(event.inbox_socket, None);
     assert_eq!(event.host_session_id, None);

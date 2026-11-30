@@ -148,10 +148,11 @@ pub struct Process {
 }
 
 impl Process {
-    /// Process `pid`, from the process table ([`nakama_proc`]).
+    /// Process `pid`, from the process table ([`nakama_proc`]): its short info, which the kernel
+    /// gives for a process of any user, root included.
     pub fn of(pid: u32) -> Self {
         Self {
-            name: nakama_proc::info(pid).map(|info| info.name),
+            name: nakama_proc::short_info(pid).map(|info| info.name),
             path: nakama_proc::path(pid),
         }
     }

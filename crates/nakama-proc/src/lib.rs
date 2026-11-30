@@ -1,5 +1,5 @@
-//! The macOS process table, one process at a time: a process's name, parent and start time
-//! ([`info`]) and its executable path ([`path`]).
+//! The macOS process table, one process at a time: a process's name and parent ([`short_info`]),
+//! the same with its start time ([`info`]), and its executable path ([`path`]).
 //!
 //! Read with `libproc`, part of libSystem, which every macOS program links: no extra crate, no
 //! filesystem, and never `ps`, so each read is one system call of a few microseconds and safe to
@@ -7,9 +7,25 @@
 //! surface: the hook helper names an unrecognized agent with it (PRD 04 FR-13), and the backend
 //! walks a session's ancestry with it to find its launcher (PRD 03 FR-17).
 //!
+//! **Root-owned processes.** The kernel refuses [`info`] (`PROC_PIDTBSDINFO`) for a process owned
+//! by another user, root included, such as `/usr/bin/login`, which terminal apps start the shell
+//! with, or `launchd`. [`short_info`] (`PROC_PIDT_SHORTBSDINFO`) and [`path`] still answer for
+//! them, so a walk up a process's ancestry reads [`short_info`], and only a process of the same
+//! user, such as the agent itself, is read with [`info`] for its start time.
+//!
 //! Nakama runs on macOS. Elsewhere every read is `None`.
 
-/// One process, as the process table describes it.
+/// A process's name and parent: what [`short_info`] reads, for any process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortInfo {
+    /// The process name the kernel keeps: up to 16 bytes of the executable's name as it was
+    /// started (`p_comm`).
+    pub name: String,
+    /// The parent's PID.
+    pub parent: u32,
+}
+
+/// One process, as the process table describes it to its own user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
     /// The process name the kernel keeps: up to 32 bytes of the executable's name as it was
@@ -21,7 +37,16 @@ pub struct ProcessInfo {
     pub started_micros: u64,
 }
 
-/// The process `pid`: `None` if it does not exist, cannot be read, or has no UTF-8 name.
+/// The name and parent of process `pid`, whoever owns it: `None` if it does not exist, cannot be
+/// read, or has no UTF-8 name.
+#[must_use]
+pub fn short_info(pid: u32) -> Option<ShortInfo> {
+    sys::short_info(pid)
+}
+
+/// The process `pid`, with its start time: `None` if it does not exist, cannot be read (it belongs
+/// to another user, root included), or has no UTF-8 name. Use [`short_info`] when the start time
+/// is not needed.
 #[must_use]
 pub fn info(pid: u32) -> Option<ProcessInfo> {
     sys::info(pid)
@@ -37,10 +62,12 @@ pub fn path(pid: u32) -> Option<String> {
 mod sys {
     use std::ffi::c_void;
 
-    use super::ProcessInfo;
+    use super::{ProcessInfo, ShortInfo};
 
     /// `PROC_PIDTBSDINFO`: a process's `proc_bsdinfo`.
     const PROC_PIDTBSDINFO: i32 = 3;
+    /// `PROC_PIDT_SHORTBSDINFO`: a process's `proc_bsdshortinfo`.
+    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
     /// `PROC_PIDPATHINFO_MAXSIZE`: room for the longest executable path.
     const PATH_MAX_SIZE: usize = 4 * 1024;
 
@@ -74,6 +101,27 @@ mod sys {
 
     const _: () = assert!(size_of::<BsdInfo>() == 136);
 
+    /// `struct proc_bsdshortinfo` from `<sys/proc_info.h>`, 64 bytes.
+    #[repr(C)]
+    #[derive(Default)]
+    struct BsdShortInfo {
+        pid: u32,
+        ppid: u32,
+        pgid: u32,
+        status: u32,
+        comm: [u8; 16],
+        flags: u32,
+        uid: u32,
+        gid: u32,
+        ruid: u32,
+        rgid: u32,
+        svuid: u32,
+        svgid: u32,
+        rfu: u32,
+    }
+
+    const _: () = assert!(size_of::<BsdShortInfo>() == 64);
+
     #[expect(
         unsafe_code,
         reason = "libSystem's libproc: the process table with no extra crate and no `ps`"
@@ -83,25 +131,18 @@ mod sys {
         fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     }
 
+    pub fn short_info(pid: u32) -> Option<ShortInfo> {
+        let mut info = BsdShortInfo::default();
+        read(pid, PROC_PIDT_SHORTBSDINFO, &mut info)?;
+        Some(ShortInfo {
+            name: text(&info.comm)?,
+            parent: info.ppid,
+        })
+    }
+
     pub fn info(pid: u32) -> Option<ProcessInfo> {
-        let pid = i32::try_from(pid).ok()?;
         let mut info = BsdInfo::default();
-        let size = i32::try_from(size_of::<BsdInfo>()).ok()?;
-        // SAFETY: `info` is a live, writable `proc_bsdinfo` of `size` bytes, and `proc_pidinfo`
-        // writes at most `size` bytes into it. It returns how many it wrote, or 0 or less.
-        #[expect(unsafe_code, reason = "the call itself; see the SAFETY note")]
-        let written = unsafe {
-            proc_pidinfo(
-                pid,
-                PROC_PIDTBSDINFO,
-                0,
-                (&raw mut info).cast::<c_void>(),
-                size,
-            )
-        };
-        if written != size {
-            return None;
-        }
+        read(pid, PROC_PIDTBSDINFO, &mut info)?;
         let name = text(&info.name).or_else(|| text(&info.comm))?;
         Some(ProcessInfo {
             name,
@@ -126,6 +167,27 @@ mod sys {
         String::from_utf8(buffer).ok()
     }
 
+    /// Reads `flavor` of process `pid` into `out`, which must be that flavor's C struct: `None`
+    /// unless the kernel filled it whole.
+    fn read<T>(pid: u32, flavor: i32, out: &mut T) -> Option<()> {
+        let pid = i32::try_from(pid).ok()?;
+        let size = i32::try_from(size_of::<T>()).ok()?;
+        // SAFETY: `out` is a live, writable `T` of `size` bytes, and `proc_pidinfo` writes at most
+        // `size` bytes into it. It returns how many it wrote, or 0 or less. Every `T` passed here
+        // is a `#[repr(C)]` struct of integers and byte arrays, valid for any bytes written.
+        #[expect(unsafe_code, reason = "the call itself; see the SAFETY note")]
+        let written = unsafe {
+            proc_pidinfo(
+                pid,
+                flavor,
+                0,
+                std::ptr::from_mut(out).cast::<c_void>(),
+                size,
+            )
+        };
+        (written == size).then_some(())
+    }
+
     /// A NUL-padded C string, unless empty or not UTF-8.
     fn text(bytes: &[u8]) -> Option<String> {
         let end = bytes
@@ -139,7 +201,11 @@ mod sys {
 
 #[cfg(not(target_os = "macos"))]
 mod sys {
-    use super::ProcessInfo;
+    use super::{ProcessInfo, ShortInfo};
+
+    pub fn short_info(_pid: u32) -> Option<ShortInfo> {
+        None
+    }
 
     pub fn info(_pid: u32) -> Option<ProcessInfo> {
         None
@@ -177,10 +243,47 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_short_info_of_this_process() {
+        let me = short_info(std::process::id()).expect("this process");
+        let full = info(std::process::id()).expect("this process");
+        assert_eq!(me.parent, full.parent);
+        // `p_comm` (16 bytes) is a prefix of `p_name` (32).
+        assert!(
+            full.name.starts_with(&me.name),
+            "{} / {}",
+            me.name,
+            full.name
+        );
+    }
+
+    #[test]
+    fn a_root_owned_process_has_short_info_and_a_path_but_no_full_info() {
+        // `launchd`, PID 1, belongs to root.
+        let launchd = short_info(1).expect("launchd's name and parent");
+        assert_eq!(launchd.name, "launchd");
+        assert_eq!(launchd.parent, 0);
+        assert_eq!(path(1).as_deref(), Some("/sbin/launchd"));
+        if !running_as_root() {
+            assert_eq!(info(1), None);
+        }
+    }
+
+    /// Whether this test runs as root: a file it creates belongs to root.
+    fn running_as_root() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::env::temp_dir().join(format!("nakama-proc-uid-{}", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let uid = std::fs::metadata(&file).unwrap().uid();
+        let _ = std::fs::remove_file(&file);
+        uid == 0
+    }
+
+    #[test]
     fn a_missing_process_reads_as_none() {
         // Above any PID the system hands out, and above `i32::MAX`.
         for pid in [i32::MAX.unsigned_abs(), u32::MAX] {
             assert_eq!(info(pid), None, "{pid}");
+            assert_eq!(short_info(pid), None, "{pid}");
             assert_eq!(path(pid), None, "{pid}");
         }
     }
@@ -192,11 +295,12 @@ mod tests {
         let pid = std::process::id();
         let started = Instant::now();
         for _ in 0..RUNS {
+            assert!(short_info(pid).is_some());
             assert!(info(pid).is_some());
             assert!(path(pid).is_some());
         }
         let each = started.elapsed() / RUNS;
-        println!("info and path: {each:?} per pair");
+        println!("short info, info and path: {each:?} for the three");
         assert!(each < Duration::from_millis(1), "{each:?}");
     }
 }
