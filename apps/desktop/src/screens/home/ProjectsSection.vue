@@ -65,7 +65,8 @@ const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
       <p v-if="empty.note" class="projects-empty-note" data-test="projects-empty-note">
         {{ empty.note }}
       </p>
-      <!-- Temporary M1 entry point to the review screen, until onboarding (HOM-4, INS-6). -->
+      <!-- Points to Connect, the review of what Nakama adds to Claude Code's settings. Onboarding
+           (INS-6) takes over this button when it lands. -->
       <button
         v-if="connection === 'none'"
         type="button"

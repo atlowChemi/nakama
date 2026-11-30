@@ -8,6 +8,7 @@ import { resetTooltips } from '../../components/tooltip/controller';
 import { axeViolations } from '../../test-utils/axe';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import HomeScreen from './HomeScreen.vue';
+import type { ConnectionState } from './projects';
 import { dayStartUs } from './summary';
 
 let listed: SessionSummary[] = [];
@@ -28,10 +29,25 @@ function mockBackend(): void {
   );
 }
 
-/** Home inside a `<main>`, as the shell renders it, so axe can check landmarks (`region`). */
-const Page = defineComponent({ render: () => h('main', [h(HomeScreen)]) });
+let connects = 0;
 
-async function render(): Promise<VueWrapper> {
+let connection: ConnectionState = 'connected';
+
+/** Home inside a `<main>`, as the shell renders it, so axe can check landmarks (`region`). */
+const Page = defineComponent({
+  render: () =>
+    h('main', [
+      h(HomeScreen, {
+        connection,
+        onConnect: () => {
+          connects += 1;
+        },
+      }),
+    ]),
+});
+
+async function render(state: ConnectionState = 'connected'): Promise<VueWrapper> {
+  connection = state;
   wrapper = mount(Page, { attachTo: document.body });
   await flushPromises();
   return wrapper;
@@ -213,6 +229,141 @@ describe('HomeScreen header and counts', () => {
   it('has no accessibility violations in either theme, landmarks included', async () => {
     mockBackend();
     await render();
+    vi.useRealTimers();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+});
+
+/** What Home shows besides its title: the line, the counts, the Projects empty state. */
+function shown(view: VueWrapper) {
+  const empty = view.find('[data-test="projects-empty"]');
+  return {
+    line: view.find('[data-test="home-line"]').exists() ? line(view) : null,
+    counts: view.find('[data-test="summary-counts"]').exists(),
+    empty: empty.exists() ? empty.find('.projects-empty-title').text() : null,
+    connect: view.find('[data-test="connect-claude-code"]').exists(),
+    projects: view.findAll('[data-test="project-name"]').map((name) => name.text()),
+  };
+}
+
+/** Every heading on the page: later sections must be absent, not empty boxes (AC-4). */
+const headings = (view: VueWrapper) =>
+  view.findAll('h1, h2, h3').map((heading) => `${heading.element.tagName} ${heading.text()}`);
+
+describe('HomeScreen empty states (HOM-4)', () => {
+  beforeEach(() => {
+    listCalls = 0;
+    connects = 0;
+    vi.useFakeTimers({ now: NOW_MS, toFake: ['Date', 'setInterval', 'clearInterval'] });
+  });
+
+  afterEach(() => {
+    resetTooltips();
+    wrapper?.unmount();
+    wrapper = null;
+    clearMocks();
+    vi.useRealTimers();
+  });
+
+  it('nothing connected: points to Connect, with no counts', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render('none');
+    expect(shown(view)).toEqual({
+      line: null,
+      counts: false,
+      empty: 'Nothing connected',
+      connect: true,
+      projects: [],
+    });
+    await view.find('[data-test="connect-claude-code"]').trigger('click');
+    expect(connects).toBe(1);
+    expect(headings(view)).toEqual(['H1 Home', 'H2 Projects']);
+  });
+
+  it('no sessions yet: says where they come from, with no counts', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render('connected');
+    expect(shown(view)).toEqual({
+      line: null,
+      counts: false,
+      empty: 'No sessions yet',
+      connect: false,
+      projects: [],
+    });
+    expect(view.find('[data-test="projects-empty-note"]').exists()).toBe(false);
+  });
+
+  it('no sessions yet, connection unknown: does not promise sessions', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render('unknown');
+    expect(shown(view).empty).toBe('No sessions yet');
+    expect(view.find('[data-test="projects-empty-note"]').text()).toBe(
+      'They appear once Claude Code is connected to Nakama.',
+    );
+  });
+
+  it('nothing needs you: says so in the line and on a calm Needs you card', async () => {
+    listed = fixture().filter((session) => session.status !== 'needs_you');
+    mockBackend();
+    const view = await render();
+    expect(line(view)).toBe('Nothing needs you · 3 working · 3 idle, across 4 projects');
+    expect(card(view, 'needs-you')).toEqual({
+      label: 'Needs you',
+      figure: '0',
+      sub: 'Nothing waiting',
+    });
+    expect(view.find('[data-test="count-needs-you"]').classes()).not.toContain('count--alert');
+  });
+
+  it('no projects: every session has left Home, so the counts stay and Projects says why', async () => {
+    listed = [summary('old', { status: 'ended', status_since: agoUs(2 * 3600) })];
+    mockBackend();
+    const view = await render();
+    expect(shown(view)).toEqual({
+      line: 'No live sessions',
+      counts: true,
+      empty: 'No recent sessions',
+      connect: false,
+      projects: [],
+    });
+  });
+
+  it('shows sessions as usual when they exist but nothing is connected any more', async () => {
+    listed = fixture();
+    mockBackend();
+    const view = await render('none');
+    expect(shown(view).empty).toBeNull();
+    expect(shown(view).projects).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
+  });
+
+  it('leaves the empty state as soon as a session starts (AC-3)', async () => {
+    listed = [];
+    mockBackend();
+    const view = await render();
+    await events.sessionsChanged.emit({
+      sessions: [summary('first', { status: 'working', status_since: agoUs(0) })],
+    });
+    await flushPromises();
+    expect(shown(view)).toMatchObject({
+      line: 'Nothing needs you · 1 working, across 1 project',
+      counts: true,
+      empty: null,
+      projects: ['alpha'],
+    });
+  });
+
+  it.each([
+    ['nothing connected', 'none', []],
+    ['no sessions yet', 'connected', []],
+    ['connection unknown', 'unknown', []],
+    ['no projects', 'connected', [summary('old', { status: 'ended', status_since: agoUs(7200) })]],
+  ] as const)('has no accessibility violations in either theme: %s', async (_, state, sessions) => {
+    listed = [...sessions];
+    mockBackend();
+    await render(state);
     vi.useRealTimers();
     expect(await axeViolations(document.body)).toEqual([]);
   });
