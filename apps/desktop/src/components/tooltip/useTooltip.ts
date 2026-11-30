@@ -89,9 +89,19 @@ export function useTooltip(
     floating.style.top = `${y}px`;
   }
 
+  // Why it is open: the pointer is over the trigger or the tooltip, or focus is on the trigger.
+  // It closes only when neither holds (WCAG 1.4.13): a pointer passing over a focused trigger
+  // does not close its tooltip, nor does focus leaving one the pointer still rests on.
+  let hovered = false;
+  let focused = false;
+
   const handle: OpenTooltip = {
     close: () => {
       hide();
+    },
+    wantsOpen: () => focused,
+    reopen: () => {
+      show();
     },
   };
 
@@ -118,12 +128,6 @@ export function useTooltip(
     if (tooltip.value) setShown(tooltip.value, false);
     release(handle);
   }
-
-  // Why it is open: the pointer is over the trigger or the tooltip, or focus is on the trigger.
-  // It closes only when neither holds (WCAG 1.4.13): a pointer passing over a focused trigger
-  // does not close its tooltip, nor does focus leaving one the pointer still rests on.
-  let hovered = false;
-  let focused = false;
 
   function scheduleShow(): void {
     clearTimeout(hideTimer);

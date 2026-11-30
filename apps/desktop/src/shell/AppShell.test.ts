@@ -10,7 +10,13 @@ import { summary } from '../screens/home/fixtures';
 import { setTheme } from '../styles/theme';
 import { mountApp } from '../test-utils/app';
 import { axeViolations } from '../test-utils/axe';
-import { fakeTooltipTimers, hover, openTooltipText, unhover } from '../test-utils/tooltip';
+import {
+  fakeTooltipTimers,
+  hover,
+  openTooltipText,
+  setTruncated,
+  unhover,
+} from '../test-utils/tooltip';
 import { sessionPath } from './router';
 import { startShell } from './startup';
 import { STORAGE_KEYS } from './storage';
@@ -134,6 +140,47 @@ describe('the window shell', () => {
       expect(await axeViolations(document.body)).toEqual([]);
     },
   );
+
+  it('moves between screens after Home showed tooltips, and every screen renders', async () => {
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent): void => {
+      errors.push(event.error);
+    };
+    window.addEventListener('error', onError);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      mockBackend('connected', [
+        summary('long', { status: 'needs_you', title: 'A long title '.repeat(12) }),
+        summary('b', { status: 'working' }),
+      ]);
+      const { wrapper: view } = await render();
+      fakeTooltipTimers();
+      const title = view.find('[data-test="session-title"]').element;
+      setTruncated(title, true);
+      hover(title);
+      expect(openTooltipText()).toContain('A long title');
+      vi.useRealTimers();
+
+      for (const [link, h1] of [
+        ['nav-summary', 'Summary'],
+        ['nav-settings', 'Settings'],
+        ['nav-home', 'Home'],
+        ['nav-stats', 'Stats'],
+        ['nav-home', 'Home'],
+      ] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- one navigation after the other
+        await view.find(`[data-test="${link}"]`).trigger('click');
+        // oxlint-disable-next-line no-await-in-loop -- one navigation after the other
+        await flushPromises();
+        expect(heading(view)).toBe(h1);
+      }
+      expect(errors).toEqual([]);
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('error', onError);
+      logged.mockRestore();
+    }
+  });
 
   it('says what is coming on the screens later plans build', async () => {
     mockBackend();
@@ -325,6 +372,19 @@ describe('the window shell', () => {
     expect(view.find('[data-test="needs-you-badge"]').attributes('data-count')).toBe('2');
     expect(computeAccessibleName(view.find('[data-test="nav-home"]').element)).toBe(
       'Home, 2 sessions need you',
+    );
+  });
+
+  it('caps the badge at 99+, while the name keeps the exact count', async () => {
+    mockBackend(
+      'connected',
+      Array.from({ length: 122 }, (_, index) => summary(`n${index}`, { status: 'needs_you' })),
+    );
+    const { wrapper: view } = await render('/stats');
+
+    expect(view.find('[data-test="needs-you-badge"]').attributes('data-count')).toBe('99+');
+    expect(computeAccessibleName(view.find('[data-test="nav-home"]').element)).toBe(
+      'Home, 122 sessions need you',
     );
   });
 

@@ -24,6 +24,8 @@ const { disconnecting } = navigation;
     </div>
     <main class="shell-main">
       <RouterView />
+      <!-- Tooltips of the screens: outside RouterView, so changing screens never touches them. -->
+      <div data-tooltip-layer></div>
     </main>
   </div>
   <DisconnectDialog

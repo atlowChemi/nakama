@@ -173,6 +173,11 @@ button[aria-disabled='true'] {
   outline: none;
 }
 
+/* Holds only tooltips (see tooltipHost): no box of its own, so it never adds a gap or a row. */
+[data-tooltip-layer] {
+  display: contents;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

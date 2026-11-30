@@ -241,6 +241,26 @@ describe('Tooltip', () => {
     expect(openTooltipText()).toBeNull();
   });
 
+  it('comes back on the focused item after the pointer visits another', async () => {
+    await render([ICON, SAVE]);
+    button('icon').focus();
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    expect(openTooltipText()).toBe('Usage');
+
+    button('save').dispatchEvent(new Event('pointerenter'));
+    expect(openTooltipText()).toBe('Saves a copy first');
+    button('save').dispatchEvent(new Event('pointerleave'));
+    vi.advanceTimersByTime(HIDE_GRACE_MS);
+    expect(openTooltipText()).toBe('Usage');
+
+    // Not after Esc, which dismisses: nothing returns in place of what it closed.
+    button('save').dispatchEvent(new Event('pointerenter'));
+    button('save').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(openTooltipText()).toBeNull();
+  });
+
   it('stays open under the pointer when focus moves away', async () => {
     await render([ICON]);
     button('icon').focus();
@@ -308,7 +328,11 @@ describe('Tooltip', () => {
   it('lives in the landmark of its trigger, outside the trigger', async () => {
     await render([ICON]);
     const tip = document.querySelector('[data-test="tooltip"]');
-    expect(tip?.parentElement?.tagName).toBe('MAIN');
+    // In a layer of its own at the end of the landmark, never among the landmark's own children.
+    const layer = tip?.parentElement;
+    expect(layer?.hasAttribute('data-tooltip-layer')).toBe(true);
+    expect(layer?.parentElement?.tagName).toBe('MAIN');
+    expect(layer?.parentElement?.lastElementChild).toBe(layer);
     expect(button('icon').contains(tip)).toBe(false);
   });
 

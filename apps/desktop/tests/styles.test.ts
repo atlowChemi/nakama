@@ -72,6 +72,16 @@ describe('rules only a browser applies', () => {
     );
   });
 
+  it('never clips a sidebar row, so the badge stays whole; only the label is clipped', () => {
+    const css = styleOf(SOURCES.sidebar);
+    expect(rule(css, '.nav-link')).not.toContain('overflow:hidden');
+    expect(rule(css, '.nav-label')).toContain('overflow:hidden');
+  });
+
+  it('draws the badge from its capped data-count', () => {
+    expect(rule(styleOf(SOURCES.sidebar), '.badge::after')).toContain('content:attr(data-count)');
+  });
+
   it('gives the 36 px appearance segments a 44 px hit area (Q31)', () => {
     const input = rule(styleOf(SOURCES.appearance), '.segment-input');
     // A native radio ignores insets; only an explicit size stretches it.

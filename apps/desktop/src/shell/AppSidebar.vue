@@ -192,6 +192,8 @@ function nameOf(section: string, label: string): string {
         </li>
       </ul>
     </div>
+    <!-- The sidebar's tooltips (the rail's names): see tooltipHost. -->
+    <div data-tooltip-layer></div>
   </nav>
 </template>
 
@@ -311,11 +313,15 @@ function nameOf(section: string, label: string): string {
   content: attr(data-count);
 }
 
-/* On the icon's corner: from x = 12 + 16 = 28, even "99+" (37 px in WebKit) ends at 65, clear of
-   the rail's 1 px border at 67. Same size as expanded, so only its position moves. */
+/* On the icon's top-right corner, a size smaller, so the icon stays recognisable: it overlaps
+   only the icon's corner. From x = 12 + 22 = 34, even "99+" (about 27 px) ends by 61, clear of
+   the rail's 1 px border at 67. */
 .sidebar--rail .badge {
-  top: 2px;
-  left: 16px;
+  top: -2px;
+  left: 22px;
+  min-width: 18px;
+  padding: 0 4px;
+  font-size: var(--text-2xs);
   transform: none;
 }
 
@@ -393,7 +399,9 @@ function nameOf(section: string, label: string): string {
     transition:
       left var(--duration-base) var(--ease-standard),
       top var(--duration-base) var(--ease-standard),
-      transform var(--duration-base) var(--ease-standard);
+      transform var(--duration-base) var(--ease-standard),
+      padding var(--duration-base) var(--ease-standard),
+      font-size var(--duration-base) var(--ease-standard);
   }
 }
 </style>
