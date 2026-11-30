@@ -411,6 +411,10 @@ describe('worktreeLabel', () => {
   });
 });
 
+/** The title of an untitled session whose latest prompt preview is `preview`. */
+const injected = (preview: string) =>
+  sessionTitle(summary('i', { title: null, last_prompt_preview: preview }));
+
 describe('sessionTitle', () => {
   it("uses the resolved title (custom, else Desktop's), then the last prompt, then a placeholder", () => {
     // The backend resolves `title`: a custom title, else Claude Desktop's title for the session.
@@ -443,6 +447,22 @@ describe('sessionTitle', () => {
     );
     // Naming it (`/rename`) wins over any prompt.
     expect(sessionTitle({ ...first, title: 'Project folder fix' })).toBe('Project folder fix');
+  });
+
+  it('skips blocks an app injected ahead of the prompt', () => {
+    expect(
+      injected('<system-reminder>\nLinked sessions now\n</system-reminder>\nFix login bug'),
+    ).toBe('Fix login bug');
+    // Nothing but blocks: the next title source.
+    expect(injected('<system-reminder>a</system-reminder> <command-name>b</command-name>')).toBe(
+      'Untitled session',
+    );
+    // A stored preview cut off inside a leading block: the next title source too.
+    const cutOff = '<system-reminder>\n## The user forked this session from ';
+    expect(injected(`${cutOff}${'x'.repeat(499 - cutOff.length)}…`)).toBe('Untitled session');
+    // A tag the user wrote is theirs, even at the start.
+    expect(injected('Fix <b>login</b> bug')).toBe('Fix <b>login</b> bug');
+    expect(injected('<br> tags render wrong in Safari')).toBe('<br> tags render wrong in Safari');
   });
 });
 

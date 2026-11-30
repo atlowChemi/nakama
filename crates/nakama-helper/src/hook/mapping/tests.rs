@@ -710,3 +710,27 @@ fn a_crafted_name_never_links_another_session() {
     .unwrap();
     assert_eq!(child_of(&event).unwrap().host_session_id, CHILD);
 }
+
+#[test]
+fn prompt_preview_skips_injected_blocks() {
+    let preview = |prompt: &str| {
+        let event = map_json(
+            "UserPromptSubmit",
+            &json!({"session_id": "s", "prompt": prompt}),
+        )
+        .unwrap();
+        let EventBody::TurnStarted(body) = event.body else {
+            panic!("{event:?}");
+        };
+        body.prompt_preview
+    };
+    assert_eq!(
+        preview(
+            "<system-reminder>\nThe user forked this session\n</system-reminder>\nFix login bug"
+        )
+        .as_deref(),
+        Some("Fix login bug")
+    );
+    // Nothing but injected blocks: the turn still starts, without a preview.
+    assert_eq!(preview("<system-reminder>status</system-reminder>"), None);
+}

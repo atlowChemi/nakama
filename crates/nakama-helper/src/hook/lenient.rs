@@ -29,11 +29,13 @@ pub fn first_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<S
     deserializer.deserialize_any(Text(Shape::FirstLine))
 }
 
-/// The prompt preview: the text cut to [`PROMPT_PREVIEW_CHARS`].
+/// The prompt preview: the text after any leading app-injected blocks
+/// ([`strip_leading_blocks`]), cut to [`PROMPT_PREVIEW_CHARS`]. A prompt made only of such blocks
+/// has no preview, so Home falls back to its next title source.
 pub fn prompt_preview<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    deserializer.deserialize_any(Text(Shape::Preview(PROMPT_PREVIEW_CHARS)))
+    deserializer.deserialize_any(Text(Shape::Prompt(PROMPT_PREVIEW_CHARS)))
 }
 
 /// The last message preview: the text cut to [`LAST_MESSAGE_PREVIEW_CHARS`].
@@ -63,6 +65,58 @@ where
     deserializer.deserialize_any(Object(PhantomData))
 }
 
+/// `text` without the blocks an app or another session injects ahead of the user's words, such as
+/// `<system-reminder>…</system-reminder>`: each leading `<tag>…</tag>` whose tag is made of
+/// `[a-z0-9_-]` and contains `-` or `_` (as every harness tag does, and no HTML element), several
+/// in a row with whitespace between them, and the whitespace around what remains
+/// ([`is_space`]). Stops at the first thing that is not such a block (an unclosed tag, an HTML tag
+/// such as `<b>`, other text), so the user's own text is kept.
+///
+/// Home strips stored previews the same way (`promptPreview.ts`); keep the two in step.
+pub fn strip_leading_blocks(text: &str) -> &str {
+    let mut rest = text.trim_start_matches(is_space);
+    while let Some(after) = strip_block(rest) {
+        rest = after.trim_start_matches(is_space);
+    }
+    rest.trim_end_matches(is_space)
+}
+
+/// Whitespace around injected blocks: Unicode white space and the byte order mark, as JavaScript's
+/// `\s` with U+0085 added, so the helper and Home agree.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// Whether `tag` names an injected block: `[a-z0-9_-]+` with a `-` or `_`.
+fn is_block_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+        && tag.bytes().any(|b| matches!(b, b'_' | b'-'))
+}
+
+/// The text after one `<tag>…</tag>` block at the start of `text`, or `None` when it starts with
+/// no complete block.
+fn strip_block(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('<')?;
+    let end = inner.find('>')?;
+    let tag = &inner[..end];
+    if !is_block_tag(tag) {
+        return None;
+    }
+    let mut body = &inner[end + 1..];
+    // The first `</tag>`, found without building the closing tag.
+    loop {
+        let at = body.find("</")?;
+        let after = &body[at + 2..];
+        if let Some(rest) = after.strip_prefix(tag).and_then(|r| r.strip_prefix('>')) {
+            return Some(rest);
+        }
+        body = after;
+    }
+}
+
 /// What ends a line for [`first_line`]: carriage return and line feed (so `\r` alone, as in
 /// `echo a\rcurl …`, ends one too) and the Unicode line and paragraph separators.
 const LINE_BREAKS: [char; 4] = ['\r', '\n', '\u{2028}', '\u{2029}'];
@@ -73,10 +127,15 @@ enum Shape {
     Full,
     FirstLine,
     Preview(usize),
+    /// A preview of the text after its leading injected blocks ([`strip_leading_blocks`]).
+    Prompt(usize),
 }
 
 impl Shape {
     fn apply(self, text: &str) -> Option<String> {
+        if let Self::Prompt(max_chars) = self {
+            return Self::Preview(max_chars).apply(strip_leading_blocks(text));
+        }
         if text.trim().is_empty() {
             return None;
         }
@@ -94,7 +153,9 @@ impl Shape {
                     first.to_owned()
                 }
             }
-            Self::Preview(max_chars) => truncate_chars(text.trim(), max_chars),
+            Self::Preview(max_chars) | Self::Prompt(max_chars) => {
+                truncate_chars(text.trim(), max_chars)
+            }
         })
     }
 }
@@ -380,6 +441,88 @@ mod tests {
             read(r#"{"preview": "\n short \n"}"#).preview.unwrap(),
             "short"
         );
+    }
+
+    #[test]
+    fn preview_skips_leading_injected_blocks() {
+        let preview =
+            |prompt: &str| read(&serde_json::json!({ "preview": prompt }).to_string()).preview;
+        // A plain prompt is unchanged.
+        assert_eq!(preview("Fix login bug").as_deref(), Some("Fix login bug"));
+        // One leading block, then the user's text.
+        assert_eq!(
+            preview("<system-reminder>\nLinked sessions now\n</system-reminder>\nFix login bug")
+                .as_deref(),
+            Some("Fix login bug")
+        );
+        // Several blocks, with whitespace or nothing between them.
+        assert_eq!(
+            preview(" <system-reminder>a</system-reminder>\n\n<local-command-stdout>b</local-command-stdout><ide_selection>c</ide_selection>  Fix login bug ")
+                .as_deref(),
+            Some("Fix login bug")
+        );
+        // Only blocks: no preview.
+        assert_eq!(
+            preview("<system-reminder>a</system-reminder>\n<command-name>b</command-name>\n"),
+            None
+        );
+        // The first closing tag of the same name closes a block, whatever it holds.
+        assert_eq!(
+            preview("<system-reminder>a <b>b</b> </system-x></system-reminder> Fix login bug")
+                .as_deref(),
+            Some("Fix login bug")
+        );
+        // An unclosed tag is kept as it is: the helper sees the whole prompt.
+        assert_eq!(
+            preview("<system-reminder> Fix login bug").as_deref(),
+            Some("<system-reminder> Fix login bug")
+        );
+        // A closing tag of another name does not close the block.
+        assert_eq!(
+            preview("<system-reminder>x</system-other> Fix login bug").as_deref(),
+            Some("<system-reminder>x</system-other> Fix login bug")
+        );
+        // HTML the user wrote: no element name has `-` or `_`.
+        assert_eq!(
+            preview("<b>Important</b>: run the tests").as_deref(),
+            Some("<b>Important</b>: run the tests")
+        );
+        assert_eq!(
+            preview("<br> tags render wrong in Safari").as_deref(),
+            Some("<br> tags render wrong in Safari")
+        );
+        // A block after the user's text, and a tag the pattern does not cover.
+        assert_eq!(
+            preview("Fix <system-reminder>a</system-reminder> bug").as_deref(),
+            Some("Fix <system-reminder>a</system-reminder> bug")
+        );
+        assert_eq!(
+            preview("<System-Reminder>a</System-Reminder> Fix login bug").as_deref(),
+            Some("<System-Reminder>a</System-Reminder> Fix login bug")
+        );
+    }
+
+    #[test]
+    fn injected_blocks_and_the_byte_order_mark_are_trimmed_like_on_home() {
+        // JavaScript's `\s` includes U+FEFF and Rust's white space includes U+0085: both go.
+        assert_eq!(
+            strip_leading_blocks(
+                "\u{feff}\u{85} <system-reminder>a</system-reminder>\u{feff}Fix login bug\u{feff}\u{85}"
+            ),
+            "Fix login bug"
+        );
+        assert_eq!(strip_leading_blocks("\u{feff}"), "");
+    }
+
+    #[test]
+    fn preview_is_cut_after_the_blocks_are_stripped() {
+        let long = "é".repeat(PROMPT_PREVIEW_CHARS * 2);
+        let block = format!("<system-reminder>{}</system-reminder>", "x".repeat(1_000));
+        let preview = read(&format!(r#"{{"preview": "{block} {long}"}}"#))
+            .preview
+            .unwrap();
+        assert_eq!(preview.chars().count(), PROMPT_PREVIEW_CHARS);
+        assert!(preview.starts_with('é'));
     }
 
     #[test]

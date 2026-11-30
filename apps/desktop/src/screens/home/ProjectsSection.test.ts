@@ -1,5 +1,6 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { events, type SessionSummary } from '../../bindings';
@@ -42,6 +43,37 @@ function rowTexts(view: VueWrapper): { title: string; meta: string; time: string
     meta: row.find('[data-test="session-meta"]').text(),
     time: row.find('[data-test="session-time"] [aria-hidden="true"]').text(),
   }));
+}
+
+/** The project cards in DOM order, each with its name and the grid rows it spans. */
+function gridCards(view: VueWrapper): { name: string; span: string }[] {
+  const grid = view.find('[data-test="projects-grid"]').element;
+  return Array.from(grid.children, (card) => ({
+    name: card.querySelector('[data-test="project-name"]')?.textContent?.trim() ?? '',
+    span: card instanceof HTMLElement ? card.style.getPropertyValue('grid-row-end') : '',
+  }));
+}
+
+/** `sessions` as ended two days ago: their projects leave Home, and their cards go. */
+const endedLongAgo = (sessions: readonly SessionSummary[]): SessionSummary[] =>
+  sessions.map((session) => ({
+    ...session,
+    status: 'ended',
+    status_since: agoUs(2 * 24 * 60 * 60),
+  }));
+const inFolder = (dir: string) =>
+  fixture().filter((session) => (session.project_dir ?? session.start_cwd) === dir);
+/** A session in a new project, `/srv/delta`. */
+const delta = () => summary('new', { ...folder('/srv/delta'), title: 'Fix login bug' });
+
+/** Makes `element` cut its text off, or not, as layout would, then moves the pointer over it. */
+function hover(element: Element, truncated: boolean): void {
+  Object.defineProperty(element, 'clientWidth', { configurable: true, value: 100 });
+  Object.defineProperty(element, 'scrollWidth', {
+    configurable: true,
+    value: truncated ? 300 : 100,
+  });
+  element.dispatchEvent(new Event('pointerenter'));
 }
 
 describe('ProjectsSection', () => {
@@ -463,6 +495,354 @@ describe('ProjectsSection', () => {
       listed = linked();
       mockBackend();
       const view = await render();
+      vi.useRealTimers();
+
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    });
+  });
+
+  describe('masonry layout', () => {
+    /** A ResizeObserver that reports the heights a test gives it. */
+    class FakeResizeObserver {
+      static latest: FakeResizeObserver | null = null;
+      readonly observed = new Set<Element>();
+      disconnected = false;
+
+      constructor(private readonly callback: ResizeObserverCallback) {
+        FakeResizeObserver.latest = this;
+      }
+
+      observe(target: Element): void {
+        this.observed.add(target);
+      }
+
+      unobserve(target: Element): void {
+        this.observed.delete(target);
+      }
+
+      disconnect(): void {
+        this.observed.clear();
+        this.disconnected = true;
+      }
+
+      /** Reports every observed element at the height `heightOf` gives it. */
+      report(heightOf: (target: Element) => number): void {
+        const entries = [...this.observed].map((target) => {
+          const blockSize = heightOf(target);
+          const size = { blockSize, inlineSize: 400 };
+          return {
+            target,
+            borderBoxSize: [size],
+            contentBoxSize: [size],
+            devicePixelContentBoxSize: [size],
+            contentRect: new DOMRect(0, 0, 400, blockSize),
+          };
+        });
+        this.callback(entries, this);
+      }
+    }
+
+    /** Animation frames run only when a test asks, so it sees the layout before and after. */
+    let frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    function runFrames(): void {
+      const due = [...frames.values()];
+      frames = new Map();
+      for (const callback of due) callback(0);
+    }
+
+    function observer(): FakeResizeObserver {
+      const latest = FakeResizeObserver.latest;
+      if (!latest) throw new Error('no ResizeObserver was created');
+      return latest;
+    }
+
+    /** Each card's height, by project name: what the observer reports and what layout measures. */
+    let heights: Record<string, number> = {};
+    const heightOf = (card: Element): number =>
+      heights[card.querySelector('[data-test="project-name"]')?.textContent?.trim() ?? ''] ?? 0;
+
+    beforeEach(() => {
+      FakeResizeObserver.latest = null;
+      frames = new Map();
+      heights = { alpha: 300, beta: 120, gamma: 60, 'No project folder': 90 };
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        nextFrame += 1;
+        frames.set(nextFrame, callback);
+        return nextFrame;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+      // Cards the observer has not reported on yet are measured.
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return new DOMRect(0, 0, 400, heightOf(this));
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    /** The spans of alpha, beta, gamma and No project folder at their usual heights. */
+    const USUAL_SPANS = ['span 312', 'span 132', 'span 72', 'span 102'];
+
+    it('spans each card over its height and the gap below it, in 1 px rows', async () => {
+      mockBackend();
+      const view = await render();
+      const grid = view.find('[data-test="projects-grid"]');
+
+      // Before the first layout the grid is an ordinary one, so cards cannot overlap.
+      expect(grid.classes()).not.toContain('is-masonry');
+      expect(gridCards(view).map((card) => card.span)).toEqual(['', '', '', '']);
+
+      // The first layout runs in the frame before the first paint.
+      expect(frames.size).toBe(1);
+      runFrames();
+      await flushPromises();
+      expect(grid.classes()).toContain('is-masonry');
+      // 1 px rows and a 12 px gap: ceil(height + 12).
+      expect(gridCards(view)).toEqual([
+        { name: 'alpha', span: 'span 312' },
+        { name: 'beta', span: 'span 132' },
+        { name: 'gamma', span: 'span 72' },
+        { name: 'No project folder', span: 'span 102' },
+      ]);
+    });
+
+    it('lays out at once when the observer reports, without waiting for a frame', async () => {
+      mockBackend();
+      const view = await render();
+      runFrames();
+
+      // A row wraps or is added: the card grows. Its new span is written before the next paint.
+      heights.gamma = 200.5;
+      observer().report(heightOf);
+      expect(gridCards(view).find((card) => card.name === 'gamma')?.span).toBe('span 213');
+      expect(frames.size).toBe(0);
+
+      // A report also takes over a frame already requested.
+      await events.sessionsChanged.emit({ sessions: [delta()] });
+      await flushPromises();
+      expect(frames.size).toBe(1);
+      observer().report(heightOf);
+      expect(frames.size).toBe(0);
+    });
+
+    it('observes cards as they come, and stops observing them as they go', async () => {
+      mockBackend();
+      const view = await render();
+      runFrames();
+      expect(observer().observed.size).toBe(4);
+
+      heights.delta = 44;
+      await events.sessionsChanged.emit({ sessions: [delta()] });
+      await flushPromises();
+      runFrames();
+      expect(gridCards(view).find((card) => card.name === 'delta')?.span).toBe('span 56');
+      expect(observer().observed.size).toBe(5);
+
+      const gamma = view
+        .findAll('[data-test="project"]')
+        .find((card) => card.find('[data-test="project-name"]').text() === 'gamma')?.element;
+      await events.sessionsChanged.emit({ sessions: endedLongAgo(inFolder('/srv/gamma')) });
+      await flushPromises();
+      expect(gridCards(view).map((card) => card.name)).not.toContain('gamma');
+      expect(gamma && observer().observed.has(gamma)).toBe(false);
+      expect(observer().observed.size).toBe(4);
+    });
+
+    it('starts over as an ordinary grid when the cards come back', async () => {
+      mockBackend();
+      const view = await render();
+      runFrames();
+      await flushPromises();
+      expect(view.find('[data-test="projects-grid"]').classes()).toContain('is-masonry');
+
+      await events.sessionsChanged.emit({ sessions: endedLongAgo(fixture()) });
+      await flushPromises();
+      expect(view.find('[data-test="projects-grid"]').exists()).toBe(false);
+
+      await events.sessionsChanged.emit({ sessions: fixture() });
+      await flushPromises();
+      // A new grid: unmeasured, so not masonry until its first layout.
+      expect(view.find('[data-test="projects-grid"]').classes()).not.toContain('is-masonry');
+      runFrames();
+      await flushPromises();
+      expect(view.find('[data-test="projects-grid"]').classes()).toContain('is-masonry');
+      expect(gridCards(view).map((card) => card.span)).toEqual(USUAL_SPANS);
+    });
+
+    it('stops observing when the section unmounts', async () => {
+      mockBackend();
+      const view = await render();
+      runFrames();
+      await events.sessionsChanged.emit({ sessions: [delta()] });
+      await flushPromises();
+      expect(frames.size).toBe(1);
+
+      const resizes = observer();
+      view.unmount();
+      wrapper = null;
+      expect(resizes.disconnected).toBe(true);
+      // The frame it had requested is cancelled.
+      expect(frames.size).toBe(0);
+    });
+
+    it('keeps the cards in alphabetical DOM order, so Tab and screen readers follow it', async () => {
+      // Uneven heights: a masonry library that moved cards to the shortest column would reorder.
+      heights = { alpha: 40, beta: 400, gamma: 40, 'No project folder': 40 };
+      mockBackend();
+      const view = await render();
+      const grid = view.find('[data-test="projects-grid"]').element;
+      const before = [...grid.children];
+
+      runFrames();
+      observer().report(heightOf);
+
+      // The same elements, in the same order: nothing was moved.
+      const after = [...grid.children];
+      expect(after).toHaveLength(before.length);
+      for (const [index, card] of after.entries()) expect(card).toBe(before[index]);
+      expect(gridCards(view).map((card) => card.name)).toEqual([
+        'alpha',
+        'beta',
+        'gamma',
+        'No project folder',
+      ]);
+      // A span is the only thing set on a card: none is placed on a row or column, or reordered.
+      for (const card of after) {
+        if (!(card instanceof HTMLElement)) throw new TypeError('a card is not an element');
+        const set = Array.from({ length: card.style.length }, (_, i) => card.style.item(i));
+        expect(set).toEqual(['grid-row-end']);
+        expect(card.style.getPropertyValue('grid-row-end')).toMatch(/^span \d+$/);
+      }
+      // So keyboard focus still moves through the cards alphabetically.
+      const projectOfRow = [...rootElement(view).querySelectorAll('[data-test="session-row"]')].map(
+        (row) => row.closest('[data-test="project"]')?.querySelector('h3')?.textContent?.trim(),
+      );
+      expect([...new Set(projectOfRow)]).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
+    });
+
+    it('has no accessibility violations in either theme once laid out', async () => {
+      mockBackend();
+      const view = await render();
+      runFrames();
+      vi.useRealTimers();
+
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    });
+  });
+
+  describe('text cut off with an ellipsis', () => {
+    const longPath = `${HOME}/work/${'a-very-long-folder-name-'.repeat(4)}app`;
+    const longTitle = `Fix login bug ${'and the session timeout '.repeat(6)}`.trim();
+    const longCommand = `pnpm test ${'--filter app '.repeat(10)}`.trim();
+    const parentTitle = `Plan the release ${'and its notes '.repeat(6)}`.trim();
+
+    function long(): SessionSummary[] {
+      return [
+        summary('lead', { ...folder('/srv/other'), title: parentTitle }),
+        summary('long', {
+          ...folder(longPath),
+          title: longTitle,
+          parent: key('lead'),
+          status: 'working',
+          running_tool: { tool_name: 'Bash', summary: longCommand, since: agoUs(5) },
+        }),
+      ];
+    }
+
+    /** The long session's row. */
+    async function longRow(): Promise<VueWrapper> {
+      listed = long();
+      mockBackend();
+      const view = await render();
+      return view;
+    }
+
+    function rowOf(view: VueWrapper) {
+      const row = view
+        .findAll('[data-test="session-row"]')
+        .find((link) => link.find('[data-test="session-title"]').text() === longTitle);
+      if (!row) throw new Error('no row for the long session');
+      return row;
+    }
+
+    it('shows the full text on hover when it is cut off', async () => {
+      const view = await longRow();
+      const row = rowOf(view);
+      const title = row.find('[data-test="session-title"]');
+      const meta = row.find('[data-test="session-meta-line"]');
+      const origin = row.find('[data-test="session-started-from"]');
+
+      for (const part of [title, meta, origin]) hover(part.element, true);
+      expect(title.attributes('title')).toBe(longTitle);
+      expect(meta.attributes('title')).toBe(`Bash · ${longCommand}`);
+      expect(origin.attributes('title')).toBe(`Started from ${parentTitle}`);
+      expect(origin.text()).toBe(`Started from ${parentTitle}`);
+
+      // The path keeps its tooltip; the name wraps rather than cuts off, so it has none.
+      const card = view
+        .findAll('[data-test="project"]')
+        .find((project) => project.find('[data-test="session-title"]').text() === longTitle);
+      expect(card?.find('[data-test="project-path"]').attributes('title')).toBe(
+        `~/work/${'a-very-long-folder-name-'.repeat(4)}app`,
+      );
+      expect(card?.find('[data-test="project-name"]').attributes('title')).toBeUndefined();
+    });
+
+    it('has no tooltip on text shown in full, and drops one that no longer applies', async () => {
+      const view = await longRow();
+      const row = rowOf(view);
+      const parts = ['session-title', 'session-meta-line', 'session-started-from'].map((test) =>
+        row.find(`[data-test="${test}"]`),
+      );
+      for (const part of parts) expect(part.attributes('title')).toBeUndefined();
+
+      for (const part of parts) hover(part.element, false);
+      for (const part of parts) expect(part.attributes('title')).toBeUndefined();
+
+      // Cut off, then wide enough again (a window resize): the tooltip goes.
+      for (const part of parts) hover(part.element, true);
+      for (const part of parts) expect(part.attributes('title')).toBeDefined();
+      for (const part of parts) hover(part.element, false);
+      for (const part of parts) expect(part.attributes('title')).toBeUndefined();
+    });
+
+    it('updates a tooltip shown when the text changes', async () => {
+      const view = await longRow();
+      const title = rowOf(view).find('[data-test="session-title"]');
+      hover(title.element, true);
+
+      const renamed = `${longTitle} again`;
+      const sessions = long();
+      for (const session of sessions) if (session.key.id === 'long') session.title = renamed;
+      await events.sessionsChanged.emit({ sessions });
+      await flushPromises();
+      expect(title.attributes('title')).toBe(renamed);
+    });
+
+    it('names the row once: the tooltips add nothing to its accessible name', async () => {
+      const view = await longRow();
+      const row = rowOf(view);
+      for (const test of ['session-title', 'session-meta-line', 'session-started-from']) {
+        hover(row.find(`[data-test="${test}"]`).element, true);
+      }
+
+      axe.setup(document.body);
+      let name: string;
+      try {
+        name = axe.commons.text.accessibleText(row.element);
+      } finally {
+        axe.teardown();
+      }
+      const count = (text: string) => name.split(text).length - 1;
+      expect(count(longTitle)).toBe(1);
+      expect(count(longCommand)).toBe(1);
+      expect(count(`Started from ${parentTitle}`)).toBe(1);
       vi.useRealTimers();
 
       expect(await axeViolations(rootElement(view))).toEqual([]);
