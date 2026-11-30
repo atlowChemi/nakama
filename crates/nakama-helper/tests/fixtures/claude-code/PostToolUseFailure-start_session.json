@@ -1,0 +1,15 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "mcp__ccd_session__start_session",
+  "tool_input": {
+    "title": "Fix login bug",
+    "prompt": "PRIVATE prompt"
+  },
+  "tool_use_id": "toolu_0004",
+  "error": "PRIVATE-error the app refused. session_id: local_00000000-0000-4000-8000-000000000002",
+  "is_interrupt": false
+}

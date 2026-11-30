@@ -87,6 +87,38 @@ pub struct Subagent {
     pub running: bool,
 }
 
+/// A host app session that this session started (Claude Desktop's `start_session`), as the
+/// starting call reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedSession {
+    /// The title the session was started with.
+    pub title: Option<String>,
+}
+
+/// The session that started this one, found through the host app's session ids: a session whose
+/// call started the host session this one runs in ([`SessionFacts::child_sessions`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentLink {
+    /// The starting session.
+    pub key: SessionKey,
+    /// The title the starting call gave this session.
+    pub title: Option<String>,
+}
+
+/// What the store decided about a session's place in its host session, from every session that
+/// reported the same host session id ([`SessionState::set_host_link`]). Not set by the session's
+/// own events.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostLink {
+    /// The session reported a host session id it only inherited: it runs nested inside another
+    /// session's process (a `claude -p` or background job started from its shell), so the host
+    /// session is not its own. Its host session id and host title are ignored.
+    pub nested: bool,
+    /// The session whose call started this session's host session, when this session is one of
+    /// that host session's own and some session's call started it.
+    pub parent: Option<ParentLink>,
+}
+
 /// Facts about a session that events carry. Each keeps the value from the newest event that
 /// carried it, except the [`StartFact`]s, which stay where the session started.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,8 +138,28 @@ pub struct SessionFacts {
     /// first: a session whose project folder is in no repository is placed by the first of them
     /// that is (PRD 07 FR-5).
     pub cwds: FirstSeen<String>,
-    /// The session that started this one.
+    /// The session that started this one, as its producer reported it (`parent_session`).
     pub parent_session: Fact<SessionKey>,
+    /// The host app's id for the session this one runs in (Claude Desktop's `local_<uuid>`). Stays
+    /// where the session started, like the project folder: a session resumed in another host
+    /// session moves with its new process.
+    pub host_session_id: StartFact<String>,
+    /// The host app's title for the session (Claude Desktop's generated or edited title), as of
+    /// the newest event that carried one.
+    pub host_title: Fact<String>,
+    /// Every host session id an event carried, with the key of the oldest event that carried it.
+    /// Kept after the session moves on, so the store can tell which session reported a host
+    /// session id first ([`HostLink`]).
+    pub host_reports: BTreeMap<String, OrderKey>,
+    /// Host sessions this session started, by their host session id, each as of the newest call
+    /// that reported it.
+    pub child_sessions: BTreeMap<String, Fact<StartedSession>>,
+    /// Why the newest `session.started` started the session (Claude Code: `startup`, `resume`,
+    /// `clear`).
+    pub start_source: Fact<String>,
+    /// The session's place in its host session, and the parent linked through it. Set by the
+    /// store, not by this session's own events ([`SessionState::set_host_link`]).
+    pub host_link: HostLink,
     /// Path of the session's inbox socket.
     pub inbox_socket: Fact<String>,
     /// The session's title.
@@ -151,11 +203,25 @@ impl SessionFacts {
         self.cwds.add(event.cwd.as_ref(), at);
         self.parent_session
             .set_some(event.parent_session.as_ref(), at);
+        // A blank value from any producer reads as none, so it never hides a real one.
+        self.host_session_id.set_some(
+            non_blank(event.host_session_id.as_ref()),
+            at,
+            starts_session,
+        );
+        self.host_title
+            .set_some(non_blank(event.host_title.as_ref()), at);
+        if let Some(host) = non_blank(event.host_session_id.as_ref()) {
+            let first = self.host_reports.entry(host.clone()).or_insert(at);
+            *first = (*first).min(at);
+        }
         self.inbox_socket.set_some(event.inbox_socket.as_ref(), at);
 
         match &event.body {
             EventBody::SessionStarted(body) => {
                 self.title.set_some(body.title.as_ref(), at);
+                self.start_source
+                    .set_some(non_blank(body.source.as_ref()), at);
                 self.transcript_path
                     .set_some(body.transcript_path.as_ref(), at);
                 self.permission_mode
@@ -194,13 +260,30 @@ impl SessionFacts {
                     .set_some(body.last_message_preview.as_ref(), at);
             }
             EventBody::SessionEnded(body) => self.end_reason.set_some(body.reason.as_ref(), at),
+            EventBody::ToolFinished(body) => {
+                if let Some(child) = &body.child_session {
+                    self.child_sessions
+                        .entry(child.host_session_id.clone())
+                        .or_default()
+                        .set(
+                            StartedSession {
+                                title: child.title.clone(),
+                            },
+                            at,
+                        );
+                }
+            }
             EventBody::ToolStarted(_)
-            | EventBody::ToolFinished(_)
             | EventBody::AttentionRequested(_)
             | EventBody::AttentionResolved(_)
             | EventBody::TurnFailed(_) => {}
         }
     }
+}
+
+/// `value` unless it is blank.
+fn non_blank(value: Option<&String>) -> Option<&String> {
+    value.filter(|value| !value.trim().is_empty())
 }
 
 /// Raises `slot` to `at` if `at` is newer.
@@ -539,6 +622,65 @@ impl SessionState {
     #[must_use]
     pub const fn facts(&self) -> &SessionFacts {
         &self.facts
+    }
+
+    /// The session's title: the title the agent reported (Claude Code's custom title, from
+    /// `--name` or `/rename`), else the host app's title (unless the session is nested in another
+    /// session's process, [`HostLink::nested`]), else the title the starting call gave it. `None`
+    /// when there is none of these; Home then falls back to the latest prompt.
+    #[must_use]
+    pub fn title(&self) -> Option<&str> {
+        let link = &self.facts.host_link;
+        let host_title = self.facts.host_title.get().filter(|_| !link.nested);
+        let parent_title = link
+            .parent
+            .as_ref()
+            .and_then(|parent| parent.title.as_ref());
+        [self.facts.title.get(), host_title, parent_title]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .find(|title| !title.trim().is_empty())
+    }
+
+    /// The host session id the session reports as its own (sticky, like the project folder).
+    #[must_use]
+    pub fn host_session_id(&self) -> Option<&str> {
+        self.facts.host_session_id.get().map(String::as_str)
+    }
+
+    /// When the session first reported `host`: the key of the oldest event that carried it, even
+    /// if the session has since moved to another host session.
+    #[must_use]
+    pub fn first_reported(&self, host: &str) -> Option<OrderKey> {
+        self.facts.host_reports.get(host).copied()
+    }
+
+    /// Why the newest `session.started` started the session, if one reported it.
+    #[must_use]
+    pub fn start_source(&self) -> Option<&str> {
+        self.facts.start_source.get().map(String::as_str)
+    }
+
+    /// The session that started this one: the one linked through host session ids, else the one
+    /// its producer reported.
+    #[must_use]
+    pub fn parent(&self) -> Option<&SessionKey> {
+        self.facts
+            .host_link
+            .parent
+            .as_ref()
+            .map(|parent| &parent.key)
+            .or_else(|| self.facts.parent_session.get())
+    }
+
+    /// Replaces what the store decided about the session's host session. A link to the session
+    /// itself is dropped. Whether the state changed.
+    pub fn set_host_link(&mut self, mut link: HostLink) -> bool {
+        link.parent.take_if(|parent| parent.key == self.key);
+        let changed = self.facts.host_link != link;
+        self.facts.host_link = link;
+        changed
     }
 
     /// A session created by its first event (FR-9), before that event is applied.

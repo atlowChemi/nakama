@@ -14,10 +14,12 @@ import {
   projectKey,
   projectPath,
   projectName,
+  type SessionNode,
   sessionHref,
   sessionMeta,
   sessionsErrorText,
   sessionTitle,
+  startedFromText,
   summarize,
   worktreeLabel,
 } from './projects';
@@ -410,6 +412,14 @@ describe('worktreeLabel', () => {
 });
 
 describe('sessionTitle', () => {
+  it("uses the resolved title (custom, else Desktop's), then the last prompt, then a placeholder", () => {
+    // The backend resolves `title`: a custom title, else Claude Desktop's title for the session.
+    expect(sessionTitle(summary('d', { title: 'Write the docs', last_prompt_preview: 'Go' }))).toBe(
+      'Write the docs',
+    );
+    expect(sessionTitle(summary('n', { title: null, last_prompt_preview: 'Go' }))).toBe('Go');
+  });
+
   it("uses the agent's title, then the last prompt, then a placeholder", () => {
     expect(sessionTitle(summary('t', { title: 'Fix login' }))).toBe('Fix login');
     expect(sessionTitle(summary('p', { title: ' ', last_prompt_preview: 'Run it' }))).toBe(
@@ -487,5 +497,154 @@ describe('sessionsErrorText', () => {
     expect(sessionsErrorText({ kind: 'storage', message: 'disk I/O error' })).toBe(
       'Sessions could not be read: disk I/O error',
     );
+  });
+});
+
+/** A row tree as ids: `id` alone, or `[id, children]`. */
+type Shape = string | [string, Shape[]];
+const shape = (node: SessionNode): Shape =>
+  node.children.length === 0
+    ? node.session.key.id
+    : [node.session.key.id, node.children.map(shape)];
+
+const key = (id: string) => ({ source: 'claude-code' as const, id });
+
+/** An ended session, started from `parent` if given. */
+const ended = (id: string, since: number, parent: string | null = null) =>
+  summary(id, { status: 'ended', status_since: since, parent: parent ? key(parent) : null });
+
+describe('groupProjects nesting', () => {
+  it('nests a session under the session that started it when both are in one card', () => {
+    const sessions = [
+      summary('lead', { title: 'Fix login bug', status_since: 100 }),
+      summary('docs', { title: 'Write the docs', parent: key('lead'), status_since: 300 }),
+      summary('tests', { title: 'Add tests', parent: key('lead'), status_since: 200 }),
+      summary('deeper', { parent: key('docs'), status_since: 50 }),
+      summary('other', { status_since: 150 }),
+    ];
+    const [card] = groupProjects(sessions);
+    expect(card?.rows.map(shape)).toEqual([[`lead`, [['docs', ['deeper']], 'tests']], 'other']);
+    // Display order: each row, then the rows nested under it.
+    expect(ids(card?.sessions ?? [])).toEqual(['lead', 'docs', 'deeper', 'tests', 'other']);
+    const docs = card?.rows[0]?.children[0];
+    expect(docs?.parentTitle).toBe('Fix login bug');
+    expect(docs?.startedFrom).toBeNull();
+    expect(card?.rows[0]?.parentTitle).toBeNull();
+  });
+
+  it('names the parent on a session whose parent is in another card', () => {
+    const sessions = [
+      summary('lead', { ...folder('/w/one'), title: 'Fix login bug' }),
+      summary('docs', { ...folder('/w/two'), parent: key('lead') }),
+      summary('orphan', { ...folder('/w/two'), parent: key('gone') }),
+      summary('nameless', { ...folder('/w/two'), parent: key('untitled') }),
+      summary('untitled', { ...folder('/w/three'), title: null, last_prompt_preview: 'Run it' }),
+    ];
+    const byId = new Map(
+      groupProjects(sessions)
+        .flatMap((project) => project.rows)
+        .map((row) => [row.session.key.id, row]),
+    );
+    expect(byId.get('docs')?.startedFrom).toBe('Fix login bug');
+    expect(byId.get('docs')?.parentTitle).toBeNull();
+    expect(byId.get('nameless')?.startedFrom).toBe('Run it');
+    // A parent Nakama does not know is not named.
+    expect(byId.get('orphan')?.startedFrom).toBeNull();
+    expect(byId.get('lead')?.startedFrom).toBeNull();
+    expect(startedFromText('Fix login bug')).toBe('Started from Fix login bug');
+  });
+
+  it('orders rows by their most urgent session, and keeps cards alphabetical', () => {
+    const sessions = [
+      summary('ended-lead', { ...folder('/w/b'), status: 'ended', status_since: 10 }),
+      summary('child', {
+        ...folder('/w/b'),
+        status: 'needs_you',
+        status_since: 5,
+        parent: key('ended-lead'),
+        attention: { request: { type: 'permission', tool_name: 'Bash' }, since: 5 },
+      }),
+      summary('working', { ...folder('/w/b'), status: 'working', status_since: 1 }),
+      summary('a-row', { ...folder('/w/a'), parent: key('working') }),
+    ];
+    const projects = groupProjects(sessions);
+    expect(projects.map((project) => project.name)).toEqual(['a', 'b']);
+    expect(projects[1]?.rows.map(shape)).toEqual([['ended-lead', ['child']], 'working']);
+  });
+
+  it('counts an ended row with its ended children as one of the ended rows it shows', () => {
+    const sessions = [
+      ended('e1', 100),
+      ended('e1-child', 90, 'e1'),
+      ended('e2', 80),
+      ended('e3', 70),
+      ended('e4', 60),
+      ended('e4-child', 50, 'e4'),
+    ];
+    const [card] = groupProjects(sessions);
+    expect(card?.rows.map(shape)).toEqual([['e1', ['e1-child']], 'e2', 'e3']);
+    expect(card?.hiddenEnded).toBe(2);
+    expect(MAX_ENDED_ROWS).toBe(3);
+  });
+
+  it('caps the ended rows nested under a live row and counts the rest on that row', () => {
+    const sessions = [
+      summary('lead', { status: 'idle', status_since: 1_000 }),
+      ...Array.from({ length: 40 }, (_, index) =>
+        ended(`child-${String(index).padStart(2, '0')}`, 100 + index, 'lead'),
+      ),
+      summary('working-child', {
+        status: 'working',
+        status_since: 50,
+        parent: key('lead'),
+      }),
+    ];
+    const [card] = groupProjects(sessions);
+    const lead = card?.rows[0];
+    expect(card?.rows).toHaveLength(1);
+    expect(lead?.children.map(shape)).toEqual([
+      'working-child',
+      'child-39',
+      'child-38',
+      'child-37',
+    ]);
+    expect(lead?.hiddenEnded).toBe(37);
+    expect(card?.hiddenEnded).toBe(0);
+    expect(card?.sessions).toHaveLength(5);
+  });
+
+  it('counts the rows a hidden ended row had left out itself', () => {
+    const sessions = [
+      ended('e1', 100),
+      ended('e2', 90),
+      ended('e3', 80),
+      ended('hidden', 70),
+      // `hidden` shows three of its eight ended children and counts five; all nine are hidden.
+      ...Array.from({ length: 8 }, (_, index) =>
+        ended(`hidden-child-${index}`, 60 - index, 'hidden'),
+      ),
+      // A grandchild level: `e4` hides one of its children's own children too.
+      ended('e4', 50),
+      ended('e4-child', 40, 'e4'),
+      ...Array.from({ length: 4 }, (_, index) =>
+        ended(`e4-grandchild-${index}`, 30 - index, 'e4-child'),
+      ),
+    ];
+    const [card] = groupProjects(sessions);
+    expect(card?.rows.map(shape)).toEqual(['e1', 'e2', 'e3']);
+    // hidden: 1 + 8; e4: 1 + 1 + 4.
+    expect(card?.hiddenEnded).toBe(15);
+    expect((card?.sessions.length ?? 0) + (card?.hiddenEnded ?? 0)).toBe(sessions.length);
+  });
+
+  it('never loses a session whose parents form a cycle, nor nests one under itself', () => {
+    const sessions = [
+      summary('x', { parent: key('y'), status_since: 2 }),
+      summary('y', { parent: key('x'), status_since: 1 }),
+      summary('self', { parent: key('self'), status_since: 3 }),
+    ];
+    const [card] = groupProjects(sessions);
+    expect(ids(card?.sessions ?? []).toSorted()).toEqual(['self', 'x', 'y']);
+    expect(card?.rows.map(shape)).toEqual(['self', ['x', ['y']]]);
   });
 });

@@ -65,6 +65,25 @@ export function hiddenEndedText(count: number): string {
 
 export type StatusCounts = Readonly<Record<SessionStatus, number>>;
 
+/**
+ * A row and the rows nested under it: the sessions it started that are in the same card (PRD 07
+ * FR-5c).
+ */
+export interface SessionNode {
+  readonly session: SessionSummary;
+  /** Sessions this one started, in the same card, most urgent first. */
+  readonly children: readonly SessionNode[];
+  /** The parent's title, when this row is nested under it: said by screen readers. */
+  readonly parentTitle: string | null;
+  /** The parent's title, when the parent is in another card: shown as "Started from …". */
+  readonly startedFrom: string | null;
+  /**
+   * Ended sessions started from this one and left out beyond the {@link MAX_ENDED_ROWS} most
+   * recent ended nested rows (each with the ended sessions nested under it): "N more ended".
+   */
+  readonly hiddenEnded: number;
+}
+
 export interface Project {
   /** Identifies the project across updates: its {@link projectKey}, or '' for none. */
   readonly id: string;
@@ -72,9 +91,18 @@ export interface Project {
   readonly name: string;
   /** The directory as shown, with the home directory written `~`; null when there is none. */
   readonly path: string | null;
-  /** The rows it shows, most urgent first (see {@link compareSessions}). */
+  /**
+   * The rows it shows, each with the sessions it started nested under it. Top-level rows are
+   * ordered by their most urgent session (see {@link compareSessions}), nested rows by their own.
+   */
+  readonly rows: readonly SessionNode[];
+  /** Every row it shows, in display order: each row, then the rows nested under it. */
   readonly sessions: readonly SessionSummary[];
-  /** Ended sessions left out of `sessions` beyond the {@link MAX_ENDED_ROWS} most recent. */
+  /**
+   * Ended sessions left out beyond the {@link MAX_ENDED_ROWS} most recent ended top-level rows
+   * (each with the ended sessions nested under it). Nested rows count theirs per row
+   * ({@link SessionNode.hiddenEnded}).
+   */
   readonly hiddenEnded: number;
   /** Counts of every session, shown or not. */
   readonly counts: StatusCounts;
@@ -165,6 +193,11 @@ function compareKeys(a: SessionKey, b: SessionKey): number {
   return a.source.localeCompare(b.source) || a.id.localeCompare(b.id);
 }
 
+/** A session key as one string, for lookups. */
+function keyId(key: SessionKey): string {
+  return `${key.source}:${key.id}`;
+}
+
 /**
  * Most urgent status first. Within Needs you and Working, the session that has been in it longest
  * comes first (as Needs you cards are oldest first); within Idle and Ended, the most recent. Ties
@@ -213,9 +246,111 @@ export interface GroupOptions {
   readonly nowUs?: number;
 }
 
+/** The session in `node`'s tree that sorts first: its most urgent. */
+function leadOf(node: SessionNode): SessionSummary {
+  let lead = node.session;
+  for (const child of node.children) {
+    const childLead = leadOf(child);
+    if (compareSessions(childLead, lead) < 0) lead = childLead;
+  }
+  return lead;
+}
+
+function flatten(node: SessionNode, into: SessionSummary[]): SessionSummary[] {
+  into.push(node.session);
+  for (const child of node.children) flatten(child, into);
+  return into;
+}
+
 /**
- * Groups sessions into projects by {@link projectKey}. Sessions without one form one group. Rows in a project are ordered by {@link compareSessions}, projects by
- * {@link compareProjects}.
+ * One card's rows as trees: a session nests under the session that started it when both are in
+ * the card. A session whose parent is in another card is a top-level row that names it. Trees are
+ * ordered by their most urgent session, so a child that needs you is never buried under an ended
+ * parent.
+ */
+function nest(
+  members: readonly SessionSummary[],
+  all: ReadonlyMap<string, SessionSummary>,
+): SessionNode[] {
+  const inCard = new Set(members.map((member) => keyId(member.key)));
+  const childrenOf = new Map<string, SessionSummary[]>();
+  const tops: SessionSummary[] = [];
+  for (const member of members) {
+    const parent = member.parent && keyId(member.parent);
+    if (parent && parent !== keyId(member.key) && inCard.has(parent)) {
+      const siblings = childrenOf.get(parent);
+      if (siblings) siblings.push(member);
+      else childrenOf.set(parent, [member]);
+    } else {
+      tops.push(member);
+    }
+  }
+
+  const placed = new Set<string>();
+  const build = (session: SessionSummary, parentTitle: string | null): SessionNode => {
+    const id = keyId(session.key);
+    placed.add(id);
+    const title = sessionTitle(session);
+    const built: SessionNode[] = [];
+    for (const child of (childrenOf.get(id) ?? []).toSorted(compareSessions)) {
+      if (!placed.has(keyId(child.key))) built.push(build(child, title));
+    }
+    const { shown, hidden } = capEnded(built.toSorted(compareTrees));
+    const parent = parentTitle === null && session.parent ? all.get(keyId(session.parent)) : null;
+    return {
+      session,
+      children: shown,
+      parentTitle,
+      startedFrom: parent && !inCard.has(keyId(parent.key)) ? sessionTitle(parent) : null,
+      hiddenEnded: hidden,
+    };
+  };
+
+  const trees = tops.toSorted(compareSessions).map((top) => build(top, null));
+  // Sessions whose parents start each other (a cycle) are not reached from a top-level row.
+  for (const member of members.toSorted(compareSessions)) {
+    if (!placed.has(keyId(member.key))) trees.push(build(member, null));
+  }
+  return trees.toSorted(compareTrees);
+}
+
+/** Trees by their most urgent session, then by their top session's key. */
+function compareTrees(a: SessionNode, b: SessionNode): number {
+  return compareSessions(leadOf(a), leadOf(b)) || compareKeys(a.session.key, b.session.key);
+}
+
+/** The ended sessions a tree's rows already leave out, at every depth. */
+function hiddenWithin(node: SessionNode): number {
+  return node.children.reduce((sum, child) => sum + hiddenWithin(child), node.hiddenEnded);
+}
+
+/**
+ * Keeps every tree with a session that has not ended and the {@link MAX_ENDED_ROWS} first trees
+ * whose sessions have all ended; counts every session of the trees left out, including those
+ * their own rows had already left out.
+ */
+function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden: number } {
+  const shown: SessionNode[] = [];
+  let endedTrees = 0;
+  let hidden = 0;
+  for (const tree of trees) {
+    const sessions = flatten(tree, []);
+    if (sessions.every((session) => session.status === 'ended')) {
+      endedTrees += 1;
+      if (endedTrees > MAX_ENDED_ROWS) {
+        hidden += sessions.length + hiddenWithin(tree);
+        continue;
+      }
+    }
+    shown.push(tree);
+  }
+  return { shown, hidden };
+}
+
+/**
+ * Groups sessions into projects by {@link projectKey}. Sessions without one form one group. In a
+ * project, sessions nest under the session that started them ({@link SessionNode}); rows are
+ * ordered by {@link compareSessions}, projects by {@link compareProjects}.
  *
  * Ended sessions pile up (every `/clear` ends one), so a card shows only its
  * {@link MAX_ENDED_ROWS} most recent Ended rows and counts the rest, and a project whose sessions
@@ -226,7 +361,9 @@ export function groupProjects(
   { home = null, nowUs = Number.POSITIVE_INFINITY }: GroupOptions = {},
 ): Project[] {
   const groups = new Map<string, SessionSummary[]>();
+  const all = new Map<string, SessionSummary>();
   for (const session of sessions) {
+    all.set(keyId(session.key), session);
     const key = projectKey(session) ?? '';
     const group = groups.get(key);
     if (group) group.push(session);
@@ -235,22 +372,21 @@ export function groupProjects(
 
   const projects: Project[] = [];
   for (const [key, members] of groups) {
-    const sorted = members.toSorted(compareSessions);
-    const counts = countStatuses(sorted);
-    if (counts.ended === sorted.length) {
-      // Sorted most recent first, so the first row ended last.
-      const lastEnded = sorted[0]?.status_since ?? 0;
+    const counts = countStatuses(members);
+    if (counts.ended === members.length) {
+      const lastEnded = Math.max(...members.map((member) => member.status_since));
       if (Number.isFinite(nowUs) && nowUs - lastEnded > ENDED_PROJECT_TTL_US) continue;
     }
-    const live = sorted.length - counts.ended;
-    const shown = sorted.slice(0, live + MAX_ENDED_ROWS);
-    const path = key === '' ? null : cardPath(sorted, home);
+    // A tree is ended when every session in it is; those beyond the most recent few are counted.
+    const { shown: rows, hidden: hiddenEnded } = capEnded(nest(members, all));
+    const path = key === '' ? null : cardPath(members, home);
     projects.push({
       id: key,
       name: projectName(path),
       path: path === null ? null : displayPath(path, home),
-      sessions: shown,
-      hiddenEnded: sorted.length - shown.length,
+      rows,
+      sessions: rows.flatMap((row) => flatten(row, [])),
+      hiddenEnded,
       counts,
       summary: summarize(counts),
     });
@@ -282,10 +418,11 @@ export function worktreeLabel(session: SessionSummary): WorktreeLabel | null {
 }
 
 /**
- * The row's title: the agent's title, else the start of the latest prompt, else "Untitled
- * session". Claude Code sends a title (`session_title`) only for a session someone named
- * (`--name`, `/rename`), never the title it generates, so most rows show their latest prompt. A
- * session first seen mid-turn (connected while it ran) has neither until its next prompt.
+ * The row's title: the session's title, else the start of the latest prompt, else "Untitled
+ * session". The backend resolves the title (PRD 07 FR-5d): the custom title (Claude Code's
+ * `--name`, `/rename`), else Claude Desktop's title for the session, else the title the session
+ * that started it gave it. A terminal session nobody named has none and shows its latest prompt;
+ * one first seen mid-turn (connected while it ran) has no prompt either until its next one.
  */
 export function sessionTitle(session: SessionSummary): string {
   // A blank title or prompt counts as none.
@@ -369,6 +506,16 @@ export function emptyState(hasSessions: boolean, connection: ConnectionState): E
     hint: 'Claude Code sessions, from the terminal or Claude Desktop, show up here under their project as soon as they start.',
     note: connection === 'unknown' ? 'They appear once Claude Code is connected to Nakama.' : null,
   };
+}
+
+/** "Started from Fix login bug": the line on a row whose parent is in another card. */
+export function startedFromText(parentTitle: string): string {
+  return `Started from ${parentTitle}`;
+}
+
+/** What screen readers say for the rows nested under a row. */
+export function childrenLabel(parentTitle: string): string {
+  return `Sessions started from ${parentTitle}`;
 }
 
 /** Why the sessions could not be shown, in words. */

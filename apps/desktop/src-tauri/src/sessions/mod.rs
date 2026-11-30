@@ -129,8 +129,9 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     /// When the status last changed.
     pub status_since: Timestamp,
-    /// The session's title, once the agent has reported one. Claude Code reports only a custom
-    /// title (`--name`, `/rename`), so most sessions have none.
+    /// The session's title: the custom title the agent reported (Claude Code's `--name` or
+    /// `/rename`), else the host app's title (Claude Desktop's), else the title the starting
+    /// session gave it. `null` when there is none; Home then shows the latest prompt.
     pub title: Option<String>,
     /// The working directory as of the newest event. It follows the shell (`cd`), so it is not
     /// what Home groups by.
@@ -150,8 +151,10 @@ pub struct SessionSummary {
     pub project: Option<ProjectLocation>,
     /// The tool whose hooks report the session (Claude Code, a background job, another agent).
     pub tool: Option<ReportingTool>,
-    /// The session that started this one, for a sub-session or background job.
-    pub parent_session: Option<SessionKey>,
+    /// The session that started this one: linked through Claude Desktop's session ids (a session
+    /// started with Desktop's `start_session`), else as its producer reported it (a background
+    /// job's dispatcher). Look it up by key among the other summaries; it may not be there.
+    pub parent: Option<SessionKey>,
     /// The newest tool call, while it runs. Never set on an Ended session.
     pub running_tool: Option<RunningTool>,
     /// Why the session needs the user. Set exactly while the status is Needs you.
@@ -181,13 +184,13 @@ impl From<&SessionState> for SessionSummary {
             key: state.key().clone(),
             status: state.status().into(),
             status_since: state.status_since(),
-            title: facts.title.get().cloned(),
+            title: state.title().map(str::to_owned),
             cwd: facts.cwd.get().cloned(),
             project_dir: facts.project_dir.get().cloned(),
             start_cwd: facts.start_cwd.get().cloned(),
             project: None,
             tool: facts.tool.get().cloned(),
-            parent_session: facts.parent_session.get().cloned(),
+            parent: state.parent().cloned(),
             running_tool: state.running_tool().map(|tool| RunningTool {
                 tool_name: tool.tool_name.clone(),
                 summary: tool.summary.clone(),

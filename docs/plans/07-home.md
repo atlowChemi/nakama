@@ -15,7 +15,9 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
   project folder in no repository gives way to the first repository the session works in), each
   project with name, path and status summary, each row with status pill, title, meta (the current tool, or
   the last event's kind when none runs, and the end reason on an Ended row) and time in status,
-  updating live from `sessions_changed`. The launcher in the meta line arrives with ING-7 and the
+  updating live from `sessions_changed`. Sessions started from another one nest under it in the
+  same card, or name it ("Started from …") from another card (PRD 07 FR-5c); titles fall back from
+  the custom title to Desktop's to the latest prompt (FR-5d). The launcher in the meta line arrives with ING-7 and the
   Unread state with HOM-5 (both M2).
 - **Touches:** `apps/desktop/src/screens/home/**`
 - **Tests:** Grouping and summary from a fixture; a status change event updates the row without

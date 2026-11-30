@@ -96,7 +96,9 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Blocked by:** HKH-2, HKH-P2
 - **Build:** One isolated module: `wrap_up` question and options so the next `Stop` maps to Needs you
   (question); `update_plan` to a `session.updated` with plan steps and progress; or the
-  `agent_needs_input` path if HKH-P2 says so.
+  `agent_needs_input` path if HKH-P2 says so. The module (`hook/desktop.rs`) already exists: it
+  reads Desktop's host session id and title from the environment (PRD 04 FR-5b) and the session a
+  start tool started (FR-9a).
 - **Touches:** `crates/nakama-helper/src/hook/desktop*`
 - **Tests:** PRD 04 AC-6 with fixtures.
 - **Done when:** A Desktop question shows as Needs you with options, and plan progress is stored.

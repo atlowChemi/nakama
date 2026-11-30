@@ -382,8 +382,9 @@ export type SessionSummary = {
 	/**  When the status last changed. */
 	status_since: Timestamp,
 	/**
-	 *  The session's title, once the agent has reported one. Claude Code reports only a custom
-	 *  title (`--name`, `/rename`), so most sessions have none.
+	 *  The session's title: the custom title the agent reported (Claude Code's `--name` or
+	 *  `/rename`), else the host app's title (Claude Desktop's), else the title the starting
+	 *  session gave it. `null` when there is none; Home then shows the latest prompt.
 	 */
 	title: string | null,
 	/**
@@ -412,8 +413,12 @@ export type SessionSummary = {
 	project: ProjectLocation | null,
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
 	tool: ReportingTool | null,
-	/**  The session that started this one, for a sub-session or background job. */
-	parent_session: SessionKey | null,
+	/**
+	 *  The session that started this one: linked through Claude Desktop's session ids (a session
+	 *  started with Desktop's `start_session`), else as its producer reported it (a background
+	 *  job's dispatcher). Look it up by key among the other summaries; it may not be there.
+	 */
+	parent: SessionKey | null,
 	/**  The newest tool call, while it runs. Never set on an Ended session. */
 	running_tool: RunningTool | null,
 	/**  Why the session needs the user. Set exactly while the status is Needs you. */

@@ -10,6 +10,7 @@
 
 use serde::Deserialize;
 
+use super::desktop::SessionIds;
 use super::lenient;
 
 /// The allowlisted fields of a Claude Code hook payload, for every hook Nakama maps.
@@ -32,7 +33,8 @@ pub struct HookPayload {
     #[serde(deserialize_with = "lenient::text")]
     pub effort: Option<String>,
     /// `SessionStart`: why the session started (`startup`, `resume`, `clear` or `compact`). Read
-    /// to tell a compaction from a new session; not forwarded.
+    /// to tell a compaction from a new session, and forwarded on `session.started` so the backend
+    /// can tell a `/clear` in a Desktop session from a nested session that inherited its id.
     #[serde(deserialize_with = "lenient::text")]
     pub source: Option<String>,
     /// `SessionStart` and `UserPromptSubmit`: the session's custom title (`--name`, `/rename`, a
@@ -56,6 +58,10 @@ pub struct HookPayload {
     /// Tool hooks: the few input fields a one-line summary is built from.
     #[serde(deserialize_with = "lenient::object")]
     pub tool_input: Option<ToolInput>,
+    /// `PostToolUse`: the Desktop session ids in the tool's response, and nothing else of it
+    /// ([`SessionIds`]). Used only for Desktop's start tools ([`super::desktop`]), whose response
+    /// names the session they started.
+    pub tool_response: SessionIds,
     /// `Stop`: the agent's last message, already cut to the preview length while parsing.
     #[serde(
         rename = "last_assistant_message",
@@ -105,4 +111,9 @@ pub struct ToolInput {
     /// `Skill`: the skill's name.
     #[serde(deserialize_with = "lenient::first_line")]
     pub skill: Option<String>,
+    /// Desktop's start tools ([`super::desktop::START_SESSION_TOOLS`]): the new session's title,
+    /// read in full to find where Desktop's response echoes it, and cut like a host title before
+    /// it is sent. Their prompt and background are never read.
+    #[serde(deserialize_with = "lenient::text")]
+    pub title: Option<String>,
 }

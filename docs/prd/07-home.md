@@ -64,13 +64,24 @@ workstreams and agent panels.
     events arrive in, and once a session has joined a repository it never goes back to its own
     folder's card.
   - **Order.** Cards are ordered by name, then path, and status never moves them.
-  - **Rows.** Each row: status pill, title, meta (launching app and current tool or last event,
-    such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
+  - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
+    event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the
   Idle card shows how many are unread ("3 idle · 2 unread"). Rows show the tool when it is not
   Claude Code (PRD 03, FR-18a and FR-18b).
 - **FR-5b Pinned projects.** A project card can be pinned. Pinned projects come first, in the order
   they were pinned, then the rest alphabetically. Pins persist across restarts.
+- **FR-5c Started sessions.** A session started from another one (PRD 03 FR-13b) is nested under
+  its parent's row when both are in the same card: indented, inside the parent's list item, and
+  labelled for screen readers ("Started from <parent title>"). When the parent is in another
+  card, the row shows a small "Started from <parent title>" line instead; a parent Nakama does not
+  know is not named. Rows and nested rows are ordered by their most urgent session, so a child
+  that needs you never sinks under an ended parent. A row shows its live nested rows and the
+  three most recent ended ones, and says how many more ended ("12 more ended"). Sessions forked from
+  Claude Desktop's own interface are not linked (PRD 04 FR-9a) and show as unrelated rows.
+- **FR-5d Titles.** A row's title is the session's custom title, else Claude Desktop's title for
+  it, else the title its starting session gave it, else its latest prompt, else "Untitled
+  session".
 - **FR-6 Agent panels.** Live panels, each labelled "drawn by <session> · <age>". Provided by
   PRD 12; hidden until then.
 - **FR-7 Empty states.** Nothing connected (points to onboarding), no sessions yet, nothing needs
@@ -89,6 +100,8 @@ workstreams and agent panels.
 - **AC-5** Each empty state appears for its condition.
 - **AC-6** Home has no accessibility violations (axe) in both themes and works at a narrow window
   width (grids wrap, nothing scrolls sideways).
+- **AC-7** A child session in its parent's card is nested under it, and one in another card names
+  its parent; titles follow FR-5d.
 
 ## Out of scope
 
