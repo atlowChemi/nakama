@@ -236,6 +236,21 @@ pub enum Finding {
     /// A Nakama handler sits inside a hook group of the user's own, so Connect adds no group of
     /// its own for the event; Disconnect takes out just that handler.
     InUserGroup { target: TargetId, entry: String },
+    /// The guard runs another Nakama build that is still there (a development build, another
+    /// copy). Repair leaves it; a Connect from this build points the hooks here.
+    OtherHelper { target: TargetId, helper: PathBuf },
+    /// The guard needs pointing at this build, but this build runs from a place that goes away
+    /// (a disk image, App Translocation), so repair left it. Hooks do nothing until Nakama runs
+    /// from its installed place, or a Connect points them here.
+    TemporaryLocation { target: TargetId, helper: PathBuf },
+}
+
+impl Finding {
+    /// Whether it leaves the integration short of working, so it needs the user's attention.
+    #[must_use]
+    pub fn needs_attention(&self) -> bool {
+        matches!(self, Self::TemporaryLocation { .. })
+    }
 }
 
 /// One target's part of a plan, besides the file edits it made in the [`Workspace`].
@@ -276,7 +291,7 @@ pub trait Target {
 
     /// Checks a file change a repair planned, before anything is written: a repair may change only
     /// what is Nakama's in this target's files (PRD 05 FR-2, FR-6). Called for every change this
-    /// target contributed to. The default accepts it.
+    /// target contributed to, with the file as the plan read it. The default accepts it.
     ///
     /// A target that shares a file with another (the status line target in `settings.json`, PRD
     /// 10) must leave the other target's part alone here, or compare only its own.

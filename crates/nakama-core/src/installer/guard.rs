@@ -6,12 +6,13 @@
 //! `PermissionRequest`, since permission hooks may fail closed on empty output (PRD 04 FR-4). So a
 //! deleted app never breaks a session.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::error::InstallError;
 use super::marker::{FileMarker, TargetMarker};
 use super::target::{
-    Action, Detection, FileChange, Purpose, Target, TargetId, TargetPlan, Workspace,
+    Action, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan, Workspace,
 };
 
 /// The guard script's mode: executable, as Claude Code starts it directly in exec form.
@@ -43,6 +44,43 @@ pub fn guard_script(helper: &Path) -> String {
          fi\n\
          exit 0\n"
     )
+}
+
+/// The helper a guard script runs: the `helper=` line's word, unquoted; `None` when `script` has
+/// no such line (it is not one of Nakama's).
+#[must_use]
+pub fn guard_helper(script: &str) -> Option<PathBuf> {
+    let word = script
+        .lines()
+        .find_map(|line| line.strip_prefix("helper="))?;
+    let mut helper = String::new();
+    let mut quoted = false;
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => quoted = !quoted,
+            '\\' if !quoted => helper.push(chars.next()?),
+            _ => helper.push(c),
+        }
+    }
+    (!quoted).then(|| PathBuf::from(helper))
+}
+
+/// Whether the guard would run `helper`: a regular file with an execute bit, as its `[ -f ] &&
+/// [ -x ]` test asks.
+#[must_use]
+pub fn runnable(helper: &Path) -> bool {
+    std::fs::metadata(helper).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether `helper` is in a place that goes away: a mounted disk image (`/Volumes/…`) or a copy
+/// macOS made by App Translocation (`…/AppTranslocation/…`). Repair never points the guard there.
+#[must_use]
+pub fn is_temporary_location(helper: &Path) -> bool {
+    helper.starts_with("/Volumes")
+        || helper
+            .components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
 }
 
 /// `s` as one single-quoted shell word.
@@ -82,18 +120,48 @@ impl Target for GuardTarget {
         marker: &TargetMarker,
         files: &mut Workspace,
     ) -> Result<TargetPlan, InstallError> {
-        let exists = files.text(&self.path)?.is_some();
+        let current = files.text(&self.path)?.map(str::to_owned);
+        let exists = current.is_some();
         let installed = marker.entries.contains(ENTRY);
+        let unchanged = |finding: Option<Finding>| TargetPlan {
+            marker: marker.clone(),
+            findings: finding.into_iter().collect(),
+        };
         // Repair keeps the guard as long as Nakama installed it: the hooks it serves would fail
-        // without it.
+        // without it. It never moves the hooks from one Nakama build to another on its own: only
+        // when the build the guard runs is gone, and never to a place that goes away.
         let (after, new_marker) = match action {
-            Action::Repair if !installed => {
-                return Ok(TargetPlan {
-                    marker: marker.clone(),
-                    findings: Vec::new(),
-                });
+            Action::Repair if !installed => return Ok(unchanged(None)),
+            Action::Repair => {
+                let other = current
+                    .as_deref()
+                    .and_then(guard_helper)
+                    .filter(|helper| *helper != self.helper);
+                if let Some(helper) = other.as_ref().filter(|helper| runnable(helper)) {
+                    return Ok(unchanged(Some(Finding::OtherHelper {
+                        target: Self::ID,
+                        helper: helper.clone(),
+                    })));
+                }
+                let retarget = other.is_some() || !exists;
+                if retarget && is_temporary_location(&self.helper) {
+                    return Ok(unchanged(Some(Finding::TemporaryLocation {
+                        target: Self::ID,
+                        helper: self.helper.clone(),
+                    })));
+                }
+                let mut new_marker = TargetMarker::default();
+                new_marker.entries.insert(ENTRY.to_owned());
+                new_marker.files.insert(
+                    self.path.clone(),
+                    FileMarker {
+                        created: !exists || marker.file(&self.path).created,
+                        ..FileMarker::default()
+                    },
+                );
+                (Some(guard_script(&self.helper)), new_marker)
             }
-            Action::Connect | Action::Repair => {
+            Action::Connect => {
                 let mut new_marker = TargetMarker::default();
                 new_marker.entries.insert(ENTRY.to_owned());
                 let created = !exists || marker.file(&self.path).created;

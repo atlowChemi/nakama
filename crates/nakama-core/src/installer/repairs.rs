@@ -2,7 +2,14 @@
 //! section (INS-7a) to list.
 //!
 //! One JSON file in the markers directory, `installer/repairs.json`, mode 0600, written
-//! atomically. It keeps the newest [`KEEP`] repairs, oldest first.
+//! atomically. It keeps the newest [`KEEP`] repairs, oldest first, and what the last launch
+//! wrote, so the next launch can tell a repair that something keeps undoing.
+//!
+//! ```json
+//! { "repairs": [{ "atMs": 1764500000000, "path": "…/settings.json", "targets": ["claude-code-hooks"],
+//!                 "kind": "modify", "backup": "…/settings.json.nakama-backup", "written": "9f…" }],
+//!   "lastLaunch": [{ "path": "…/settings.json", "written": "9f…" }] }
+//! ```
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,6 +41,50 @@ pub struct Repair {
     pub kind: ChangeKind,
     /// Where the file was copied before the write; `None` when there was no file.
     pub backup: Option<PathBuf>,
+    /// A hash of the text written ([`content_hash`]).
+    pub written: String,
+}
+
+/// A file and the hash of what a repair wrote to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub path: PathBuf,
+    pub written: String,
+}
+
+impl Written {
+    /// What `change` writes.
+    #[must_use]
+    pub fn of(change: &FileChange) -> Self {
+        Self {
+            path: change.path.clone(),
+            written: content_hash(change.after.as_deref()),
+        }
+    }
+}
+
+/// A short, stable hash of a file's text (64-bit FNV-1a, in hex); of `None`, a removed file, a
+/// fixed word. Only compares two writes of Nakama's; it is no security measure.
+#[must_use]
+pub fn content_hash(text: Option<&str>) -> String {
+    let Some(text) = text else {
+        return "removed".to_owned();
+    };
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// The file's contents.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct List {
+    #[serde(default)]
+    repairs: Vec<Repair>,
+    /// What the last launch check that ran repaired; empty when it repaired nothing.
+    #[serde(default)]
+    last_launch: Vec<Written>,
 }
 
 impl Repair {
@@ -46,6 +97,7 @@ impl Repair {
             targets: change.targets.iter().map(|t| t.0.to_owned()).collect(),
             kind: change.kind,
             backup: change.backup.clone(),
+            written: content_hash(change.after.as_deref()),
         }
     }
 }
@@ -71,14 +123,9 @@ impl RepairLog {
         Self { path }
     }
 
-    /// The repairs recorded, oldest first; empty when none are.
-    ///
-    /// # Errors
-    ///
-    /// [`InstallError::Marker`] if the file is not a repairs list; [`InstallError::Io`].
-    pub fn load(&self) -> Result<Vec<Repair>, InstallError> {
+    fn read(&self) -> Result<List, InstallError> {
         let Some(bytes) = files::read(&self.path)?.bytes else {
-            return Ok(Vec::new());
+            return Ok(List::default());
         };
         serde_json::from_slice(&bytes).map_err(|error| InstallError::Marker {
             path: self.path.clone(),
@@ -86,20 +133,48 @@ impl RepairLog {
         })
     }
 
-    /// Appends `repairs`, keeping the newest [`KEEP`]. A list that cannot be read is started
-    /// again: it is a record for the user, not state anything depends on.
+    /// The repairs recorded, oldest first; empty when none are.
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError::Marker`] if the file is not a repairs list; [`InstallError::Io`].
+    pub fn load(&self) -> Result<Vec<Repair>, InstallError> {
+        Ok(self.read()?.repairs)
+    }
+
+    /// What the last launch check repaired.
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Self::load).
+    pub fn last_launch(&self) -> Result<Vec<Written>, InstallError> {
+        Ok(self.read()?.last_launch)
+    }
+
+    /// Records a launch check's `repairs` (none, when it found nothing to repair): appended to
+    /// the list, keeping the newest [`KEEP`], and remembered as the last launch's. A list that
+    /// cannot be read is started again: it is a record for the user, not state anything depends
+    /// on. Writes nothing when nothing changes.
     ///
     /// # Errors
     ///
     /// [`InstallError::Io`] if the list cannot be written.
-    pub fn record(&self, repairs: &[Repair]) -> Result<(), InstallError> {
-        if repairs.is_empty() {
+    pub fn record_launch(&self, repairs: &[Repair]) -> Result<(), InstallError> {
+        let mut list = self.read().unwrap_or_default();
+        let last_launch: Vec<Written> = repairs
+            .iter()
+            .map(|r| Written {
+                path: r.path.clone(),
+                written: r.written.clone(),
+            })
+            .collect();
+        if repairs.is_empty() && list.last_launch.is_empty() {
             return Ok(());
         }
-        let mut list = self.load().unwrap_or_default();
-        list.extend_from_slice(repairs);
-        let excess = list.len().saturating_sub(KEEP);
-        list.drain(..excess);
+        list.repairs.extend_from_slice(repairs);
+        let excess = list.repairs.len().saturating_sub(KEEP);
+        list.repairs.drain(..excess);
+        list.last_launch = last_launch;
         if let Some(dir) = self.path.parent() {
             files::create_dir(dir).map_err(InstallError::io(dir))?;
         }

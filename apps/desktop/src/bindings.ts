@@ -145,6 +145,11 @@ export type ConnectionStatus = {
 	/**  What this launch's check did; `null` until it has run. */
 	launch: LaunchCheck | null,
 	/**
+	 *  Things about the hooks worth knowing, in words: they run another Nakama build, or this one
+	 *  runs from a place that goes away.
+	 */
+	notices: string[],
+	/**
 	 *  Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
 	 *  user's own settings (PRD 05 FR-7). Empty when they run.
 	 */

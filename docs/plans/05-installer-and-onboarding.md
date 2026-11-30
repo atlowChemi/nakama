@@ -91,6 +91,21 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Tests:** Fixtures for each flag: Connect blocked, nothing written, message shown.
 - **Done when:** PRD 05 AC-6 passes.
 
+### INS-9 · Report a connected integration that is not reporting
+
+- **Issue:** [#185](https://github.com/atlowChemi/nakama/issues/185)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** INS-4
+- **Build:** Spec question Q40: a Claude Code process that is running but has sent no event for a
+  while marks the integration "not reporting" (`Health.reporting`, which INS-4 leaves
+  `NotChecked`), with a hint to check `/doctor` for settings errors.
+- **Touches:** `crates/nakama-core/src/installer/**`, ingest's last event time, the installer
+  status
+- **Tests:** A running Claude Code with no event past the threshold is "not reporting" with the
+  hint; a recent event, or no Claude Code running, is not; no false alarm right after launch.
+- **Done when:** Q40's answer is met.
+
 ### INS-8 · Version-aware hook plan
 
 - **Issue:** [#133](https://github.com/atlowChemi/nakama/issues/133)

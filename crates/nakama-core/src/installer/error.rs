@@ -42,6 +42,9 @@ pub enum InstallError {
         path: PathBuf,
         blocks: Vec<HookBlock>,
     },
+    /// The last launch made this same repair, and something changed the file back since. Nakama
+    /// does not repair it again on every launch; nothing was written.
+    Recurring { path: PathBuf },
     /// Reading or writing failed.
     Io {
         path: PathBuf,
@@ -89,6 +92,7 @@ impl InstallError {
             | Self::Marker { path, .. }
             | Self::Unexpected { path, .. }
             | Self::HooksBlocked { path, .. }
+            | Self::Recurring { path }
             | Self::Io { path, .. } => path,
         }
     }
@@ -131,6 +135,11 @@ impl fmt::Display for InstallError {
                     why.join("; ")
                 )
             }
+            Self::Recurring { .. } => write!(
+                f,
+                "Nakama repaired {path} at the last launch, and something changed it back, so it \
+                 was not repaired again"
+            ),
             Self::Io { message, .. } => write!(f, "{path}: {message}"),
         }
     }

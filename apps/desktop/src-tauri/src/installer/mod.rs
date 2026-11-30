@@ -68,6 +68,11 @@ use tauri_specta::Event;
 #[cfg(debug_assertions)]
 pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
 
+/// The launch check's problem on a development build pointed at the real home, when something
+/// needs a repair.
+const DEV_BUILD_NO_REPAIR: &str = "This development build does not repair your real Claude Code \
+     settings on launch. Connect from it to review the change.";
+
 /// Unchanged lines shown around each change; longer runs fold ("9 unchanged lines").
 const CONTEXT_LINES: usize = 3;
 
@@ -119,6 +124,9 @@ pub struct ConnectionStatus {
     pub removed: Vec<String>,
     /// What this launch's check did; `null` until it has run.
     pub launch: Option<LaunchCheck>,
+    /// Things about the hooks worth knowing, in words: they run another Nakama build, or this one
+    /// runs from a place that goes away.
+    pub notices: Vec<String>,
     /// Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
     /// user's own settings (PRD 05 FR-7). Empty when they run.
     pub blocked: Vec<HooksBlocked>,
@@ -475,18 +483,32 @@ impl Installer {
     /// wait for it. Blocking: [`spawn_launch_check`] runs it off the main thread.
     pub fn check_on_launch(&self) -> ConnectionStatus {
         let _writes = self.lock();
-        let launch = self.integration().repair_on_launch();
-        let display = |text: String| text.replace(&self.home.display().to_string(), "~");
-        if let Some(error) = &launch.error {
-            tracing::warn!(%error, "the launch check did not repair Claude Code's integration");
-        }
-        let check = LaunchCheck {
-            repaired: launch
-                .repaired
+        let integration = self.integration();
+        let check = if self.dev_build {
+            // A development build on the real home writes nothing on its own: the user moves the
+            // hooks to it through Connect, which warns about the real home.
+            let health = integration.verify();
+            let needs = health
+                .targets
                 .iter()
-                .map(|repair| display_path(&repair.path, &self.home))
-                .collect(),
-            problem: launch.error.map(|error| display(error.to_string())),
+                .any(|t| t.state == TargetState::NeedsRepair);
+            LaunchCheck {
+                repaired: Vec::new(),
+                problem: needs.then(|| DEV_BUILD_NO_REPAIR.to_owned()),
+            }
+        } else {
+            let launch = integration.repair_on_launch();
+            if let Some(error) = &launch.error {
+                tracing::warn!(%error, "the launch check did not repair Claude Code's integration");
+            }
+            LaunchCheck {
+                repaired: launch
+                    .repaired
+                    .iter()
+                    .map(|repair| display_path(&repair.path, &self.home))
+                    .collect(),
+                problem: launch.error.map(|error| launch_problem(error, &self.home)),
+            }
         };
         if !check.repaired.is_empty() {
             tracing::info!(files = ?check.repaired, "repaired Claude Code's integration");
@@ -515,7 +537,25 @@ impl Installer {
             .flat_map(|t| &t.findings)
             .filter_map(|finding| match finding {
                 Finding::RemovedByUser { entry, .. } => Some(entry.clone()),
-                Finding::InUserGroup { .. } => None,
+                _ => None,
+            })
+            .collect();
+        let notices = health
+            .targets
+            .iter()
+            .flat_map(|t| &t.findings)
+            .filter_map(|finding| match finding {
+                Finding::OtherHelper { helper, .. } => Some(format!(
+                    "Claude Code’s hooks run another Nakama build, {}. Connect from this one to \
+                     use it instead.",
+                    display_path(helper, &self.home)
+                )),
+                Finding::TemporaryLocation { helper, .. } => Some(format!(
+                    "Nakama is running from {}, which goes away (a disk image, or a copy macOS \
+                     made). Move Nakama to Applications and open it from there.",
+                    display_path(helper, &self.home)
+                )),
+                _ => None,
             })
             .collect();
         let mut state = ConnectionState::Connected;
@@ -555,6 +595,7 @@ impl Installer {
             state,
             message,
             removed,
+            notices,
             blocked,
             launch: self
                 .launch
@@ -666,6 +707,18 @@ impl Installer {
 
     fn installed(&self) -> bool {
         self.integration().detect().installed
+    }
+}
+
+/// Why the launch check repaired nothing, in words, with `~`.
+fn launch_problem(error: InstallError, home: &Path) -> String {
+    match error {
+        InstallError::Changed { path } => format!(
+            "{} kept changing while Nakama repaired it, so nothing was written. The next launch \
+             tries again.",
+            display_path(&path, home)
+        ),
+        error => format!("{error}.").replace(&home.display().to_string(), "~"),
     }
 }
 
@@ -790,13 +843,15 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
         findings: plan
             .findings
             .iter()
-            .map(|finding| match finding {
-                Finding::RemovedByUser { entry, .. } => ReviewFinding::RemovedByUser {
+            .filter_map(|finding| match finding {
+                Finding::RemovedByUser { entry, .. } => Some(ReviewFinding::RemovedByUser {
                     entry: entry.clone(),
-                },
-                Finding::InUserGroup { entry, .. } => ReviewFinding::InUserGroup {
+                }),
+                Finding::InUserGroup { entry, .. } => Some(ReviewFinding::InUserGroup {
                     entry: entry.clone(),
-                },
+                }),
+                // Repair's findings; a Connect points the guard at this build.
+                _ => None,
             })
             .collect(),
     }

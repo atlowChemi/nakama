@@ -2,7 +2,7 @@
 import { useTemplateRef } from 'vue';
 
 import ProjectCard from './ProjectCard.vue';
-import { type ConnectionState, sessionsErrorText } from './projects';
+import { ATTENTION, type ConnectionState, sessionsErrorText } from './projects';
 import { MASONRY_STYLE, useMasonry } from './useMasonry';
 import { useProjects } from './useProjects';
 
@@ -15,7 +15,10 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  /** The user asked to connect Claude Code (from the "Nothing connected" empty state). */
+  /**
+   * The user asked to connect Claude Code (from the "Nothing connected" empty state), or to review
+   * a connection that needs attention.
+   */
   connect: [];
 }>();
 
@@ -27,6 +30,14 @@ const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
   <section class="projects" aria-labelledby="projects-heading" :aria-busy="loading">
     <h2 id="projects-heading">Projects</h2>
     <p v-if="error" class="projects-error" role="alert">{{ sessionsErrorText(error) }}</p>
+    <!-- Temporary until Settings' Integrations section (INS-7a) shows the connection's health. -->
+    <div v-if="connection === 'attention'" class="projects-attention" data-test="attention">
+      <p class="projects-empty-title">{{ ATTENTION.title }}</p>
+      <p class="projects-empty-hint">{{ ATTENTION.hint }}</p>
+      <button type="button" class="btn projects-empty-action" @click="emit('connect')">
+        {{ ATTENTION.action }}
+      </button>
+    </div>
     <div
       v-if="projects.length > 0"
       ref="grid"
@@ -86,13 +97,18 @@ const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
   margin-block-end: calc(-1 * var(--masonry-gap));
 }
 
-.projects-empty {
+.projects-empty,
+.projects-attention {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 20px;
   border: 1px dashed var(--color-border);
   border-radius: var(--radius-lg);
+}
+
+.projects-attention {
+  border-style: solid;
 }
 
 .projects-empty-title {

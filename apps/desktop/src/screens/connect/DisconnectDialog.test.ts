@@ -156,6 +156,7 @@ describe('DisconnectDialog', () => {
     expect(await axeViolations(view.find('[data-test="disconnect-scrim"]').element)).toEqual([]);
   });
 
+  // CPU-bound: axe over both themes takes several seconds on a slow runner.
   it('passes axe in both themes, with the diffs open', async () => {
     mockInstaller();
     const view = await render();
@@ -166,5 +167,5 @@ describe('DisconnectDialog', () => {
       await toggle.trigger('click');
     }
     expect(await axeViolations(scrim)).toEqual([]);
-  });
+  }, 20_000);
 });

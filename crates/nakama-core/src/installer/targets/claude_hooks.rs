@@ -490,8 +490,13 @@ impl Target for ClaudeHooksTarget {
     }
 
     /// A repair of `settings.json` may change only the [`OWNED_FIELDS`] of Nakama's handlers:
-    /// with those taken out, the file before and after must hold the same JSON. Anything else
-    /// (a rewrite this target did not expect, spec question Q38) refuses the repair.
+    /// with those taken out, the file before and after must hold the same JSON.
+    ///
+    /// The repair plan already edits only those fields, so this is a last guard against a
+    /// planning bug, not a detector of outside changes: it compares the plan's own before and
+    /// after. What protects the user's edits to the file is the plan itself (owned fields only,
+    /// entries the user removed left out), the strict JSON parse, and the check right before the
+    /// rename that the file is still as the plan read it.
     fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
         if change.path != self.settings {
             return Ok(());
