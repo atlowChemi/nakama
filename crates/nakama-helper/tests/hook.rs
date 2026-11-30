@@ -31,7 +31,7 @@ const NO_SOCKET_BUDGET: Duration = Duration::from_millis(50);
 const STUCK_SOCKET_BUDGET: Duration = Duration::from_millis(500);
 /// Q33: an async hook's stdin budget, and its watchdog (`src/deadline.rs`).
 const ASYNC_STDIN_BUDGET: Duration = Duration::from_secs(5);
-const ASYNC_WATCHDOG: Duration = Duration::from_millis(6_500);
+const ASYNC_WATCHDOG: Duration = Duration::from_millis(7_500);
 /// Every time budget, in milliseconds, for tests that wait for an event ([`delivering`]).
 const DELIVERY_DEADLINE_MS: &str = "30000";
 
@@ -326,7 +326,7 @@ fn waited_for_hooks_give_up_on_stdin_at_150_ms() {
     assert_no_connection(&listener);
 }
 
-/// Q33: an async hook whose stdin never closes gives up at its 5 s stdin budget, inside its 6.5 s
+/// Q33: an async hook whose stdin never closes gives up at its 5 s stdin budget, inside its 7.5 s
 /// watchdog, and sends nothing. Real budgets: stretching them would stretch the watchdog too.
 #[test]
 fn async_hooks_give_up_on_stdin_within_their_watchdog() {

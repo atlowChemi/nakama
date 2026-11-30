@@ -9,15 +9,15 @@
 //! milliseconds of each other, and the server starts accepting only once the test has seen a
 //! connect refused, so the backlog is known to be full. Every event must still land.
 //!
-//! The helpers run with their real budgets, nothing stretched: the 100 ms connect budget is what
-//! the refused helpers retry within, and `SessionStart`'s 5 s stdin budget (an async hook, Q33) is
-//! what lets the first helpers wait while the rest start. Without the retry, about half the events
-//! are lost (128 of 256 when the test was written).
+//! The helpers run with their real budgets, nothing stretched. `SessionStart` is an async hook
+//! (Q33): its 500 ms connect budget is what the refused helpers retry within, and its 5 s stdin
+//! budget is what lets the first helpers wait while the rest start. Without the retry, about half
+//! the events are lost (128 of 256 when the test was written).
 //!
-//! Because the connect budget is real, a machine loaded enough to starve a helper for 100 ms loses
-//! its event, as the budget intends. Measured on a 16-core Mac: one run at a time with a busy loop
-//! per core passed 100 of 100; eight copies at once (2,048 helper processes, load average 150 to
-//! 250) lost events in 1 to 2 runs of 100. CI runs one copy.
+//! The async connect budget was raised from 100 ms to 500 ms for this burst: with 100 ms, a CI
+//! runner landed 217 of 256, and eight copies at once on a 16-core Mac (2,048 helper processes,
+//! load average 110 to 250) lost events in 1 to 2 runs of 100. With 500 ms, eight copies at once
+//! with up to 32 busy loops (load average about 150) passed 100 of 100.
 //!
 //! Its own test binary: it spawns hundreds of processes, which would hold copies of other tests'
 //! descriptors (see the ING-3 tests).
@@ -84,7 +84,7 @@ fn spawn_helper(home: &PathBuf, socket: &PathBuf) -> Child {
 
 /// Waits until the helpers have filled the backlog: a probe connect is refused.
 ///
-/// Probes are a few milliseconds apart, well inside the helpers' 100 ms connect budget, and few
+/// Probes are a few milliseconds apart, well inside the helpers' 500 ms connect budget, and few
 /// enough that the helpers, not the probes, fill the backlog. A probe that gets in is kept, so it
 /// holds its place in the backlog; the server accepts it later and reads end of stream.
 fn wait_until_backlog_is_full(socket: &PathBuf) -> Vec<UnixStream> {
@@ -144,7 +144,7 @@ fn a_burst_larger_than_the_backlog_delivers_every_event() {
         stdin.write_all(payload.as_bytes()).unwrap();
     }
     let held = wait_until_backlog_is_full(&socket);
-    // The refused helpers are retrying now, inside their 100 ms connect budget.
+    // The refused helpers are retrying now, inside their 500 ms connect budget.
     start.send(()).unwrap();
     drop(held);
 

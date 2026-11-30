@@ -7,9 +7,9 @@
 //! | Budget   | Waited for ([`WAITED`]) | Async ([`ASYNC`]) |
 //! | -------- | ----------------------- | ----------------- |
 //! | stdin    | 150 ms                  | 5 s               |
-//! | connect  | 100 ms                  | 100 ms            |
-//! | write    | 100 ms                  | 100 ms            |
-//! | watchdog | 400 ms                  | 6.5 s             |
+//! | connect  | 100 ms                  | 500 ms            |
+//! | write    | 100 ms                  | 500 ms            |
+//! | watchdog | 400 ms                  | 7.5 s             |
 //!
 //! A hook Claude Code waits for holds up the session for as long as the helper runs, so it keeps
 //! the short budgets. Claude Code does not wait for an async hook, so its stdin budget is long
@@ -17,14 +17,16 @@
 //! caller that never closes stdin never leaves a helper behind. Unknown hook names get the short
 //! budgets.
 //!
-//! Only stdin differs. Connect and write stay at 100 ms for every hook: the async rule is inferred
-//! from the hook's name, and Claude Code may still run an "async" hook synchronously (a version
-//! that ignores `async`, a hand-edited entry), which would put a longer connect or write on the
-//! session's critical path for every prompt and tool call while the app is stale or hung. Stdin
-//! carries no such cost: Claude Code closes it as soon as the payload is written.
+//! Async hooks also get 500 ms to connect and to write, so a burst of hook runs past the socket's
+//! accept backlog still delivers every event: a refused connect is retried for the whole connect
+//! budget ([`crate::transport`]), and with 100 ms a burst of 256 lost events on a CI runner. The
+//! risk, accepted in spec question Q33: the async rule is inferred from the hook's name, so if a
+//! Claude Code version runs an async-installed hook synchronously (or a hand-edited entry drops
+//! `async`), that hook can take up to 800 ms longer (400 ms more each to connect and to write)
+//! when Nakama is down, stale or saturated.
 //!
 //! The watchdog is the sum of the steps and a margin, so it ends only a run that a step's timeout
-//! failed to end: 50 ms for the waited-for hooks, whose payloads are small, and 1.3 s for the async
+//! failed to end: 50 ms for the waited-for hooks, whose payloads are small, and 1.5 s for the async
 //! hooks, to parse a multi-MiB payload that arrived late in the stdin budget.
 
 use std::time::Duration;
@@ -63,13 +65,12 @@ pub const WAITED: Budgets = Budgets {
     watchdog: Duration::from_millis(400),
 };
 
-/// For hooks installed `async`: a longer stdin budget and watchdog, the same connect and write
-/// budgets as [`WAITED`].
+/// For hooks installed `async`.
 pub const ASYNC: Budgets = Budgets {
     stdin: Duration::from_secs(5),
-    connect: WAITED.connect,
-    write: WAITED.write,
-    watchdog: Duration::from_millis(6_500),
+    connect: Duration::from_millis(500),
+    write: Duration::from_millis(500),
+    watchdog: Duration::from_millis(7_500),
 };
 
 impl Budgets {
@@ -118,17 +119,17 @@ mod tests {
     }
 
     /// Q33: the hooks Claude Code waits for keep the budgets they had before HKH-8; async hooks
-    /// get a longer stdin budget and watchdog only.
+    /// get longer ones.
     #[test]
-    fn only_stdin_and_the_watchdog_depend_on_the_hook() {
+    fn waited_hooks_keep_the_short_budgets() {
         assert_eq!(WAITED.stdin, Duration::from_millis(150));
         assert_eq!(WAITED.connect, Duration::from_millis(100));
         assert_eq!(WAITED.write, Duration::from_millis(100));
         assert_eq!(WAITED.watchdog, Duration::from_millis(400));
         assert_eq!(ASYNC.stdin, Duration::from_secs(5));
-        assert_eq!(ASYNC.connect, WAITED.connect);
-        assert_eq!(ASYNC.write, WAITED.write);
-        assert_eq!(ASYNC.watchdog, Duration::from_millis(6_500));
+        assert_eq!(ASYNC.connect, Duration::from_millis(500));
+        assert_eq!(ASYNC.write, Duration::from_millis(500));
+        assert_eq!(ASYNC.watchdog, Duration::from_millis(7_500));
     }
 
     /// The installer writes a hook `async` exactly when the helper gives it the long budgets.

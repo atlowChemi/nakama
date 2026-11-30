@@ -24,21 +24,20 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 - **FR-2** It reads only the fields it needs (allowlist). It never forwards tool output, file diffs,
   or full prompts. Previews are truncated to the schema's limits.
 - **FR-3** It always exits 0, and every step has a hard time budget: reading stdin, connecting,
-  writing, and a watchdog that ends the run whatever is still going. The stdin budget and the
-  watchdog follow whether Claude Code waits for the hook, by the same rule the installer uses to
-  write it `async` (spec questions Q33 and Q34; `nakama_schema::hooks`):
+  writing, and a watchdog that ends the run whatever is still going. The budgets follow whether
+  Claude Code waits for the hook, by the same rule the installer uses to write it `async` (spec
+  questions Q33 and Q34; `nakama_schema::hooks`):
   - Hooks Claude Code waits for (`Stop`, `StopFailure`, `SessionEnd`, `PermissionRequest`) and
     unknown hook names: 150 ms stdin, 100 ms connect, 100 ms write, 400 ms watchdog. The helper
     exits within a few hundred milliseconds in every case: socket missing, connection refused,
     Nakama slow, malformed stdin. The one exception is `PermissionRequest`, which may wait up to the
     permission hold time plus a small margin once it waits for a decision (PRD 09; spec question
     Q2).
-  - Hooks installed `async` (Claude Code does not wait for them): 5 s stdin and a 6.5 s watchdog,
-    so a multi-MiB payload is never lost, and a caller that never closes stdin still never leaves a
-    helper running. Connect and write stay at 100 ms: the async rule is inferred from the hook's
-    name, and Claude Code may still run such a hook synchronously (a version that ignores `async`,
-    a hand-edited entry), where a longer connect or write would slow every prompt and tool call
-    while Nakama is stale or hung.
+  - Hooks installed `async` (Claude Code does not wait for them): 5 s stdin, 500 ms connect,
+    500 ms write, 7.5 s watchdog. A multi-MiB payload, or a burst of hook runs past the socket's
+    accept backlog, never loses the event, and a stuck caller or app still never leaves a helper
+    running. The accepted risk (Q33): if a Claude Code version runs an async-installed hook
+    synchronously, that hook can take up to 800 ms longer when Nakama is down or saturated.
   - A connect refused while the socket file exists is retried with a short, growing backoff inside
     the connect budget: macOS refuses connects while 128 wait to be accepted, so a burst of hook
     runs can be refused by a live app. A missing socket (Nakama is not running) and every other
