@@ -169,28 +169,47 @@ impl<T: Clone> StartFact<T> {
 }
 
 /// The distinct values a session's events carried, such as the folders it worked in, each with
-/// the oldest event that carried it, oldest first.
+/// the oldest and the newest event that carried it.
 ///
-/// Only the [`FirstSeen::CAP`] oldest are kept. Which ones those are, and their order, is the same
-/// whatever order the events arrive in: values are ordered by their oldest event, then by value.
+/// The [`Seen::CAP`] values seen most recently are kept. Which ones those are, and each one's
+/// newest event, is the same whatever order the events arrive in; so is each one's oldest event,
+/// unless the value was dropped for newer ones and seen again (only past [`Seen::CAP`] values).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FirstSeen<T> {
-    values: Vec<(T, OrderKey)>,
+pub struct Seen<T> {
+    /// Ordered by the oldest event, then by value.
+    values: Vec<Sighting<T>>,
 }
 
-impl<T> Default for FirstSeen<T> {
+/// One value [`Seen`] keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Sighting<T> {
+    value: T,
+    first: OrderKey,
+    last: OrderKey,
+}
+
+impl<T> Default for Seen<T> {
     fn default() -> Self {
         Self { values: Vec::new() }
     }
 }
 
-impl<T: Clone + Ord> FirstSeen<T> {
+impl<T: Clone + Ord> Seen<T> {
     /// How many values are kept.
     pub const CAP: usize = 16;
 
-    /// The values, oldest first.
+    /// The values, by their oldest event, oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.values.iter().map(|(value, _)| value)
+        self.values.iter().map(|seen| &seen.value)
+    }
+
+    /// The values an event at `at` or newer carried, by their oldest event, oldest first; all of
+    /// them when `at` is `None`.
+    pub fn since(&self, at: Option<OrderKey>) -> impl Iterator<Item = &T> {
+        self.values
+            .iter()
+            .filter(move |seen| at.is_none_or(|at| seen.last >= at))
+            .map(|seen| &seen.value)
     }
 
     /// Records the value an event carried, if any.
@@ -198,18 +217,33 @@ impl<T: Clone + Ord> FirstSeen<T> {
         let Some(value) = value else {
             return;
         };
-        if let Some(index) = self.values.iter().position(|(seen, _)| seen == value) {
-            if self.values[index].1 <= at {
-                return;
+        let (first, last) = match self.values.iter().position(|seen| seen.value == *value) {
+            Some(index) => {
+                let seen = self.values.remove(index);
+                (seen.first.min(at), seen.last.max(at))
             }
-            self.values.remove(index);
-        }
+            None => (at, at),
+        };
         let index = self
             .values
-            .partition_point(|(seen, key)| (*key, seen) < (at, value));
-        if index < Self::CAP {
-            self.values.insert(index, (value.clone(), at));
-            self.values.truncate(Self::CAP);
+            .partition_point(|seen| (seen.first, &seen.value) < (first, value));
+        self.values.insert(
+            index,
+            Sighting {
+                value: value.clone(),
+                first,
+                last,
+            },
+        );
+        if self.values.len() > Self::CAP
+            && let Some(stalest) = self
+                .values
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (a.last, &a.value).cmp(&(b.last, &b.value)))
+                .map(|(index, _)| index)
+        {
+            self.values.remove(stalest);
         }
     }
 }

@@ -58,11 +58,14 @@ workstreams and agent panels.
     With nothing saved, a deleted folder under `<repo>/.claude/worktrees/<name>` still belongs to
     `<repo>`, when `<repo>` is a repository (or deleted too) below the home directory; a folder
     that exists is always placed by the disk.
-  - **Project folders outside any repository.** When the project folder is in no repository (such
-    as Claude Desktop's per-session folder), the first folder the session worked in (its `cwd`,
-    oldest first) that is in a repository takes its place. Which one does not depend on the order
-    events arrive in, and once a session has joined a repository it never goes back to its own
-    folder's card.
+  - **Claude Desktop sessions outside any repository.** When a Claude Desktop session's project
+    folder is in no repository (Desktop's per-session folder), the first folder of its current run
+    (its `cwd`s since the newest session start, oldest first) known to be in a repository takes
+    its place. Once a session is on a repository's card it stays there, whatever events arrive or
+    folders resolve later, until a resume changes its project folder; the resumed run is then
+    placed by its own folders only. Other sessions (a terminal session in `~/notes` that clones
+    something) always stay on their project folder's card. A session started from another one
+    shows "Started from …" when the two end up on different cards.
   - **Order.** Cards are ordered by name, then path, and status never moves them.
   - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
     event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.

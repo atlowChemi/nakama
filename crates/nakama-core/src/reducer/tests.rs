@@ -1391,9 +1391,9 @@ fn the_folders_worked_in_are_kept_oldest_first_whatever_the_arrival_order() {
 }
 
 #[test]
-fn only_the_oldest_folders_worked_in_are_kept() {
-    use super::FirstSeen;
-    let cap = FirstSeen::<String>::CAP;
+fn only_the_folders_worked_in_most_recently_are_kept() {
+    use super::Seen;
+    let cap = Seen::<String>::CAP;
     let events: Vec<_> = (0..cap + 4)
         .map(|index| {
             in_folder(
@@ -1404,13 +1404,42 @@ fn only_the_oldest_folders_worked_in_are_kept() {
             )
         })
         .collect();
-    let oldest: Vec<_> = (0..cap)
+    let newest: Vec<_> = (4..cap + 4)
         .map(|index| format!("/repos/r{index:02}"))
         .collect();
     let forward = run(&events);
     let mut backward_events = events.clone();
     backward_events.reverse();
     let backward = run(&backward_events);
-    assert_eq!(cwds(&forward), oldest);
-    assert_eq!(cwds(&backward), oldest);
+    assert_eq!(cwds(&forward), newest);
+    assert_eq!(cwds(&backward), newest);
+}
+
+#[test]
+fn the_folders_of_the_current_run_are_those_seen_since_its_start() {
+    // Run 1 works in `app` and `old`; a resume (run 2) works in `app` again and in `new`.
+    let project = Some("/scratch/s1");
+    let events = [
+        in_folder(10, session_started(), project, "/scratch/s1"),
+        in_folder(20, tool_started(Some("a")), project, "/repos/old"),
+        in_folder(30, tool_started(Some("b")), project, "/repos/app"),
+        in_folder(100, session_started(), project, "/scratch/s1"),
+        in_folder(110, tool_started(Some("c")), project, "/repos/new"),
+        in_folder(120, tool_started(Some("d")), project, "/repos/app"),
+    ];
+    for order in every_order(&events) {
+        let state = run(&order);
+        let since: Vec<_> = state
+            .facts()
+            .cwds
+            .since(state.run_started())
+            .map(String::as_str)
+            .collect();
+        // `app` was first seen in run 1, so it comes first; `old` is not in run 2.
+        assert_eq!(since, ["/scratch/s1", "/repos/app", "/repos/new"]);
+        assert_eq!(
+            state.run_started().map(|key| key.timestamp().as_micros()),
+            Some(100)
+        );
+    }
 }
