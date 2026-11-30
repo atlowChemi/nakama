@@ -4,7 +4,16 @@ import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { events, type SessionSummary } from '../../bindings';
+import { resetTooltips } from '../../components/tooltip/controller';
+import { SHOW_DELAY_MS } from '../../components/tooltip/useTooltip';
 import { axeViolations, rootElement } from '../../test-utils/axe';
+import {
+  fakeTooltipTimers,
+  hover,
+  openTooltipText,
+  setTruncated,
+  unhover,
+} from '../../test-utils/tooltip';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import { ATTENTION, type ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
@@ -66,14 +75,13 @@ const inFolder = (dir: string) =>
 /** A session in a new project, `/srv/delta`. */
 const delta = () => summary('new', { ...folder('/srv/delta'), title: 'Fix login bug' });
 
-/** Makes `element` cut its text off, or not, as layout would, then moves the pointer over it. */
-function hover(element: Element, truncated: boolean): void {
-  Object.defineProperty(element, 'clientWidth', { configurable: true, value: 100 });
-  Object.defineProperty(element, 'scrollWidth', {
-    configurable: true,
-    value: truncated ? 300 : 100,
-  });
-  element.dispatchEvent(new Event('pointerenter'));
+/** Opens the tooltip of `element`, cut off or not, and returns its text (or null). */
+function tooltipOf(element: Element, truncated: boolean): string | null {
+  setTruncated(element, truncated);
+  hover(element);
+  const text = openTooltipText();
+  unhover(element);
+  return text;
 }
 
 describe('ProjectsSection', () => {
@@ -85,6 +93,7 @@ describe('ProjectsSection', () => {
   });
 
   afterEach(() => {
+    resetTooltips();
     wrapper?.unmount();
     wrapper = null;
     clearMocks();
@@ -787,66 +796,86 @@ describe('ProjectsSection', () => {
       return row;
     }
 
-    it('shows the full text on hover when it is cut off', async () => {
+    it('shows the full text in a tooltip when it is cut off', async () => {
       const view = await longRow();
+      fakeTooltipTimers(NOW_MS);
       const row = rowOf(view);
-      const title = row.find('[data-test="session-title"]');
-      const meta = row.find('[data-test="session-meta-line"]');
-      const origin = row.find('[data-test="session-started-from"]');
+      const part = (test: string) => row.find(`[data-test="${test}"]`).element;
 
-      for (const part of [title, meta, origin]) hover(part.element, true);
-      expect(title.attributes('title')).toBe(longTitle);
-      expect(meta.attributes('title')).toBe(`Bash · ${longCommand}`);
-      expect(origin.attributes('title')).toBe(`Started from ${parentTitle}`);
-      expect(origin.text()).toBe(`Started from ${parentTitle}`);
+      expect(tooltipOf(part('session-title'), true)).toBe(longTitle);
+      expect(tooltipOf(part('session-meta-line'), true)).toBe(`Bash · ${longCommand}`);
+      expect(tooltipOf(part('session-started-from'), true)).toBe(`Started from ${parentTitle}`);
+      expect(row.find('[data-test="session-started-from"]').text()).toBe(
+        `Started from ${parentTitle}`,
+      );
 
-      // The path keeps its tooltip; the name wraps rather than cuts off, so it has none.
+      // The path has one too; the name wraps rather than cuts off, so it has none.
       const card = view
         .findAll('[data-test="project"]')
         .find((project) => project.find('[data-test="session-title"]').text() === longTitle);
-      expect(card?.find('[data-test="project-path"]').attributes('title')).toBe(
-        `~/work/${'a-very-long-folder-name-'.repeat(4)}app`,
-      );
-      expect(card?.find('[data-test="project-name"]').attributes('title')).toBeUndefined();
+      const path = card?.find('[data-test="project-path"]').element;
+      if (!path) throw new Error('no path on the long card');
+      expect(tooltipOf(path, true)).toBe(`~/work/${'a-very-long-folder-name-'.repeat(4)}app`);
+      const name = card?.find('[data-test="project-name"]').element;
+      if (!name) throw new Error('no name on the long card');
+      name.dispatchEvent(new Event('pointerenter'));
+      vi.advanceTimersByTime(1_000);
+      expect(openTooltipText()).toBeNull();
     });
 
-    it('has no tooltip on text shown in full, and drops one that no longer applies', async () => {
+    it('sets no native title, and shows no tooltip on text shown in full', async () => {
       const view = await longRow();
+      fakeTooltipTimers(NOW_MS);
       const row = rowOf(view);
-      const parts = ['session-title', 'session-meta-line', 'session-started-from'].map((test) =>
-        row.find(`[data-test="${test}"]`),
+      const parts = ['session-title', 'session-meta-line', 'session-started-from'].map(
+        (test) => row.find(`[data-test="${test}"]`).element,
       );
-      for (const part of parts) expect(part.attributes('title')).toBeUndefined();
-
-      for (const part of parts) hover(part.element, false);
-      for (const part of parts) expect(part.attributes('title')).toBeUndefined();
-
-      // Cut off, then wide enough again (a window resize): the tooltip goes.
-      for (const part of parts) hover(part.element, true);
-      for (const part of parts) expect(part.attributes('title')).toBeDefined();
-      for (const part of parts) hover(part.element, false);
-      for (const part of parts) expect(part.attributes('title')).toBeUndefined();
+      for (const part of parts) {
+        expect(tooltipOf(part, false)).toBeNull();
+        // Cut off, then wide enough again (a window resize): the tooltip follows.
+        expect(tooltipOf(part, true)).not.toBeNull();
+        expect(tooltipOf(part, false)).toBeNull();
+      }
+      expect(view.findAll('[title]')).toEqual([]);
     });
 
-    it('updates a tooltip shown when the text changes', async () => {
+    it('shows the cut-off title when its row gets keyboard focus', async () => {
       const view = await longRow();
-      const title = rowOf(view).find('[data-test="session-title"]');
-      hover(title.element, true);
+      fakeTooltipTimers(NOW_MS);
+      const row = rowOf(view);
+      setTruncated(row.find('[data-test="session-title"]').element, true);
+
+      row.element.dispatchEvent(new FocusEvent('focusin'));
+      vi.advanceTimersByTime(SHOW_DELAY_MS);
+      expect(openTooltipText()).toBe(longTitle);
+      row.element.dispatchEvent(new FocusEvent('focusout'));
+      vi.advanceTimersByTime(1_000);
+      expect(openTooltipText()).toBeNull();
+    });
+
+    it('updates an open tooltip when the text changes', async () => {
+      const view = await longRow();
+      fakeTooltipTimers(NOW_MS);
+      const title = rowOf(view).find('[data-test="session-title"]').element;
+      setTruncated(title, true);
+      hover(title);
 
       const renamed = `${longTitle} again`;
       const sessions = long();
       for (const session of sessions) if (session.key.id === 'long') session.title = renamed;
       await events.sessionsChanged.emit({ sessions });
       await flushPromises();
-      expect(title.attributes('title')).toBe(renamed);
+      expect(openTooltipText()).toBe(renamed);
     });
 
     it('names the row once: the tooltips add nothing to its accessible name', async () => {
       const view = await longRow();
       const row = rowOf(view);
-      for (const test of ['session-title', 'session-meta-line', 'session-started-from']) {
-        hover(row.find(`[data-test="${test}"]`).element, true);
-      }
+      fakeTooltipTimers(NOW_MS);
+      const title = row.find('[data-test="session-title"]').element;
+      setTruncated(title, true);
+      hover(title);
+      expect(openTooltipText()).toBe(longTitle);
 
       axe.setup(document.body);
       let name: string;
