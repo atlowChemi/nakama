@@ -75,6 +75,21 @@ const inFolder = (dir: string) =>
 /** A session in a new project, `/srv/delta`. */
 const delta = () => summary('new', { ...folder('/srv/delta'), title: 'Fix login bug' });
 
+/** Ended `minutes` ago in `/srv/<dir>`. */
+const endedAgo = (id: string, minutes: number, dir: string) =>
+  summary(id, {
+    ...folder(`/srv/${dir}`),
+    status: 'ended',
+    status_since: agoUs(minutes * 60),
+    title: `Ended ${id}`,
+  });
+const rowTitles = (view: VueWrapper) =>
+  view.findAll('[data-test="session-title"]').map((title) => title.text());
+const tick = async (minutes: number) => {
+  vi.advanceTimersByTime(minutes * 60_000);
+  await flushPromises();
+};
+
 /** Opens the tooltip of `element`, cut off or not, and returns its text (or null). */
 function tooltipOf(element: Element, truncated: boolean): string | null {
   setTruncated(element, truncated);
@@ -901,5 +916,83 @@ describe('ProjectsSection', () => {
     vi.useRealTimers();
 
     expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
+  describe('ended sessions leaving Home after an hour (HOM-7)', () => {
+    beforeEach(() => {
+      listed = [
+        summary('live', { ...folder('/srv/kept'), title: 'Live one' }),
+        endedAgo('kept', 58.5, 'kept'),
+        endedAgo('alone', 59.5, 'gone'),
+        endedAgo('expired', 61, 'kept'),
+      ];
+    });
+
+    it('shows sessions that ended within the hour and drops them live as it passes', async () => {
+      mockBackend();
+      const view = await render();
+      expect(rowTitles(view)).toEqual(['Ended alone', 'Live one', 'Ended kept']);
+
+      // An hour after it ended, `alone` leaves, and its project with it.
+      await tick(0.5);
+      expect(rowTitles(view)).toEqual(['Live one', 'Ended kept']);
+      expect(view.findAll('[data-test="project-name"]').map((name) => name.text())).toEqual([
+        'kept',
+      ]);
+      expect(view.find('[data-test="project-summary"]').text()).toBe('1 idle · 1 ended');
+
+      // The live session keeps its card once the last ended row has left.
+      await tick(1);
+      expect(rowTitles(view)).toEqual(['Live one']);
+      expect(view.find('[data-test="project-summary"]').text()).toBe('1 idle');
+      expect(listCalls).toBe(1);
+    });
+
+    it('holds rows in place while the pointer is over Projects, then drops them', async () => {
+      mockBackend();
+      const view = await render();
+      await view.trigger('pointerenter');
+
+      await tick(2);
+      expect(rowTitles(view)).toEqual(['Ended alone', 'Live one', 'Ended kept']);
+      // Other changes still show at once.
+      await events.sessionsChanged.emit({ sessions: [delta()] });
+      await flushPromises();
+      expect(rowTitles(view)).toContain('Fix login bug');
+
+      await view.trigger('pointerleave');
+      await flushPromises();
+      expect(rowTitles(view)).toEqual(['Fix login bug', 'Live one']);
+    });
+
+    it('holds rows in place while focus is in Projects', async () => {
+      mockBackend();
+      const view = await render();
+      const row = view.find('[data-test="session-row"]');
+      await row.trigger('focusin');
+      await tick(2);
+      expect(rowTitles(view)).toContain('Ended alone');
+
+      // Moving between rows keeps the hold.
+      const next = view.findAll('[data-test="session-row"]')[1];
+      await row.trigger('focusout', { relatedTarget: next?.element });
+      await next?.trigger('focusin');
+      await flushPromises();
+      expect(rowTitles(view)).toContain('Ended alone');
+
+      // Focus leaving Projects lets them go.
+      await next?.trigger('focusout', { relatedTarget: document.body });
+      await flushPromises();
+      expect(rowTitles(view)).toEqual(['Live one']);
+    });
+
+    it('never shows a session that had left before the pointer came in', async () => {
+      mockBackend(() => []);
+      const view = await render();
+      await view.trigger('pointerenter');
+      await events.sessionsChanged.emit({ sessions: listed });
+      await flushPromises();
+      expect(rowTitles(view)).not.toContain('Ended expired');
+    });
   });
 });

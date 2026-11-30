@@ -8,6 +8,7 @@ import {
   emptyState,
   type EmptyState,
   groupProjects,
+  leftHomeHorizon,
   type Project,
 } from './projects';
 import { useHomeSessions } from './useHomeSessions';
@@ -31,8 +32,6 @@ async function loadHomeDir(home: Ref<string | null>): Promise<void> {
   }
 }
 
-const MINUTE_MS = 60_000;
-
 export interface Projects {
   /** The live sessions grouped into projects, in a stable order. */
   readonly projects: ComputedRef<readonly Project[]>;
@@ -41,6 +40,15 @@ export interface Projects {
   /** True until the first list of sessions arrives or fails. */
   readonly loading: Readonly<Ref<boolean>>;
   readonly error: Readonly<Ref<SessionsError | null>>;
+  /**
+   * Holds back sessions leaving Home while the pointer or keyboard focus is in the section, so
+   * rows do not move under it (PRD 07 FR-8). Call with `true` when it enters, `false` when it
+   * leaves; what left meanwhile goes then. Other changes (new sessions, status changes) still
+   * show at once.
+   */
+  readonly holdPointer: (inside: boolean) => void;
+  /** The section's `focusin` and `focusout`: moving focus between its rows keeps the hold. */
+  readonly holdFocus: (event: FocusEvent) => void;
 }
 
 /**
@@ -53,13 +61,41 @@ export function useProjects(connection: MaybeRefOrGetter<ConnectionState> = 'unk
   const { sessions, loading, error } = useHomeSessions();
   const home = useHomeDir();
   const now = useNow();
-  // Projects that ended a day ago leave Home: a minute's precision is plenty, and regrouping once a
-  // minute rather than on every tick of the clock keeps the cards from re-rendering each second.
-  const minute = computed(() => Math.floor(now.value / MINUTE_MS));
+  // While the pointer or focus is in the section, the clock that sessions leave Home by stops at
+  // the time it entered; sessions that ended long before still never show.
+  const inside = { pointer: false, focus: false };
+  const heldAt = ref<number | null>(null);
+  const hold = (): void => {
+    if (!inside.pointer && !inside.focus) heldAt.value = null;
+    else heldAt.value ??= now.value;
+  };
+  // Ended sessions leave Home an hour after they end, live: the horizon is the last instant one
+  // left, so the cards regroup when another leaves rather than on every tick of the clock.
+  const horizon = computed(() =>
+    leftHomeHorizon(sessions.value, (heldAt.value ?? now.value) * 1000),
+  );
   const projects = computed(() =>
-    groupProjects(sessions.value, { home: home.value, nowUs: minute.value * MINUTE_MS * 1000 }),
+    groupProjects(sessions.value, { home: home.value, nowUs: horizon.value }),
   );
   // Sessions may all have ended long ago: then there are sessions but no project to show.
   const empty = computed(() => emptyState(sessions.value.length > 0, toValue(connection)));
-  return { projects, empty, loading, error };
+  return {
+    projects,
+    empty,
+    loading,
+    error,
+    holdPointer: (over) => {
+      inside.pointer = over;
+      hold();
+    },
+    holdFocus: (event) => {
+      const { currentTarget, relatedTarget } = event;
+      inside.focus =
+        event.type === 'focusin' ||
+        (currentTarget instanceof Node &&
+          relatedTarget instanceof Node &&
+          currentTarget.contains(relatedTarget));
+      hold();
+    },
+  };
 }

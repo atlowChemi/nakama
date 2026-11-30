@@ -100,8 +100,8 @@ describe('homeSummary', () => {
     expect(homeSummary(fixture(), today)).toEqual({
       needsYou: { count: 2, longestSinceUs: agoUs(720) },
       working: { count: 3, activities: ['1 running tests', '1 editing'] },
-      // b-ended ended 2 hours before noon UTC: today, unless local midnight fell in between.
-      idle: { count: 3, endedToday: agoUs(7200) >= today.dayStartUs ? 1 : 0 },
+      // b-ended ended 30 minutes before noon UTC: today, unless local midnight fell in between.
+      idle: { count: 3, endedToday: agoUs(1800) >= today.dayStartUs ? 1 : 0 },
       // alpha, beta, gamma and the sessions without a project folder.
       projects: 4,
       line: '2 sessions need you · 3 working · 3 idle, across 4 projects',
