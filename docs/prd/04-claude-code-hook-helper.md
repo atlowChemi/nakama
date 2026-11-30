@@ -26,7 +26,9 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 - **FR-3** It exits 0 within a few hundred milliseconds in every case: socket missing, connection
   refused, Nakama slow, malformed stdin. Connection and write have hard timeouts. The one exception
   is `PermissionRequest`, which may wait up to the permission hold time plus a small margin (PRD 09;
-  spec question Q2).
+  spec question Q2). Hooks installed `async` (Claude Code does not wait for them) read stdin for up
+  to 5 s, so a multi-MiB payload is never dropped; the hooks Claude Code waits for keep 150 ms
+  (spec question Q33).
 - **FR-4** It writes nothing to stdout or stderr in normal operation. (stdout from some hooks, such
   as `SessionStart` and `UserPromptSubmit`, is added to Claude's context.) The one deliberate
   exception, the `SessionStart` context line, belongs to PRD 14; permission decisions belong to
