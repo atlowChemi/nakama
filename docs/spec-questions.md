@@ -34,6 +34,24 @@ All answered.
   `PermissionRequest` carries no `tool_use_id`; prior art ([Orca](prior-art.md)) matches it to the
   open `PreToolUse` with the same agent id, agent type, tool name and input, and caps open calls at 32
   because interrupted calls never resolve. Adopt that rule; HKH-P1 confirms the fields.
+- **HKH-P1 (2026-11-30):** Both hooks fire, in Desktop and the terminal.
+  [HKH-P1](probes/HKH-P1-permission-events.md) found:
+  - `PermissionRequest` follows `PreToolUse` within 6 to 221 ms on every prompt. It has no
+    `tool_use_id` and, in a main-agent call, no agent fields. It shares `session_id`, `prompt_id`
+    and `tool_name` with its `PreToolUse`, and has a byte-identical `tool_input` (12 of 12).
+  - `Notification` (`permission_prompt`) fires exactly 6 s later, and only if the prompt is still
+    open. It carries `session_id` and `prompt_id`, and nothing about the tool.
+  - Updated proposal: the helper sends a digest of the raw `tool_input` bytes on `tool.started` and
+    on the permission attention.
+  - The backend keys the attention by the `tool_use_id` of the newest open call with the same
+    `prompt_id`, tool name and digest. With no match, the key is the session and `prompt_id`;
+    `prompt_id` was missing on one retried turn.
+  - The match works from both sides, in either arrival order, like the host links in
+    `store/links.rs`. `PreToolUse` is async and `PermissionRequest` is waited for (Q34), so the
+    attention can arrive before its `tool.started`. A later `tool.started` with the same session,
+    `prompt_id`, tool name and digest re-keys the open attention to its `tool_use_id`.
+  - The notification only updates an open attention with the same `prompt_id`. It opens one only
+    when none is open.
 - **Blocks:** HKH-3.
 
 ### Q5 · Events while Nakama is not running
@@ -77,6 +95,17 @@ All answered.
      permission `a`, then permission `b`, then `tool.finished(b)`, the session reads Working while
      `a` may still be pending. Keeping a set of open attentions would fix it if HKH-P1 shows two
      prompts can be open at once.
+- **HKH-P1 (2026-11-30):** In both Desktop and the terminal, these fire **no hook at all**:
+  denying a permission, Esc at a permission prompt, Esc while a prompt is sending, Desktop's Stop
+  button (even after `wrap_up`), and a Ctrl+C that interrupts a turn. There is no `Post*`, no
+  `Stop`, and in the terminal no `idle_prompt` within 75 s. The next `UserPromptSubmit` is the only
+  later signal, so the proposal's fallback stands: rely on the next prompt, and show "no activity
+  for <time>".
+  - Allow shows up as the call's `Post*` hook.
+  - ING-1's rule 1 matches what was seen. Rule 2 was never tested: no two prompts were open at once,
+    and parallel calls were not run.
+  - `PostToolBatch`, `PostCompact` and `Elicitation` were not installed in the capture, so they are
+    still unconfirmed.
 - **Blocks:** RPL-2.
 
 ### Q8 · Quick replies to `AskUserQuestion`
@@ -295,6 +324,70 @@ All answered.
 - **Proposal:** Option 1. The request costs nothing when the dialog does not appear, and the
   fallback covers that case; Settings shows the same fallback while notifications are off (FR-8).
 - **Blocks:** SHL-4.
+
+### Q44 · Desktop's title comes in `session_title`, not the environment
+
+- **Spec:** Desktop sets `CLAUDE_CODE_SESSION_NAME` (its title, generated or edited) in every Claude
+  Code process it starts, and the helper sends it as the host title (PRD 04 FR-5b). PRD 04 FR-7
+  adds that `session_title` is the custom title only ("Claude Code never sends the title it
+  generates").
+- **Issue:** [HKH-P2](probes/HKH-P2-agent-needs-input.md) found the opposite with Desktop 7.37095.0:
+  - `CLAUDE_CODE_SESSION_NAME` was in none of the 160 records: not in new sessions, not in resumed
+    ones, not after `/clear`.
+  - Desktop's generated title arrives as `session_title` on `UserPromptSubmit` from the second
+    prompt on, and on `SessionStart` (`resume`). It never arrives on `Stop`.
+  - The helper already forwards `session_title`, so the title appears from the second prompt on. A
+    one-prompt session never gets it.
+  - After `/clear`, the new process had no title on its first prompt; its later prompts were not
+    observed (it next appeared resumed, with the title).
+  - When the first turn is interrupted, Desktop sends its placeholder, "New session", which Nakama
+    would show as the title.
+- **Options:**
+  1. Accept the gap. Correct the spec and PRD 04 (FR-5b, FR-7). Treat "New session" from
+     `claude-desktop` as no title. Keep reading the variable in case Desktop sets it for sessions
+     started with a title.
+  2. Option 1, and also read the title from the session's transcript after its first `Stop`, once
+     a transcript probe shows that Desktop writes it there in time. This needs the owner's approval
+     to read transcripts, and the backend reads only that line.
+- **Proposal:** Option 1 now; revisit option 2 with the conversation view (plan 08), which reads
+  transcripts anyway.
+- **Affects:** HKH-4, the spec's Claude Code section and decision "Hook data only", PRD 04.
+
+### Q45 · Desktop and the terminal run different Claude Code versions
+
+- **Spec:** The installer reads "the installed Claude Code version" and installs only the hooks it
+  supports (PRD 05 FR-11a).
+- **Issue:** Claude Desktop runs its own bundled Claude Code (2.1.331 in HKH-P1's capture), apart
+  from the terminal's (2.1.332 the same day). Both read `~/.claude/settings.json`, so one hook plan
+  serves two versions that update on their own schedules. Hook payloads carry no version, and
+  `CLAUDE_CODE_EXECPATH` was in no record. Desktop's version shows only in its running agents'
+  executable path, under Desktop's private folder.
+- **Options:**
+  1. Plan for the terminal's version only. Desktop is rarely far behind.
+  2. Plan for the lower of the two. Learn Desktop's from a running Desktop agent's executable path
+     (from the process table, without reading Desktop's files), and from the helper's own parent
+     when a Desktop hook runs.
+  3. Install only hooks supported by every version still supported, with no version gate.
+- **Proposal:** Option 2. When Desktop's version is unknown, fall back to option 1.
+- **Affects:** INS-8.
+
+### Q46 · Desktop's `/clear` starts its successor with `startup`
+
+- **Spec:** A session counts as its host session's own only when it reported the host session id
+  first, or Desktop started it there under a new session id (`SessionStart` source `clear` or
+  `resume`). Any other session reporting the id is nested, and its host title is ignored.
+- **Issue:** In [ING-P1](probes/ING-P1-desktop-liveness.md), Desktop's `/clear` ended the
+  process (`SessionEnd` `other`). The next prompt started a new process with source `startup`, a new
+  session id and the same `CLAUDE_CODE_HOST_SESSION_ID`. Under the rule, the successor counts as
+  nested: its Desktop title is ignored, and it is not linked to the session that started the
+  Desktop session. It only regains both after a relaunch resumes it (`resume`). The terminal's
+  `/clear` does send `clear`, from the same process.
+- **Proposal:** Also count a `startup` session as the host session's own when every session already
+  counted as the host session's own had Ended before it started. This promotes no nested session
+  that is already running (the store's rule against promotion still holds). A process started from
+  a session's shell runs while that session runs, so it stays nested. The remaining risk is a
+  background `claude -p` from that shell that starts after the session ended, which is rare.
+- **Affects:** the store's host links (`store/links.rs`, ING-2), HKH-4.
 
 ## Answered
 

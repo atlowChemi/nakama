@@ -85,10 +85,18 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
 - **Stage:** M2
 - **Blocked by:** ING-3, ING-P1
 - **Build:** Register `NOTE_EXIT` for each new PID; emit a synthetic `session.ended` on exit; record
-  the process start time with the PID; on startup, end sessions whose PID is gone or reused.
+  the process start time with the PID; on startup, end sessions whose PID is gone or reused. From
+  [ING-P1](../probes/ING-P1-desktop-liveness.md): `SessionEnd` fired for every end in Desktop
+  (archive, `/clear`, ⌘Q) and the terminal (Ctrl+C, closed tab), and `NOTE_EXIT` on the hook's
+  parent PID (`CLAUDE_PID`, the Claude Code process, never `disclaimer` or the shell) fired 0.3 to
+  2.4 s after it, so the exit is the backstop. Register per process, not per session: in the
+  terminal one process hosts consecutive sessions (`/clear`), and its exit ends every session still
+  open on it; a Desktop session resumed after a relaunch has a new PID, so each `session.started`
+  registers its PID again. Desktop's Stop button and Esc end nothing.
 - **Touches:** `crates/nakama-core/src/liveness*`
 - **Tests:** Spawn and kill a child process: Ended within 1 second; restart with a recorded PID that
-  now has a different start time: Ended.
+  now has a different start time: Ended; two sessions on one PID (a `/clear`) both end on its exit;
+  a resumed session with a new PID ends on the new PID's exit, not the old one's.
 - **Done when:** PRD 03 AC-5 and AC-6 pass.
 
 ### ING-6 · Staleness and retention
