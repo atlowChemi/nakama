@@ -1,11 +1,11 @@
 # HKH-P1b: second capture (compaction, sub-agents, elicitation, `AskUserQuestion`)
 
 - **Date and versions:** 2026-11-30. macOS 26.4.1. Claude Desktop 7.37095.0 with its bundled
-  Claude Code 2.1.331 (Agent SDK 0.3.331). Terminal Claude Code: the records carry no version;
-  2.1.332 was installed when this was written, the same day. Nakama `main` at `145c902`, with the
+  Claude Code 2.1.331 (Agent SDK 0.3.331). Terminal Claude Code: **inferred, not recorded**. The
+  records carry no version, and 2.1.332 was installed when this was written, the same day. Nakama `main` at `145c902`, with the
   probe's extra hooks (#190).
-- **Issue:** [#189](https://github.com/atlowChemi/nakama/issues/189), the rest of HKH-P1
-  ([#21](https://github.com/atlowChemi/nakama/issues/21))
+- **Issue:** [#189](https://github.com/atlowChemi/nakama/issues/189): the questions HKH-P1
+  ([#21](https://github.com/atlowChemi/nakama/issues/21), closed with its write-up) left open
 - **Question:**
   - which of `Elicitation`, `ElicitationResult`, `PostToolBatch`, `PreCompact`, `PostCompact`,
     `SubagentStart` and `SubagentStop` fire, per Claude Code version, and with which fields;
@@ -22,9 +22,9 @@ four sessions:
 
 | Label | Launcher | Role                                                                                            |
 | ----- | -------- | ----------------------------------------------------------------------------------------------- |
-| S1    | Desktop  | S1, S3–S7                                                                                       |
-| S2    | terminal | S1, S3–S7                                                                                       |
-| S3    | terminal | S2 only, with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50` |
+| D1    | Desktop  | S1, S3–S7                                                                                       |
+| T1    | terminal | S1, S3–S7                                                                                       |
+| T2    | terminal | S2 only, with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50` |
 
 The fourth session was a Desktop work session outside the probe folder, which fired two prompts and
 two `Stop`s. It was left out, as in [HKH-P1](HKH-P1-permission-events.md#setup). The capture was
@@ -36,7 +36,8 @@ results), compaction summaries and the sub-agent's prompt are placeholders.
 
 ## Observations
 
-Times are in seconds from the scenario's first hook. All seven hooks fired in both launchers. Every
+Session labels (D1, T1, T2) are the fixtures'; S1 to S7 are the scenarios. Times are in seconds from
+the scenario's first hook unless a table says otherwise. All seven hooks fired in both launchers. Every
 helper run took at most 1.4 ms, so installing them sync cost nothing noticeable.
 
 ### Compaction (S1, S2)
@@ -47,7 +48,8 @@ helper run took at most 1.4 ms, so installing them sync cost nothing noticeable.
 terminal. `/compact` fires **no `UserPromptSubmit` and no `Stop`**, and its hooks carry a new
 `prompt_id`, so no turn opens or closes around it.
 
-**Auto-compaction mid-turn (S2, terminal).** One prompt, one `prompt_id`, all of this inside it:
+**Auto-compaction mid-turn (S2, terminal).** One prompt, one `prompt_id`, all of this inside it.
+Times are in seconds from the turn's `UserPromptSubmit`:
 
 | s    | Hooks                                                                                                                  |
 | ---- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -76,8 +78,8 @@ terminal. `/compact` fires **no `UserPromptSubmit` and no `Stop`**, and its hook
 
 - `PreToolUse` carries `tool_input.questions[]`. Each entry has `question`, `header`,
   `multiSelect`, and `options[]` with a `label` and `description` each.
-- **A `PermissionRequest` for `AskUserQuestion` fires at the same millisecond**, with the same
-  `tool_input`, in both launchers.
+- **A `PermissionRequest` for `AskUserQuestion` fires 2 to 5 ms after `PreToolUse`**, with the
+  same `tool_input`, in both launchers.
 - If the question is still open 6 s later, `Notification` (`permission_prompt`) follows. In
   Desktop its message reads "Claude needs your permission to use AskUserQuestion".
 - **Answered:** `PostToolUse` carries `tool_input.answers` and `tool_response.answers`, mapping
@@ -120,8 +122,9 @@ Code still handled them **one at a time**:
 - each call had its own `PermissionRequest`, plus a `Notification` 6 s later while still
   unanswered.
 
-**No two prompts were ever open at once.** A single `PostToolBatch` closed the batch, then
-`Stop`.
+**No two prompts of this batch were ever open at once.** A single `PostToolBatch` closed the batch,
+then `Stop`. This covers one agent's batch only. A main agent and a background sub-agent, or two
+sub-agents, each with a prompt open at the same time, were not tested.
 
 **Denying the second call ended the turn.** After its `PermissionRequest`, nothing fired for the
 third call: no `PreToolUse`, no `PermissionRequest`, no `PostToolBatch`, no `Stop`. The next hook
@@ -155,12 +158,13 @@ it, since no `PermissionRequest` fired.
 
 - **No form appeared.** In each of three calls, after the tool's permission was allowed,
   `Elicitation` fired as in the terminal. Then `ElicitationResult` with `action: "decline"` came
-  **20 to 26 ms later**, followed by `Notification` (`elicitation_response`, decline) and a normal
+  **21 to 26 ms later**, followed by `Notification` (`elicitation_response`, decline) and a normal
   `PostToolUse` whose result was the server's own "action: decline" text. No `PostToolUseFailure`
   fired, and no permission was denied.
 - Nakama's helper printed nothing for these hooks. The Claude Code docs say that means "no
-  decision", so the decline did not come from a hook. Desktop declined on its own: its Code tab
-  shows no MCP forms.
+  decision", so the decline did not come from a hook. The terminal run used the same sync hooks
+  and the same helper, and it showed the form, which confirms the hooks did not cause the decline.
+  Desktop declined on its own: its Code tab shows no MCP forms.
 - A fourth call got only `PreToolUse` and `PermissionRequest`, and nothing after, which matches a
   denied permission (HKH-P1).
 
@@ -171,7 +175,8 @@ it, since no `PermissionRequest` fired.
   it repeats every call's output. One `Read` batch was 61.7 KB, as large as its `PostToolUse`. It
   fires after every batch, single calls included.
 - **`Notification` types seen:** `permission_prompt` (8), `elicitation_response` (5) and
-  `idle_prompt` (1, terminal).
+  `idle_prompt` (1, terminal). The fixtures hold seven of the `permission_prompt`s; the eighth
+  came from S1's setup command in Desktop, before `/compact`, which no fixture covers.
 
 ## Answer
 
@@ -185,13 +190,15 @@ version.
   - `PreCompact` can fire without a compaction following.
 - **`AskUserQuestion`:** a `PreToolUse` with the questions, plus a `PermissionRequest` for the
   same call. It is answered through `PostToolUse` (`answers`); dismissing it fires nothing.
-- **Two permission prompts at once:** not possible here. Claude Code asks for a batch's calls one
-  at a time, and a denial ends the batch with no hook for the rest.
+- **Two permission prompts at once:** not within one agent's batch. Claude Code asks for a batch's
+  calls one at a time, and a denial ends the batch with no hook for the rest. A main agent and a
+  background sub-agent each with a prompt open at once was not tested.
 - **A sub-agent's `PermissionRequest`:** carries `agent_id` and `agent_type`, as its `PreToolUse`
   does. With `tool_input`, they tie the two together.
 - **Background sub-agents:** a background sub-agent can ask for permission after the turn's
-  `Stop`.
-- **Elicitation:** a real wait in the terminal. In Desktop, it is declined about 20 ms after it
+  `Stop`, so its attention must outlive the turn. It closes only on its own call's events, or on
+  that sub-agent's `SubagentStop` (Q48).
+- **Elicitation:** a real wait in the terminal. In Desktop, it is declined 21 to 26 ms after it
   opens.
 
 ## Consequences
@@ -213,10 +220,14 @@ version.
   and `PreCompact`/`PostCompact` are needed only if HKH-6 shows a compacting state.
 - **Spec questions:**
   - **Q4:** gains the `AskUserQuestion` and sub-agent rules.
-  - **Q7:** gains the batch and `PostToolBatch` findings; rule 2 is now tested.
+  - **Q7:** gains the batch and `PostToolBatch` findings. Rule 2 is tested within one agent's
+    batch only. The question also now affects PRD 04's additional-hooks table.
   - **Q47** (new): Desktop's instant elicitation decline, and notification grace.
   - **Q48** (new): background sub-agents after `Stop`, and the `<task-notification>` prompt.
-- **#21** has no open question left once this lands.
+- **Plan 09** (RPL-1, RPL-2) and **Q8:** `AskUserQuestion`'s `PermissionRequest` is not held,
+  and gets no Allow or Deny.
+- **Q44:** Desktop's `SessionStart` (`compact`) carries `session_title` too.
+- **#21**, closed with the HKH-P1 write-up, has no open question left once this lands.
 
 ## To run
 

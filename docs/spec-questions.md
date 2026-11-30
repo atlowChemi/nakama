@@ -36,7 +36,8 @@ All answered.
   because interrupted calls never resolve. Adopt that rule; HKH-P1 confirms the fields.
 - **HKH-P1 (2026-11-30):** Both hooks fire, in Desktop and the terminal.
   [HKH-P1](probes/HKH-P1-permission-events.md) found:
-  - `PermissionRequest` follows `PreToolUse` within 6 to 221 ms on every prompt. It has no
+  - `PermissionRequest` follows `PreToolUse` within 6 to 221 ms on every prompt (2 to 192 ms in
+    HKH-P1b). It has no
     `tool_use_id` and, in a main-agent call, no agent fields. It shares `session_id`, `prompt_id`
     and `tool_name` with its `PreToolUse`, and has a byte-identical `tool_input` (12 of 12).
   - `Notification` (`permission_prompt`) fires exactly 6 s later, and only if the prompt is still
@@ -113,9 +114,11 @@ All answered.
   - `PostToolBatch`, `PostCompact` and `Elicitation` were not installed in the capture, so they are
     still unconfirmed.
 - **HKH-P1b (2026-11-30):** [HKH-P1b](probes/HKH-P1b-second-capture.md) found, in both launchers:
-  - **Rule 2 holds.** Several calls in one message ask for permission one at a time: the next
-    call's `PreToolUse` fires only after the previous call's `Post*`. Two permission prompts were
-    never open at once.
+  - **Rule 2 holds within one agent's batch.** Several calls in one message ask for permission one
+    at a time: the next call's `PreToolUse` fires only after the previous call's `Post*`. Two of
+    its permission prompts were never open at once. Untested: a main agent and a background
+    sub-agent, or two sub-agents, each with a prompt open at once. A background sub-agent asks
+    after the turn's `Stop` (Q48), so this is plausible.
   - **Denying a call ends the batch.** No hook fires for the calls after it, not even
     `PostToolBatch` or `Stop`.
   - **`PostToolBatch` settles only a call a rule refused.** For such a call it is the only hook,
@@ -126,6 +129,9 @@ All answered.
     `Stop`), and an auto-compaction mid-turn lets the turn go on. So `PostCompact` must not be
     mapped to a turn end.
   - **`ElicitationResult` closes an MCP form**, whatever its `action`.
+- **Affects:** PRD 04's table of additional hooks. Its `PostToolBatch` row (`attention.resolved`)
+  and `PostCompact` row (`turn.finished`) no longer hold. HKH-3 maps neither, and HKH-6 keeps
+  compaction out of turn state.
 - **Blocks:** RPL-2.
 
 ### Q8 · Quick replies to `AskUserQuestion`
@@ -136,6 +142,9 @@ All answered.
   message likely queues until after the tool call, so it would not answer the question.
 - **Proposal:** RPL-P3 tests it. If it does not work, quick replies apply only to Desktop's end-of-turn
   questions, and `AskUserQuestion` cards say to answer in the session.
+- **HKH-P1b (2026-11-30):** `AskUserQuestion` also fires a `PermissionRequest` for the same call
+  (2 to 5 ms after `PreToolUse`). It is the same question: RPL-1 does not hold it, and RPL-2
+  offers its options, never Allow or Deny. Allowing it would answer nothing.
 - **Blocks:** RPL-5.
 
 ### Q10 · MCP server identity, tokens and its config entry
@@ -355,7 +364,8 @@ All answered.
   - `CLAUDE_CODE_SESSION_NAME` was in none of the 160 records: not in new sessions, not in resumed
     ones, not after `/clear`.
   - Desktop's generated title arrives as `session_title` on `UserPromptSubmit` from the second
-    prompt on, and on `SessionStart` (`resume`). It never arrives on `Stop`.
+    prompt on, and on `SessionStart` (`resume`). HKH-P1b found it on Desktop's `SessionStart`
+    (`compact`) too. It never arrives on `Stop`.
   - The helper already forwards `session_title`, so the title appears from the second prompt on. A
     one-prompt session never gets it.
   - After `/clear`, the new process had no title on its first prompt; its later prompts were not
@@ -414,7 +424,7 @@ All answered.
 - **Spec:** `Elicitation` and `ElicitationResult` open and close a question attention (PRD 04's
   additional hooks), and a question needs you.
 - **Issue:** In [HKH-P1b](probes/HKH-P1b-second-capture.md), Claude Desktop showed no MCP form.
-  - Each `Elicitation` was followed 20 to 26 ms later by `ElicitationResult` with
+  - Each `Elicitation` was followed 21 to 26 ms later by `ElicitationResult` with
     `action: "decline"`, so the tool got a decline it never asked the user about.
   - The terminal showed the form and waited for the answer. No `Notification` fires while a form
     is open, in either launcher.
@@ -444,7 +454,10 @@ All answered.
   - In the terminal, a prompt the owner typed during that turn shared its `prompt_id`, and its tool
     calls ran under a new `prompt_id` with no `UserPromptSubmit` of their own.
 - **Proposal:**
-  1. An attention opens whatever the turn state, so a permission after `Stop` shows Needs you.
+  1. An attention opens whatever the turn state, so a permission after `Stop` shows Needs you. An
+     attention with an `agent_id` closes only on its own call's events, or on that sub-agent's
+     `SubagentStop`. A main-agent turn end or a new prompt does not close it: under Q7's rule 1 it
+     would close while the sub-agent still waits.
   2. The session shows running background work, from `Stop`'s `background_tasks` and from
      `SubagentStart` and `SubagentStop`, keyed by `agent_id`. It clears on the matching
      `SubagentStop`, or on a `Stop` that no longer lists the task.
@@ -452,7 +465,7 @@ All answered.
      prompt preview, or as the title fallback.
   4. A tool event under a `prompt_id` the backend has not seen sets Working, as any tool event
      does.
-- **Affects:** HKH-3, HKH-6, ING-1 (prompt previews).
+- **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ## Answered
 

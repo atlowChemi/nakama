@@ -127,9 +127,12 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   All four are async: the helper never returns a decision, and none of them fires as a session
   ends. It leaves out `PostToolBatch`: nothing maps it, and it repeats every call's full output
   (62 KB for one `Read`). It also leaves out `PreCompact` and `PostCompact` unless HKH-6 shows a
-  compacting state. The docs give the first version for each (`Elicitation` and
-  `ElicitationResult` 2.1.76, `SubagentStart` 2.0.43, `SubagentStop` 1.0.41); older versions skip
-  an unknown event with a warning (2.1.101). Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
+  compacting state. Claude Code's changelog
+  (<https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md>, read 2026-11-30) gives the
+  first version for each: `Elicitation` and `ElicitationResult` 2.1.76, `SubagentStart` 2.0.43,
+  `SubagentStop` 1.0.41. Since 2.1.101, an unknown event name is skipped with a warning instead of
+  voiding the file. These come from a summary of the changelog, not a line-by-line check, so INS-8
+  confirms them before relying on them. Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
   terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
   for both versions (spec question Q45). Hook payloads carry no Claude Code version, and
   `CLAUDE_CODE_EXECPATH` was in no record.

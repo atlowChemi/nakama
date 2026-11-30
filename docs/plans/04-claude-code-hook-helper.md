@@ -111,8 +111,8 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   its open `PreToolUse` (bounded number of open calls) and the dedup key from HKH-P1, so the backend
   records one attention. `PermissionRequest` prints `{}` on every path (in place since HKH-2, which
   prints it before reading stdin). From [HKH-P1](../probes/HKH-P1-permission-events.md):
-  `PermissionRequest` has no `tool_use_id`; it follows its `PreToolUse` within 6 to 221 ms with the
-  same `session_id`, `prompt_id`, `tool_name` and a byte-identical `tool_input`. So the helper adds
+  `PermissionRequest` has no `tool_use_id`; it follows its `PreToolUse` within 2 to 221 ms (6 to
+  221 in HKH-P1, 2 to 192 in HKH-P1b) with the same `session_id`, `prompt_id`, `tool_name` and a byte-identical `tool_input`. So the helper adds
   a digest of the raw `tool_input` bytes (never the input) to `tool.started` and to the permission
   `attention.requested`, and the backend keys the attention by the matched call's `tool_use_id`
   (no match: session and `prompt_id`; `prompt_id` can be absent). The match works from both sides,
@@ -125,23 +125,27 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   Deny and Esc fire no hook, so the attention closes on the next `turn.started` (Q7). `idle_prompt`,
   `auth_success` and `elicitation_response` stay unmapped. From
   [HKH-P1b](../probes/HKH-P1b-second-capture.md):
-  - **`AskUserQuestion`** fires a `PermissionRequest` for the same call at the same moment. It
+  - **`AskUserQuestion`** fires a `PermissionRequest` for the same call 2 to 5 ms later. It
     joins the question that `PreToolUse` opened (same digest), as an update; it never adds a
     permission attention. `PreToolUse` carries `tool_input.questions[]` (`question`, `header`,
     `multiSelect`, `options[].label` and `description`). `PostToolUse` carries the `answers`. Esc
     fires nothing.
   - **Sub-agent calls** carry `agent_id` and `agent_type` on `PreToolUse` and `PermissionRequest`.
     `agent_id` joins the match key. A background sub-agent's permission prompt can come after the
-    turn's `Stop`, so an attention opens whatever the turn state (Q48).
+    turn's `Stop`, so an attention opens whatever the turn state (Q48). An attention that carries an
+    `agent_id` closes only on its own call's events (`tool.finished`, `attention.resolved`) or on
+    that sub-agent's `SubagentStop`, never on a turn end or a new prompt, which belong to the main
+    agent.
   - **`Elicitation`** opens a question with the form's `message`, `mcp_server_name`, and the
     `requested_schema` field titles and enums. The `ElicitationResult` for the same session,
     `prompt_id` and `mcp_server_name` closes it, whatever its `action`. No `Notification` fires
-    while a form is open. Desktop declines every elicitation about 20 ms after it opens (Q47).
+    while a form is open. Desktop declines every elicitation 21 to 26 ms after it opens (Q47).
   - **`PostToolBatch` is not mapped.** The only calls it settles alone are ones a rule refused, and
     those never fire `PermissionRequest`, so they open no attention. A user's Deny ends the batch
     with no hook at all.
-  - Calls in one batch ask for permission one at a time, so two permission attentions were never
-    open at once (Q7 rule 2).
+  - Calls in one agent's batch ask for permission one at a time, so two of its permission
+    attentions were never open at once (Q7 rule 2). A main agent and a background sub-agent each
+    with one open was not tested, so attentions stay keyed per call, not one per session.
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
 - **Tests:**
   - Golden tests from the HKH-P1 and HKH-P1b fixtures (`docs/probes/fixtures/hkh-p1/`,
@@ -152,7 +156,8 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
     arrives.
   - A denied prompt stays open until the next prompt.
   - `AskUserQuestion` gives one question attention, not a question and a permission.
-  - A sub-agent's permission after `Stop` shows Needs you.
+  - A sub-agent's permission after `Stop` shows Needs you, and stays open across the main agent's
+    next prompt and `Stop` until its call finishes or its `SubagentStop`.
   - An `ElicitationResult` closes its question.
 - **Done when:** A permission prompt or question in a real session shows the session as Needs you.
 
