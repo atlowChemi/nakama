@@ -13,6 +13,7 @@ import { axeViolations } from '../test-utils/axe';
 import {
   fakeTooltipTimers,
   hover,
+  openTooltip,
   openTooltipText,
   setTruncated,
   unhover,
@@ -27,8 +28,22 @@ let confirm: () => ConfirmOutcome | Promise<ConfirmOutcome> = () => ({
   status: status('connected'),
 });
 
+/** A status with hooks blocked by a managed policy (INS-5). */
+function blockedStatus(): ConnectionStatus {
+  return {
+    ...status('connected'),
+    blocked: [
+      {
+        reason: 'managed_hooks_only',
+        source: '/Library/Application Support/ClaudeCode/managed-settings.json',
+        message: 'A managed policy allows only managed hooks.',
+      },
+    ],
+  };
+}
+
 function mockBackend(
-  state: ConnectionStatus['state'] = 'connected',
+  state: ConnectionStatus['state'] | ConnectionStatus = 'connected',
   sessions: SessionSummary[] = [],
 ): void {
   mockIPC(
@@ -37,7 +52,7 @@ function mockBackend(
         case 'list_sessions':
           return sessions;
         case 'installer_status':
-          return status(state);
+          return typeof state === 'string' ? status(state) : state;
         case 'installer_preview':
           return connectReview();
         case 'installer_confirm':
@@ -70,6 +85,15 @@ async function restart(path = '/') {
   setTheme('system');
   launch('tauri://localhost/');
   return render(path);
+}
+
+/** The footer row's lines: name, state, and the action when there is one. */
+function sourceText(view: VueWrapper): string[] {
+  return view
+    .findAll(
+      '[data-test="sources"] .source-name, [data-test="sources"] .source-detail, [data-test="sources"] .source-action',
+    )
+    .map((part) => part.text());
 }
 
 function heading(view: VueWrapper): string {
@@ -237,7 +261,7 @@ describe('the window shell', () => {
       'Agents',
       'Usage',
       'Stats',
-      'Connect Claude Code',
+      'Claude Code Not connected Connect Claude Code',
       'Settings',
       'Collapse sidebar',
     ]);
@@ -396,22 +420,101 @@ describe('the window shell', () => {
     expect(computeAccessibleName(view.find('[data-test="nav-home"]').element)).toBe('Home');
   });
 
-  it('lists Claude Code under Connected once it is connected', async () => {
+  it('lists Claude Code under Connected with a green dot once it is connected', async () => {
     mockBackend('connected');
     const { wrapper: view } = await render();
 
-    expect(view.find('[data-test="sources"]').text()).toBe('Claude Code · hooks');
+    expect(sourceText(view)).toEqual(['Claude Code', 'Connected · hooks']);
+    const dot = view.find('[data-test="connection-dot"]');
+    expect(dot.attributes('data-tone')).toBe('connected');
+    expect(dot.attributes('data-shape')).toBe('solid');
+    expect(dot.attributes('aria-hidden')).toBe('true');
     expect(view.find('[data-test="sidebar-connect"]').exists()).toBe(false);
   });
 
-  it('offers Connect from the footer when nothing is connected', async () => {
-    mockBackend('not_connected');
+  it.each([
+    ['not_connected', 'Not connected', 'off', 'ring', 'Connect Claude Code'],
+    ['needs_repair', 'Needs attention', 'attention', 'ring-dot', 'Review and reconnect'],
+  ] as const)(
+    'shows %s with its own dot, and its row opens the Connect review',
+    async (state, detail, tone, shape, action) => {
+      mockBackend(state);
+      const { wrapper: view } = await render('/stats');
+
+      const row = view.find('[data-test="sidebar-connect"]');
+      expect(sourceText(view)).toEqual(['Claude Code', detail, action]);
+      expect(row.find('[data-test="connection-dot"]').attributes('data-tone')).toBe(tone);
+      expect(row.find('[data-test="connection-dot"]').attributes('data-shape')).toBe(shape);
+      await row.trigger('click');
+      await flushPromises();
+      expect(heading(view)).toBe('Connect Claude Code');
+    },
+  );
+
+  it('shows hooks blocked by a setting in amber, over a connected state', async () => {
+    mockBackend(blockedStatus());
     const { wrapper: view } = await render('/stats');
 
-    expect(view.find('[data-test="sources"]').text()).toContain('Nothing connected yet');
-    await view.find('[data-test="sidebar-connect"]').trigger('click');
+    const row = view.find('[data-test="sidebar-connect"]');
+    expect(sourceText(view)).toEqual(['Claude Code', 'Hooks blocked', 'Review']);
+    expect(row.find('[data-test="connection-dot"]').attributes('data-tone')).toBe('attention');
+    await row.trigger('click');
     await flushPromises();
     expect(heading(view)).toBe('Connect Claude Code');
+  });
+
+  it.each([
+    ['connected', 'Claude Code connected'],
+    ['not_connected', 'Claude Code not connected. Connect Claude Code'],
+    ['needs_repair', 'Claude Code needs attention. Review and reconnect'],
+  ] as const)(
+    'keeps the %s dot in the rail, named once, with a tooltip',
+    async (state, tooltip) => {
+      mockBackend(state);
+      const { wrapper: view } = await render();
+      await view.find('[data-test="sidebar-toggle"]').trigger('click');
+      await flushPromises();
+
+      // The same row: the dot stays (only the text fades), so it is never hidden from anyone.
+      const dot = view.find('[data-test="connection-dot"]');
+      expect(dot.exists()).toBe(true);
+      const row = dot.element.closest<HTMLElement>('.source');
+      if (!row) throw new Error('the dot has no row');
+      expect(row.closest('[aria-hidden="true"], [hidden], [inert]')).toBeNull();
+      expect(row.textContent).toContain('Claude Code');
+
+      fakeTooltipTimers();
+      hover(row);
+      expect(openTooltipText()).toBe(tooltip);
+      // The tooltip repeats the row's own text, so assistive technology hears it once.
+      expect(openTooltip()?.getAttribute('aria-hidden')).toBe('true');
+      vi.useRealTimers();
+      expect(await axeViolations(document.body)).toEqual([]);
+    },
+  );
+
+  it('has no axe violations in each connection state, expanded and as a rail, in both themes', async () => {
+    for (const state of [
+      'connected',
+      'not_connected',
+      'needs_repair',
+      'error',
+      blockedStatus(),
+    ] as const) {
+      mockBackend(state);
+      // oxlint-disable-next-line no-await-in-loop -- one state after the other
+      const { wrapper: view } = await render();
+      // oxlint-disable-next-line no-await-in-loop -- one state after the other
+      expect(await axeViolations(document.body)).toEqual([]);
+      // oxlint-disable-next-line no-await-in-loop -- one state after the other
+      await view.find('[data-test="sidebar-toggle"]').trigger('click');
+      // oxlint-disable-next-line no-await-in-loop -- one state after the other
+      expect(await axeViolations(document.body)).toEqual([]);
+      view.unmount();
+      wrapper = null;
+      clearMocks();
+      localStorage.clear();
+    }
   });
 
   it('keeps the review open while a confirm runs, even from the sidebar', async () => {
@@ -429,7 +532,7 @@ describe('the window shell', () => {
     pending.resolve({ outcome: 'applied', status: status('connected') });
     await flushPromises();
     expect(heading(view)).toBe('Home');
-    expect(view.find('[data-test="sources"]').text()).toBe('Claude Code · hooks');
+    expect(sourceText(view)).toEqual(['Claude Code', 'Connected · hooks']);
   });
 
   it('clears the Connect notice once you leave Home', async () => {

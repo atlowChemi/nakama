@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 
 import Tooltip from '../components/tooltip/Tooltip.vue';
+import ConnectionDot from './ConnectionDot.vue';
 import NakamaLogo from './NakamaLogo.vue';
 import { ROUTES } from './router';
 import ShellIcon from './ShellIcon.vue';
@@ -12,6 +13,7 @@ import {
   NAV_ITEMS,
   SETTINGS_ITEM,
   type SourceLine,
+  sourceTooltip,
   toggleLabel,
 } from './sidebar';
 
@@ -97,49 +99,56 @@ function nameOf(section: string, label: string): string {
     </ul>
 
     <div class="sidebar-bottom">
-      <!-- Faded out in the rail but still read, so the connection stays known; only its link
-           leaves the Tab order there. -->
-      <section class="sources fade" aria-labelledby="sources-heading" data-test="sources-section">
-        <h2 id="sources-heading" class="overline sources-heading">Connected</h2>
+      <!--
+        One row per source, the same element at both widths: its dot sits in the icon column, so
+        the rail keeps the dot (and a tooltip) while the text fades and is clipped. The row's text
+        names the state once at either width; the dot and the tooltip only repeat it. A row with
+        something to do is a link to the Connect review.
+      -->
+      <section class="sources" aria-labelledby="sources-heading" data-test="sources-section">
+        <h2 id="sources-heading" class="overline sources-heading fade">Connected</h2>
         <ul class="sources-list" role="list" data-test="sources">
-          <li v-for="(line, index) in sources" :key="index" class="source">
-            <template v-if="line.kind === 'connected'">
-              <!-- One line: Vue drops the whitespace between elements, so the separator carries it. -->
-              <span class="source-line">
-                <span class="source-name">{{ line.name }}</span>
-                <span class="source-via">{{ ` · ${line.via}` }}</span>
-              </span>
-              <span v-if="line.note" class="source-note">{{ line.note }}</span>
-            </template>
-            <template v-if="line.kind === 'attention'">
-              <span class="source-line">
-                <span class="source-name">{{ line.name }}</span>
-                <span class="source-via">{{ ` · ${line.note}` }}</span>
-              </span>
-              <RouterLink v-slot="{ href }" :to="{ name: ROUTES.connect }" custom>
+          <li v-for="line in sources" :key="line.name">
+            <Tooltip
+              v-slot="tip"
+              :text="sourceTooltip(line)"
+              mode="redundant"
+              placement="right"
+              :disabled="!collapsed"
+            >
+              <RouterLink
+                v-if="line.action"
+                v-slot="{ href }"
+                :to="{ name: ROUTES.connect }"
+                custom
+              >
                 <a
+                  :ref="tip.trigger"
                   :href
-                  class="source-connect fade--hide"
+                  class="source source--link"
                   data-test="sidebar-connect"
                   @click.prevent="emit('connect')"
-                  >Review and reconnect</a
                 >
+                  <span class="source-dot"
+                    ><ConnectionDot :tone="line.tone" :shape="line.shape"
+                  /></span>
+                  <span class="source-text fade">
+                    <span class="source-name">{{ line.name }}</span>
+                    <span class="source-detail">{{ line.detail }}</span>
+                    <span class="source-action">{{ line.action }}</span>
+                  </span>
+                </a>
               </RouterLink>
-            </template>
-            <span v-if="line.kind === 'checking'" class="source-note">Checking…</span>
-            <span v-if="line.kind === 'error'" class="source-note">{{ line.text }}</span>
-            <template v-if="line.kind === 'none'">
-              <span class="source-note">Nothing connected yet</span>
-              <RouterLink v-slot="{ href }" :to="{ name: ROUTES.connect }" custom>
-                <a
-                  :href
-                  class="source-connect fade--hide"
-                  data-test="sidebar-connect"
-                  @click.prevent="emit('connect')"
-                  >Connect Claude Code</a
-                >
-              </RouterLink>
-            </template>
+              <div v-else :ref="tip.trigger" class="source" data-test="source">
+                <span class="source-dot"
+                  ><ConnectionDot :tone="line.tone" :shape="line.shape"
+                /></span>
+                <span class="source-text fade">
+                  <span class="source-name">{{ line.name }}</span>
+                  <span class="source-detail">{{ line.detail }}</span>
+                </span>
+              </div>
+            </Tooltip>
           </li>
         </ul>
       </section>
@@ -200,7 +209,8 @@ function nameOf(section: string, label: string): string {
 <style scoped>
 /*
  * Geometry shared by both widths: 12 px padding, rows 13 px in from it, so an 18 px icon sits at
- * x = 25..43, centred in the 68 px rail. Collapsing changes only the width (and fades text).
+ * x = 25..43 (centre 34). The rail is 69 px: 12 + 44 + 12, plus the 1 px border, so its rows are
+ * the full 44 px wide (Q31). Collapsing changes only the width (and fades text).
  */
 .sidebar {
   display: flex;
@@ -216,7 +226,7 @@ function nameOf(section: string, label: string): string {
 }
 
 .sidebar--rail {
-  width: 68px;
+  width: 69px;
 }
 
 .brand {
@@ -286,11 +296,6 @@ function nameOf(section: string, label: string): string {
   opacity: 0;
 }
 
-/* Content that is also out of reach in the rail (the footer's link): hidden, so Tab skips it. */
-.sidebar--rail .fade--hide {
-  visibility: hidden;
-}
-
 /* Needs you count: amber, the color that means needs you. At the row's end, or on the icon. */
 .badge {
   position: absolute;
@@ -315,7 +320,7 @@ function nameOf(section: string, label: string): string {
 
 /* On the icon's top-right corner, a size smaller, so the icon stays recognisable: it overlaps
    only the icon's corner. From x = 12 + 22 = 34, even "99+" (about 27 px) ends by 61, clear of
-   the rail's 1 px border at 67. */
+   the rail's 1 px border at 68. */
 .sidebar--rail .badge {
   top: -2px;
   left: 22px;
@@ -335,41 +340,72 @@ function nameOf(section: string, label: string): string {
 .sources {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 0 13px;
-  white-space: nowrap;
+  gap: 2px;
 }
 
 .sources-heading {
+  padding-left: 13px;
   color: var(--color-muted);
+  white-space: nowrap;
 }
 
+/* A row like the nav rows: 44 px or more, the dot centred in the 18 px icon column at x = 34, on
+   the name's line. Name, state and action each have a line, so none is cut off at 232 px. */
 .source {
   display: flex;
-  flex-direction: column;
   align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 13px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
   font-size: var(--text-sm);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.source--link:hover {
+  background: var(--color-surface-2);
+  text-decoration: none;
+}
+
+.source-dot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  /* One line of the name (13 px at 1.45), so the dot sits beside it. */
+  height: 19px;
+}
+
+/* Only the text is clipped as the rail narrows; the dot stays whole. */
+.source-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .source-name {
   font-weight: var(--weight-medium);
 }
 
-.source-via,
-.source-note {
+.source-detail {
   color: var(--color-muted);
-}
-
-.source-note {
   font-size: var(--text-xs);
 }
 
-/* A 44 px tall target, drawn as a text link. */
-.source-connect {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
+.source-action {
+  font-size: var(--text-xs);
   font-weight: var(--weight-medium);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.source--link:hover .source-action {
+  text-decoration-thickness: 2px;
 }
 
 /* Motion only when it is welcome; with reduced motion the switch is instant. */
@@ -380,19 +416,6 @@ function nameOf(section: string, label: string): string {
 
   .fade {
     transition: opacity var(--duration-base) var(--ease-standard);
-  }
-
-  .fade--hide {
-    transition:
-      opacity var(--duration-base) var(--ease-standard),
-      visibility 0s linear 0s;
-  }
-
-  /* Hidden only once faded out. */
-  .sidebar--rail .fade--hide {
-    transition:
-      opacity var(--duration-base) var(--ease-standard),
-      visibility 0s linear var(--duration-base);
   }
 
   .badge {

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
+import type { ConnectionStatus, InstallerError } from '../bindings';
 import { status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
-import { BADGE_MAX, badgeText, homeLabel, needsYouCount, sourceLines } from './sidebar';
+import {
+  BADGE_MAX,
+  badgeText,
+  homeLabel,
+  needsYouCount,
+  sourceLines,
+  sourceTooltip,
+} from './sidebar';
 
 describe('needsYouCount', () => {
   it('counts only Needs you: Idle, Working and Ended never count', () => {
@@ -35,30 +43,79 @@ describe('badgeText', () => {
   });
 });
 
+/** The first footer line for a status. */
+function line(current: ConnectionStatus | null, error: InstallerError | null = null) {
+  const [first] = sourceLines(current, error);
+  if (!first) throw new Error('no line');
+  return first;
+}
+
+/** How a status looks in the footer. */
+function look(current: ConnectionStatus | null, error: InstallerError | null = null) {
+  const { detail, tone, shape, action } = line(current, error);
+  return { detail, tone, shape, action };
+}
+
 describe('sourceLines', () => {
-  it('lists Claude Code once connected', () => {
-    expect(sourceLines(status('connected'), null)).toEqual([
-      { kind: 'connected', name: 'Claude Code', via: 'hooks', note: null },
-    ]);
+  it('gives each state its own color and shape, never color alone', () => {
+    expect(look(status('connected'))).toEqual({
+      detail: 'Connected · hooks',
+      tone: 'connected',
+      shape: 'solid',
+      action: null,
+    });
+    expect(look(status('needs_repair'))).toEqual({
+      detail: 'Needs attention',
+      tone: 'attention',
+      shape: 'ring-dot',
+      action: 'Review and reconnect',
+    });
+    expect(look(status('not_connected'))).toEqual({
+      detail: 'Not connected',
+      tone: 'off',
+      shape: 'ring',
+      action: 'Connect Claude Code',
+    });
+    expect(look(status('error'))).toEqual({
+      detail: 'Couldn’t check',
+      tone: 'off',
+      shape: 'dash',
+      action: null,
+    });
   });
 
-  it('asks for attention when the launch check could not repair the connection', () => {
-    expect(sourceLines(status('needs_repair'), null)).toEqual([
-      { kind: 'attention', name: 'Claude Code', note: 'Needs attention' },
-    ]);
-  });
-
-  it('says nothing is connected, or that it could not check', () => {
-    expect(sourceLines(status('not_connected'), null)).toEqual([{ kind: 'none' }]);
-    expect(sourceLines(status('error'), null)).toEqual([
-      { kind: 'error', text: 'Couldn’t check Claude Code' },
-    ]);
+  it('puts hooks blocked by a setting above every state', () => {
+    for (const state of ['connected', 'not_connected', 'needs_repair'] as const) {
+      const blocked: ConnectionStatus = {
+        ...status(state),
+        blocked: [
+          {
+            reason: 'managed_hooks_only',
+            source: '/Library/Application Support/ClaudeCode/managed-settings.json',
+            message: 'A policy allows only managed hooks.',
+          },
+        ],
+      };
+      expect(look(blocked)).toEqual({
+        detail: 'Hooks blocked',
+        tone: 'attention',
+        shape: 'ring-dot',
+        action: 'Review',
+      });
+    }
   });
 
   it('is checking until the backend answers, and says so when it cannot', () => {
-    expect(sourceLines(null, null)).toEqual([{ kind: 'checking' }]);
-    expect(sourceLines(null, { kind: 'other', message: 'no backend', path: null })).toEqual([
-      { kind: 'error', text: 'Couldn’t check Claude Code' },
-    ]);
+    expect(look(null).detail).toBe('Checking…');
+    expect(look(null, { kind: 'other', message: 'no backend', path: null }).detail).toBe(
+      'Couldn’t check',
+    );
+  });
+
+  it('sums up the state for the rail tooltip, with what its link does', () => {
+    expect(sourceTooltip(line(status('connected')))).toBe('Claude Code connected');
+    expect(sourceTooltip(line(status('not_connected')))).toBe(
+      'Claude Code not connected. Connect Claude Code',
+    );
   });
 });

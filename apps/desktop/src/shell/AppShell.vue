@@ -37,21 +37,27 @@ const { disconnecting } = navigation;
 </template>
 
 <style scoped>
+/*
+ * The window as one fixed-height row: the sidebar fills its height and never moves, and only the
+ * main area scrolls, with its own scrollbar. The sidebar scrolls inside itself only if the window
+ * is too short for it (the 800 x 560 minimum still fits it).
+ */
 .shell {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
   background: var(--color-bg);
 }
 
-/* The sidebar stays in view while the screen scrolls. */
 .shell-side {
-  position: sticky;
-  top: 0;
-  height: 100vh;
+  min-height: 0;
 }
 
 .shell-main {
   min-width: 0;
+  min-height: 0;
+  overflow: auto;
 }
 </style>

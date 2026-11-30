@@ -11,6 +11,8 @@ const SOURCES = {
   tooltip: readFileSync(join(SRC, 'components', 'tooltip', 'Tooltip.vue'), 'utf8'),
   appearance: readFileSync(join(SRC, 'screens', 'settings', 'AppearanceSetting.vue'), 'utf8'),
   base: readFileSync(join(SRC, 'styles', 'base.css'), 'utf8'),
+  shell: readFileSync(join(SRC, 'shell', 'AppShell.vue'), 'utf8'),
+  dot: readFileSync(join(SRC, 'shell', 'ConnectionDot.vue'), 'utf8'),
 };
 
 /** The declarations of the first rule for exactly `selector` in `css`, without whitespace. */
@@ -66,10 +68,34 @@ describe('motion', () => {
 // Happy-dom has no layout and does not apply component styles, so these rules are checked as
 // written; the measurements in real WebKit are recorded in the PR.
 describe('rules only a browser applies', () => {
-  it('takes the rail footer link out of the Tab order', () => {
-    expect(rule(styleOf(SOURCES.sidebar), '.sidebar--rail .fade--hide')).toContain(
-      'visibility:hidden',
-    );
+  it('keeps the window fixed: only the main area scrolls', () => {
+    expect(rule(SOURCES.base, 'html,\nbody')).toContain('overflow:hidden');
+    expect(rule(SOURCES.base, 'html,\nbody,\n#app')).toContain('height:100%');
+    const shell = styleOf(SOURCES.shell);
+    expect(rule(shell, '.shell')).toContain('height:100%');
+    expect(rule(shell, '.shell')).toContain('overflow:hidden');
+    expect(rule(shell, '.shell-main')).toContain('overflow:auto');
+    expect(rule(shell, '.shell-main')).toContain('min-height:0');
+  });
+
+  it('keeps the connection dot whole in the rail; only its text is clipped', () => {
+    const css = styleOf(SOURCES.sidebar);
+    expect(rule(css, '.source-text')).toContain('overflow:hidden');
+    expect(rule(css, '.source-dot')).toContain('width:18px');
+    expect(rule(css, '.source')).toContain('padding:4px13px');
+    // 12 + 44 + 12 + the 1 px border: rail rows are the full 44 px wide (Q31).
+    expect(rule(css, '.sidebar--rail')).toContain('width:69px');
+  });
+
+  it('draws each connection state with its own shape', () => {
+    const css = styleOf(SOURCES.dot);
+    expect(rule(css, '.cdot--solid')).toContain('background:currentColor');
+    expect(rule(css, '.cdot--ring')).toContain('border:2pxsolidcurrentColor');
+    expect(rule(css, '.cdot--ring-dot::after')).toContain('background:currentColor');
+    expect(rule(css, '.cdot--dash')).toContain('height:2px');
+    expect(rule(css, '.cdot-tone--connected')).toContain('var(--color-green)');
+    expect(rule(css, '.cdot-tone--attention')).toContain('var(--color-amber)');
+    expect(rule(css, '.cdot-tone--off')).toContain('var(--color-muted)');
   });
 
   it('never clips a sidebar row, so the badge stays whole; only the label is clipped', () => {

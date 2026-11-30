@@ -113,6 +113,13 @@ const PAIRS: Pair[] = [
   { text: 'bg', background: 'text', label: 'text (selected chip)' },
 ];
 
+/**
+ * Status marks that are not text (the connection and session dots) and the surfaces they sit on:
+ * 3:1 non-text contrast (WCAG 1.4.11).
+ */
+const MARKS = ['green', 'amber', 'blue', 'muted'];
+const MARK_SURFACES = ['side', 'bg', 'surface', 'surface-2'];
+
 function color(theme: Theme, name: string): Rgba {
   const value = tokens[theme].get(name);
   if (!value) throw new Error(`--color-${name} is missing from tokens.css`);
@@ -144,6 +151,7 @@ describe('design tokens', () => {
       'tooltip-bg',
       'tooltip-text',
       'tooltip-border',
+      'green',
     ];
     for (const theme of ['light', 'dark'] as const) {
       expect([...tokens[theme].keys()].toSorted()).toEqual(expected.toSorted());
@@ -163,6 +171,13 @@ describe('design tokens', () => {
 
   for (const theme of ['light', 'dark'] as const) {
     describe(`${theme} theme`, () => {
+      it.each(MARKS.flatMap((mark) => MARK_SURFACES.map((surface) => ({ mark, surface }))))(
+        '$mark marks on $surface meet 3:1',
+        ({ mark, surface }) => {
+          expect(contrast(color(theme, mark), color(theme, surface))).toBeGreaterThanOrEqual(3);
+        },
+      );
+
       it.each(PAIRS)('$text on $label meets 4.5:1', ({ text, background, layer }) => {
         const bg = layer
           ? over(color(theme, background), color(theme, layer))
