@@ -1,4 +1,4 @@
-//! Probe capture, in debug builds only: one JSON file per hook run, for the M2 probes HKH-P1
+//! Probe capture, in debug builds only: a record of each hook run, for the M2 probes HKH-P1
 //! (permission events, #21), HKH-P2 (`agent_needs_input` versus Desktop's `wrap_up`, #22) and
 //! ING-P1 (session end and liveness in Desktop, #15).
 //!
@@ -6,33 +6,45 @@
 //! the same attribute, so a release build contains none of it and never captures anything.
 //!
 //! **Off unless asked for.** A run captures only when the folder [`DIR_NAME`] exists in `$TMPDIR`
-//! (`$TMPDIR/nakama-probe/`), is a real directory (not a symlink) and has no group or other
-//! permission bits. `$TMPDIR` must be set: without it nothing is captured, so a test or a caller
-//! with a cleared environment never writes to a shared `/tmp`. `docs/probes/scripts/probe-capture.sh`
-//! creates and removes the folder.
+//! (`$TMPDIR/nakama-probe/`), is a real directory (not a symlink), has no group or other
+//! permission bits, and is owned by the user the helper runs as. `$TMPDIR` must be set: without
+//! it nothing is captured, so a test or a caller with a cleared environment never writes to a
+//! shared `/tmp`. `docs/probes/scripts/probe-capture.sh` creates and removes the folder.
 //!
-//! **What a file holds.** The hook name; the raw stdin payload as given (whole, however large);
-//! start, stdin-read and finish times; the helper's PID and PPID, and the PID, parent PID, start
-//! time and executable path of the parent and the next two ancestors (from `/bin/ps`, never their
-//! arguments); the names of the environment variables that start with `CLAUDE`, and the values of
-//! [`ENV_VALUE_ALLOWLIST`] only. No other value is ever read, so tokens such as
-//! `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_MESSAGING_TOKEN` appear by name only.
+//! **What is written.** Two files per run, both mode 0600, named `<start µs>-<pid>-<hook>`:
 //!
-//! **It cannot change the run.** The payload is copied before it is parsed; everything else
-//! happens after the hook has delivered its event (or given up), so what is sent, and when, is
-//! unchanged. The file is written only while the run is well inside its hard deadline, on a
-//! thread bounded by the time left, so a slow disk costs the file, not the session. Every failure
-//! is ignored and nothing is printed, so the exit code and stdout are unchanged. The code below
-//! never unwraps or indexes: the helper's panic hook exits the process, which would skip the file
-//! and nothing else, since delivery is already done.
+//! - `.stdin`: the raw stdin payload, byte for byte, however large.
+//! - `.json`: the record. The hook name; start, stdin-read and finish times; the payload's size
+//!   and the name of its `.stdin` file; the helper's PID and PPID; the PID, parent PID, start time
+//!   and executable of up to [`MAX_ANCESTORS`] processes above it (from `/bin/ps`, never their
+//!   arguments; the executable is `ps`'s `comm`, which is a full path for an app but only `claude`
+//!   for a CLI started by name); the names of the environment variables that start with `CLAUDE`,
+//!   and the values of [`ENV_VALUE_ALLOWLIST`] only. No other value is ever read, so tokens, the
+//!   account's email and UUIDs appear by name only. `complete` says whether the record is whole.
+//!
+//! **In two steps, so a cut-short run still leaves a trace.** As soon as stdin is read, a thread
+//! writes the `.stdin` file and a first record with `complete: false` (no process chain, no finish
+//! time), while the hook carries on. After the hook is done, the full record replaces it if time
+//! allows. A run killed, or out of time, after stdin was read leaves the first record. A run that
+//! never got that far leaves nothing, so **a missing record is not proof that a hook did not
+//! fire**.
+//!
+//! **It cannot change the run.** The payload is copied before it is parsed and written on its own
+//! thread, which the hook never waits for; the full record is written after the hook has delivered
+//! its event (or given up), only while the run is well inside its hard deadline, on a thread
+//! bounded by the time left. Every failure is ignored and nothing is printed, so what is sent, the
+//! exit code and stdout are unchanged. The code below never unwraps or indexes: the helper's panic
+//! hook exits the process.
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -45,27 +57,36 @@ pub const DIR_NAME: &str = "nakama-probe";
 /// The environment variables whose names are recorded: every one that starts with this.
 const ENV_NAME_PREFIX: &str = "CLAUDE";
 
-/// The only environment variables whose values are recorded. Every other variable, including
-/// every token, is recorded by name only, or not at all.
-pub const ENV_VALUE_ALLOWLIST: [&str; 5] = [
+/// The only environment variables whose values are recorded: none is a secret. Every other
+/// variable, including every token, `CLAUDE_CODE_USER_EMAIL` and every `*_UUID`, is recorded by
+/// name only, or not at all.
+pub const ENV_VALUE_ALLOWLIST: [&str; 10] = [
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_HOST_SESSION_ID",
     "CLAUDE_PROJECT_DIR",
     "CLAUDE_CODE_SESSION_NAME",
     "CLAUDE_JOB_DIR",
+    // The agent's executable, a path that includes the Claude Code version, for CLI sessions
+    // too, where `ps` only says `claude`.
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_AGENT_SDK_VERSION",
+    // The agent's PID, for liveness (ING-P1), and Claude Code's own session id.
+    "CLAUDE_PID",
+    "CLAUDE_CODE_SESSION_ID",
 ];
 
-/// The capture file's format, bumped if a field changes meaning.
-const FORMAT: u32 = 1;
+/// The record's format, bumped if a field changes meaning.
+const FORMAT: u32 = 2;
 
-/// Time kept back before the hard deadline: the file is skipped unless at least
+/// Time kept back before the hard deadline: the full record is skipped unless at least
 /// [`MIN_WRITE_TIME`] is left after it, so the watchdog never races the write.
 const MARGIN: Duration = Duration::from_millis(50);
 
-/// The least time worth starting a capture with: the ancestry lookup and the write.
+/// The least time worth starting the full record with: the ancestry lookup and the write.
 const MIN_WRITE_TIME: Duration = Duration::from_millis(50);
 
-/// Most ancestors looked up, starting with the helper's parent.
+/// Most processes looked up above the helper, starting with its parent.
 const MAX_ANCESTORS: usize = 4;
 
 /// The permission bits for group and other users: the capture folder must have none.
@@ -77,39 +98,77 @@ const FILE_MODE: u32 = 0o600;
 /// A capture in progress: set by [`start`] when the folder exists.
 #[derive(Debug)]
 struct Capture {
-    dir: PathBuf,
+    folder: Folder,
+    /// The files' name without extension: `<start µs>-<pid>-<hook>`.
+    base: String,
     hook_name: String,
     started: Instant,
     started_at: SystemTime,
-    stdin: Mutex<Option<(Vec<u8>, SystemTime)>>,
+    /// Set by [`record_stdin`]: the payload's size and when it was read, and the first record's
+    /// writer, which says when it is done.
+    stdin: Mutex<Option<(usize, SystemTime, Receiver<()>)>>,
+}
+
+/// The capture folder, and the owner every file written to it must have.
+#[derive(Debug, Clone)]
+struct Folder {
+    path: PathBuf,
+    uid: u32,
 }
 
 static CAPTURE: OnceLock<Capture> = OnceLock::new();
 
 /// Starts a capture for `hook_name` if the capture folder exists; otherwise does nothing.
 pub fn start(hook_name: &str) {
-    if let Some(dir) = capture_dir(std::env::var_os("TMPDIR").as_deref()) {
+    if let Some(folder) = capture_folder(std::env::var_os("TMPDIR").as_deref()) {
+        let started_at = SystemTime::now();
         let _ = CAPTURE.set(Capture {
-            dir,
+            folder,
+            base: base_name(hook_name, started_at),
             hook_name: hook_name.to_owned(),
             started: Instant::now(),
-            started_at: SystemTime::now(),
+            started_at,
             stdin: Mutex::new(None),
         });
     }
 }
 
-/// Keeps a copy of the raw stdin payload, as read, for the capture in progress.
+/// Starts writing the raw stdin payload and the first record, on a thread the hook does not wait
+/// for.
 pub fn record_stdin(bytes: &[u8]) {
-    if let Some(capture) = CAPTURE.get()
-        && let Ok(mut stdin) = capture.stdin.lock()
-    {
-        *stdin = Some((bytes.to_vec(), SystemTime::now()));
+    let Some(capture) = CAPTURE.get() else {
+        return;
+    };
+    let Ok(mut stdin) = capture.stdin.lock() else {
+        return;
+    };
+    let read_at = SystemTime::now();
+    let size = bytes.len();
+    let payload = bytes.to_vec();
+    let folder = capture.folder.clone();
+    let base = capture.base.clone();
+    let first = Record {
+        hook_name: capture.hook_name.clone(),
+        started_at: capture.started_at,
+        stdin: Some((size, read_at)),
+        finished_at: None,
+        ancestors: None,
+    };
+    let (done, written) = mpsc::sync_channel(1);
+    // If the thread cannot start, no first record; the full record is still tried.
+    let started = thread::Builder::new().spawn(move || {
+        if write_file(&folder, &format!("{base}.stdin"), &payload).is_ok() {
+            let _ = write_file(&folder, &format!("{base}.json"), &first.to_bytes(&base));
+        }
+        let _ = done.send(());
+    });
+    if started.is_ok() {
+        *stdin = Some((size, read_at, written));
     }
 }
 
-/// Writes the capture in progress, if any, unless less than [`MIN_WRITE_TIME`] is left before
-/// `deadline` (measured from [`start`]) less [`MARGIN`].
+/// Writes the full record of the capture in progress, if any, replacing the first one, unless less
+/// than [`MIN_WRITE_TIME`] is left before `deadline` (measured from [`start`]) less [`MARGIN`].
 pub fn finish(deadline: Duration) {
     let Some(capture) = CAPTURE.get() else {
         return;
@@ -122,67 +181,100 @@ pub fn finish(deadline: Duration) {
     else {
         return;
     };
+    let by = Instant::now() + left;
     let stdin = capture.stdin.lock().ok().and_then(|mut stdin| stdin.take());
-    let dir = capture.dir.clone();
+    let stdin = match stdin {
+        // The first record must be on disk before the full one replaces it.
+        Some((size, read_at, written)) => match written.recv_timeout(left / 2) {
+            Ok(()) => Some((size, read_at)),
+            Err(_) => return,
+        },
+        None => None,
+    };
+    let Some(left) = by.checked_duration_since(Instant::now()) else {
+        return;
+    };
+    let folder = capture.folder.clone();
+    let base = capture.base.clone();
     let hook_name = capture.hook_name.clone();
     let started_at = capture.started_at;
     // The ancestry lookup gets half the time left; the write gets the rest.
     let ancestry_by = Instant::now() + left / 2;
-    // The thread is abandoned if it runs late; the process exits right after, leaving at most a
-    // hidden temporary file, never a partial capture under its final name.
+    // The thread is abandoned if it runs late; the process exits right after, leaving the first
+    // record and at most a hidden temporary file, never a partial record under its final name.
     let _ = run_with_timeout(left, move || {
-        let record = record(&hook_name, started_at, stdin, finished_at, ancestry_by);
-        write_capture(&dir, &hook_name, started_at, &record)
+        let full = Record {
+            hook_name,
+            started_at,
+            stdin,
+            finished_at: Some(finished_at),
+            ancestors: Some(ancestors(std::os::unix::process::parent_id(), ancestry_by)),
+        };
+        write_file(&folder, &format!("{base}.json"), &full.to_bytes(&base))
     });
 }
 
-/// The capture folder in `tmpdir`, if it exists, is a real directory and is private.
-fn capture_dir(tmpdir: Option<&OsStr>) -> Option<PathBuf> {
+/// The capture folder in `tmpdir`, if it exists, is a real directory, is private and has an owner.
+fn capture_folder(tmpdir: Option<&OsStr>) -> Option<Folder> {
     let tmpdir = tmpdir.filter(|dir| !dir.is_empty())?;
-    let dir = Path::new(tmpdir).join(DIR_NAME);
-    let metadata = fs::symlink_metadata(&dir).ok()?;
-    (metadata.is_dir() && metadata.permissions().mode() & GROUP_OR_OTHER == 0).then_some(dir)
+    let path = Path::new(tmpdir).join(DIR_NAME);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    (metadata.is_dir() && metadata.permissions().mode() & GROUP_OR_OTHER == 0).then(|| Folder {
+        path,
+        uid: metadata.uid(),
+    })
 }
 
-/// The capture record (see the module docs for its fields).
-fn record(
-    hook_name: &str,
-    started_at: SystemTime,
-    stdin: Option<(Vec<u8>, SystemTime)>,
-    finished_at: SystemTime,
-    ancestry_by: Instant,
-) -> Value {
-    let (stdin_text, stdin_bytes, stdin_utf8, stdin_read_at) = match stdin {
-        Some((bytes, read_at)) => {
-            let len = bytes.len();
-            match String::from_utf8(bytes) {
-                Ok(text) => (Some(text), Some(len), Some(true), Some(read_at)),
-                Err(error) => (
-                    Some(String::from_utf8_lossy(error.as_bytes()).into_owned()),
-                    Some(len),
-                    Some(false),
-                    Some(read_at),
-                ),
+/// `<start µs>-<pid>-<hook>`, with the hook name cut to 64 safe characters.
+fn base_name(hook_name: &str, started_at: SystemTime) -> String {
+    let hook: String = hook_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
             }
-        }
-        None => (None, None, None, None),
-    };
-    let (env_names, env_values) = claude_env(std::env::vars_os());
-    json!({
-        "format": FORMAT,
-        "hook": hook_name,
-        "started_at_us": micros(started_at),
-        "stdin_read_at_us": stdin_read_at.map(micros),
-        "finished_at_us": micros(finished_at),
-        "pid": std::process::id(),
-        "ppid": std::os::unix::process::parent_id(),
-        "ancestors": ancestors(std::os::unix::process::parent_id(), ancestry_by),
-        "env_names": env_names,
-        "env_values": env_values,
-        "stdin_bytes": stdin_bytes,
-        "stdin_utf8": stdin_utf8,
-        "stdin": stdin_text,
-    })
+        })
+        .take(64)
+        .collect();
+    format!("{}-{}-{hook}", micros(started_at), std::process::id())
+}
+
+/// A capture record: the first one has no finish time and no process chain.
+#[derive(Debug)]
+struct Record {
+    hook_name: String,
+    started_at: SystemTime,
+    /// The payload's size and when it was read; `None` if stdin was never read.
+    stdin: Option<(usize, SystemTime)>,
+    finished_at: Option<SystemTime>,
+    ancestors: Option<Vec<Value>>,
+}
+
+impl Record {
+    /// The record as one JSON line (see the module docs for its fields).
+    fn to_bytes(&self, base: &str) -> Vec<u8> {
+        let (env_names, env_values) = claude_env(std::env::vars_os());
+        let record = json!({
+            "format": FORMAT,
+            "complete": self.finished_at.is_some(),
+            "hook": self.hook_name,
+            "started_at_us": micros(self.started_at),
+            "stdin_read_at_us": self.stdin.map(|(_, read_at)| micros(read_at)),
+            "finished_at_us": self.finished_at.map(micros),
+            "stdin_bytes": self.stdin.map(|(size, _)| size),
+            "stdin_file": self.stdin.map(|_| format!("{base}.stdin")),
+            "pid": std::process::id(),
+            "ppid": std::os::unix::process::parent_id(),
+            "ancestors": self.ancestors,
+            "env_names": env_names,
+            "env_values": env_values,
+        });
+        let mut bytes = serde_json::to_vec(&record).unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
 }
 
 /// The names of the variables in `vars` that start with [`ENV_NAME_PREFIX`], sorted, and the
@@ -209,9 +301,9 @@ fn claude_env(
     (names, values)
 }
 
-/// The helper's parent and up to [`MAX_ANCESTORS`] - 1 of its ancestors, nearest first, each
-/// with its PID, parent PID, start time and executable path. Stops at launchd, at a process that
-/// is gone, or at `by`.
+/// The helper's parent and its ancestors, nearest first, at most [`MAX_ANCESTORS`], each with its
+/// PID, parent PID, start time and executable. Stops at launchd, at a process that is gone, or at
+/// `by`.
 fn ancestors(parent: u32, by: Instant) -> Vec<Value> {
     let mut found = Vec::new();
     let mut pid = parent;
@@ -242,11 +334,13 @@ struct Process {
     exe: String,
 }
 
-/// Looks `pid` up with `/bin/ps`: its parent, start time and executable path (`comm`, which on
-/// macOS is the full path), never its arguments.
+/// Looks `pid` up with `/bin/ps`: its parent, start time and `comm` (a full path for an app, the
+/// command name for a program started by name), never its arguments. The C locale keeps the start
+/// time in the five English words [`parse_ps`] reads, whatever locale the session has.
 fn ps(pid: u32) -> Option<Process> {
     let output = Command::new("/bin/ps")
         .args(["-o", "pid=,ppid=,lstart=,comm=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -255,8 +349,8 @@ fn ps(pid: u32) -> Option<Process> {
     parse_ps(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Parses one line of `ps -o pid=,ppid=,lstart=,comm=`: two numbers, a five-word start time
-/// (`Mon Nov 30 11:21:02 2026`) and the executable path, which may contain spaces.
+/// Parses one line of `ps -o pid=,ppid=,lstart=,comm=` in the C locale: two numbers, a five-word
+/// start time (`Mon Nov 30 11:21:02 2026`) and the executable, which may contain spaces.
 fn parse_ps(output: &str) -> Option<Process> {
     let mut rest = output.lines().next()?.trim_start();
     let mut words = Vec::with_capacity(7);
@@ -279,37 +373,29 @@ fn parse_ps(output: &str) -> Option<Process> {
     })
 }
 
-/// Writes `record` to `<start µs>-<pid>-<hook>.json` in `dir`, mode [`FILE_MODE`], through a
-/// hidden temporary file renamed into place.
-fn write_capture(
-    dir: &Path,
-    hook_name: &str,
-    started_at: SystemTime,
-    record: &Value,
-) -> std::io::Result<()> {
-    let hook: String = hook_name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(64)
-        .collect();
-    let name = format!("{}-{}-{hook}.json", micros(started_at), std::process::id());
-    let temporary = dir.join(format!(".{name}.tmp"));
-    let bytes = serde_json::to_vec(record)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .open(&temporary)?;
-    file.write_all(&bytes)?;
-    file.write_all(b"\n")?;
-    drop(file);
-    fs::rename(&temporary, dir.join(name))
+/// Writes `bytes` to `name` in `folder`, mode [`FILE_MODE`], through a hidden temporary file
+/// renamed into place, so the file is never seen half written. The temporary file is removed on
+/// failure, and when it turns out not to be owned by the folder's owner (the helper runs as
+/// another user), in which case nothing is written.
+fn write_file(folder: &Folder, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let temporary = folder.path.join(format!(".{name}.tmp"));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(FILE_MODE)
+            .open(&temporary)?;
+        if file.metadata()?.uid() != folder.uid {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        file.write_all(bytes)?;
+        drop(file);
+        fs::rename(&temporary, folder.path.join(name))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Microseconds since the Unix epoch.
@@ -355,7 +441,11 @@ mod tests {
         let vars = [
             ("CLAUDE_CODE_OAUTH_TOKEN", "secret-oauth"),
             ("CLAUDE_CODE_MESSAGING_TOKEN", "secret-messaging"),
+            ("CLAUDE_CODE_USER_EMAIL", "secret-email"),
+            ("CLAUDE_CODE_ACCOUNT_UUID", "secret-uuid"),
             ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"),
+            ("CLAUDE_CODE_EXECPATH", "/versions/2.1.322"),
+            ("CLAUDE_PID", "42"),
             ("CLAUDECODE", "1"),
             ("CLAUDE_JOB_DIR", "/jobs/1"),
             ("ANTHROPIC_API_KEY", "secret-api"),
@@ -367,16 +457,34 @@ mod tests {
             names,
             [
                 "CLAUDECODE",
+                "CLAUDE_CODE_ACCOUNT_UUID",
                 "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_EXECPATH",
                 "CLAUDE_CODE_MESSAGING_TOKEN",
                 "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USER_EMAIL",
                 "CLAUDE_JOB_DIR",
+                "CLAUDE_PID",
             ]
         );
         assert_eq!(
             Value::Object(values),
-            json!({"CLAUDE_CODE_ENTRYPOINT": "claude-desktop", "CLAUDE_JOB_DIR": "/jobs/1"})
+            json!({
+                "CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
+                "CLAUDE_CODE_EXECPATH": "/versions/2.1.322",
+                "CLAUDE_JOB_DIR": "/jobs/1",
+                "CLAUDE_PID": "42",
+            })
         );
+    }
+
+    #[test]
+    fn no_allowlisted_variable_is_a_secret() {
+        for name in ENV_VALUE_ALLOWLIST {
+            for secret in ["TOKEN", "KEY", "SECRET", "EMAIL", "UUID", "PASSWORD"] {
+                assert!(!name.contains(secret), "{name}");
+            }
+        }
     }
 
     #[test]
@@ -385,26 +493,50 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).expect("tmp");
         let dir = tmp.join(DIR_NAME);
-        assert_eq!(capture_dir(Some(tmp.as_os_str())), None, "absent");
-        assert_eq!(capture_dir(None), None, "no TMPDIR");
-        assert_eq!(capture_dir(Some(OsStr::new(""))), None, "empty TMPDIR");
+        let found = |tmpdir: Option<&OsStr>| capture_folder(tmpdir).map(|folder| folder.path);
+        assert_eq!(found(Some(tmp.as_os_str())), None, "absent");
+        assert_eq!(found(None), None, "no TMPDIR");
+        assert_eq!(found(Some(OsStr::new(""))), None, "empty TMPDIR");
 
         fs::create_dir(&dir).expect("dir");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("mode");
-        assert_eq!(
-            capture_dir(Some(tmp.as_os_str())),
-            None,
-            "readable by others"
-        );
+        assert_eq!(found(Some(tmp.as_os_str())), None, "readable by others");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("mode");
-        assert_eq!(capture_dir(Some(tmp.as_os_str())), Some(dir.clone()));
+        assert_eq!(found(Some(tmp.as_os_str())), Some(dir.clone()));
 
         fs::remove_dir(&dir).expect("remove");
         let target = tmp.join("elsewhere");
         fs::create_dir(&target).expect("target");
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).expect("mode");
         std::os::unix::fs::symlink(&target, &dir).expect("symlink");
-        assert_eq!(capture_dir(Some(tmp.as_os_str())), None, "symlink");
+        assert_eq!(found(Some(tmp.as_os_str())), None, "symlink");
+        fs::remove_dir_all(&tmp).expect("cleanup");
+    }
+
+    #[test]
+    fn a_folder_owned_by_someone_else_gets_nothing() {
+        let tmp = std::env::temp_dir().join(format!("nkp-owner-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("tmp");
+        let mine = fs::metadata(&tmp).expect("metadata").uid();
+        let other = Folder {
+            path: tmp.clone(),
+            uid: mine.wrapping_add(1),
+        };
+        assert!(write_file(&other, "x.json", b"{}").is_err());
+        let left: Vec<_> = fs::read_dir(&tmp).expect("read").collect();
+        assert!(left.is_empty(), "the temporary file is removed: {left:?}");
+
+        let own = Folder {
+            path: tmp.clone(),
+            uid: mine,
+        };
+        write_file(&own, "x.json", b"{}").expect("written");
+        let mode = fs::metadata(tmp.join("x.json"))
+            .expect("file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, FILE_MODE);
         fs::remove_dir_all(&tmp).expect("cleanup");
     }
 }

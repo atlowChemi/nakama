@@ -5,19 +5,24 @@ Usage: probe-summary.py CAPTURE_DIR [--timeline] [--values FIELD[,FIELD...]]
 
 Reads the capture files the debug helper wrote (see probe-capture.sh) and prints:
 
-- captures per session and hook (sessions as S1, S2, ... in order of first capture);
+- captures per session and hook (sessions as S1, S2, ... in order of first capture), and how many
+  records are incomplete (`complete: false`: the helper was cut short after reading stdin; a run
+  cut short before that leaves no record at all, so a missing record does not prove a hook did not
+  fire);
 - helper timings per hook: stdin read and whole run, median and maximum;
 - which payload fields appear in which hooks (top-level keys, and the keys one level inside
   objects, as `tool_input.command`), with how many captures of the hook had each;
 - distinct values of a few low-risk enum-like fields (below), and the CLAUDE* variable names
   with how many captures had each, and the values of CLAUDE_CODE_ENTRYPOINT;
-- the process chain shapes (executable names only, with the Claude Code version from its path);
+- the Claude Code versions (from CLAUDE_CODE_EXECPATH) and the process chain shapes (executable
+  names only);
 - with --timeline, each session's hooks in order with relative times;
 - process exits from liveness.jsonl, if the liveness watcher ran.
 
 It never prints prompts, tool input or output, messages, paths, titles or other free text. Payload
 values are printed only for the fields in ENUM_FIELDS (plus any named with --values, at your own
-risk: check the output before sharing it). Session ids are replaced with S1, S2, ...
+risk). Check the output before sharing it: `tool_name` and `mcp_server_name` show the names of the
+MCP tools and connectors used. Session ids are replaced with S1, S2, ...
 """
 
 import json
@@ -42,7 +47,8 @@ ENUM_FIELDS = [
     "mode",
 ]
 
-VERSION = re.compile(r"/(\d+\.\d+\.\d+)/")
+# A version as a whole path segment: `.../claude-code/2.1.331/...` or `.../versions/2.1.322`.
+VERSION = re.compile(r"(?:^|/)(\d+\.\d+\.\d+)(?:/|$)")
 
 
 def load(capture_dir):
@@ -56,10 +62,13 @@ def load(capture_dir):
         except (OSError, ValueError) as error:
             print(f"skipped {name}: {type(error).__name__}", file=sys.stderr)
             continue
-        try:
-            payload = json.loads(record.get("stdin") or "")
-        except ValueError:
-            payload = None
+        payload = None
+        if record.get("stdin_file"):
+            try:
+                with open(os.path.join(capture_dir, record["stdin_file"]), "rb") as f:
+                    payload = json.loads(f.read())
+            except (OSError, ValueError):
+                payload = None
         record["payload"] = payload if isinstance(payload, dict) else None
         captures.append(record)
     captures.sort(key=lambda r: r.get("started_at_us", 0))
@@ -84,13 +93,18 @@ def short_value(value):
     return text if len(text) <= 60 else text[:57] + "..."
 
 
+def version(path):
+    match = VERSION.search(path or "")
+    return match.group(1) if match else None
+
+
 def chain_shape(record):
     parts = []
     for process in record.get("ancestors") or []:
         exe = process.get("exe") or "?"
         name = os.path.basename(exe)
-        version = VERSION.search(exe)
-        parts.append(f"{name}@{version.group(1)}" if version else name)
+        found = version(exe)
+        parts.append(f"{name}@{found}" if found else name)
     return " <- ".join(parts) or "(none)"
 
 
@@ -111,7 +125,8 @@ def main():
             print(f"unknown argument {flag}", file=sys.stderr)
             return 2
     captures = load(capture_dir)
-    print(f"{len(captures)} captures in {capture_dir}")
+    incomplete = sum(1 for r in captures if not r.get("complete"))
+    print(f"{len(captures)} captures in {capture_dir}, {incomplete} incomplete")
     if not captures:
         return 0
 
@@ -141,7 +156,7 @@ def main():
         rows = [r for r in captures if r.get("hook") == hook]
         reads = [r["stdin_read_at_us"] - r["started_at_us"] for r in rows if r.get("stdin_read_at_us")]
         runs = [r["finished_at_us"] - r["started_at_us"] for r in rows if r.get("finished_at_us")]
-        no_stdin = sum(1 for r in rows if r.get("stdin") is None)
+        no_stdin = sum(1 for r in rows if r.get("stdin_file") is None)
         line = f"- {hook} ({len(rows)}):"
         if reads:
             line += f" stdin {ms(statistics.median(reads))}/{ms(max(reads))}"
@@ -179,6 +194,17 @@ def main():
     entrypoints = Counter((r.get("env_values") or {}).get("CLAUDE_CODE_ENTRYPOINT", "(unset)") for r in captures)
     print("\nCLAUDE_CODE_ENTRYPOINT values: " + ", ".join(f"{v} ({n})" for v, n in entrypoints.most_common()))
 
+    print("\n## Claude Code versions (from CLAUDE_CODE_EXECPATH)\n")
+    versions = Counter(
+        (
+            (r.get("env_values") or {}).get("CLAUDE_CODE_ENTRYPOINT", "(unset)"),
+            version((r.get("env_values") or {}).get("CLAUDE_CODE_EXECPATH")) or "(unknown)",
+        )
+        for r in captures
+    )
+    for (entrypoint, found), n in versions.most_common():
+        print(f"- {entrypoint}: {found} ({n})")
+
     print("\n## Process chains (helper's parent first)\n")
     for shape, n in Counter(chain_shape(r) for r in captures).most_common():
         print(f"- {shape} ({n})")
@@ -198,7 +224,7 @@ def main():
 
     liveness = os.path.join(capture_dir, "liveness.jsonl")
     if os.path.exists(liveness):
-        print("\n## Liveness watcher (kqueue NOTE_EXIT)\n")
+        print("\n## Liveness watcher (kqueue NOTE_EXIT; exit times only, no exit status)\n")
         with open(liveness, encoding="utf-8") as f:
             for line in f:
                 try:
@@ -209,8 +235,8 @@ def main():
                 if kind in ("watch", "already_gone"):
                     print(f"- {kind}: pid {event.get('pid')} ({event.get('exe')}, depth {event.get('depth')})")
                 elif kind == "exit":
-                    print(f"- exit: pid {event.get('pid')} ({event.get('exe')}) exit_code "
-                          f"{event.get('exit_code')} signal {event.get('signal')} at_us {event.get('at_us')}")
+                    # Exited at that time; the exit status is not available (see the watcher).
+                    print(f"- exit: pid {event.get('pid')} ({event.get('exe')}) at_us {event.get('at_us')}")
                 else:
                     print(f"- {kind}")
     return 0

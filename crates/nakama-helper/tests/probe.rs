@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nakama_schema::framing::BatchReader;
 use nakama_schema::{Message, SessionEvent};
@@ -169,6 +169,25 @@ fn nothing_is_written_to_a_folder_others_can_read() {
     assert!(entries(&capture).is_empty());
 }
 
+/// The capture records in `dir` (`.json`), sorted.
+fn records(dir: &Path) -> Vec<PathBuf> {
+    entries(dir)
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect()
+}
+
+/// The one record in `dir`, parsed, and its `.stdin` file's path.
+fn single_record(dir: &Path) -> (Value, PathBuf) {
+    let files = records(dir);
+    let [file] = files.as_slice() else {
+        panic!("expected one record: {:?}", entries(dir));
+    };
+    let record: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let stdin = dir.join(record["stdin_file"].as_str().unwrap());
+    (record, stdin)
+}
+
 #[test]
 fn a_capture_holds_the_run_and_only_allowlisted_values() {
     let dir = TempDir::new();
@@ -181,33 +200,37 @@ fn a_capture_holds_the_run_and_only_allowlisted_values() {
     assert_exit_0(&output, b"{}");
 
     let files = entries(&capture);
-    let [file] = files.as_slice() else {
-        panic!("expected one capture: {files:?}");
+    let names: Vec<_> = files
+        .iter()
+        .map(|file| file.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let [json, stdin] = names.as_slice() else {
+        panic!("expected a record and its payload: {names:?}");
     };
-    let name = file.file_name().unwrap().to_str().unwrap();
-    assert!(name.ends_with("-PermissionRequest.json"), "{name}");
-    let mode = std::fs::metadata(file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
-
-    let bytes = std::fs::read(file).unwrap();
-    let text = String::from_utf8(bytes.clone()).unwrap();
-    for secret in [OAUTH_TOKEN, MESSAGING_TOKEN, OTHER_SECRET] {
-        assert!(!text.contains(secret), "{secret} leaked: {text}");
+    assert!(json.ends_with("-PermissionRequest.json"), "{json}");
+    assert!(stdin.ends_with("-PermissionRequest.stdin"), "{stdin}");
+    for file in &files {
+        let mode = std::fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        let text = String::from_utf8(std::fs::read(file).unwrap()).unwrap();
+        for secret in [OAUTH_TOKEN, MESSAGING_TOKEN, OTHER_SECRET] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
     }
 
-    let record: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(record["format"], 1);
+    let (record, stdin) = single_record(&capture);
+    assert_eq!(record["format"], 2);
+    assert_eq!(record["complete"], true);
     assert_eq!(record["hook"], "PermissionRequest");
-    // The payload exactly as given, fields outside the helper's allowlist included.
-    assert_eq!(record["stdin"], PAYLOAD);
+    // The payload byte for byte, fields outside the helper's allowlist included.
+    assert_eq!(std::fs::read(stdin).unwrap(), PAYLOAD.as_bytes());
     assert_eq!(record["stdin_bytes"], PAYLOAD.len());
-    assert_eq!(record["stdin_utf8"], true);
     assert_eq!(record["ppid"], std::process::id());
     assert_eq!(record["ancestors"][0]["pid"], std::process::id());
     assert!(
         record["ancestors"][0]["exe"]
             .as_str()
-            .is_some_and(|exe| exe.starts_with('/'))
+            .is_some_and(|exe| !exe.is_empty())
     );
     let started = record["started_at_us"].as_u64().unwrap();
     let read = record["stdin_read_at_us"].as_u64().unwrap();
@@ -235,6 +258,76 @@ fn a_capture_holds_the_run_and_only_allowlisted_values() {
 }
 
 #[test]
+fn the_process_chain_is_read_in_any_locale() {
+    // `ps -o lstart` follows the locale; in Hebrew or Japanese the start time is not five words.
+    for locale in ["he_IL.UTF-8", "ja_JP.UTF-8"] {
+        let dir = TempDir::new();
+        let capture = dir.capture_dir(0o700);
+        let mut command = helper(&dir, "Stop", "30000");
+        command.env("LANG", locale).env("LC_TIME", locale);
+        assert_exit_0(&run(command, PAYLOAD.as_bytes()), b"");
+        let (record, _) = single_record(&capture);
+        let ancestors = record["ancestors"].as_array().unwrap();
+        assert!(!ancestors.is_empty(), "{locale}: {record}");
+        assert_eq!(ancestors[0]["pid"], std::process::id(), "{locale}");
+    }
+}
+
+#[test]
+fn a_large_payload_is_captured_whole_within_the_real_budgets() {
+    // A `Write` of a large file carries the whole file in `PreToolUse` and `PermissionRequest`.
+    let dir = TempDir::new();
+    let capture = dir.capture_dir(0o700);
+    let payload = format!(
+        r#"{{"session_id":"session-1","tool_name":"Write","tool_input":{{"content":"{}"}}}}"#,
+        "x".repeat(8 * 1024 * 1024)
+    );
+    let mut command = helper(&dir, "PreToolUse", "0");
+    // The real budgets: no stretching.
+    command.env_remove("NAKAMA_HOOK_DEADLINE_MS");
+    assert_exit_0(&run(command, payload.as_bytes()), b"");
+    let (record, stdin) = single_record(&capture);
+    assert_eq!(record["stdin_bytes"], payload.len());
+    assert_eq!(std::fs::read(stdin).unwrap(), payload.as_bytes());
+    println!("8 MiB payload: complete {}", record["complete"]);
+}
+
+#[test]
+fn a_killed_run_leaves_its_first_record() {
+    // A socket bound but never accepted, and an event far larger than its buffers, block the send
+    // for the stretched write budget; the helper is killed meanwhile, before its full record.
+    let dir = TempDir::new();
+    let capture = dir.capture_dir(0o700);
+    let _listener = UnixListener::bind(dir.socket()).unwrap();
+    let payload = format!(
+        r#"{{"session_id":"session-1","cwd":"{}"}}"#,
+        "x".repeat(1024 * 1024)
+    );
+    let mut command = helper(&dir, "Stop", "30000");
+    let mut child = command.spawn().unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    pipe.write_all(payload.as_bytes()).unwrap();
+    drop(pipe);
+    let waited = Instant::now();
+    while records(&capture).is_empty() && waited.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the send should still block"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let (record, stdin) = single_record(&capture);
+    assert_eq!(record["complete"], false, "{record}");
+    assert_eq!(record["hook"], "Stop");
+    assert_eq!(record["stdin_bytes"], payload.len());
+    assert!(record["finished_at_us"].is_null());
+    assert_eq!(std::fs::read(stdin).unwrap(), payload.as_bytes());
+}
+
+#[test]
 fn capture_never_changes_delivery_or_exit() {
     // The same run with no folder, a working folder and a read-only folder (the write fails):
     // the same event, the same exit code, the same stdout.
@@ -248,7 +341,7 @@ fn capture_never_changes_delivery_or_exit() {
         let (output, with) = deliver(&on, hook);
         assert_exit_0(&output, b"");
         assert_eq!(with, without, "{hook}: capturing");
-        assert_eq!(entries(&capture).len(), 1, "{hook}");
+        assert_eq!(entries(&capture).len(), 2, "{hook}: record and payload");
 
         let read_only = TempDir::new();
         let capture = read_only.capture_dir(0o500);
@@ -273,14 +366,18 @@ fn capture_never_changes_delivery_or_exit() {
 }
 
 #[test]
-fn a_late_run_skips_the_capture() {
-    // With every budget at 60 ms, less than the time a capture keeps in hand is left once the hook
-    // is done, so the file is skipped and the run still exits 0 quietly.
+fn a_late_run_skips_the_full_record() {
+    // With every budget at 60 ms, less than the time a full record keeps in hand is left once the
+    // hook is done: the full record is skipped (the first one may or may not have landed by the
+    // time the process exits), and the run still exits 0 quietly.
     let dir = TempDir::new();
     let capture = dir.capture_dir(0o700);
     let output = run(helper(&dir, "Stop", "60"), PAYLOAD.as_bytes());
     assert_exit_0(&output, b"");
-    assert!(entries(&capture).is_empty(), "{:?}", entries(&capture));
+    for file in records(&capture) {
+        let record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(record["complete"], false, "{record}");
+    }
 }
 
 #[test]
@@ -321,9 +418,10 @@ fn capture_code_is_debug_only() {
 }
 
 #[test]
-#[ignore = "builds the release helper (slow); run with --ignored"]
+#[ignore = "builds the release helper (slow); CI runs it in its own step"]
 fn release_binary_has_no_capture() {
-    let target = std::env::temp_dir().join(format!("nkp-release-{}", std::process::id()));
+    // The workspace's own target folder, so CI's cache keeps the release build between runs.
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let status = Command::new(env!("CARGO"))
         .args([
             "build",
@@ -359,5 +457,4 @@ fn release_binary_has_no_capture() {
             "{needle} found in the release binary"
         );
     }
-    let _ = std::fs::remove_dir_all(&target);
 }

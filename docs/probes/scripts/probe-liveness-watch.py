@@ -3,13 +3,17 @@
 
 Usage: probe-liveness-watch.py CAPTURE_DIR
 
-probe-capture.sh starts it in the background. It polls CAPTURE_DIR for new capture files written
-after it started, registers an EVFILT_PROC / NOTE_EXIT filter on each new process in the file's
-process chain (the helper's parent, the agent, and its ancestors, such as Desktop's `disclaimer`
-wrapper), and appends one JSON line per registration and per exit to CAPTURE_DIR/liveness.jsonl
-(mode 0600). It records PIDs, times, exit statuses and executable names, never payload content.
-That is the signal ING-5's liveness tracking would use, so the log shows whether it fires for each
-way a session ends.
+probe-capture.sh starts it in the background. It polls CAPTURE_DIR for capture records written
+after it started, registers an EVFILT_PROC / NOTE_EXIT filter on each new process in a record's
+process chain (the agent, and its ancestors such as Desktop's `disclaimer` wrapper) and on the
+agent's CLAUDE_PID, and appends one JSON line per registration and per exit to
+CAPTURE_DIR/liveness.jsonl (mode 0600). That is the signal ING-5's liveness tracking would use, so
+the log shows whether it fires for each way a session ends.
+
+Each exit line says only which PID exited and when. The exit status is NOT available: macOS fills
+NOTE_EXIT's status only for the watcher's own children, so for these processes it always reads 0,
+whatever the real status or signal. The log records PIDs, times and executable names, never
+payload content.
 """
 
 import json
@@ -44,8 +48,25 @@ def main():
     write({"event": "watcher_started", "watcher_pid": os.getpid()})
 
     kq = select.kqueue()
-    seen_files = set()
+    seen_files = {}  # name -> whether the record was complete when read
     watched = {}  # pid -> exe basename
+
+    def watch(pid, depth, exe, name):
+        if not isinstance(pid, int) or pid <= 1 or pid in watched:
+            return
+        watched[pid] = exe
+        event = select.kevent(
+            pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        entry = {"pid": pid, "depth": depth, "exe": exe, "capture": name}
+        try:
+            kq.control([event], 0, 0)
+            write({"event": "watch", **entry})
+        except ProcessLookupError:
+            write({"event": "already_gone", **entry})
 
     while True:
         try:
@@ -54,51 +75,31 @@ def main():
             write({"event": "watcher_stopped", "reason": "capture folder removed"})
             return 0
         for name in names:
-            if not name.endswith(".json") or name.startswith(".") or name in seen_files:
+            # A first record (complete: false) is read again once the full one replaces it.
+            if not name.endswith(".json") or name.startswith(".") or seen_files.get(name):
                 continue
-            seen_files.add(name)
             try:
                 with open(os.path.join(capture_dir, name), encoding="utf-8") as f:
                     record = json.load(f)
             except (OSError, ValueError):
                 continue
-            # Older captures name processes that may be gone and their PIDs reused. A few seconds
+            seen_files[name] = bool(record.get("complete"))
+            # probe-capture.sh's own test run.
+            if record.get("hook") == "NakamaProbeSelfTest":
+                continue
+            # Older records name processes that may be gone and their PIDs reused. A few seconds
             # of slack keep a hook that ran while the watcher was starting.
             if record.get("started_at_us", 0) < started_us - STARTUP_SLACK_US:
                 continue
-            chain = record.get("ancestors") or [{"pid": record.get("ppid")}]
-            for depth, process in enumerate(chain):
-                pid = process.get("pid")
-                if not isinstance(pid, int) or pid <= 1 or pid in watched:
-                    continue
-                exe = os.path.basename(process.get("exe") or "")
-                watched[pid] = exe
-                event = select.kevent(
-                    pid,
-                    filter=select.KQ_FILTER_PROC,
-                    flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                    fflags=select.KQ_NOTE_EXIT,
-                )
-                entry = {"pid": pid, "depth": depth, "exe": exe, "capture": name}
-                try:
-                    kq.control([event], 0, 0)
-                    write({"event": "watch", **entry})
-                except ProcessLookupError:
-                    write({"event": "already_gone", **entry})
+            agent = (record.get("env_values") or {}).get("CLAUDE_PID", "")
+            if agent.isdigit():
+                watch(int(agent), "CLAUDE_PID", "", name)
+            for depth, process in enumerate(record.get("ancestors") or [{"pid": record.get("ppid")}]):
+                watch(process.get("pid"), depth, os.path.basename(process.get("exe") or ""), name)
         for event in kq.control(None, 64, 0.25):
             if event.filter == select.KQ_FILTER_PROC and event.fflags & select.KQ_NOTE_EXIT:
-                status = event.data
-                write(
-                    {
-                        "event": "exit",
-                        "pid": event.ident,
-                        "exe": watched.get(event.ident, ""),
-                        "wait_status": status,
-                        "exit_code": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
-                        "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
-                    }
-                )
-
+                # No exit status: see the module docs.
+                write({"event": "exit", "pid": event.ident, "exe": watched.get(event.ident, "")})
 
 if __name__ == "__main__":
     sys.exit(main())

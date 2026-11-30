@@ -26,24 +26,40 @@ HKH-P1, HKH-P2 and ING-P1 need hook payloads from real Claude Desktop and CLI se
 build of the helper (`target/debug/nakama`, which `pnpm dev` builds and Connect points the hooks at)
 can record them; a release build has no capture code at all (`crates/nakama-helper/src/probe.rs`).
 
-- **On only while `$TMPDIR/nakama-probe/` exists**, as a real directory with mode 0700. `$TMPDIR`
-  is the per-user temporary folder macOS gives every app (`getconf DARWIN_USER_TEMP_DIR`), so
-  Desktop's hooks and a terminal see the same one. With `$TMPDIR` unset, nothing is captured.
-- **Each hook run writes one file**, `<start µs>-<pid>-<hook>.json`, mode 0600: the hook name, the
-  raw stdin payload, start, stdin-read and finish times, the helper's PID and PPID, the process
-  chain above it (PID, parent PID, start time and executable path, from `ps`, never arguments), the
-  names of all `CLAUDE*` variables, and the values of `CLAUDE_CODE_ENTRYPOINT`,
-  `CLAUDE_CODE_HOST_SESSION_ID`, `CLAUDE_PROJECT_DIR`, `CLAUDE_CODE_SESSION_NAME` and
-  `CLAUDE_JOB_DIR` only. Tokens are recorded by name, never by value.
-- **It cannot change the session.** The payload is copied before parsing; the file is written
-  after the event is delivered, only while the run is well inside its hard deadline. A failed or
-  skipped write changes neither what is sent nor the exit code.
+- **On only while `$TMPDIR/nakama-probe/` exists**, as a real directory with mode 0700 owned by
+  you. `$TMPDIR` is the per-user temporary folder macOS gives every app
+  (`getconf DARWIN_USER_TEMP_DIR`), so Desktop's hooks and a terminal see the same one. With
+  `$TMPDIR` unset, nothing is captured.
+- **Each hook run writes two files**, `<start µs>-<pid>-<hook>.stdin` (the raw payload, byte for
+  byte) and `.json` (the record), both mode 0600. The record holds the hook name, start, stdin-read
+  and finish times, the payload's size, the helper's PID and PPID, up to four processes above it
+  (PID, parent PID, start time and `ps`'s `comm`, never arguments; `comm` is only `claude` for a
+  CLI started by name, so the version comes from `CLAUDE_CODE_EXECPATH`), the names of all
+  `CLAUDE*` variables, and the values of a short allowlist of non-secret ones
+  (`ENV_VALUE_ALLOWLIST`: entry point, host session id and title, project folder, job folder,
+  executable path, Desktop and SDK versions, agent PID, Claude Code session id). Tokens, the
+  account's email and UUIDs are recorded by name, never by value.
+- **Two steps.** As soon as stdin is read, the payload and a first record (`complete: false`) are
+  written on a thread of their own; after the hook is done, the full record (`complete: true`,
+  with the process chain) replaces it if time allows. A helper killed or out of time after reading
+  stdin leaves the first record. **A missing record does not prove a hook did not fire**: a run
+  that ended before reading stdin leaves nothing.
+- **It cannot change the session.** The payload is copied before parsing and written on its own
+  thread; the full record is written after the event is delivered, only while the run is well
+  inside its hard deadline. A failed or skipped write changes neither what is sent nor the exit
+  code.
+- **Keep the helper a capturing build while capturing.** Anything that rebuilds
+  `target/debug/nakama` in the checkout the hooks point at from a branch without the capture
+  (`cargo test`, `pnpm verify`, `pnpm dev` after switching branches) turns capture off silently.
+  `probe-capture.sh status` re-runs the self-test and says so.
 - **The captures are private work data.** They hold whole prompts, tool input and output. Keep
   them outside the repository; only sanitized fixtures are committed.
 
 Scripts: [`probe-capture.sh`](scripts/probe-capture.sh) `on` / `off` / `status` creates the folder
 (and checks the helper captures), starts [`probe-liveness-watch.py`](scripts/probe-liveness-watch.py)
-(kqueue `NOTE_EXIT` on each hook's process chain, for ING-P1), and on `off` moves the folder aside
-to `$TMPDIR/nakama-probe-done-<time>/`. [`probe-summary.py`](scripts/probe-summary.py) prints
-counts, timings, field names per hook, `CLAUDE*` variable names and process chains, without
-payload text.
+(kqueue `NOTE_EXIT` on each hook's process chain and `CLAUDE_PID`, for ING-P1: exit times only, as
+macOS gives no exit status for processes that are not the watcher's children), and on `off` moves
+the folder aside to `$TMPDIR/nakama-probe-done-<time>/`. [`probe-summary.py`](scripts/probe-summary.py)
+prints counts, timings, field names per hook, `CLAUDE*` variable names, Claude Code versions and
+process chains, without payload text; it does print tool names (`tool_name`), which include the
+names of MCP servers and connectors, so check its output before sharing it.
