@@ -120,9 +120,16 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   shell command line before it and for a fresh Connect with the version unknown, while installed
   entries keep their form then) and installs every non-decision hook except `Stop`, `StopFailure`
   and `SessionEnd` as `async` (Q34) on every version; this task reads the version and gates the
-  rest. From [HKH-P1](../probes/HKH-P1-permission-events.md): Claude Code 2.1.331 delivered every
-  hook Nakama installs today; the seven additional hooks were not installed in that capture and
-  are HKH-P1b's. Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
+  rest. From [HKH-P1](../probes/HKH-P1-permission-events.md) and
+  [HKH-P1b](../probes/HKH-P1b-second-capture.md): Claude Code 2.1.331 (Desktop) and the terminal's
+  version delivered every hook Nakama installs today and all seven additional ones. The plan adds
+  `Elicitation` and `ElicitationResult` (HKH-3), and `SubagentStart` and `SubagentStop` (HKH-6).
+  All four are async: the helper never returns a decision, and none of them fires as a session
+  ends. It leaves out `PostToolBatch`: nothing maps it, and it repeats every call's full output
+  (62 KB for one `Read`). It also leaves out `PreCompact` and `PostCompact` unless HKH-6 shows a
+  compacting state. The docs give the first version for each (`Elicitation` and
+  `ElicitationResult` 2.1.76, `SubagentStart` 2.0.43, `SubagentStop` 1.0.41); older versions skip
+  an unknown event with a warning (2.1.101). Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
   terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
   for both versions (spec question Q45). Hook payloads carry no Claude Code version, and
   `CLAUDE_CODE_EXECPATH` was in no record.

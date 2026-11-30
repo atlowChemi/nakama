@@ -52,6 +52,12 @@ All answered.
     `prompt_id`, tool name and digest re-keys the open attention to its `tool_use_id`.
   - The notification only updates an open attention with the same `prompt_id`. It opens one only
     when none is open.
+- **HKH-P1b (2026-11-30):** [HKH-P1b](probes/HKH-P1b-second-capture.md) found:
+  - `AskUserQuestion` fires a `PermissionRequest` for the same call, with the same `tool_input`.
+    It joins the question attention its `PreToolUse` opened, as an update, and never adds a
+    permission.
+  - A sub-agent's `PreToolUse` and `PermissionRequest` both carry `agent_id` and `agent_type`, as
+    prior art said. `agent_id` joins the match key; a main-agent call has none.
 - **Blocks:** HKH-3.
 
 ### Q5 · Events while Nakama is not running
@@ -106,6 +112,20 @@ All answered.
     and parallel calls were not run.
   - `PostToolBatch`, `PostCompact` and `Elicitation` were not installed in the capture, so they are
     still unconfirmed.
+- **HKH-P1b (2026-11-30):** [HKH-P1b](probes/HKH-P1b-second-capture.md) found, in both launchers:
+  - **Rule 2 holds.** Several calls in one message ask for permission one at a time: the next
+    call's `PreToolUse` fires only after the previous call's `Post*`. Two permission prompts were
+    never open at once.
+  - **Denying a call ends the batch.** No hook fires for the calls after it, not even
+    `PostToolBatch` or `Stop`.
+  - **`PostToolBatch` settles only a call a rule refused.** For such a call it is the only hook,
+    and its `tool_response` is the denial. But that call never opened an attention, so
+    `PostToolBatch` adds nothing to resolving one.
+  - **Dismissing `AskUserQuestion` with Esc fires nothing**, like Esc at a permission prompt.
+  - **Compaction ends no turn.** A manual `/compact` opens no turn (no `UserPromptSubmit`, no
+    `Stop`), and an auto-compaction mid-turn lets the turn go on. So `PostCompact` must not be
+    mapped to a turn end.
+  - **`ElicitationResult` closes an MCP form**, whatever its `action`.
 - **Blocks:** RPL-2.
 
 ### Q8 · Quick replies to `AskUserQuestion`
@@ -388,6 +408,51 @@ All answered.
   a session's shell runs while that session runs, so it stays nested. The remaining risk is a
   background `claude -p` from that shell that starts after the session ended, which is rare.
 - **Affects:** the store's host links (`store/links.rs`, ING-2), HKH-4.
+
+### Q47 · Desktop declines MCP forms by itself
+
+- **Spec:** `Elicitation` and `ElicitationResult` open and close a question attention (PRD 04's
+  additional hooks), and a question needs you.
+- **Issue:** In [HKH-P1b](probes/HKH-P1b-second-capture.md), Claude Desktop showed no MCP form.
+  - Each `Elicitation` was followed 20 to 26 ms later by `ElicitationResult` with
+    `action: "decline"`, so the tool got a decline it never asked the user about.
+  - The terminal showed the form and waited for the answer. No `Notification` fires while a form
+    is open, in either launcher.
+  - Mapped as is, every Desktop elicitation is a Needs-you that lasts 20 ms. It could still raise
+    a notification, or a badge flash, for a question nobody can answer.
+- **Options:**
+  1. Open the attention on `Elicitation` in every launcher, and hold notifications and the badge
+     for a short grace (about 1 s). An attention resolved within the grace never notifies. This
+     applies to every attention, so it also covers other instant resolutions.
+  2. Ignore `Elicitation` from `claude-desktop` entirely.
+  3. Both.
+- **Proposal:** Option 1. It needs no knowledge of Desktop, and keeps working if Desktop starts
+  showing forms.
+- **Affects:** HKH-3, the notifications task (SHL-4).
+
+### Q48 · Background work after a turn ends
+
+- **Spec:** A turn runs from `UserPromptSubmit` to `Stop`. Needs you comes from attentions during
+  it, and Home previews the latest prompt.
+- **Issue:** In [HKH-P1b](probes/HKH-P1b-second-capture.md), the model ran a sub-agent in the
+  background, in both launchers.
+  - The turn's `Stop` came first, listing the sub-agent in `background_tasks`.
+  - The sub-agent's permission prompt came after that `Stop`.
+  - When the sub-agent finished, Claude Code started a turn of its own. Its `UserPromptSubmit`
+    prompt was a `<task-notification>…</task-notification>` block written by Claude Code, not by
+    the user.
+  - In the terminal, a prompt the owner typed during that turn shared its `prompt_id`, and its tool
+    calls ran under a new `prompt_id` with no `UserPromptSubmit` of their own.
+- **Proposal:**
+  1. An attention opens whatever the turn state, so a permission after `Stop` shows Needs you.
+  2. The session shows running background work, from `Stop`'s `background_tasks` and from
+     `SubagentStart` and `SubagentStop`, keyed by `agent_id`. It clears on the matching
+     `SubagentStop`, or on a `Stop` that no longer lists the task.
+  3. A prompt that begins with `<task-notification>` starts a turn but is never used as the
+     prompt preview, or as the title fallback.
+  4. A tool event under a `prompt_id` the backend has not seen sets Working, as any tool event
+     does.
+- **Affects:** HKH-3, HKH-6, ING-1 (prompt previews).
 
 ## Answered
 

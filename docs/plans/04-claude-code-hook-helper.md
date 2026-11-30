@@ -103,19 +103,17 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Issue:** [#23](https://github.com/atlowChemi/nakama/issues/23)
 - **Kind:** task
 - **Stage:** M2
-- **Blocked by:** HKH-2, HKH-P1; HKH-P1b for the `AskUserQuestion`, `Elicitation` and
-  `PostToolBatch` parts only
+- **Blocked by:** HKH-2, HKH-P1, HKH-P1b
 - **Build:** `PermissionRequest` and `Notification` (`permission_prompt`) to `attention.requested`
   (permission, with tool and summary), forward only (holding is RPL-1); `PreToolUse` for
   `AskUserQuestion` to `attention.requested` (question with options); `Elicitation` and
-  `ElicitationResult` to a question attention and its resolution; `PostToolBatch` settling waits that
-  fired no `Post*` hook; matching `PermissionRequest` to its open `PreToolUse` (bounded number of open
-  calls) and the dedup key from HKH-P1, so the backend records one attention. `PermissionRequest`
-  prints `{}` on every path (in place since HKH-2, which prints it before reading stdin). From
-  [HKH-P1](../probes/HKH-P1-permission-events.md): `PermissionRequest` has no `tool_use_id` and, in a
-  main-agent call, no agent fields; it follows its `PreToolUse` within 6 to 221 ms with the same
-  `session_id`, `prompt_id`, `tool_name` and a byte-identical `tool_input`. So the helper adds a
-  digest of the raw `tool_input` bytes (never the input) to `tool.started` and to the permission
+  `ElicitationResult` to a question attention and its resolution; matching `PermissionRequest` to
+  its open `PreToolUse` (bounded number of open calls) and the dedup key from HKH-P1, so the backend
+  records one attention. `PermissionRequest` prints `{}` on every path (in place since HKH-2, which
+  prints it before reading stdin). From [HKH-P1](../probes/HKH-P1-permission-events.md):
+  `PermissionRequest` has no `tool_use_id`; it follows its `PreToolUse` within 6 to 221 ms with the
+  same `session_id`, `prompt_id`, `tool_name` and a byte-identical `tool_input`. So the helper adds
+  a digest of the raw `tool_input` bytes (never the input) to `tool.started` and to the permission
   `attention.requested`, and the backend keys the attention by the matched call's `tool_use_id`
   (no match: session and `prompt_id`; `prompt_id` can be absent). The match works from both sides,
   in either arrival order, like the host links in `store/links.rs`: `PreToolUse` is async and
@@ -124,15 +122,38 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   re-keys the open attention to its `tool_use_id`. `Notification`
   (`permission_prompt`) fires only when the prompt is still open after 6 s and carries only
   `session_id` and `prompt_id`: it updates that attention, and opens one only when none is open.
-  Deny and Esc fire no hook, so the attention closes on the next `turn.started` (Q7). `idle_prompt`
-  and `auth_success` stay unmapped. The `AskUserQuestion`, `Elicitation` and `PostToolBatch` parts
-  were not captured (not run, or hooks not installed) and wait for HKH-P1b; the permission part can
-  go first.
+  Deny and Esc fire no hook, so the attention closes on the next `turn.started` (Q7). `idle_prompt`,
+  `auth_success` and `elicitation_response` stay unmapped. From
+  [HKH-P1b](../probes/HKH-P1b-second-capture.md):
+  - **`AskUserQuestion`** fires a `PermissionRequest` for the same call at the same moment. It
+    joins the question that `PreToolUse` opened (same digest), as an update; it never adds a
+    permission attention. `PreToolUse` carries `tool_input.questions[]` (`question`, `header`,
+    `multiSelect`, `options[].label` and `description`). `PostToolUse` carries the `answers`. Esc
+    fires nothing.
+  - **Sub-agent calls** carry `agent_id` and `agent_type` on `PreToolUse` and `PermissionRequest`.
+    `agent_id` joins the match key. A background sub-agent's permission prompt can come after the
+    turn's `Stop`, so an attention opens whatever the turn state (Q48).
+  - **`Elicitation`** opens a question with the form's `message`, `mcp_server_name`, and the
+    `requested_schema` field titles and enums. The `ElicitationResult` for the same session,
+    `prompt_id` and `mcp_server_name` closes it, whatever its `action`. No `Notification` fires
+    while a form is open. Desktop declines every elicitation about 20 ms after it opens (Q47).
+  - **`PostToolBatch` is not mapped.** The only calls it settles alone are ones a rule refused, and
+    those never fire `PermissionRequest`, so they open no attention. A user's Deny ends the batch
+    with no hook at all.
+  - Calls in one batch ask for permission one at a time, so two permission attentions were never
+    open at once (Q7 rule 2).
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
-- **Tests:** Golden tests from the HKH-P1 fixtures (`docs/probes/fixtures/hkh-p1/`); both hooks for
-  one prompt produce one attention; a `PermissionRequest` whose `PreToolUse` was lost still opens
-  one; a `PermissionRequest` that arrives before its `tool.started` is re-keyed to the call when it
-  arrives; a denied prompt stays open until the next prompt.
+- **Tests:**
+  - Golden tests from the HKH-P1 and HKH-P1b fixtures (`docs/probes/fixtures/hkh-p1/`,
+    `hkh-p1b/`).
+  - Both hooks for one prompt produce one attention.
+  - A `PermissionRequest` whose `PreToolUse` was lost still opens one.
+  - A `PermissionRequest` that arrives before its `tool.started` is re-keyed to the call when it
+    arrives.
+  - A denied prompt stays open until the next prompt.
+  - `AskUserQuestion` gives one question attention, not a question and a permission.
+  - A sub-agent's permission after `Stop` shows Needs you.
+  - An `ElicitationResult` closes its question.
 - **Done when:** A permission prompt or question in a real session shows the session as Needs you.
 
 ### HKH-4 · Desktop enrichment
@@ -186,16 +207,31 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Kind:** task
 - **Stage:** M2
 - **Blocked by:** HKH-2, HKH-P1b
-- **Build:** Map `PostCompact` (ending a turn that a manual compaction left open) and `SubagentStart`
-  and `SubagentStop` (running sub-agents on the session) as confirmed by HKH-P1b; leave `PreCompact`
-  unmapped. HKH-P1's capture did not have these hooks installed and `/compact` was not run, so none
-  of this is confirmed yet; HKH-P1b captures it, and also checks HKH-2's assumption about
-  `SessionStart` with `source: "compact"`.
+- **Build:** Map `SubagentStart` and `SubagentStop` to the session's running sub-agents
+  (`session.updated`), keyed by `agent_id`, with `agent_type`. From
+  [HKH-P1b](../probes/HKH-P1b-second-capture.md):
+  - **Compaction never changes turn state.** A manual `/compact` fires no `UserPromptSubmit` and
+    no `Stop`, so no turn is open around it. An auto-compaction runs mid-turn: `SessionStart`
+    (`compact`) and `PostCompact` fire inside the turn, which goes on. So `PostCompact` must not end
+    a turn, and HKH-2's mapping of `SessionStart` (`compact`) to `session.updated` stays.
+    `PreCompact` and `PostCompact` stay unmapped, unless a "compacting" indicator is wanted; then
+    `PreCompact` cannot open it alone, since one fired without a compaction following.
+  - **Every compaction fires a `SubagentStop` with `agent_type: ""`** and no `SubagentStart`. It
+    is not a sub-agent and is ignored.
+  - **Background sub-agents outlive the turn.** `Stop`'s `background_tasks` lists them
+    (`type: "subagent"`, `status: "running"`), and `SubagentStop` ends them. A finished background
+    task starts a turn of its own, whose `UserPromptSubmit` prompt begins with
+    `<task-notification>` (Q48).
+  - Auto-compaction that thrashes ends the turn with `StopFailure` (`invalid_request`), already
+    mapped to `turn.failed`.
 - **Touches:** `crates/nakama-helper/src/hook/**`, `crates/nakama-core/src/reducer*`
-- **Tests:** Golden tests from HKH-P1b fixtures; a manual compaction without `Stop` leaves the session
-  Idle, not Working.
-- **Done when:** Sessions no longer stick in Working after a manual compaction, and sub-agent activity
-  shows on the session.
+- **Tests:** Golden tests from the HKH-P1b fixtures:
+  - a manual compaction leaves an Idle session Idle;
+  - an auto-compaction mid-turn leaves it Working;
+  - a compaction's `SubagentStop` adds no sub-agent;
+  - a background sub-agent shows as running after the turn's `Stop`, until its `SubagentStop`.
+- **Done when:** Compaction never moves a session out of the status its turn implies, and sub-agent
+  activity, background included, shows on the session.
 
 ### HKH-7 · Retry connect when the socket backlog is full
 
