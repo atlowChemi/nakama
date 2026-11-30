@@ -11,6 +11,10 @@
 //!
 //! Every write backs the file up first and is atomic ([`files`]), and each target's
 //! [`TargetMarker`] is stored in the support directory ([`marker`]).
+//!
+//! On every launch the app calls [`Integration::repair_on_launch`] (INS-4): verify, then a repair
+//! of Nakama's own fields only, refused when a file is not as Nakama left it, and recorded in the
+//! [`repairs`] list for Settings.
 
 pub mod diff;
 pub mod error;
@@ -19,6 +23,7 @@ pub mod guard;
 pub mod json_edit;
 pub mod marker;
 pub mod paths;
+pub mod repairs;
 pub mod target;
 pub mod targets;
 
@@ -35,6 +40,7 @@ pub use error::InstallError;
 pub use guard::{GuardTarget, guard_script};
 pub use marker::{FileMarker, MarkerStore, TargetMarker};
 pub use paths::Paths;
+pub use repairs::{Repair, RepairLog};
 pub use target::{
     Action, ChangeKind, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan,
     Workspace,
@@ -86,9 +92,10 @@ impl Plan {
 #[serde(rename_all = "camelCase")]
 pub struct Health {
     pub targets: Vec<TargetHealth>,
-    /// Whether a running agent's sessions are reporting. INS-4 fills this in (spec question Q40):
-    /// a running Claude Code that sends no event for a while is "not reporting", which no file
-    /// check can see.
+    /// Whether a running agent's sessions are reporting (spec question Q40): a running Claude Code
+    /// that sends no event for a while is "not reporting", which no file check can see. Not
+    /// checked yet: it needs a running Claude Code process and the last event ingest received,
+    /// neither of which the installer reads. INS-9 (#185) adds it.
     pub reporting: Reporting,
 }
 
@@ -118,15 +125,33 @@ pub enum TargetState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reporting {
-    /// Not checked: INS-4 adds the check.
+    /// Not checked (see [`Health::reporting`]).
     NotChecked,
 }
+
+/// What [`Integration::repair_on_launch`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRepair {
+    /// The files it changed; empty when nothing needed a repair or it was refused.
+    pub repaired: Vec<Repair>,
+    /// Why it did not repair, when something needed one: a file that is not as Nakama left it
+    /// ([`InstallError::Unexpected`]), not strict JSON, or that kept changing. Nothing was
+    /// written then.
+    pub error: Option<InstallError>,
+    /// The state after it.
+    pub health: Health,
+}
+
+/// How many times a launch repair plans again when a file changed between its plan and its write
+/// (Claude Code saving its settings as it starts, say).
+const LAUNCH_ATTEMPTS: usize = 3;
 
 /// The targets one Connect applies together, and where their markers are stored.
 pub struct Integration {
     pub name: &'static str,
     targets: Vec<Box<dyn Target>>,
     markers: MarkerStore,
+    repairs: RepairLog,
 }
 
 impl std::fmt::Debug for Integration {
@@ -136,6 +161,7 @@ impl std::fmt::Debug for Integration {
             .field("name", &self.name)
             .field("targets", &ids)
             .field("markers", &self.markers)
+            .field("repairs", &self.repairs)
             .finish()
     }
 }
@@ -144,11 +170,22 @@ impl Integration {
     /// An integration of `targets`, in the order Connect writes them (Disconnect goes in reverse).
     #[must_use]
     pub fn new(name: &'static str, targets: Vec<Box<dyn Target>>, markers: MarkerStore) -> Self {
+        let repairs = RepairLog::new(markers.dir().join(repairs::FILE_NAME));
         Self {
             name,
             targets,
             markers,
+            repairs,
         }
+    }
+
+    /// The repairs recorded so far, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// As [`RepairLog::load`].
+    pub fn repairs(&self) -> Result<Vec<Repair>, InstallError> {
+        self.repairs.load()
     }
 
     /// Claude Code: the guard script, then the hooks in `settings.json` in the form for `version`
@@ -313,7 +350,9 @@ impl Integration {
                     Ok((marker, findings)) => {
                         let state = if marker.is_empty() {
                             TargetState::NotConnected
-                        } else if changes.iter().any(|c| c.targets.contains(&target)) {
+                        } else if changes.iter().any(|c| c.targets.contains(&target))
+                            || findings.iter().any(Finding::needs_attention)
+                        {
                             TargetState::NeedsRepair
                         } else {
                             TargetState::Connected
@@ -338,14 +377,101 @@ impl Integration {
     /// backups, and entries the user removed left out. Returns the plan applied, whose changes are
     /// the repairs Settings lists and whose findings are the removed entries.
     ///
+    /// Before writing, every target checks the changes it planned ([`Target::check_repair`]), a
+    /// last guard that a repair changes only what is Nakama's.
+    ///
     /// # Errors
     ///
-    /// As [`plan`](Self::plan) and [`apply`](Self::apply).
+    /// As [`plan`](Self::plan) and [`apply`](Self::apply); [`InstallError::Unexpected`] when a
+    /// target refuses a change. Nothing is written then.
     pub fn repair(&self) -> Result<Plan, InstallError> {
+        self.repair_with(&[], &mut |_| Ok(()))
+    }
+
+    /// [`repair`](Self::repair), refusing to write again what `previous` (the last launch's
+    /// repairs) already wrote, and calling `hook` before each rename, as [`apply_with`] does.
+    ///
+    /// [`apply_with`]: Self::apply_with
+    fn repair_with(
+        &self,
+        previous: &[repairs::Written],
+        hook: &mut dyn FnMut(&Path) -> io::Result<()>,
+    ) -> Result<Plan, InstallError> {
         let plan = self.plan(Action::Repair)?;
+        for change in &plan.changes {
+            for target in self
+                .targets
+                .iter()
+                .filter(|t| change.targets.contains(&t.id()))
+            {
+                target.check_repair(change)?;
+            }
+            if previous.contains(&repairs::Written::of(change)) {
+                return Err(InstallError::Recurring {
+                    path: change.path.clone(),
+                });
+            }
+        }
         if !plan.is_empty() {
-            self.apply(&plan)?;
+            self.apply_with(&plan, hook)?;
         }
         Ok(plan)
+    }
+
+    /// The launch check (PRD 05 FR-6, INS-4): verifies every target and, when one needs it,
+    /// repairs Nakama's entries and the guard script, then records the files it changed in the
+    /// repairs list. Entries the user removed stay removed (they are in the health's findings).
+    ///
+    /// Never writes when no target needs a repair, never writes a file that is not as Nakama
+    /// left it ([`repair`](Self::repair)), and never makes the same repair as the last launch
+    /// again: something keeps undoing it, so it is reported ([`InstallError::Recurring`]) instead
+    /// of filling the backup and the repairs list. A file that changes between the plan and the
+    /// write is planned again, up to a few times. Blocking: run it off the main thread.
+    #[must_use]
+    pub fn repair_on_launch(&self) -> LaunchRepair {
+        self.repair_on_launch_with(&mut |_| Ok(()))
+    }
+
+    fn repair_on_launch_with(&self, hook: &mut dyn FnMut(&Path) -> io::Result<()>) -> LaunchRepair {
+        let health = self.verify();
+        if !health
+            .targets
+            .iter()
+            .any(|t| t.state == TargetState::NeedsRepair)
+        {
+            if let Err(error) = self.repairs.record_launch(&[]) {
+                tracing::warn!(%error, "could not update the repairs list");
+            }
+            return LaunchRepair {
+                repaired: Vec::new(),
+                error: None,
+                health,
+            };
+        }
+        let previous = self.repairs.last_launch().unwrap_or_default();
+        let mut result = self.repair_with(&previous, hook);
+        for _ in 1..LAUNCH_ATTEMPTS {
+            if !matches!(result, Err(InstallError::Changed { .. })) {
+                break;
+            }
+            result = self.repair_with(&previous, hook);
+        }
+        let (repaired, error) = match result {
+            Ok(plan) => {
+                let at = repairs::now_ms();
+                let repaired: Vec<Repair> =
+                    plan.changes.iter().map(|c| Repair::of(c, at)).collect();
+                if let Err(error) = self.repairs.record_launch(&repaired) {
+                    tracing::warn!(%error, "could not record the repairs");
+                }
+                (repaired, None)
+            }
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        LaunchRepair {
+            repaired,
+            error,
+            health: self.verify(),
+        }
     }
 }

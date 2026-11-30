@@ -20,6 +20,15 @@
 //! carries a [`DevBuildWarning`]: it edits the real `~/.claude`, the hooks run the debug helper,
 //! and the install records go where the released app keeps them. The helper the guard script runs is the `nakama` binary next to the app's own.
 //!
+//! # On launch
+//!
+//! [`spawn_launch_check`] runs [`Integration::repair_on_launch`] on a thread of its own, so the
+//! app starts without waiting for it (INS-4): Nakama's own fields are repaired silently, with
+//! backups, and recorded for Settings; anything else (an entry the user removed, a file not as
+//! Nakama left it) is only reported, in the [`ConnectionStatus`] it announces. It holds the same
+//! lock as a confirm, so a launch repair and a Connect never write at once, and
+//! `installer_status` waits for it, so the first status the webview reads is the repaired one.
+//!
 //! # Not here yet
 //!
 //! - The Claude Code version is not read, so the hooks target plans for an unknown version (shell
@@ -36,6 +45,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use nakama_core::installer::{
     Action, ChangeKind, ClaudeCodeVersion, DiffLine, DiffRow, FileChange, Finding, InstallError,
@@ -51,6 +61,11 @@ use tauri_specta::Event;
 /// `CLAUDE_CONFIG_DIR` is ignored. Release builds ignore it.
 #[cfg(debug_assertions)]
 pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
+
+/// The launch check's problem on a development build pointed at the real home, when something
+/// needs a repair.
+const DEV_BUILD_NO_REPAIR: &str = "This development build does not repair your real Claude Code \
+     settings on launch. Connect from it to review the change.";
 
 /// Unchanged lines shown around each change; longer runs fold ("9 unchanged lines").
 const CONTEXT_LINES: usize = 3;
@@ -90,7 +105,7 @@ pub enum ConnectionState {
     Error,
 }
 
-/// The Claude Code integration's state, for Home and the app menu.
+/// The Claude Code integration's state, for Home, the app menu and (INS-7a) Settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct ConnectionStatus {
     /// Whether Claude Code's config directory exists.
@@ -98,6 +113,24 @@ pub struct ConnectionStatus {
     pub state: ConnectionState,
     /// Why the state is `error`.
     pub message: Option<String>,
+    /// Hook entries Nakama installed that the user removed. They stay removed until the next
+    /// Connect (PRD 05 FR-6).
+    pub removed: Vec<String>,
+    /// What this launch's check did; `null` until it has run.
+    pub launch: Option<LaunchCheck>,
+    /// Things about the hooks worth knowing, in words: they run another Nakama build, or this one
+    /// runs from a place that goes away.
+    pub notices: Vec<String>,
+}
+
+/// What the launch check did (INS-4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct LaunchCheck {
+    /// The files it repaired, with `~`. Each was backed up first, and is in the repairs list.
+    pub repaired: Vec<String>,
+    /// Why it repaired nothing although something needed it (a file not as Nakama left it, say),
+    /// with `~`. A Connect, reviewed by the user, is then the way to fix it.
+    pub problem: Option<String>,
 }
 
 /// What a file is for, as the review screen lists it.
@@ -234,6 +267,8 @@ pub enum InstallerErrorKind {
     DanglingSymlink,
     /// An install marker cannot be read.
     Marker,
+    /// A file is not as Nakama left it, so a repair would change more than Nakama's entries.
+    Unexpected,
     Io,
     /// The preview is no longer kept (a newer preview or a cancel replaced it): preview again.
     Expired,
@@ -277,6 +312,7 @@ impl InstallerError {
             InstallError::NotAFile { .. } => InstallerErrorKind::NotAFile,
             InstallError::DanglingSymlink { .. } => InstallerErrorKind::DanglingSymlink,
             InstallError::Marker { .. } => InstallerErrorKind::Marker,
+            InstallError::Unexpected { .. } => InstallerErrorKind::Unexpected,
             InstallError::Io { .. } => InstallerErrorKind::Io,
             _ => InstallerErrorKind::Other,
         };
@@ -307,7 +343,11 @@ pub struct Installer {
     home: PathBuf,
     paths: Paths,
     version: Option<ClaudeCodeVersion>,
+    /// The kept preview. Held throughout every write (a confirm, the launch repair), so writes
+    /// never interleave.
     pending: Mutex<Option<Pending>>,
+    /// What the launch check did, once it has run.
+    launch: Mutex<Option<LaunchCheck>>,
     next_id: AtomicU64,
     /// A development build editing the real home: every review carries a [`DevBuildWarning`].
     dev_build: bool,
@@ -322,6 +362,7 @@ impl Installer {
             paths,
             version: None,
             pending: Mutex::new(None),
+            launch: Mutex::new(None),
             next_id: AtomicU64::new(1),
             dev_build: false,
         }
@@ -374,12 +415,86 @@ impl Installer {
         Integration::claude_code(&self.paths, self.version)
     }
 
+    /// The launch check: repairs what is Nakama's, records it, and returns the new status
+    /// (INS-4). Waits for a confirm in progress, and makes [`settled_status`](Self::settled_status)
+    /// wait for it. Blocking: [`spawn_launch_check`] runs it off the main thread.
+    pub fn check_on_launch(&self) -> ConnectionStatus {
+        let _writes = self.lock();
+        let integration = self.integration();
+        let check = if self.dev_build {
+            // A development build on the real home writes nothing on its own: the user moves the
+            // hooks to it through Connect, which warns about the real home.
+            let health = integration.verify();
+            let needs = health
+                .targets
+                .iter()
+                .any(|t| t.state == TargetState::NeedsRepair);
+            LaunchCheck {
+                repaired: Vec::new(),
+                problem: needs.then(|| DEV_BUILD_NO_REPAIR.to_owned()),
+            }
+        } else {
+            let launch = integration.repair_on_launch();
+            if let Some(error) = &launch.error {
+                tracing::warn!(%error, "the launch check did not repair Claude Code's integration");
+            }
+            LaunchCheck {
+                repaired: launch
+                    .repaired
+                    .iter()
+                    .map(|repair| display_path(&repair.path, &self.home))
+                    .collect(),
+                problem: launch.error.map(|error| launch_problem(error, &self.home)),
+            }
+        };
+        if !check.repaired.is_empty() {
+            tracing::info!(files = ?check.repaired, "repaired Claude Code's integration");
+        }
+        *self.launch.lock().unwrap_or_else(PoisonError::into_inner) = Some(check);
+        self.status()
+    }
+
+    /// [`status`](Self::status), once no write is in progress: after the launch check, if it is
+    /// running. What `installer_status` answers.
+    #[must_use]
+    pub fn settled_status(&self) -> ConnectionStatus {
+        let _writes = self.lock();
+        self.status()
+    }
+
     /// Whether Claude Code is connected. Reads the files; writes nothing.
     #[must_use]
     pub fn status(&self) -> ConnectionStatus {
         let integration = self.integration();
         let installed = integration.detect().installed;
         let health = integration.verify();
+        let removed = health
+            .targets
+            .iter()
+            .flat_map(|t| &t.findings)
+            .filter_map(|finding| match finding {
+                Finding::RemovedByUser { entry, .. } => Some(entry.clone()),
+                _ => None,
+            })
+            .collect();
+        let notices = health
+            .targets
+            .iter()
+            .flat_map(|t| &t.findings)
+            .filter_map(|finding| match finding {
+                Finding::OtherHelper { helper, .. } => Some(format!(
+                    "Claude Code’s hooks run another Nakama build, {}. Connect from this one to \
+                     use it instead.",
+                    display_path(helper, &self.home)
+                )),
+                Finding::TemporaryLocation { helper, .. } => Some(format!(
+                    "Nakama is running from {}, which goes away (a disk image, or a copy macOS \
+                     made). Move Nakama to Applications and open it from there.",
+                    display_path(helper, &self.home)
+                )),
+                _ => None,
+            })
+            .collect();
         let mut state = ConnectionState::Connected;
         let mut message = None;
         let not_connected = health
@@ -411,6 +526,13 @@ impl Installer {
             installed,
             state,
             message,
+            removed,
+            notices,
+            launch: self
+                .launch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         }
     }
 
@@ -519,6 +641,33 @@ impl Installer {
     }
 }
 
+/// Why the launch check repaired nothing, in words, with `~`.
+fn launch_problem(error: InstallError, home: &Path) -> String {
+    match error {
+        InstallError::Changed { path } => format!(
+            "{} kept changing while Nakama repaired it, so nothing was written. The next launch \
+             tries again.",
+            display_path(&path, home)
+        ),
+        error => format!("{error}.").replace(&home.display().to_string(), "~"),
+    }
+}
+
+/// Starts the launch check on a thread of its own and returns at once: app startup never waits
+/// for it (INS-4). `done` gets the status it ends with (the app announces it).
+///
+/// # Errors
+///
+/// The thread could not be started.
+pub fn spawn_launch_check(
+    installer: Arc<Installer>,
+    done: impl FnOnce(ConnectionStatus) + Send + 'static,
+) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("installer-launch-check".to_owned())
+        .spawn(move || done(installer.check_on_launch()))
+}
+
 /// The helper binary the guard script runs: `nakama`, next to the app's own binary
 /// (`Nakama.app/Contents/MacOS/`; `target/debug/` in development). Packaging (PKG) puts it there.
 fn helper_path() -> PathBuf {
@@ -625,13 +774,15 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
         findings: plan
             .findings
             .iter()
-            .map(|finding| match finding {
-                Finding::RemovedByUser { entry, .. } => ReviewFinding::RemovedByUser {
+            .filter_map(|finding| match finding {
+                Finding::RemovedByUser { entry, .. } => Some(ReviewFinding::RemovedByUser {
                     entry: entry.clone(),
-                },
-                Finding::InUserGroup { entry, .. } => ReviewFinding::InUserGroup {
+                }),
+                Finding::InUserGroup { entry, .. } => Some(ReviewFinding::InUserGroup {
                     entry: entry.clone(),
-                },
+                }),
+                // Repair's findings; a Connect points the guard at this build.
+                _ => None,
             })
             .collect(),
     }
@@ -674,7 +825,7 @@ pub async fn installer_status(
     state: State<'_, InstallerState>,
 ) -> Result<ConnectionStatus, InstallerError> {
     let installer = state.get()?;
-    blocking(move || Ok(installer.status())).await
+    blocking(move || Ok(installer.settled_status())).await
 }
 
 /// Plans Connect or Disconnect for Claude Code and returns the preview. Writes nothing; the plan
@@ -712,7 +863,7 @@ pub async fn installer_confirm<R: Runtime>(
 }
 
 /// Updates the app menu and tells the webview, after an apply that may have changed the state.
-fn announce<R: Runtime>(app: &AppHandle<R>, status: ConnectionStatus) {
+pub fn announce<R: Runtime>(app: &AppHandle<R>, status: ConnectionStatus) {
     menu::update(app, status.state);
     if let Err(error) = (ConnectionChanged { status }).emit(app) {
         tracing::warn!(%error, "could not send connection_changed to the webview");

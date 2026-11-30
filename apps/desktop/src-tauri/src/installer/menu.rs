@@ -3,7 +3,9 @@
 //! reached from here alone. Remove this module with INS-7a.
 //!
 //! The app menu (the one named Nakama) holds "Connect Claude Code…" while Claude Code is not
-//! connected and "Disconnect Claude Code…" while it is. Picking one sends
+//! connected and "Disconnect Claude Code…" while it is. While the connection needs attention (a
+//! repair the launch check could not make), it holds both, the first as "Review Claude Code
+//! Connection…": a Connect review shows the fix. Picking one sends
 //! [`ConnectionMenuPicked`] to the webview, which opens the review (Connect) or the confirmation
 //! (Disconnect); nothing is written from the menu itself.
 
@@ -21,12 +23,24 @@ const DISCONNECT_ID: &str = "disconnect-claude-code";
 /// Where the item goes in the app menu: after "About Nakama" and its separator.
 const POSITION: usize = 2;
 
-/// The menu item to show for `state`: Disconnect once anything is installed, Connect otherwise.
+/// The menu items to show for `state`, in order: Disconnect once anything is installed, Connect
+/// otherwise, and both while the connection needs attention.
 #[must_use]
-pub fn item_for(state: ConnectionState) -> ReviewAction {
+pub fn items_for(state: ConnectionState) -> &'static [ReviewAction] {
     match state {
-        ConnectionState::Connected | ConnectionState::NeedsRepair => ReviewAction::Disconnect,
-        ConnectionState::NotConnected | ConnectionState::Error => ReviewAction::Connect,
+        ConnectionState::Connected => &[ReviewAction::Disconnect],
+        ConnectionState::NeedsRepair => &[ReviewAction::Connect, ReviewAction::Disconnect],
+        ConnectionState::NotConnected | ConnectionState::Error => &[ReviewAction::Connect],
+    }
+}
+
+/// The Connect item's text for `state`.
+#[must_use]
+pub fn connect_text(state: ConnectionState) -> &'static str {
+    if state == ConnectionState::NeedsRepair {
+        "Review Claude Code Connection…"
+    } else {
+        "Connect Claude Code…"
     }
 }
 
@@ -35,7 +49,7 @@ struct ConnectionMenu<R: Runtime> {
     app_menu: Submenu<R>,
     connect: MenuItem<R>,
     disconnect: MenuItem<R>,
-    shown: Mutex<Option<ReviewAction>>,
+    shown: Mutex<Vec<ReviewAction>>,
 }
 
 impl<R: Runtime> ConnectionMenu<R> {
@@ -46,16 +60,20 @@ impl<R: Runtime> ConnectionMenu<R> {
         }
     }
 
-    fn show(&self, action: ReviewAction) -> tauri::Result<()> {
+    fn show(&self, state: ConnectionState) -> tauri::Result<()> {
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
-        if *shown == Some(action) {
+        self.connect.set_text(connect_text(state))?;
+        let items = items_for(state);
+        if shown.as_slice() == items {
             return Ok(());
         }
-        if let Some(old) = shown.take() {
+        for old in shown.drain(..) {
             self.app_menu.remove(self.item(old))?;
         }
-        self.app_menu.insert(self.item(action), POSITION)?;
-        *shown = Some(action);
+        for (i, &action) in items.iter().enumerate() {
+            self.app_menu.insert(self.item(action), POSITION + i)?;
+            shown.push(action);
+        }
         Ok(())
     }
 }
@@ -83,9 +101,9 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
         app_menu,
         connect,
         disconnect,
-        shown: Mutex::new(None),
+        shown: Mutex::new(Vec::new()),
     };
-    connection_menu.show(item_for(state))?;
+    connection_menu.show(state)?;
     app.set_menu(menu)?;
     app.manage(connection_menu);
     app.on_menu_event(on_menu_event);
@@ -95,7 +113,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
 /// Shows the item for `state`. Does nothing if the menu was never installed.
 pub fn update<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) {
     if let Some(menu) = app.try_state::<ConnectionMenu<R>>()
-        && let Err(error) = menu.show(item_for(state))
+        && let Err(error) = menu.show(state)
     {
         tracing::warn!(%error, "could not update the app menu");
     }
@@ -125,19 +143,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shows_connect_until_something_is_installed() {
+    fn shows_connect_until_something_is_installed_and_both_when_it_needs_attention() {
+        use ReviewAction::{Connect, Disconnect};
+
+        assert_eq!(items_for(ConnectionState::NotConnected), [Connect]);
+        assert_eq!(items_for(ConnectionState::Error), [Connect]);
+        assert_eq!(items_for(ConnectionState::Connected), [Disconnect]);
         assert_eq!(
-            item_for(ConnectionState::NotConnected),
-            ReviewAction::Connect
+            items_for(ConnectionState::NeedsRepair),
+            [Connect, Disconnect]
         );
-        assert_eq!(item_for(ConnectionState::Error), ReviewAction::Connect);
         assert_eq!(
-            item_for(ConnectionState::Connected),
-            ReviewAction::Disconnect
+            connect_text(ConnectionState::NeedsRepair),
+            "Review Claude Code Connection…"
         );
         assert_eq!(
-            item_for(ConnectionState::NeedsRepair),
-            ReviewAction::Disconnect
+            connect_text(ConnectionState::NotConnected),
+            "Connect Claude Code…"
         );
     }
 }

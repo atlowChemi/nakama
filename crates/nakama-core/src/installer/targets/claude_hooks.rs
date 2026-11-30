@@ -38,7 +38,7 @@ use crate::installer::json_edit::{Container, Dialect, Document, EditError, EditM
 use crate::installer::marker::{FileMarker, TargetMarker};
 use crate::installer::paths::{GUARD_TAIL, Paths};
 use crate::installer::target::{
-    Action, Detection, Finding, Purpose, Target, TargetId, TargetPlan, Workspace,
+    Action, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan, Workspace,
 };
 
 /// The hook events Nakama installs: every hook in PRD 04's mapping table. The additional hooks
@@ -261,6 +261,37 @@ fn update_owned_fields(
     Ok(())
 }
 
+/// `settings` without what is Nakama's: the [`OWNED_FIELDS`] of every Nakama handler, on any
+/// event. What is left is the user's, which a repair must leave exactly as it is. Positions stay,
+/// so a handler that moved, or a user's handler that changed, still shows.
+#[must_use]
+pub fn without_owned_fields(mut settings: Value) -> Value {
+    let groups = settings
+        .get_mut("hooks")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|events| events.values_mut())
+        .filter_map(Value::as_array_mut)
+        .flatten();
+    for group in groups {
+        let handlers = group
+            .get_mut("hooks")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten();
+        for handler in handlers {
+            if is_nakama_handler(handler)
+                && let Some(fields) = handler.as_object_mut()
+            {
+                for key in OWNED_FIELDS {
+                    fields.remove(key);
+                }
+            }
+        }
+    }
+    settings
+}
+
 /// Claude Code's hooks in its user `settings.json`.
 #[derive(Debug, Clone)]
 pub struct ClaudeHooksTarget {
@@ -456,5 +487,38 @@ impl Target for ClaudeHooksTarget {
             marker: new_marker,
             findings,
         })
+    }
+
+    /// A repair of `settings.json` may change only the [`OWNED_FIELDS`] of Nakama's handlers:
+    /// with those taken out, the file before and after must hold the same JSON.
+    ///
+    /// The repair plan already edits only those fields, so this is a last guard against a
+    /// planning bug, not a detector of outside changes: it compares the plan's own before and
+    /// after. What protects the user's edits to the file is the plan itself (owned fields only,
+    /// entries the user removed left out), the strict JSON parse, and the check right before the
+    /// rename that the file is still as the plan read it.
+    fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
+        if change.path != self.settings {
+            return Ok(());
+        }
+        let unexpected = |reason: &str| InstallError::Unexpected {
+            path: self.settings.clone(),
+            reason: reason.to_owned(),
+        };
+        let users = |text: Option<&str>| -> Result<Option<Value>, InstallError> {
+            text.map(|text| {
+                serde_json::from_str(text)
+                    .map(without_owned_fields)
+                    .map_err(|_| unexpected("it is not JSON"))
+            })
+            .transpose()
+        };
+        if users(change.before.as_deref())? == users(change.after.as_deref())? {
+            Ok(())
+        } else {
+            Err(unexpected(
+                "the repair would change settings that are not Nakama's hooks",
+            ))
+        }
     }
 }

@@ -31,6 +31,13 @@ pub enum InstallError {
     Changed { path: PathBuf },
     /// The stored install marker cannot be read.
     Marker { path: PathBuf, message: String },
+    /// A repair would change more than Nakama's own entries: the file is not as Nakama left it
+    /// (spec question Q38). Nothing was written; only a Connect, after the user reviews its diff,
+    /// may write it (PRD 05 FR-2, FR-6).
+    Unexpected { path: PathBuf, reason: String },
+    /// The last launch made this same repair, and something changed the file back since. Nakama
+    /// does not repair it again on every launch; nothing was written.
+    Recurring { path: PathBuf },
     /// Reading or writing failed.
     Io {
         path: PathBuf,
@@ -76,6 +83,8 @@ impl InstallError {
             | Self::DanglingSymlink { path }
             | Self::Changed { path }
             | Self::Marker { path, .. }
+            | Self::Unexpected { path, .. }
+            | Self::Recurring { path }
             | Self::Io { path, .. } => path,
         }
     }
@@ -104,6 +113,17 @@ impl fmt::Display for InstallError {
             }
             Self::Changed { .. } => write!(f, "{path} changed since the preview"),
             Self::Marker { message, .. } => write!(f, "install marker {path}: {message}"),
+            Self::Unexpected { reason, .. } => {
+                write!(
+                    f,
+                    "{path} is not as Nakama left it ({reason}), so it was not repaired"
+                )
+            }
+            Self::Recurring { .. } => write!(
+                f,
+                "Nakama repaired {path} at the last launch, and something changed it back, so it \
+                 was not repaired again"
+            ),
             Self::Io { message, .. } => write!(f, "{path}: {message}"),
         }
     }

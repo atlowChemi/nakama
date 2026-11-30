@@ -327,6 +327,7 @@ describe('ConnectScreen', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
+  // CPU-bound: axe over both themes takes several seconds on a slow runner.
   it('passes axe in both themes, folded and unfolded', async () => {
     mockInstaller();
     const view = await render();
@@ -334,5 +335,5 @@ describe('ConnectScreen', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
     await view.find('[data-test="diff-fold"] button').trigger('click');
     expect(await axeViolations(rootElement(view))).toEqual([]);
-  });
+  }, 20_000);
 });

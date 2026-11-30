@@ -36,15 +36,15 @@ export function toInstallerError(cause: unknown): InstallerError {
 
 const VIEWS: Record<ConnectionStatus['state'], ConnectionState> = {
   connected: 'connected',
-  needs_repair: 'connected',
+  needs_repair: 'attention',
   not_connected: 'none',
   error: 'unknown',
 };
 
 /**
- * Home's view of the connection: `connected` once Nakama's entries are installed (a repair the
- * next launch makes still counts), `none` when nothing is, and `unknown` until the backend has
- * answered or when it could not check.
+ * Home's view of the connection: `connected` once Nakama's entries are installed and current,
+ * `attention` when they are out of date and the launch check did not repair them, `none` when
+ * nothing is, and `unknown` until the backend has answered or when it could not check.
  */
 export function connectionFrom(status: ConnectionStatus | null): ConnectionState {
   return status ? VIEWS[status.state] : 'unknown';
