@@ -107,4 +107,27 @@ describe('stripInjectedBlocks', () => {
     ).toBe('Fix login bug');
     expect(stripInjectedBlocks('﻿')).toBe('');
   });
+
+  it('reads only the start of a very long preview, in linear time', () => {
+    // The helper cuts previews to 500 characters, but nothing else enforces it.
+    for (const preview of [
+      `<${'-'.repeat(100_000)}`,
+      `<a${'-'.repeat(50_000)}>${' \n'.repeat(25_000)}`,
+      `Fix login bug${' -'.repeat(50_000)}x`,
+      `x${' '.repeat(100_000)}`,
+      '-\t'.repeat(50_000),
+    ]) {
+      const start = performance.now();
+      const stripped = stripInjectedBlocks(preview);
+      expect(performance.now() - start).toBeLessThan(50);
+      expect(Array.from(stripped).length).toBeLessThanOrEqual(1_000);
+    }
+    // A long preview keeps its first 1,000 characters, a surrogate pair never split.
+    expect(stripInjectedBlocks(`${'😀'.repeat(999)}é${'x'.repeat(5_000)}`)).toBe(
+      `${'😀'.repeat(999)}é`,
+    );
+    // A preview only cut here, not by the helper, keeps an unclosed leading tag.
+    const long = `<system-reminder>${'x'.repeat(5_000)}…`;
+    expect(stripInjectedBlocks(long)).toBe(long.slice(0, 1_000));
+  });
 });
