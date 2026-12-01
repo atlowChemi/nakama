@@ -29,6 +29,13 @@ canvas.
 stage, picking issues nothing open blocks. `parallel` tasks have no stage: they can be picked up any
 time once unblocked.
 
+## Where UI code goes
+
+Since [ADR 0002](../adr/0002-ui-package.md), generic UI lives in `packages/ui` (`@nakama/ui`) and
+screens in `apps/desktop`. Plans written before it name `apps/desktop/src/components/**` and
+`apps/desktop/src/styles/**`. Read those paths as `packages/ui/src/**`, and put new generic pieces
+there, with their stories.
+
 ## Stages
 
 ### M1 · First loop

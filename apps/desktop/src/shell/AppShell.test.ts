@@ -1,3 +1,4 @@
+import { setTheme } from '@nakama/ui/styles/theme';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { computeAccessibleName } from 'dom-accessibility-api';
@@ -12,7 +13,6 @@ import {
 import { resetTooltips } from '../components/tooltip/controller';
 import { connectReview, status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
-import { setTheme } from '../styles/theme';
 import { mountApp } from '../test-utils/app';
 import { AXE_TIMEOUT_MS, axeViolations } from '../test-utils/axe';
 import {

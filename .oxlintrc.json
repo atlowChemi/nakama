@@ -59,5 +59,33 @@
     "apps/desktop/src/bindings.ts",
     "packages/schema-ts/src/index.ts",
     "packages/schema-ts/tests/samples.ts"
+  ],
+  "overrides": [
+    {
+      "files": ["packages/ui/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@nakama/desktop",
+                "message": "@nakama/ui never imports the app (ADR 0002): pass what it needs as props, slots or events."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@tauri-apps/*", "@tauri-apps/**"],
+                "message": "@nakama/ui never imports Tauri (ADR 0002): the app talks to the backend and passes data down."
+              },
+              {
+                "group": ["@nakama/desktop/**", "**/apps/**", "**/bindings", "**/bindings.ts"],
+                "message": "@nakama/ui never imports the app (ADR 0002): declare the type here, or pass it in from the app."
+              }
+            ]
+          }
+        ]
+      }
+    }
   ]
 }

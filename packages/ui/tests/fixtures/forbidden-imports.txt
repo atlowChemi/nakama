@@ -1,0 +1,13 @@
+// Lint fixture for the package boundary (ADR 0002): every import below but the last breaks it.
+// Plain text, so neither `pnpm lint` nor `pnpm check` reads it; tests/boundary.test.ts lints it
+// as a .ts file under packages/ui/src, in a copy of the tree outside the repo.
+import { invoke } from '@tauri-apps/api/core';
+import { mockIPC } from '@tauri-apps/api/mocks';
+import app from '@nakama/desktop';
+import { commands } from '@nakama/desktop/src/bindings';
+import { createAppRouter } from '../../../apps/desktop/src/shell/router';
+import type { SessionStatus } from '../../bindings';
+import { ref } from 'vue';
+
+export const used = [invoke, mockIPC, app, commands, createAppRouter, ref];
+export type Used = SessionStatus;

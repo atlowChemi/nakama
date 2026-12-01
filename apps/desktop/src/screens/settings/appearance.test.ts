@@ -1,8 +1,8 @@
+import { setTheme } from '@nakama/ui/styles/theme';
 import { mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { STORAGE_KEYS } from '../../shell/storage';
-import { setTheme } from '../../styles/theme';
 import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '../../test-utils/axe';
 import { chooseAppearance, savedAppearance, systemText } from './appearance';
 import AppearanceSetting from './AppearanceSetting.vue';

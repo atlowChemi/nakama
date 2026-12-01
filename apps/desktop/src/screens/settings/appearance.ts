@@ -1,5 +1,6 @@
+import { setTheme, type Theme, type ThemeChoice, useTheme } from '@nakama/ui/styles/theme';
+
 import { readPreference, STORAGE_KEYS, writePreference } from '../../shell/storage';
-import { setTheme, type Theme, type ThemeChoice, useTheme } from '../../styles/theme';
 
 export interface AppearanceOption {
   readonly value: ThemeChoice;

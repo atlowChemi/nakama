@@ -1,13 +1,13 @@
 // PRD 06 AC-8: each status has its own dot shape, distinct with color taken away. Screenshots in
 // real WebKit (`pnpm test:stories`), compared pixel by pixel.
-import '../../styles/index.css';
+import '@nakama/ui/styles/index.css';
 import { diff } from '@blazediff/core';
+import type { Theme } from '@nakama/ui/styles/theme';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { h } from 'vue';
 
-import type { Theme } from '../../styles/theme';
 import { type DisplayStatus, STATUS_APPEARANCE } from './status';
 import StatusDot from './StatusDot.vue';
 

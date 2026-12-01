@@ -40,5 +40,11 @@
   layout. It is Playwright's WebKit 27, not macOS 15's WKWebView: mind features newer than Safari 18. Install WebKit once with `pnpm install:webkit`. Storybook runs on port 6006
   (`pnpm storybook`); 1420 is `tauri dev`'s.
 - New dependencies must be at least two weeks old; pnpm's `minimumReleaseAge` enforces it.
+- Generic UI (tokens, theme, base styles, status, time, tooltip, cards, empty states, masonry,
+  sidebar parts) lives in `packages/ui` (`@nakama/ui`), consumed from source; screens, routing,
+  the shell, Tauri bindings and backend composables stay in `apps/desktop` (ADR 0002). The package
+  never imports the app or `@tauri-apps/*` (oxlint `no-restricted-imports`): pass data in through
+  props, slots and events. Put a piece in the package when another screen could use it; a
+  screen-specific composition stays with its screen.
 - Plain CSS with tokens only. No Tailwind, no CSS-in-JS, no fonts or scripts loaded from the network.
 - Fixtures from real sessions must be stripped of prompts, paths, repo names and other private data.

@@ -212,12 +212,9 @@ importers:
       '@floating-ui/dom':
         specifier: 1.8.0
         version: 1.8.0
-      '@fontsource-variable/inter':
-        specifier: 5.3.0
-        version: 5.3.0
-      '@fontsource-variable/jetbrains-mono':
-        specifier: 5.3.0
-        version: 5.3.0
+      '@nakama/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@tauri-apps/api':
         specifier: 2.12.5
         version: 2.12.5
@@ -288,6 +285,46 @@ importers:
 
   packages/schema-ts:
     devDependencies:
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))
+
+  packages/ui:
+    dependencies:
+      '@fontsource-variable/inter':
+        specifier: 5.3.0
+        version: 5.3.0
+      '@fontsource-variable/jetbrains-mono':
+        specifier: 5.3.0
+        version: 5.3.0
+      vue:
+        specifier: 3.5.46
+        version: 3.5.46(tsrs@7.1.0-beta.tsrs5)
+    devDependencies:
+      '@types/node':
+        specifier: 24.19.4
+        version: 24.19.4
+      '@vitejs/plugin-vue':
+        specifier: 6.0.11
+        version: 6.0.11(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      '@vue/content-mapper':
+        specifier: 4.0.0-alpha.3
+        version: 4.0.0-alpha.3(tsrs@7.1.0-beta.tsrs5)
+      '@vue/test-utils':
+        specifier: 2.6.0
+        version: 2.6.0(@vue/compiler-dom@3.5.46)(@vue/server-renderer@3.5.46)(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      '@vue/tsconfig':
+        specifier: 0.9.1
+        version: 0.9.1(tsrs@7.1.0-beta.tsrs5)(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      happy-dom:
+        specifier: 21.0.4
+        version: 21.0.4
+      typescript:
+        specifier: 'catalog:'
+        version: tsrs@7.1.0-beta.tsrs5
+      vite:
+        specifier: 8.4.0
+        version: 8.4.0(@types/node@24.19.4)(esbuild@0.28.2)
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))

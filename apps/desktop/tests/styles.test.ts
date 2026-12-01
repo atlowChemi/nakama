@@ -6,11 +6,13 @@ import { describe, expect, it } from 'vitest';
 
 // Paths, not `new URL(…, import.meta.url)`: Vite turns that into an import of the component.
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+/** The design system's source (`@nakama/ui`, ADR 0002). */
+const UI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'packages', 'ui', 'src');
 const SOURCES = {
   sidebar: readFileSync(join(SRC, 'shell', 'AppSidebar.vue'), 'utf8'),
   tooltip: readFileSync(join(SRC, 'components', 'tooltip', 'Tooltip.vue'), 'utf8'),
   appearance: readFileSync(join(SRC, 'screens', 'settings', 'AppearanceSetting.vue'), 'utf8'),
-  base: readFileSync(join(SRC, 'styles', 'base.css'), 'utf8'),
+  base: readFileSync(join(UI, 'styles', 'base.css'), 'utf8'),
   shell: readFileSync(join(SRC, 'shell', 'AppShell.vue'), 'utf8'),
   dot: readFileSync(join(SRC, 'shell', 'ConnectionDot.vue'), 'utf8'),
 };
