@@ -36,10 +36,17 @@
 //! status lists the blocks (`blocked`), so a policy that arrives after Connect is flagged too
 //! (INS-5, PRD 05 FR-7). The managed files are only read.
 //!
+//! # Claude Code's version
+//!
+//! The hooks follow the oldest Claude Code that reads `settings.json`, the terminal's or Claude
+//! Desktop's bundled one (INS-8, Q45). It is read without starting a process
+//! ([`ClaudeCodeVersions::detect`]: where the `claude` launchers lead, and the running agents'
+//! executable paths), on the launch check and on each preview, and kept for the status and the
+//! confirm, so a confirm applies the plan its preview showed. A launch after Claude Code updated
+//! adds the hooks the new version has; one after a downgrade retires those it lacks.
+//!
 //! # Not here yet
 //!
-//! - The Claude Code version is not read, so the hooks target plans for an unknown version (shell
-//!   form, which every version runs). INS-8 reads it.
 //! - There is no restore from backup (INS-7c). When it comes, it must warn before restoring a
 //!   backup that still holds Nakama's hooks.
 
@@ -53,9 +60,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use nakama_core::installer::claude_versions;
 use nakama_core::installer::{
-    Action, ChangeKind, ClaudeCodeVersion, DiffLine, DiffRow, FileChange, Finding, HookBlock,
-    InstallError, Integration, LineKind, Paths, Plan, Purpose, TargetState,
+    Action, ChangeKind, ClaudeCodeVersions, ClaudeProcess, DiffLine, DiffRow, FileChange, Finding,
+    HookBlock, InstallError, Integration, LineKind, Paths, Plan, Purpose, TargetState,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -69,9 +77,9 @@ use tauri_specta::Event;
 pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
 
 /// Environment variable that, in debug builds only, makes Connect also install the hooks a probe
-/// capture needs (`1` to set; HKH-P1b): `Elicitation`, `ElicitationResult`, `PostToolBatch`,
-/// `PreCompact`, `PostCompact`, `SubagentStart` and `SubagentStop`. Repair leaves them as they are
-/// with or without it; a Connect without it removes them. Release builds ignore it.
+/// capture needs that the plan leaves out (`1` to set; HKH-P1b): `PostToolBatch`, `PreCompact` and
+/// `PostCompact`. Repair leaves them as they are with or without it; a Connect without it removes
+/// them. Release builds ignore it.
 #[cfg(debug_assertions)]
 pub const PROBE_EXTRA_HOOKS_ENV: &str = "NAKAMA_PROBE_EXTRA_HOOKS";
 
@@ -437,7 +445,11 @@ pub struct Installer {
     /// The home directory paths are shown relative to.
     home: PathBuf,
     paths: Paths,
-    version: Option<ClaudeCodeVersion>,
+    /// The Claude Code versions read at the last launch check or preview.
+    versions: Mutex<ClaudeCodeVersions>,
+    /// Lists the running Claude Code processes, for their versions: the process table in the
+    /// app, nothing in tests.
+    processes: fn() -> Vec<ClaudeProcess>,
     /// The kept preview. Held throughout every write (a confirm, the launch repair), so writes
     /// never interleave.
     pending: Mutex<Option<Pending>>,
@@ -459,7 +471,8 @@ impl Installer {
         Self {
             home,
             paths,
-            version: None,
+            versions: Mutex::new(ClaudeCodeVersions::default()),
+            processes: Vec::new,
             pending: Mutex::new(None),
             launch: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -467,6 +480,24 @@ impl Installer {
             #[cfg(debug_assertions)]
             probe_extra_hooks: false,
         }
+    }
+
+    /// Reads the running Claude Code processes with `processes` (their versions count, INS-8).
+    #[must_use]
+    pub fn with_processes(mut self, processes: fn() -> Vec<ClaudeProcess>) -> Self {
+        self.processes = processes;
+        self
+    }
+
+    /// Reads the Claude Code versions again, for the next plans. Cheap: no process is started.
+    pub fn refresh_versions(&self) -> ClaudeCodeVersions {
+        let versions = ClaudeCodeVersions::detect(&self.paths, &(self.processes)());
+        let mut kept = self.versions.lock().unwrap_or_else(PoisonError::into_inner);
+        if *kept != versions {
+            tracing::info!(?versions, "Claude Code versions");
+            *kept = versions;
+        }
+        versions
     }
 
     /// Makes Connect also install the probe's extra hooks (HKH-P1b). Development builds only.
@@ -527,7 +558,11 @@ impl Installer {
             let home = PathBuf::from(home);
             tracing::info!(home = %home.display(), "installer uses a fake home");
             let paths = Paths::for_home(&home, helper);
-            return Some(Self::new(home, paths).with_probe_extra_hooks(probe));
+            return Some(
+                Self::new(home, paths)
+                    .with_processes(claude_versions::running)
+                    .with_probe_extra_hooks(probe),
+            );
         }
         let home = std::env::home_dir()?;
         let paths = Paths::from_env(helper)?;
@@ -540,18 +575,25 @@ impl Installer {
                  NAKAMA_INSTALLER_HOME to a test folder to use a sandbox"
             );
         }
-        let installer = Self::new(home, paths).warning_dev_build(dev_build);
+        let installer = Self::new(home, paths)
+            .with_processes(claude_versions::running)
+            .warning_dev_build(dev_build);
         #[cfg(debug_assertions)]
         let installer = installer.with_probe_extra_hooks(probe);
         Some(installer)
     }
 
     fn integration(&self) -> Integration {
+        let version = self
+            .versions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .oldest();
         #[cfg(debug_assertions)]
         if self.probe_extra_hooks {
-            return Integration::claude_code_with_probe_hooks(&self.paths, self.version, true);
+            return Integration::claude_code_with_probe_hooks(&self.paths, version, true);
         }
-        Integration::claude_code(&self.paths, self.version)
+        Integration::claude_code(&self.paths, version)
     }
 
     /// The launch check: repairs what is Nakama's, records it, and returns the new status
@@ -559,6 +601,8 @@ impl Installer {
     /// wait for it. Blocking: [`spawn_launch_check`] runs it off the main thread.
     pub fn check_on_launch(&self) -> ConnectionStatus {
         let _writes = self.lock();
+        // Claude Code may have updated since the last launch: plan for the versions now.
+        self.refresh_versions();
         let integration = self.integration();
         let check = if self.dev_build {
             // A development build on the real home writes nothing on its own: the user moves the
@@ -695,6 +739,7 @@ impl Installer {
     ///
     /// The plan's error (a file that is not strict JSON, say).
     pub fn preview(&self, action: ReviewAction) -> Result<Review, InstallerError> {
+        self.refresh_versions();
         let plan = self.plan(action)?;
         let mut pending = self.lock();
         Ok(self.keep(&mut pending, action, plan))

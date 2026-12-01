@@ -8,7 +8,9 @@
 //! as waited for: the helper keeps its short budgets, which is safe for any hook. The installer's
 //! tests check that every hook it installs is listed here, so none is installed sync by omission.
 
-/// Hooks installed `async`: Claude Code starts them and does not wait for them to finish.
+/// Hooks installed `async`: Claude Code starts them and does not wait for them to finish. The
+/// helper never returns a decision for any of them; `Elicitation` and the sub-agent hooks join
+/// where the installed Claude Code has them (INS-8).
 pub const ASYNC_HOOKS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
@@ -16,6 +18,10 @@ pub const ASYNC_HOOKS: &[&str] = &[
     "PostToolUse",
     "PostToolUseFailure",
     "Notification",
+    "Elicitation",
+    "ElicitationResult",
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// Hooks Claude Code waits for: `PermissionRequest`, whose answer it reads, and the hooks that fire
@@ -49,9 +55,10 @@ mod tests {
         for hook in [
             "",
             "PreCompact",
+            "PostCompact",
+            "PostToolBatch",
             "posttooluse",
             "PostToolUse ",
-            "SubagentStop",
         ] {
             assert!(!runs_async(hook), "{hook:?}");
         }

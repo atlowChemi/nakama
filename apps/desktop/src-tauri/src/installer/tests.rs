@@ -1068,3 +1068,79 @@ fn connect_from_a_disk_image_is_refused() {
     );
     assert_eq!(home.files(), files);
 }
+
+/// Points the home's `~/.local/bin/claude` at the native installer's `version`, as an update does.
+fn install_claude(home: &Home, version: &str) {
+    let real = home.home.join(".local/share/claude/versions").join(version);
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "").unwrap();
+    let launcher = home.home.join(".local/bin/claude");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(&launcher);
+    std::os::unix::fs::symlink(&real, &launcher).unwrap();
+}
+
+fn nakama_events(home: &Home) -> Vec<String> {
+    use nakama_core::installer::targets::claude_hooks::is_nakama_group;
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.settings()).unwrap()).unwrap();
+    value["hooks"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, groups)| groups.as_array().unwrap().iter().any(is_nakama_group))
+        .map(|(event, _)| event.clone())
+        .collect()
+}
+
+fn connect(installer: &Installer) {
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    assert!(matches!(
+        installer.confirm(&review.id).unwrap(),
+        ConfirmOutcome::Applied { .. }
+    ));
+}
+
+/// INS-8: the plan follows the installed version, and the launch check after Claude Code updated
+/// adds the hooks the new version has.
+#[test]
+fn the_launch_check_follows_a_claude_code_update() {
+    let home = Home::new();
+    install_claude(&home, "2.1.70");
+    let installer = home.installer_here();
+    connect(&installer);
+    assert!(!nakama_events(&home).contains(&"Elicitation".to_owned()));
+    assert!(nakama_events(&home).contains(&"SubagentStart".to_owned()));
+
+    install_claude(&home, "2.1.332");
+    let installer = home.installer_here();
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected, "{status:?}");
+    assert_eq!(status.launch.unwrap().repaired, ["~/.claude/settings.json"]);
+    let events = nakama_events(&home);
+    for event in ["Elicitation", "ElicitationResult", "StopFailure"] {
+        assert!(events.contains(&event.to_owned()), "{event}: {events:?}");
+    }
+}
+
+/// A Claude Desktop agent running an older bundled version: the plan holds for it too (Q45).
+#[test]
+fn a_running_desktop_agent_holds_the_plan_to_its_version() {
+    use nakama_core::installer::{ClaudeCodeVersion, ClaudeKind, ClaudeProcess};
+    fn desktop() -> Vec<ClaudeProcess> {
+        vec![ClaudeProcess {
+            pid: 1,
+            kind: ClaudeKind::Desktop,
+            version: Some(ClaudeCodeVersion::new(2, 1, 70)),
+        }]
+    }
+    let home = Home::new();
+    install_claude(&home, "2.1.332");
+    let installer = home.installer_here().with_processes(desktop);
+    let versions = installer.refresh_versions();
+    assert_eq!(versions.oldest(), Some(ClaudeCodeVersion::new(2, 1, 70)));
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    let text = side(&review.files[1], LineChange::Removed).join("\n");
+    assert!(!text.contains("Elicitation"), "{text}");
+    assert!(text.contains("SubagentStart"), "{text}");
+}

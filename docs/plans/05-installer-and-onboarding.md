@@ -132,7 +132,10 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   first version for each: `Elicitation` and `ElicitationResult` 2.1.76, `SubagentStart` 2.0.43,
   `SubagentStop` 1.0.41. Since 2.1.101, an unknown event name is skipped with a warning instead of
   voiding the file. These come from a summary of the changelog, not a line-by-line check, so INS-8
-  confirms them before relying on them. Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
+  confirms them before relying on them. INS-8 checked the changelog line by line (2026-12-01): all
+  four hold, as do the first versions of Nakama's own hooks, which the plan gates too. No entry adds
+  `PostToolUseFailure` or the `async` field: the first entries that name them, 2.1.119 and 2.1.23,
+  are used, marked as unconfirmed (`claude_hooks::FIRST_VERSIONS`, `ASYNC_SINCE`). Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
   terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
   for both versions (spec question Q45). Hook payloads carry no Claude Code version, and
   `CLAUDE_CODE_EXECPATH` was in no record.

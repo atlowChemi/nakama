@@ -16,6 +16,7 @@
 //! of Nakama's own fields only, refused when a file is not as Nakama left it, and recorded in the
 //! [`repairs`] list for Settings.
 
+pub mod claude_versions;
 pub mod diff;
 pub mod error;
 pub mod files;
@@ -36,6 +37,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+pub use claude_versions::{ClaudeCodeVersions, ClaudeKind, ClaudeProcess};
 pub use diff::{DiffLine, DiffRow, FileDiff, LineKind};
 pub use error::InstallError;
 pub use guard::{GuardTarget, guard_script};

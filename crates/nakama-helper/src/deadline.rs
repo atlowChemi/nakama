@@ -137,7 +137,9 @@ mod tests {
     /// installer knows, every hook the helper maps, and names neither knows.
     #[test]
     fn installer_and_helper_agree_on_every_hook() {
-        use nakama_core::installer::targets::claude_hooks::{EVENTS, HookForm, group};
+        use nakama_core::installer::targets::claude_hooks::{
+            ADDITIONAL_EVENTS, EVENTS, HookForm, group,
+        };
 
         let mapped = [
             "SessionStart",
@@ -149,9 +151,10 @@ mod tests {
             "StopFailure",
             "SessionEnd",
         ];
-        let unknown = ["", "PreCompact", "SubagentStop", "posttooluse"];
-        for &hook in EVENTS.iter().chain(&mapped).chain(&unknown) {
-            let installed_async = EVENTS.contains(&hook) && {
+        let unknown = ["", "PreCompact", "PostToolBatch", "posttooluse"];
+        let installed = || EVENTS.iter().chain(ADDITIONAL_EVENTS);
+        for &hook in installed().chain(&mapped).chain(&unknown) {
+            let installed_async = installed().any(|&event| event == hook) && {
                 let entry = serde_json::to_value(group(
                     std::path::Path::new("/guard"),
                     hook,
