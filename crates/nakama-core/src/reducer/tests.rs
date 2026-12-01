@@ -1036,8 +1036,13 @@ impl Trace<'_> {
         let agent = Some(agent_id.as_str());
         let id = self.new_call();
         let digest = format!("digest-{id}");
-        self.push(self.started(&id, agent, &digest));
-        self.push(self.asks(Self::bash_permission(), agent, &digest));
+        if self.rng.below(2) == 0 {
+            self.push(self.started(&id, agent, &digest));
+            self.push(self.asks(Self::bash_permission(), agent, &digest));
+        } else {
+            self.push(self.asks(Self::bash_permission(), agent, &digest));
+            self.push(self.started(&id, agent, &digest));
+        }
         if self.rng.below(3) == 0 {
             self.open_subagent = true;
         } else {
@@ -1066,9 +1071,15 @@ impl Trace<'_> {
         let id = Some(id.as_str());
         match self.rng.below(9) {
             6 => {
-                // `PermissionRequest` tied to its call by digest, sometimes with its reminder.
-                self.push(self.started(&call, None, &digest));
-                self.push(self.asks(Self::bash_permission(), None, &digest));
+                // `PermissionRequest` tied to its call by digest, sometimes with its reminder,
+                // and sometimes stamped before its async `PreToolUse`.
+                if self.rng.below(2) == 0 {
+                    self.push(self.started(&call, None, &digest));
+                    self.push(self.asks(Self::bash_permission(), None, &digest));
+                } else {
+                    self.push(self.asks(Self::bash_permission(), None, &digest));
+                    self.push(self.started(&call, None, &digest));
+                }
                 if self.rng.below(2) == 0 {
                     let mut reminder = AttentionRequested::new(AttentionRequest::Permission {
                         tool_name: None,

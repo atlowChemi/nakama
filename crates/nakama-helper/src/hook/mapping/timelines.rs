@@ -245,6 +245,12 @@ fn timelines_dir() -> PathBuf {
 
 /// The scenario's hook runs mapped to events, each with its time in ms, in the order they ran.
 fn events(scenario: &str) -> Vec<(u64, SessionEvent)> {
+    events_stamped(scenario, false)
+}
+
+/// [`events`], with each `PermissionRequest` stamped 1 ms before the `PreToolUse` of its call
+/// when `early`: `PreToolUse` runs async, so its helper can be stamped later.
+fn events_stamped(scenario: &str, early: bool) -> Vec<(u64, SessionEvent)> {
     let path = timelines_dir().join(format!("{scenario}.jsonl"));
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{scenario}: {error}"));
     let mut events = Vec::new();
@@ -253,7 +259,25 @@ fn events(scenario: &str) -> Vec<(u64, SessionEvent)> {
         let Some(hook) = record["hook"].as_str() else {
             continue;
         };
-        let t_ms = record["t_ms"].as_u64().unwrap();
+        let mut t_ms = record["t_ms"].as_u64().unwrap();
+        if early && hook == "PermissionRequest" {
+            let input = &record["payload"]["tool_input"];
+            let agent = &record["payload"]["agent_id"];
+            if let Some(pre) = text
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|other| {
+                    other["hook"] == "PreToolUse"
+                        && other["payload"]["tool_input"] == *input
+                        && other["payload"]["agent_id"] == *agent
+                        && other["t_ms"].as_u64().is_some_and(|at| at <= t_ms)
+                })
+                .filter_map(|other| other["t_ms"].as_u64())
+                .max()
+            {
+                t_ms = pre.saturating_sub(1);
+            }
+        }
         let mut payload = serde_json::to_vec(&record["payload"]).unwrap();
         let envelope = Envelope {
             id: format!("{scenario}-{line}"),
@@ -273,6 +297,7 @@ fn events(scenario: &str) -> Vec<(u64, SessionEvent)> {
             events.push((t_ms, event));
         }
     }
+    events.sort_by_key(|(t_ms, _)| *t_ms);
     events
 }
 
@@ -398,4 +423,48 @@ fn every_scenario_is_checked() {
             "hkh-p2/desktop-wrap-up-question",
         ]
     );
+}
+
+#[test]
+fn a_permission_stamped_before_its_call_shows_the_same_waits() {
+    // `PreToolUse` is async: its helper can be stamped after `PermissionRequest`'s (seen in 3 of
+    // 150 runs under load). Every checkpoint shows the same status and kind of wait.
+    let mut failures = Vec::new();
+    for (scenario, checks) in SCENARIOS {
+        let events = events_stamped(scenario, true);
+        for &(at_ms, want) in *checks {
+            let prefix: Vec<SessionEvent> = events
+                .iter()
+                .filter(|(t_ms, _)| *t_ms <= at_ms)
+                .map(|(_, event)| event.clone())
+                .collect();
+            let state = replay(&prefix).unwrap();
+            let attentions = state.attentions();
+            let ok = match want {
+                Idle | Failed => state.status() == Status::Idle,
+                Working => state.status() == Status::Working,
+                Permission { agent, .. } => {
+                    state.status() == Status::NeedsYou
+                        && attentions.len() == 1
+                        && attentions[0].tool_use_id.is_some()
+                        && attentions[0].agent_id.is_some() == agent
+                }
+                Question { origin, .. } => {
+                    state.status() == Status::NeedsYou
+                        && attentions.len() == 1
+                        && matches!(
+                            &attentions[0].request,
+                            AttentionRequest::Question { origin: asked, .. } if *asked == origin
+                        )
+                }
+            };
+            if !ok {
+                failures.push(format!(
+                    "{scenario} @{at_ms}: want {want:?}, got {:?} {attentions:#?}",
+                    state.status()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

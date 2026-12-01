@@ -385,6 +385,9 @@ struct Marks {
     /// MCP dialogs' newest `attention.resolved`, by prompt and server.
     #[serde(default)]
     dialogs: Vec<Dialog>,
+    /// The newest main-agent turn starts (`true`) and ends, by key ([`attention::MAX_TURNS`]).
+    #[serde(default)]
+    turns: Vec<(OrderKey, bool)>,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -482,11 +485,16 @@ impl Marks {
                 bump(&mut self.session_ended, at);
             }
             EventBody::TurnStarted(_) => {
+                self.turn_edge(true, at);
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
-            EventBody::TurnFinished(_) => bump(&mut self.turn_finished, at),
+            EventBody::TurnFinished(_) => {
+                self.turn_edge(false, at);
+                bump(&mut self.turn_finished, at);
+            }
             EventBody::TurnFailed(body) => {
+                self.turn_edge(false, at);
                 if Some(at) >= self.turn_failed_key {
                     self.turn_failed_key = Some(at);
                     self.turn_failed = Some(TurnError {
@@ -495,32 +503,7 @@ impl Marks {
                     });
                 }
             }
-            EventBody::ToolStarted(body) => {
-                bump(&mut self.activity, at);
-                self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
-                if body.agent_id.is_none() && body.tool_use_id.is_none() {
-                    bump(&mut self.main_tool_started_unknown, at);
-                }
-                if let Some(id) = body.tool_use_id.as_deref() {
-                    let call = self.call_mut(id);
-                    bump(&mut call.started, at);
-                    call.describe(
-                        body.agent_id.as_ref(),
-                        body.prompt_id.as_ref(),
-                        Some(&body.tool_name),
-                        body.input_digest.as_ref(),
-                        at,
-                    );
-                }
-                if self.tool.as_ref().is_none_or(|tool| at >= tool.key) {
-                    self.tool = Some(RunningTool {
-                        tool_use_id: body.tool_use_id.clone(),
-                        tool_name: body.tool_name.clone(),
-                        summary: body.summary.clone(),
-                        key: at,
-                    });
-                }
-            }
+            EventBody::ToolStarted(body) => self.tool_started(body, at),
             EventBody::ToolFinished(body) => {
                 bump(&mut self.activity, at);
                 bump(&mut self.tool_finished_any, at);
@@ -570,6 +553,34 @@ impl Marks {
         // Anything a turn start or a sub-agent stopping settled is dropped, so tool calls and
         // requests only need what is still open.
         self.forget_settled();
+    }
+
+    /// Applies a `tool.started`: activity, its call, and the newest call.
+    fn tool_started(&mut self, body: &nakama_schema::ToolStarted, at: OrderKey) {
+        bump(&mut self.activity, at);
+        self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
+        if body.agent_id.is_none() && body.tool_use_id.is_none() {
+            bump(&mut self.main_tool_started_unknown, at);
+        }
+        if let Some(id) = body.tool_use_id.as_deref() {
+            let call = self.call_mut(id);
+            bump(&mut call.started, at);
+            call.describe(
+                body.agent_id.as_ref(),
+                body.prompt_id.as_ref(),
+                Some(&body.tool_name),
+                body.input_digest.as_ref(),
+                at,
+            );
+        }
+        if self.tool.as_ref().is_none_or(|tool| at >= tool.key) {
+            self.tool = Some(RunningTool {
+                tool_use_id: body.tool_use_id.clone(),
+                tool_name: body.tool_name.clone(),
+                summary: body.summary.clone(),
+                key: at,
+            });
+        }
     }
 
     /// Raises the marks a tool event of `agent` (`None` for the main agent) raises.

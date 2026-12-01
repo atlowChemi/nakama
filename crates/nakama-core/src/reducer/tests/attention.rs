@@ -6,7 +6,10 @@ use nakama_schema::{
     SessionUpdated, SubagentActivity, SubagentState, ToolFinished, ToolStarted,
 };
 
-use super::{at, every_order, prompt, question, run, session_started, turn_finished};
+use super::{
+    at, end_of_turn_question, every_order, prompt, question, run, session_started, tool_started,
+    turn_finished,
+};
 use crate::reducer::{ASK_USER_QUESTION, SessionState, Status, replay};
 
 const PROMPT: &str = "prompt-1";
@@ -504,13 +507,24 @@ fn settled_requests_are_dropped_and_the_rest_bounded() {
         .collect();
     let state = replay(&events).unwrap();
     assert!(kept(&state) <= 32, "{}", kept(&state));
-    let json = serde_json::to_value(&state).unwrap();
-    assert!(
-        json["marks"]["agents"]
+
+    // Sub-agents that never stop (before `SubagentStop` is installed) are bounded too.
+    let events: Vec<_> = (0..400u64)
+        .map(|n| {
+            at(
+                10 + n,
+                finished(&format!("s{n}"), Some(&format!("agent-{n}"))),
+            )
+        })
+        .collect();
+    let json = serde_json::to_value(replay(&events).unwrap()).unwrap();
+    let count = |field: &str| {
+        json["marks"][field]
             .as_object()
             .map_or(0, serde_json::Map::len)
-            <= 16
-    );
+    };
+    assert!(count("agents") <= 256, "{}", count("agents"));
+    assert!(count("calls") <= 256, "{}", count("calls"));
 }
 
 #[test]
@@ -530,17 +544,201 @@ fn a_request_is_tied_to_a_call_of_its_own_agent_that_started_before_it() {
         &[wait(Some("s"), Some(AGENT), 40)],
     );
 
-    // A call with the same input that starts after the request is not its call.
+    // A call with the same input that starts after the request is not its call when an open
+    // one started before it.
     let events = [
         at(10, prompt()),
-        at(20, started("a", Some(AGENT), DIGEST)),
-        at(30, asks(Some(AGENT), DIGEST)),
-        at(40, started("b", Some(AGENT), DIGEST)),
+        at(20, started("a", None, DIGEST)),
+        at(30, asks(None, DIGEST)),
+        at(40, started("b", None, DIGEST)),
     ];
     in_every_order(
         "later call",
         &events,
         Status::NeedsYou,
-        &[wait(Some("a"), Some(AGENT), 30)],
+        &[wait(Some("a"), None, 30)],
     );
+}
+
+/// `PreToolUse` of `id` in another prompt.
+fn started_in(prompt_id: &str, id: &str, digest: &str) -> EventBody {
+    let EventBody::ToolStarted(mut body) = started(id, None, digest) else {
+        unreachable!();
+    };
+    body.prompt_id = Some(prompt_id.to_owned());
+    EventBody::ToolStarted(body)
+}
+
+#[test]
+fn a_permission_stamped_before_its_own_tool_started_is_still_its_calls() {
+    // `PreToolUse` is async and its helper can be stamped after `PermissionRequest`'s: the
+    // request then has no call yet, and its own `tool.started` must not close it.
+    for agent in [None, Some(AGENT)] {
+        let asked = [
+            at(10, prompt()),
+            at(30, asks(agent, DIGEST)),
+            at(32, started("a", agent, DIGEST)),
+        ];
+        in_every_order(
+            "stamped first",
+            &asked,
+            Status::NeedsYou,
+            &[wait(Some("a"), agent, 30)],
+        );
+
+        // Its 6 s reminder joins it rather than opening another wait.
+        let mut reminded = asked.to_vec();
+        reminded.push(at(6_030, reminder()));
+        in_every_order(
+            "reminded",
+            &reminded,
+            Status::NeedsYou,
+            &[wait(Some("a"), agent, 30)],
+        );
+
+        let mut allowed = reminded.clone();
+        allowed.push(at(9_000, finished("a", agent)));
+        in_every_order("allowed", &allowed, Status::Working, &[]);
+    }
+
+    // With an earlier call of the same input finished before it, the later call is its own.
+    let events = [
+        at(10, prompt()),
+        at(20, started("a", None, DIGEST)),
+        at(25, finished("a", None)),
+        at(30, asks(None, DIGEST)),
+        at(32, started("b", None, DIGEST)),
+    ];
+    in_every_order(
+        "after a finished one",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("b"), None, 30)],
+    );
+}
+
+#[test]
+fn a_request_is_matched_only_within_its_prompt() {
+    // Claude Code can run a turn's calls under another prompt id (HKH-P1b, Q48).
+    let events = [
+        at(10, prompt()),
+        at(20, started_in("other-prompt", "a", DIGEST)),
+        at(30, asks(None, DIGEST)),
+    ];
+    in_every_order(
+        "other prompt",
+        &events,
+        Status::NeedsYou,
+        &[wait(None, None, 30)],
+    );
+}
+
+#[test]
+fn the_newest_open_call_before_the_request_wins() {
+    // Two identical calls running at once: the request belongs to the newer.
+    let events = [
+        at(10, prompt()),
+        at(20, started("a", None, DIGEST)),
+        at(25, started("b", None, DIGEST)),
+        at(30, asks(None, DIGEST)),
+    ];
+    in_every_order(
+        "two running",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("b"), None, 30)],
+    );
+}
+
+#[test]
+fn an_end_of_turn_question_closes_when_the_agent_starts_an_unnamed_call() {
+    let events = [
+        at(10, prompt()),
+        at(40, end_of_turn_question()),
+        at(42, turn_finished()),
+        at(50, tool_started(None)),
+    ];
+    in_every_order("went on", &events, Status::Working, &[]);
+}
+
+#[test]
+fn a_foreground_sub_agents_wait_closes_at_the_next_prompt() {
+    // Esc at a foreground sub-agent's prompt fires no hook; its turn ends with the next prompt.
+    let asked = [
+        at(10, prompt()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+    ];
+    let mut interrupted = asked.to_vec();
+    interrupted.push(at(50, prompt()));
+    in_every_order("Esc", &interrupted, Status::Working, &[]);
+
+    // A turn end between the request and the next prompt: a background sub-agent still asking.
+    let mut background = asked.to_vec();
+    background.extend([at(40, turn_finished()), at(50, prompt())]);
+    in_every_order(
+        "background",
+        &background,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 30)],
+    );
+}
+
+#[test]
+fn a_sub_agent_starting_another_call_answered_its_prompt() {
+    // Denied, and the sub-agent went on: it asks one call at a time.
+    let events = [
+        at(10, prompt()),
+        at(15, turn_finished()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(40, started("t", Some(AGENT), OTHER_DIGEST)),
+    ];
+    in_every_order("went on", &events, Status::Working, &[]);
+}
+
+#[test]
+fn a_reminder_after_its_wait_closed_is_a_wait_of_its_own() {
+    // Its request's call had finished: the reminder is for a prompt whose request was lost.
+    let events = [
+        at(10, prompt()),
+        at(20, started("a", None, DIGEST)),
+        at(30, asks(None, DIGEST)),
+        at(40, finished("a", None)),
+        at(6_050, reminder()),
+    ];
+    in_every_order(
+        "after it closed",
+        &events,
+        Status::NeedsYou,
+        &[wait(None, None, 6_050)],
+    );
+}
+
+#[test]
+fn agents_that_still_ask_are_kept_in_any_arrival_order() {
+    // More sub-agents than the agent cap, the last ones asking: those are never dropped, and the
+    // stored state does not depend on the order the events arrived in.
+    let events: Vec<_> = (0..300u64)
+        .flat_map(|n| {
+            let agent = format!("agent-{n}");
+            [
+                at(10 + 3 * n, started(&format!("s{n}"), Some(&agent), DIGEST)),
+                at(11 + 3 * n, asks(Some(&agent), DIGEST)),
+            ]
+        })
+        .collect();
+    let stored = |events: &[nakama_schema::SessionEvent]| {
+        let mut value = serde_json::to_value(run(events)).unwrap();
+        value["status_since"] = serde_json::Value::Null;
+        value
+    };
+    let in_order = stored(&events);
+    assert_eq!(run(&events).attentions().len(), 32, "the newest requests");
+    let mut reversed = events.clone();
+    reversed.reverse();
+    assert_eq!(stored(&reversed), in_order);
+    let mut rotated = events.clone();
+    rotated.rotate_left(13);
+    assert_eq!(stored(&rotated), in_order);
 }

@@ -12,10 +12,14 @@
 //!
 //! - a request that names its call (`tool_use_id`) belongs to that call;
 //! - one that does not (Claude Code's `PermissionRequest`) belongs to the newest call of the same
-//!   prompt, agent, tool and input digest that started before it and had not finished by then;
+//!   prompt, agent, tool and input digest that started before it and had not finished by then,
+//!   else to the first such call that started after it: `PreToolUse` runs async, so its helper
+//!   can be stamped after the request's;
 //! - an MCP dialog belongs to its prompt and server;
-//! - a reminder (`Notification` `permission_prompt`) belongs to the newest other request of its
-//!   prompt that came before it, and adds nothing to it. With none, it is a wait of its own;
+//! - a reminder (`Notification` `permission_prompt`) belongs to the wait of the newest other
+//!   request of its prompt that came before it, and adds nothing to it, unless that wait had
+//!   already closed (its call finished, or a newer wait of its agent). Then, or with none, it is
+//!   a wait of its own;
 //! - anything else is a wait of its own prompt, agent, tool and digest.
 //!
 //! A wait is asked by its oldest request, and waits since then.
@@ -25,15 +29,19 @@
 //! A wait is closed by an event newer than its newest request:
 //!
 //! - a session start or end;
-//! - its call's `attention.resolved`, or its dialog's;
+//! - its call finishing (never its own `tool.started`, which can be stamped after the request),
+//!   its call's `attention.resolved`, or its dialog's;
 //! - a newer wait of the same agent: an agent asks for one thing at a time (HKH-P1b);
 //! - for the main agent: a new prompt, a failed turn, or an `attention.resolved` that names no
 //!   call and no dialog; unless it is an end-of-turn question, a
 //!   turn end, and a newer event of its call (any tool event of the main agent when it has no
 //!   call); an end-of-turn question also closes when the main agent starts another call;
 //! - for a sub-agent, which can still wait after the main agent's turn ended: that sub-agent
-//!   stopping, and a newer event of its call (any tool event of that sub-agent when it has no
-//!   call). The main agent's prompts and turn ends never close it.
+//!   stopping, or starting another call (it asks one call at a time), or any tool event of it
+//!   when the wait has no call; and the next main-agent prompt when the wait was asked inside a
+//!   main turn with no turn end since (a foreground sub-agent blocks its turn, and Esc at its
+//!   prompt fires no hook). A wait asked after the main turn ended (a background sub-agent, Q48),
+//!   or followed by one, stays open across the main agent's prompts and turn ends.
 
 use std::collections::BTreeMap;
 
@@ -48,12 +56,18 @@ use crate::reducer::order::OrderKey;
 /// sub-agent stopping settled them, so this only bounds a session that never sends either.
 pub(super) const MAX_ASKED: usize = 32;
 
-/// How many sub-agents' marks are kept, by their newest event.
-pub(super) const MAX_AGENTS: usize = 16;
+/// How many sub-agents' marks are kept, by their newest event, besides those with a kept request,
+/// which are never dropped. Generous: until `SubagentStop` is installed, sub-agents never settle,
+/// and dropping one whose events still arrive would make the state depend on arrival order.
+pub(super) const MAX_AGENTS: usize = 256;
 
 /// How many sub-agent tool calls are kept, by their newest event. A sub-agent's calls outlive
 /// the main agent's turns, so they are dropped only when it stops or this many newer ones came.
-pub(super) const MAX_AGENT_CALLS: usize = 64;
+pub(super) const MAX_AGENT_CALLS: usize = 256;
+
+/// How many main-agent turn starts and ends are kept, newest first: to tell whether a
+/// sub-agent's wait was asked inside a turn.
+pub(super) const MAX_TURNS: usize = 32;
 
 /// How many settled MCP dialogs are kept, newest first.
 pub(super) const MAX_DIALOGS: usize = 16;
@@ -152,6 +166,7 @@ struct Group<'a> {
     wait: Wait<'a>,
     first: &'a Asked,
     newest: OrderKey,
+    members: Vec<&'a Asked>,
 }
 
 /// Where a request sorts among the kept ones: by key, then by the fields that tell two requests
@@ -178,6 +193,26 @@ fn order(
         body.input_digest.as_deref(),
         body.mcp_server.as_deref(),
     )
+}
+
+/// Adds `asked` to the group of `agent` and `wait`, or starts one.
+fn join<'a>(groups: &mut Vec<Group<'a>>, agent: Option<&'a str>, wait: Wait<'a>, asked: &'a Asked) {
+    match groups
+        .iter_mut()
+        .find(|group| group.agent == agent && group.wait == wait)
+    {
+        Some(group) => {
+            group.newest = group.newest.max(asked.key);
+            group.members.push(asked);
+        }
+        None => groups.push(Group {
+            agent,
+            wait,
+            first: asked,
+            newest: asked.key,
+            members: vec![asked],
+        }),
+    }
 }
 
 /// The tool a request is about, for matching it to its call.
@@ -216,66 +251,90 @@ impl Marks {
     fn groups(&self) -> Vec<Group<'_>> {
         let mut groups: Vec<Group<'_>> = Vec::new();
         // `asked` is ordered by key, so each group's first request is its oldest.
-        for asked in &self.asked {
-            let body = &asked.body;
-            let Some(wait) = self.wait_of(asked) else {
-                continue;
-            };
-            let agent = if body.reminder {
-                None
-            } else {
-                body.agent_id.as_deref()
-            };
-            match groups
-                .iter_mut()
-                .find(|group| group.agent == agent && group.wait == wait)
-            {
-                Some(group) => group.newest = group.newest.max(asked.key),
-                None => groups.push(Group {
-                    agent,
-                    wait,
-                    first: asked,
-                    newest: asked.key,
-                }),
-            }
+        for asked in self.asked.iter().filter(|asked| !asked.body.reminder) {
+            let wait = self.wait_of(asked);
+            join(&mut groups, asked.body.agent_id.as_deref(), wait, asked);
         }
+        // A reminder belongs to the wait of the newest earlier request of its prompt, unless that
+        // wait had already closed before it: then it is a wait of its own.
+        let requests = groups.len();
+        for asked in self.asked.iter().filter(|asked| asked.body.reminder) {
+            let prompt_id = asked.body.prompt_id.as_deref();
+            let earlier = |group: &Group<'_>| {
+                group
+                    .members
+                    .iter()
+                    .filter(|member| {
+                        member.key < asked.key && member.body.prompt_id.as_deref() == prompt_id
+                    })
+                    .map(|member| member.key)
+                    .max()
+            };
+            let reminded = groups[..requests]
+                .iter()
+                .filter(|group| earlier(group).is_some())
+                .max_by_key(|group| earlier(group));
+            if reminded
+                .is_some_and(|group| !self.closed_before(group, &groups[..requests], asked.key))
+            {
+                continue;
+            }
+            join(&mut groups, None, Wait::Reminder(prompt_id), asked);
+        }
+        groups.sort_by_key(|group| group.first.key);
         groups
     }
 
-    /// The wait `asked` belongs to; `None` for a reminder of an earlier request.
-    fn wait_of<'a>(&'a self, asked: &'a Asked) -> Option<Wait<'a>> {
+    /// Whether `group` closed before `at`: its call finished or was resolved, or a newer wait of
+    /// the same agent was asked, between its newest request and `at`. A reminder only fires while
+    /// its wait is open.
+    fn closed_before(&self, group: &Group<'_>, groups: &[Group<'_>], at: OrderKey) -> bool {
+        let between =
+            |mark: Option<OrderKey>| mark.is_some_and(|mark| mark > group.newest && mark < at);
+        let call_done = match group.wait {
+            Wait::Call(id) => self
+                .calls
+                .get(id)
+                .is_some_and(|call| between(call.finished) || between(call.resolved)),
+            _ => false,
+        };
+        call_done
+            || groups.iter().any(|other| {
+                other.agent == group.agent
+                    && !std::ptr::eq(other, group)
+                    && between(Some(other.first.key))
+            })
+    }
+
+    /// The wait a request (not a reminder) belongs to.
+    fn wait_of<'a>(&'a self, asked: &'a Asked) -> Wait<'a> {
         let body = &asked.body;
         let prompt_id = body.prompt_id.as_deref();
-        if body.reminder {
-            let reminds = self.asked.iter().any(|other| {
-                !other.body.reminder
-                    && other.key < asked.key
-                    && other.body.prompt_id.as_deref() == prompt_id
-            });
-            return (!reminds).then_some(Wait::Reminder(prompt_id));
-        }
         if let Some(id) = body.tool_use_id.as_deref() {
-            return Some(Wait::Call(id));
+            return Wait::Call(id);
         }
         if let Some(server) = body.mcp_server.as_deref() {
-            return Some(Wait::Dialog(prompt_id, server));
+            return Wait::Dialog(prompt_id, server);
         }
         let tool_name = tool_name(&body.request);
         let digest = body.input_digest.as_deref();
         if let (Some(tool_name), Some(digest)) = (tool_name, digest)
             && let Some(id) = self.matching_call(asked, tool_name, digest)
         {
-            return Some(Wait::Call(id));
+            return Wait::Call(id);
         }
-        Some(Wait::Own {
+        Wait::Own {
             prompt_id,
             tool_name,
             digest,
-        })
+        }
     }
 
-    /// The newest call with `asked`'s prompt, agent, tool and digest that started before it and
-    /// had not finished by then.
+    /// The call of `asked`: of those with its prompt, agent, tool and digest, the newest that
+    /// started before it and had not finished by then, else the first that started after it.
+    ///
+    /// Each hook is stamped when its helper starts, but `PreToolUse` runs async and
+    /// `PermissionRequest` is waited for, so a request can be stamped before its own call.
     fn matching_call<'a>(
         &'a self,
         asked: &Asked,
@@ -283,20 +342,27 @@ impl Marks {
         digest: &str,
     ) -> Option<&'a str> {
         let body = &asked.body;
-        self.calls
-            .iter()
-            .filter(|(_, call)| {
-                call.agent == body.agent_id
-                    && call.finished.is_none_or(|finished| finished > asked.key)
-                    && call.signature.as_ref().is_some_and(|signature| {
-                        signature.at < asked.key
-                            && signature.prompt_id == body.prompt_id
-                            && signature.tool_name == tool_name
-                            && signature.digest == digest
-                    })
+        let candidates = self.calls.iter().filter_map(|(id, call)| {
+            let signature = call.signature.as_ref()?;
+            (call.agent == body.agent_id
+                && signature.prompt_id == body.prompt_id
+                && signature.tool_name == tool_name
+                && signature.digest == digest)
+                .then_some((signature.at, id.as_str(), call))
+        });
+        let before = candidates
+            .clone()
+            .filter(|(at, _, call)| {
+                *at < asked.key && call.finished.is_none_or(|finished| finished > asked.key)
             })
-            .max_by_key(|(id, call)| (call.signature.as_ref().map(|s| s.at), *id))
-            .map(|(id, _)| id.as_str())
+            .max_by_key(|(at, id, _)| (*at, *id));
+        let after = || {
+            candidates
+                .clone()
+                .filter(|(at, _, _)| *at > asked.key)
+                .min_by_key(|(at, id, _)| (*at, *id))
+        };
+        before.or_else(after).map(|(_, id, _)| id)
     }
 
     /// Whether an event newer than `group`'s newest request settled it (module docs).
@@ -326,7 +392,8 @@ impl Marks {
         if resolved || superseded {
             return true;
         }
-        let call_moved = call.is_some_and(|call| newer(call.started) || newer(call.finished));
+        // A call's own `tool.started` never closes its wait: the request can be stamped first.
+        let call_done = call.is_some_and(|call| newer(call.finished));
         match group.agent {
             None => {
                 if newer(self.turn_start()) || newer(self.resolved_unknown) {
@@ -345,19 +412,48 @@ impl Marks {
                 }
                 newer(self.turn_finished)
                     || match group.wait {
-                        Wait::Call(_) => newer(self.main_tool_unknown) || call_moved,
+                        Wait::Call(_) => newer(self.main_tool_unknown) || call_done,
                         _ => newer(self.main_tool),
                     }
             }
             Some(agent) => {
                 let marks = self.agents.get(agent);
                 newer(marks.and_then(|marks| marks.stopped))
+                    || self.interrupted_in_turn(group.newest)
                     || match group.wait {
-                        Wait::Call(_) => call_moved,
+                        // A sub-agent asks one call at a time: another of its calls starting
+                        // means this one was answered.
+                        Wait::Call(own) => {
+                            call_done
+                                || self.calls.iter().any(|(id, call)| {
+                                    id != own
+                                        && call.agent.as_deref() == Some(agent)
+                                        && newer(call.started)
+                                })
+                        }
                         _ => newer(marks.and_then(|marks| marks.tool)),
                     }
             }
         }
+    }
+
+    /// Whether a sub-agent's wait asked at `at` was asked inside a main-agent turn that the next
+    /// prompt interrupted, with no turn end between: a foreground sub-agent blocks its turn, so
+    /// Esc at its prompt ends it with no hook. A wait asked after the turn ended (a background
+    /// sub-agent, Q48), or followed by a turn end, stays open.
+    fn interrupted_in_turn(&self, at: OrderKey) -> bool {
+        let before = self.turns.iter().rev().find(|(key, _)| *key < at);
+        let after = self.turns.iter().find(|(key, _)| *key > at);
+        matches!(before, Some((_, true))) && matches!(after, Some((_, true)))
+    }
+
+    /// Records a main-agent turn start (`starts`) or end, keeping the newest [`MAX_TURNS`].
+    pub(super) fn turn_edge(&mut self, starts: bool, at: OrderKey) {
+        if let Err(index) = self.turns.binary_search(&(at, starts)) {
+            self.turns.insert(index, (at, starts));
+        }
+        let excess = self.turns.len().saturating_sub(MAX_TURNS);
+        self.turns.drain(..excess);
     }
 
     /// Where `agent`'s state settles: a session start or end, or the sub-agent stopping.
@@ -454,13 +550,21 @@ impl Marks {
         }
 
         if self.agents.len() > MAX_AGENTS {
-            let mut agents: Vec<(Option<OrderKey>, String)> = self
+            // An agent with a kept request is never dropped: its stop or tool events close it.
+            let asking: std::collections::BTreeSet<&String> = self
+                .asked
+                .iter()
+                .filter_map(|asked| asked.body.agent_id.as_ref())
+                .collect();
+            let mut idle: Vec<(Option<OrderKey>, String)> = self
                 .agents
                 .iter()
+                .filter(|(agent, _)| !asking.contains(agent))
                 .map(|(agent, marks)| (marks.newest(), agent.clone()))
                 .collect();
-            agents.sort();
-            for (_, agent) in &agents[..agents.len() - MAX_AGENTS] {
+            idle.sort();
+            let excess = (self.agents.len() - MAX_AGENTS).min(idle.len());
+            for (_, agent) in &idle[..excess] {
                 self.agents.remove(agent);
             }
         }

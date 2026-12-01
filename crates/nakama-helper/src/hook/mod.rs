@@ -46,6 +46,9 @@ pub fn run(hook_name: &str) {
     // The guard `exec`s the helper, so its parent is the agent (FR-5). Read first: an async hook
     // can wait seconds for stdin, and an agent that exits meanwhile leaves `launchd` as the parent.
     let parent = std::os::unix::process::parent_id();
+    // When Claude Code ran the hook, not when its payload was read: an async hook's stdin can
+    // take seconds, and the backend orders `PreToolUse` and `PermissionRequest` by these stamps.
+    let timestamp = Timestamp::now();
     if hook_name == PERMISSION_REQUEST {
         let mut stdout = io::stdout().lock();
         // A closed stdout is Claude Code's concern; the helper still exits 0.
@@ -63,7 +66,7 @@ pub fn run(hook_name: &str) {
     );
     let envelope = Envelope {
         id: event_id(),
-        timestamp: Timestamp::now(),
+        timestamp,
         origin,
         entrypoint: non_empty_env(desktop::ENTRYPOINT_ENV),
     };
