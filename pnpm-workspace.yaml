@@ -17,10 +17,15 @@ catalog:
   typescript: npm:tsrs@7.1.0-beta.tsrs5
 
 # `@vue/tsconfig` only ships tsconfig JSON; its `typescript >= 5.8` peer range does not match the
-# alias's prerelease version.
+# alias's prerelease version. Storybook's Vue framework has the same range, and through it Volar
+# (prop tables, which .storybook/main.ts turns off) wants TypeScript below 7.
 peerDependencyRules:
   allowedVersions:
     '@vue/tsconfig>typescript': '*'
+    '@storybook/vue3>typescript': '*'
+    '@storybook/vue3-vite>typescript': '*'
+    '@volar/typescript>typescript': '*'
+    '@volar/language-service>typescript': '*'
 
 # Each task is a root script; packages have no scripts of these names, so their copies are
 # skipped. `outputs: []` makes a task cacheable (it produces no files). The root task's cache key
@@ -40,16 +45,166 @@ tasks:
     outputs: []
   test:js:
     outputs: []
+    concurrencyGroup: vitest
   test:rust:
     outputs: []
     concurrencyGroup: cargo
+  test:stories:
+    outputs: []
+    concurrencyGroup: vitest
 
-# Cargo tasks share `target/`, so running two at once only makes them wait on Cargo's lock.
+# Cargo tasks share `target/`, so running two at once only makes them wait on Cargo's lock. The two
+# Vitest runs (happy-dom and WebKit) each fill every core, and side by side on CI's three cores they
+# pushed happy-dom tests past their timeouts: one at a time.
 concurrencyGroups:
   cargo: 1
+  vitest: 1
 
 pipelines:
   lint: [lint:js, lint:rust]
   format: [format:js, format:rust]
-  test: [test:js, test:rust]
-  verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:rust]
+  test: [test:js, test:stories, test:rust]
+  verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:stories, test:rust]
+  # `verify` in two halves, for CI's two jobs: JavaScript on Linux, Rust on macOS. Together they are
+  # exactly `verify` (apps/desktop/tests/pipelines.test.ts).
+  verify:js: [lint:js, format:js, check, test:js, test:stories]
+  verify:rust: [lint:rust, format:rust, test:rust]
+
+# Storybook brings esbuild; its install script only checks the binary its platform package already
+# ships, so it stays off.
+allowBuilds:
+  esbuild: false
+
+# Only versions published at least two weeks (20160 minutes) ago. Listed here: what main already
+# locked before this setting, younger than that when it was added (2026-12-01), and Vitest's
+# packages (`@vitest/browser-playwright` peers on the exact Vitest version). Remove an entry once
+# its version has aged.
+minimumReleaseAge: 20160
+minimumReleaseAgeExclude:
+  - '@babel/helper-string-parser@7.29.15'
+  - '@babel/parser@7.29.15'
+  - '@babel/types@7.29.15'
+  - '@oxc-project/types@0.160.0'
+  - '@oxfmt/binding-android-arm-eabi@0.80.0'
+  - '@oxfmt/binding-android-arm64@0.80.0'
+  - '@oxfmt/binding-darwin-arm64@0.80.0'
+  - '@oxfmt/binding-darwin-x64@0.80.0'
+  - '@oxfmt/binding-freebsd-x64@0.80.0'
+  - '@oxfmt/binding-linux-arm-gnueabihf@0.80.0'
+  - '@oxfmt/binding-linux-arm-musleabihf@0.80.0'
+  - '@oxfmt/binding-linux-arm64-gnu@0.80.0'
+  - '@oxfmt/binding-linux-arm64-musl@0.80.0'
+  - '@oxfmt/binding-linux-ppc64-gnu@0.80.0'
+  - '@oxfmt/binding-linux-riscv64-gnu@0.80.0'
+  - '@oxfmt/binding-linux-riscv64-musl@0.80.0'
+  - '@oxfmt/binding-linux-s390x-gnu@0.80.0'
+  - '@oxfmt/binding-linux-x64-gnu@0.80.0'
+  - '@oxfmt/binding-linux-x64-musl@0.80.0'
+  - '@oxfmt/binding-openharmony-arm64@0.80.0'
+  - '@oxfmt/binding-win32-arm64-msvc@0.80.0'
+  - '@oxfmt/binding-win32-ia32-msvc@0.80.0'
+  - '@oxfmt/binding-win32-x64-msvc@0.80.0'
+  - '@oxlint/binding-android-arm-eabi@1.95.0'
+  - '@oxlint/binding-android-arm64@1.95.0'
+  - '@oxlint/binding-darwin-arm64@1.95.0'
+  - '@oxlint/binding-darwin-x64@1.95.0'
+  - '@oxlint/binding-freebsd-x64@1.95.0'
+  - '@oxlint/binding-linux-arm-gnueabihf@1.95.0'
+  - '@oxlint/binding-linux-arm-musleabihf@1.95.0'
+  - '@oxlint/binding-linux-arm64-gnu@1.95.0'
+  - '@oxlint/binding-linux-arm64-musl@1.95.0'
+  - '@oxlint/binding-linux-ppc64-gnu@1.95.0'
+  - '@oxlint/binding-linux-riscv64-gnu@1.95.0'
+  - '@oxlint/binding-linux-riscv64-musl@1.95.0'
+  - '@oxlint/binding-linux-s390x-gnu@1.95.0'
+  - '@oxlint/binding-linux-x64-gnu@1.95.0'
+  - '@oxlint/binding-linux-x64-musl@1.95.0'
+  - '@oxlint/binding-openharmony-arm64@1.95.0'
+  - '@oxlint/binding-win32-arm64-msvc@1.95.0'
+  - '@oxlint/binding-win32-ia32-msvc@1.95.0'
+  - '@oxlint/binding-win32-x64-msvc@1.95.0'
+  - '@pnpm/exe.android-arm64@12.23.0'
+  - '@pnpm/exe.android-x64@12.23.0'
+  - '@pnpm/exe.darwin-arm64@12.23.0'
+  - '@pnpm/exe.darwin-x64@12.23.0'
+  - '@pnpm/exe.freebsd-x64@12.23.0'
+  - '@pnpm/exe.linux-arm64-musl@12.23.0'
+  - '@pnpm/exe.linux-arm64@12.23.0'
+  - '@pnpm/exe.linux-loong64@12.23.0'
+  - '@pnpm/exe.linux-ppc64@12.23.0'
+  - '@pnpm/exe.linux-riscv64@12.23.0'
+  - '@pnpm/exe.linux-s390x@12.23.0'
+  - '@pnpm/exe.linux-x64-musl@12.23.0'
+  - '@pnpm/exe.linux-x64@12.23.0'
+  - '@pnpm/exe.netbsd-x64@12.23.0'
+  - '@pnpm/exe.win32-arm64@12.23.0'
+  - '@pnpm/exe.win32-x64@12.23.0'
+  - '@rolldown/binding-android-arm-eabi@1.3.4'
+  - '@rolldown/binding-android-arm64@1.3.4'
+  - '@rolldown/binding-darwin-arm64@1.3.4'
+  - '@rolldown/binding-darwin-x64@1.3.4'
+  - '@rolldown/binding-freebsd-x64@1.3.4'
+  - '@rolldown/binding-linux-arm-gnueabihf@1.3.4'
+  - '@rolldown/binding-linux-arm64-gnu@1.3.4'
+  - '@rolldown/binding-linux-arm64-musl@1.3.4'
+  - '@rolldown/binding-linux-ppc64-gnu@1.3.4'
+  - '@rolldown/binding-linux-s390x-gnu@1.3.4'
+  - '@rolldown/binding-linux-x64-gnu@1.3.4'
+  - '@rolldown/binding-linux-x64-musl@1.3.4'
+  - '@rolldown/binding-openharmony-arm64@1.3.4'
+  - '@rolldown/binding-wasm32-wasi@1.3.4'
+  - '@rolldown/binding-win32-arm64-msvc@1.3.4'
+  - '@rolldown/binding-win32-x64-msvc@1.3.4'
+  - '@tauri-apps/cli-darwin-arm64@2.12.6'
+  - '@tauri-apps/cli-darwin-x64@2.12.6'
+  - '@tauri-apps/cli-linux-arm-gnueabihf@2.12.6'
+  - '@tauri-apps/cli-linux-arm64-gnu@2.12.6'
+  - '@tauri-apps/cli-linux-arm64-musl@2.12.6'
+  - '@tauri-apps/cli-linux-riscv64-gnu@2.12.6'
+  - '@tauri-apps/cli-linux-x64-gnu@2.12.6'
+  - '@tauri-apps/cli-linux-x64-musl@2.12.6'
+  - '@tauri-apps/cli-win32-arm64-msvc@2.12.6'
+  - '@tauri-apps/cli-win32-ia32-msvc@2.12.6'
+  - '@tauri-apps/cli-win32-x64-msvc@2.12.6'
+  - '@tauri-apps/cli@2.12.6'
+  - '@tsrs/darwin-arm64@7.1.0-beta.tsrs5'
+  - '@tsrs/darwin-x64@7.1.0-beta.tsrs5'
+  - '@tsrs/linux-arm64-gnu@7.1.0-beta.tsrs5'
+  - '@tsrs/linux-arm64-musl@7.1.0-beta.tsrs5'
+  - '@tsrs/linux-x64-gnu@7.1.0-beta.tsrs5'
+  - '@tsrs/linux-x64-musl@7.1.0-beta.tsrs5'
+  - '@tsrs/win32-arm64@7.1.0-beta.tsrs5'
+  - '@tsrs/win32-x64@7.1.0-beta.tsrs5'
+  - '@types/estree@1.0.11'
+  - '@types/node@24.19.4'
+  - '@vitest/browser-playwright@5.1.2'
+  - '@vitest/browser@5.1.2'
+  - '@vitest/mocker@5.1.2'
+  - '@vitest/pretty-format@5.1.2'
+  - '@vitest/spy@5.1.2'
+  - '@vitest/ui@5.1.2'
+  - '@vitest/utils@5.1.2'
+  - '@vue/compiler-core@3.5.46'
+  - '@vue/compiler-dom@3.5.46'
+  - '@vue/compiler-sfc@3.5.46'
+  - '@vue/compiler-ssr@3.5.46'
+  - '@vue/reactivity@3.5.46'
+  - '@vue/runtime-core@3.5.46'
+  - '@vue/runtime-dom@3.5.46'
+  - '@vue/server-renderer@3.5.46'
+  - '@vue/shared@3.5.46'
+  - 'brace-expansion@5.1.0'
+  - 'muggle-string@1.0.5'
+  - 'oxfmt@0.80.0'
+  - 'oxlint@1.95.0'
+  - 'pnpm@12.23.0'
+  - 'postcss@8.5.34'
+  - 'rolldown@1.3.4'
+  - 'source-map-js@1.2.4'
+  - 'tinybench@6.2.5'
+  - 'tinyexec@1.4.0'
+  - 'tsrs@7.1.0-beta.tsrs5'
+  - 'vite@8.4.0'
+  - 'vitest@5.1.2'
+  - 'vue@3.5.46'
+  - 'ws@8.23.1'

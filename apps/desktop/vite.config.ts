@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 
 import vue from '@vitejs/plugin-vue';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 // Tauri expects a fixed dev port, and the webview is Safari 18-level WebKit (macOS 15).
 export default defineConfig({
@@ -35,5 +35,7 @@ export default defineConfig({
   test: {
     name: 'desktop',
     environment: 'happy-dom',
+    // Real-WebKit tests run under vitest.stories.config.ts (`pnpm test:stories`).
+    exclude: [...configDefaults.exclude, '**/*.webkit.test.ts'],
   },
 });

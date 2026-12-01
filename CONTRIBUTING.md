@@ -45,9 +45,11 @@ reasoning, in a pull request of its own.
 - **Keep it reviewable.** If a task grows past a few hundred lines of non-generated code, split it
   and update the plan.
 - **Every change goes through a pull request, and CI must pass.** `main` is protected for everyone,
-  admins included: it accepts only merges whose `Verify` check passed, and blocks force-pushes. CI
-  also runs a debug `Tauri build` of the app. Run `pnpm verify` before pushing; it is what `Verify`
-  runs.
+  admins included: it accepts only merges whose required checks passed (`Verify JS (Linux)`,
+  `Verify Rust (macOS)` and `Tauri build`), and blocks force-pushes. The two Verify jobs run
+  `pnpm verify:js` on Linux and `pnpm verify:rust` on macOS, which together are `pnpm verify`; the
+  macOS job also checks release builds and that generated files are current, and `Tauri build`
+  builds a debug `.dmg` of the app. Run `pnpm verify` before pushing.
 - **Every CI run has a debug `.dmg`** of the app as an artifact (`nakama-debug-<commit>`, kept 14
   days), so a bug can be reproduced with the exact build. It includes the webview's developer
   tools. It is signed ad hoc, not with a Developer ID yet, so open it with right-click › Open the
@@ -57,20 +59,24 @@ reasoning, in a pull request of its own.
 
 pnpm is the single entry point for both JavaScript and Rust.
 
-| Task           | Command           | Runs                                                       |
-| -------------- | ----------------- | ---------------------------------------------------------- |
-| Install        | `pnpm install`    | JS packages, the pinned Rust toolchain and crates          |
-| Verify         | `pnpm verify`     | Everything CI runs: lint, format, type check, tests        |
-| Lint           | `pnpm lint`       | oxlint, type-aware and type-checking `.ts`, and clippy     |
-| Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
-| Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
-| Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
-| Type check     | `pnpm check`      | tsrs over the whole app, `.vue` and `.ts`                  |
-| Test           | `pnpm test`       | `cargo test`, and one `vitest run` over every package      |
-| Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
-| Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
-| Tauri CLI      | `pnpm tauri …`    | Any Tauri CLI command, run in `apps/desktop`               |
-| Generate types | `pnpm codegen`    | JSON Schema, TypeScript types and Tauri bindings from Rust |
+| Task           | Command                              | Runs                                                       |
+| -------------- | ------------------------------------ | ---------------------------------------------------------- |
+| Install        | `pnpm install`                       | JS packages, the pinned Rust toolchain and crates          |
+| Verify         | `pnpm verify`                        | Everything CI runs: lint, format, type check, tests        |
+| Verify halves  | `pnpm verify:js`, `pnpm verify:rust` | What CI's Linux and macOS jobs run                         |
+| Lint           | `pnpm lint`                          | oxlint, type-aware and type-checking `.ts`, and clippy     |
+| Fix lint       | `pnpm lint:fix`                      | oxlint and clippy fixes                                    |
+| Format         | `pnpm format`                        | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
+| Fix formatting | `pnpm format:fix`                    | oxfmt and rustfmt, write                                   |
+| Type check     | `pnpm check`                         | tsrs over the whole app, `.vue` and `.ts`                  |
+| Test           | `pnpm test`                          | `cargo test`, `vitest run` and the story tests in WebKit   |
+| Story tests    | `pnpm test:stories`                  | Every Storybook story as a test in WebKit, both themes     |
+| Storybook      | `pnpm storybook`                     | The component workbench at http://localhost:6006           |
+| Install WebKit | `pnpm install:webkit`                | Playwright's WebKit, once, for the story tests             |
+| Run the app    | `pnpm dev`                           | The Tauri app with hot reload (`pnpm tauri dev`)           |
+| Build the app  | `pnpm build`                         | A release `.app` and `.dmg` for Apple Silicon              |
+| Tauri CLI      | `pnpm tauri …`                       | Any Tauri CLI command, run in `apps/desktop`               |
+| Generate types | `pnpm codegen`                       | JSON Schema, TypeScript types and Tauri bindings from Rust |
 
 `verify`, `lint`, `format` and `test` are [pnpm pipelines](https://pnpm.io/cli/pipeline) defined in
 `pnpm-workspace.yaml`: their tasks (`lint:js`, `lint:rust`, …) run in parallel, Cargo tasks one at a
@@ -108,6 +114,49 @@ gets `TSRS_LINT_RUN_EXTERNAL_CODE=1` and runs the type-aware rules, such as `no-
 Without it, every file shows only a `tsconfig-error` about `--runExternalCode`. The language server
 reports lint rules, not type errors; run `pnpm check` or `pnpm lint` for those. Other editors can run
 `scripts/oxlint --lsp` the same way.
+
+### Components and stories
+
+Every component ships with a story: a `*.stories.ts` file next to it, in Storybook's CSF format,
+written in TypeScript with Vue's `h()` (no template strings), so `pnpm lint` and `pnpm check`
+type-check it. Cover each state the component can be in, using made-up fixtures only. `pnpm storybook`
+serves the workbench at http://localhost:6006, with a toolbar switch between the light and dark
+themes (the app's own `data-theme`).
+
+`pnpm test:stories` runs every story as a test in Playwright's WebKit, once per theme
+([Vitest browser mode](https://vitest.dev/guide/browser/) through `@storybook/addon-vitest`,
+configured in `apps/desktop/vitest.stories.config.ts`). Playwright's WebKit is the same engine as
+the app's WKWebView but not the same build: Playwright 1.65 ships WebKit 27.2, newer than macOS 15's
+Safari 18 WKWebView, so a feature that only newer WebKit has can pass here and still fail in the
+app. Check `build.target` (`safari18`) and the platform's release notes for anything recent. The
+story tests are part of `pnpm test` and `pnpm verify`, one Vitest run at a time (the `vitest`
+concurrency group in `pnpm-workspace.yaml`). A story fails when:
+
+- it throws while rendering, or its `play` function fails;
+- axe finds a violation (`@storybook/addon-a11y` with `a11y.test: 'error'`, `region` on: every
+  story renders inside a `<main>`, as screens do, unless it brings its own landmarks);
+- a control misses Q31 once the story and its `play` function are done (checked after every
+  story in `.storybook/preview.ts`): a hit area under 44 px either way, measured with
+  `elementFromPoint` so padding and `::before` extensions count; a hit area overlapping another's;
+  or a control drawn over another. A control known to be too small is exempted in its story with
+  `parameters: { hitAreas: { exempt: ['<selector>'] } }` and a comment naming its issue; an
+  exemption that no longer matches a too-small control fails, so it is removed with the fix.
+  `hitAreas: false` turns the check off for a story with nothing to settle on;
+- a layout check in its `play` function fails. `apps/desktop/src/test-utils/layout.ts` has the ones
+  happy-dom cannot do, such as overlapping boxes checked in every frame of a change, and rows that
+  must not move.
+
+Stories talk to a faked backend (`src/test-utils/backend.ts`), which throws on any command a
+story did not set up. Components with stories need no happy-dom axe test; keep happy-dom axe
+checks for states no story shows, with `AXE_TIMEOUT_MS`.
+
+Checks that need a real browser but are not stories (screenshots, for example) go in
+`*.webkit.test.ts` files, which `pnpm test:stories` runs and `pnpm test:js` skips. Install WebKit
+once with `pnpm install:webkit`; CI caches it.
+
+Dependencies must have been published at least two weeks before they are added: pnpm enforces it
+(`minimumReleaseAge` in `pnpm-workspace.yaml`). The exclusions there are exact versions that
+predate the setting; drop each once it has aged.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see

@@ -3,7 +3,6 @@ import { computeAccessibleDescription, computeAccessibleName } from 'dom-accessi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 
-import { axeViolations } from '../../test-utils/axe';
 import { fakeTooltipTimers, openTooltipText, setTruncated } from '../../test-utils/tooltip';
 import { resetTooltips, WARM_MS } from './controller';
 import Tooltip from './Tooltip.vue';
@@ -209,16 +208,6 @@ describe('Tooltip', () => {
     expect(computeAccessibleName(button('title'))).toBe('A long session title');
     expect(computeAccessibleDescription(button('title'))).toBe('');
     expect(tooltipElement().getAttribute('aria-hidden')).toBe('true');
-  });
-
-  it('has no axe violations while open, in either theme', async () => {
-    await render([ICON, SAVE]);
-    button('save').focus();
-    vi.advanceTimersByTime(SHOW_DELAY_MS);
-    expect(openTooltipText()).toBe('Saves a copy first');
-    vi.useRealTimers();
-
-    expect(await axeViolations(document.body)).toEqual([]);
   });
   it('stays open on a focused trigger while the pointer passes over it', async () => {
     await render([ICON]);

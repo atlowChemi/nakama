@@ -3,7 +3,6 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ConfirmOutcome, Review } from '../../bindings';
-import { axeViolations } from '../../test-utils/axe';
 import DisconnectDialog from './DisconnectDialog.vue';
 import { DEV_WARNING, disconnectReview, status } from './fixtures';
 
@@ -153,19 +152,5 @@ describe('DisconnectDialog', () => {
     );
     expect(warning.find('[data-test="dev-warning-helper"]').text()).toContain(DEV_WARNING.helper);
     expect(warning.find('[data-test="dev-warning-records"]').text()).toContain(DEV_WARNING.records);
-    expect(await axeViolations(view.find('[data-test="disconnect-scrim"]').element)).toEqual([]);
   });
-
-  // CPU-bound: axe over both themes takes several seconds on a slow runner.
-  it('passes axe in both themes, with the diffs open', async () => {
-    mockInstaller();
-    const view = await render();
-    const scrim = view.find('[data-test="disconnect-scrim"]').element;
-    expect(await axeViolations(scrim)).toEqual([]);
-    for (const toggle of view.findAll('[data-test="disconnect-diff-toggle"]')) {
-      // oxlint-disable-next-line no-await-in-loop -- one toggle at a time
-      await toggle.trigger('click');
-    }
-    expect(await axeViolations(scrim)).toEqual([]);
-  }, 20_000);
 });

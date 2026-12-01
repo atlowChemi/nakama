@@ -5,7 +5,6 @@ import { defineComponent, h } from 'vue';
 
 import { events, type SessionSummary } from '../../bindings';
 import { resetTooltips } from '../../components/tooltip/controller';
-import { axeViolations } from '../../test-utils/axe';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import HomeScreen from './HomeScreen.vue';
 import type { ConnectionState } from './projects';
@@ -274,13 +273,6 @@ describe('HomeScreen header and counts', () => {
     expect(view.find('[data-test="home-line"]').exists()).toBe(false);
     expect(view.find('[role="alert"]').exists()).toBe(true);
   });
-
-  it('has no accessibility violations in either theme, landmarks included', async () => {
-    mockBackend();
-    await render();
-    vi.useRealTimers();
-    expect(await axeViolations(document.body)).toEqual([]);
-  });
 });
 
 /** What Home shows besides its title: the line, the counts, the Projects empty state. */
@@ -421,18 +413,5 @@ describe('HomeScreen empty states (HOM-4)', () => {
       connect: false,
       projects: [],
     });
-  });
-
-  it.each([
-    ['nothing connected', 'none', []],
-    ['no sessions yet', 'connected', []],
-    ['connection unknown', 'unknown', []],
-    ['no projects', 'connected', [summary('old', { status: 'ended', status_since: agoUs(7200) })]],
-  ] as const)('has no accessibility violations in either theme: %s', async (_, state, sessions) => {
-    listed = [...sessions];
-    mockBackend();
-    await render(state);
-    vi.useRealTimers();
-    expect(await axeViolations(document.body)).toEqual([]);
   });
 });

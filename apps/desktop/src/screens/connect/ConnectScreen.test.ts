@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ConfirmOutcome, InstallerError, Review } from '../../bindings';
-import { axeViolations, rootElement } from '../../test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '../../test-utils/axe';
 import ConnectScreen from './ConnectScreen.vue';
 import { connectReview, DEV_WARNING, status } from './fixtures';
 import { BLOCKED_HINT, BLOCKED_TITLE, countsText, TEMPORARY_HINT, TEMPORARY_TITLE } from './review';
@@ -252,7 +252,6 @@ describe('ConnectScreen', () => {
     await connect.trigger('click');
     await flushPromises();
     expect(calls.confirm).toEqual([]);
-    expect(await axeViolations(rootElement(view))).toEqual([]);
 
     const check = error.find('button');
     expect(check.text()).toBe('Check again');
@@ -281,7 +280,6 @@ describe('ConnectScreen', () => {
     await connect.trigger('click');
     await flushPromises();
     expect(calls.confirm).toEqual([]);
-    expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
   it('says so when there is nothing to change', async () => {
@@ -376,50 +374,49 @@ describe('ConnectScreen', () => {
       'the same folder the released app uses',
     );
     expect(warning.text()).toContain('NAKAMA_INSTALLER_HOME');
-    expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
-  it('names the Claude Code the hooks are planned for, or says its version is unknown', async () => {
-    mockInstaller();
-    const unknown = await render();
-    expect(unknown.find('[data-test="planned-for"]').text()).toContain('version could not be read');
-    unknown.unmount();
+  it(
+    'names the Claude Code the hooks are planned for, or says its version is unknown',
+    async () => {
+      mockInstaller();
+      const unknown = await render();
+      expect(unknown.find('[data-test="planned-for"]').text()).toContain(
+        'version could not be read',
+      );
+      unknown.unmount();
 
-    const planned_for = { version: '2.1.331', source: 'Claude Desktop' };
-    mockInstaller({ preview: () => ({ ...connectReview(), planned_for }) });
-    const view = await render();
-    expect(view.find('[data-test="planned-for"]').text()).toBe(
-      'For Claude Code 2.1.331 (Claude Desktop), the oldest that reads these settings.',
-    );
-    expect(await axeViolations(rootElement(view))).toEqual([]);
-  });
+      const planned_for = { version: '2.1.331', source: 'Claude Desktop' };
+      mockInstaller({ preview: () => ({ ...connectReview(), planned_for }) });
+      const view = await render();
+      expect(view.find('[data-test="planned-for"]').text()).toBe(
+        'For Claude Code 2.1.331 (Claude Desktop), the oldest that reads these settings.',
+      );
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    },
+    AXE_TIMEOUT_MS,
+  );
 
-  it('names the probe switch and its extra hooks on a development build', async () => {
-    mockInstaller();
-    const plain = await render();
-    expect(plain.find('[data-test="probe-hooks"]').exists()).toBe(false);
-    plain.unmount();
+  it(
+    'names the probe switch and its extra hooks on a development build',
+    async () => {
+      mockInstaller();
+      const plain = await render();
+      expect(plain.find('[data-test="probe-hooks"]').exists()).toBe(false);
+      plain.unmount();
 
-    const probe_hooks = {
-      variable: 'NAKAMA_PROBE_EXTRA_HOOKS',
-      events: ['Elicitation', 'PreCompact', 'SubagentStop'],
-    };
-    mockInstaller({ preview: () => ({ ...connectReview(), probe_hooks }) });
-    const view = await render();
-    const note = view.find('[data-test="probe-hooks"]');
-    expect(note.find('code').text()).toBe('NAKAMA_PROBE_EXTRA_HOOKS=1');
-    expect(note.text()).toContain('Elicitation, PreCompact, SubagentStop');
-    expect(note.text()).toContain('start Nakama without it, then Disconnect and Connect again');
-    expect(await axeViolations(rootElement(view))).toEqual([]);
-  });
-
-  // CPU-bound: axe over both themes takes several seconds on a slow runner.
-  it('passes axe in both themes, folded and unfolded', async () => {
-    mockInstaller();
-    const view = await render();
-    await view.findAll('[data-test="file"]')[1]?.trigger('click');
-    expect(await axeViolations(rootElement(view))).toEqual([]);
-    await view.find('[data-test="diff-fold"] button').trigger('click');
-    expect(await axeViolations(rootElement(view))).toEqual([]);
-  }, 20_000);
+      const probe_hooks = {
+        variable: 'NAKAMA_PROBE_EXTRA_HOOKS',
+        events: ['Elicitation', 'PreCompact', 'SubagentStop'],
+      };
+      mockInstaller({ preview: () => ({ ...connectReview(), probe_hooks }) });
+      const view = await render();
+      const note = view.find('[data-test="probe-hooks"]');
+      expect(note.find('code').text()).toBe('NAKAMA_PROBE_EXTRA_HOOKS=1');
+      expect(note.text()).toContain('Elicitation, PreCompact, SubagentStop');
+      expect(note.text()).toContain('start Nakama without it, then Disconnect and Connect again');
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    },
+    AXE_TIMEOUT_MS,
+  );
 });

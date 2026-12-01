@@ -1,0 +1,25 @@
+/* The canvas around a story. The app's base styles fix <html> and <body> to the window and never
+   scroll them, so the story's own frame scrolls instead. */
+#storybook-root {
+  height: 100%;
+}
+
+.sb-frame {
+  height: 100%;
+  overflow: auto;
+}
+
+.sb-frame--padded {
+  padding: 24px;
+}
+
+/* A row of small samples, for stories that show several states at once. */
+.sb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
