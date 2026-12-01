@@ -461,16 +461,21 @@ impl Marks {
                         Wait::Call(id) => Some(id),
                         _ => None,
                     };
-                    let went_on = |started: Option<OrderKey>| {
-                        newer(started) && started.is_some_and(|at| !self.in_task_notification(at))
-                    };
+                    let went_on =
+                        |started: Option<OrderKey>, turn: Option<(OrderKey, TurnEdge)>| {
+                            newer(started)
+                                && turn.is_none_or(|(_, edge)| edge != TurnEdge::TaskNotification)
+                        };
                     return newer(self.user_turn_start())
                         || newer(self.resolved_unknown)
-                        || went_on(self.main_tool_started_unknown)
+                        || went_on(
+                            self.main_tool_started_unknown,
+                            self.main_tool_started_unknown_turn,
+                        )
                         || self.calls.iter().any(|(id, call)| {
                             call.agent.is_none()
                                 && Some(id.as_str()) != own
-                                && went_on(call.started)
+                                && went_on(call.started, call.turn_before)
                         });
                 }
                 if newer(self.turn_start()) || newer(self.resolved_unknown) {
@@ -526,6 +531,14 @@ impl Marks {
                 asked.see_turn(edge);
             }
         }
+        for call in self.calls.values_mut() {
+            call.turn_before = super::nearest_before(call.turn_before, edge, call.started);
+        }
+        self.main_tool_started_unknown_turn = super::nearest_before(
+            self.main_tool_started_unknown_turn,
+            edge,
+            self.main_tool_started_unknown,
+        );
         // An edge older than every kept one, with the list full, is trimmed at once: a request
         // that arrives later is judged without it ([`Asked::blind`]).
         if self.turns_trimmed_before(at) {
@@ -551,16 +564,6 @@ impl Marks {
         group.agent.is_none()
             && is_end_of_turn(&group.first.body.request)
             && self.turn_finished <= Some(group.newest)
-    }
-
-    /// Whether `at` falls in a turn Claude Code started itself to report finished background
-    /// work.
-    fn in_task_notification(&self, at: OrderKey) -> bool {
-        self.turns
-            .iter()
-            .rev()
-            .find(|(key, _)| *key < at)
-            .is_some_and(|(_, edge)| *edge == TurnEdge::TaskNotification)
     }
 
     /// Where `agent`'s state settles: a session start or end, or the sub-agent stopping.

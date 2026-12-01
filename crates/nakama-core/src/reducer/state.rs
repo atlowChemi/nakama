@@ -334,6 +334,25 @@ struct Call {
     agent: Option<String>,
     #[serde(default)]
     signature: Option<Signature>,
+    /// The nearest main-agent turn start or end before the call started, of every one seen while
+    /// the call was kept: whether it ran in a `<task-notification>` turn. Recorded here, since
+    /// the kept turns are trimmed ([`attention::MAX_TURNS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_before: Option<(OrderKey, TurnEdge)>,
+}
+
+/// `seen` with `edge` if `edge` is before `at` and nearer to it.
+fn nearest_before(
+    seen: Option<(OrderKey, TurnEdge)>,
+    edge: (OrderKey, TurnEdge),
+    at: Option<OrderKey>,
+) -> Option<(OrderKey, TurnEdge)> {
+    let seen = seen.filter(|seen| Some(seen.0) < at);
+    if Some(edge.0) < at && seen.is_none_or(|seen| edge > seen) {
+        Some(edge)
+    } else {
+        seen
+    }
 }
 
 impl Call {
@@ -344,6 +363,9 @@ impl Call {
         };
         for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
             slot.take_if(|key| *key < boundary);
+        }
+        if self.started.is_none() {
+            self.turn_before = None;
         }
         self.signature.take_if(|signature| signature.at < boundary);
         self.started.is_none()
@@ -440,6 +462,10 @@ struct Marks {
     /// Newest `turn.started` from the user, not Claude Code's own `<task-notification>` (Q48).
     #[serde(default)]
     user_turn_started: Option<OrderKey>,
+    /// The nearest main-agent turn start or end before [`Marks::main_tool_started_unknown`], as
+    /// [`Call::turn_before`] keeps it for a named call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_tool_started_unknown_turn: Option<(OrderKey, TurnEdge)>,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -626,12 +652,23 @@ impl Marks {
     fn tool_started(&mut self, body: &nakama_schema::ToolStarted, at: OrderKey) {
         bump(&mut self.activity, at);
         self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
+        let turns = self.turns.clone();
         if body.agent_id.is_none() && body.tool_use_id.is_none() {
             bump(&mut self.main_tool_started_unknown, at);
+            for edge in &turns {
+                self.main_tool_started_unknown_turn = nearest_before(
+                    self.main_tool_started_unknown_turn,
+                    *edge,
+                    self.main_tool_started_unknown,
+                );
+            }
         }
         if let Some(id) = body.tool_use_id.as_deref() {
             let call = self.call_mut(id);
             bump(&mut call.started, at);
+            for edge in &turns {
+                call.turn_before = nearest_before(call.turn_before, *edge, call.started);
+            }
             call.describe(
                 body.agent_id.as_ref(),
                 body.prompt_id.as_ref(),

@@ -218,3 +218,42 @@ fn only_changes_since_the_newest_plan_are_stored() {
         Some(0)
     );
 }
+
+#[test]
+fn a_desktop_question_outlasts_many_task_notification_turns() {
+    // Each call records whether it ran in a `<task-notification>` turn when it starts, so the
+    // main agent trimming its older turns never turns that call into "the agent went on".
+    let mut events = vec![
+        at(10, prompt()),
+        at(20, tool_started(Some("wrap"))),
+        at(21, end_of_turn_question()),
+        at(22, tool_finished(Some("wrap"))),
+        at(1_420, turn_finished()),
+        at(5_000, task_notification()),
+        at(5_100, tool_started(Some("recap"))),
+        at(5_101, tool_finished(Some("recap"))),
+        at(6_000, turn_finished()),
+    ];
+    for turn in 1..=20u64 {
+        let base = 10_000 * turn;
+        events.extend([
+            at(base, task_notification()),
+            at(base + 100, tool_started(Some(&format!("recap-{turn}")))),
+            at(base + 101, tool_finished(Some(&format!("recap-{turn}")))),
+            at(base + 1_000, turn_finished()),
+        ]);
+    }
+    let state = run(&events);
+    assert_eq!(state.status(), Status::NeedsYou);
+    assert_eq!(
+        state.attention().unwrap().tool_use_id.as_deref(),
+        Some("wrap")
+    );
+
+    // A call of the user's next turn still closes it.
+    events.extend([
+        at(900_000, prompt()),
+        at(900_100, tool_started(Some("next"))),
+    ]);
+    assert_eq!(run(&events).status(), Status::Working);
+}
