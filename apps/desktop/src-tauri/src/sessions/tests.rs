@@ -997,6 +997,37 @@ fn list_reports_its_sessions_before_queueing_their_folders() {
 }
 
 #[test]
+fn visible_summaries_only_read() {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn counting(
+        _folder: &Path,
+    ) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(nakama_core::worktree::Unreadable)
+    }
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &in_own_folders(dir.path(), 5));
+    let (reader, _sender, mut receiver) = reporting_reader(&path, counting);
+
+    let calls = || CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let summaries = async_runtime::block_on(reader.visible_summaries()).unwrap();
+    assert_eq!(summaries.len(), 5);
+    // Nothing handed to the change events.
+    assert!(receiver.try_recv().is_err());
+    // Each unknown folder is looked at once, as any summary does; none is queued again.
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    while calls() < 5 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    async_runtime::block_on(reader.visible_summaries()).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(calls(), 5);
+    // `list` does both, which is what the startup count must not repeat.
+    async_runtime::block_on(reader.list()).unwrap();
+    assert!(matches!(receiver.try_recv(), Ok(Change::Seen(_))));
+}
+
+#[test]
 fn get_reports_its_session_before_queueing_its_folder() {
     checking_resolver!(resolve, SEEN, REPORTED, CALLS);
     let dir = TempDir::new().unwrap();

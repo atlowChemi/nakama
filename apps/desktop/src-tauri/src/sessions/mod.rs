@@ -1041,6 +1041,19 @@ impl SessionReader {
             .collect())
     }
 
+    /// Every visible session, most recently active first, as far as the folders have resolved, for
+    /// readers inside the app (the menu bar count). Unlike [`Self::list`], it does not hand the
+    /// sessions to the change events or queue their worktrees for a re-read; like any summary, it
+    /// asks once about a folder never looked at.
+    pub async fn visible_summaries(&self) -> Result<Vec<SessionSummary>, SessionsError> {
+        let states = self.states().await?;
+        let ignore = self.ignore.matcher();
+        Ok(states
+            .iter()
+            .filter_map(|state| SessionSummary::visible(state, &self.places, &ignore))
+            .collect())
+    }
+
     /// One session, or `None` when there is no session with that key.
     async fn get(&self, key: SessionKey) -> Result<Option<SessionSummary>, SessionsError> {
         let state = self.read(move |store| store.session(&key)).await?;
