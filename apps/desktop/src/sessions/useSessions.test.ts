@@ -39,6 +39,8 @@ function summary(
     parent: null,
     running_tool: null,
     attention: null,
+    attentions: [],
+    plan: null,
     error: null,
     last_prompt_preview: null,
     last_message_preview: null,

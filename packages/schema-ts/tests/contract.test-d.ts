@@ -15,6 +15,7 @@ import type {
   EventBody,
   Message,
   Plan,
+  PlanChange,
   PlanStep,
   PlanStepStatus,
   QuestionOrigin,
@@ -125,6 +126,7 @@ describe('event bodies', () => {
       effort?: string | null;
       plan?: Plan | null;
       subagent?: SubagentActivity | null;
+      plan_change?: PlanChange | null;
     }>();
   });
 
@@ -143,6 +145,7 @@ describe('event bodies', () => {
       title?: string | null;
       permission_mode?: string | null;
       effort?: string | null;
+      task_notification?: boolean;
     }>();
   });
 
@@ -152,6 +155,9 @@ describe('event bodies', () => {
       tool_use_id?: string | null;
       tool_name: string;
       summary?: string | null;
+      prompt_id?: string | null;
+      agent_id?: string | null;
+      input_digest?: string | null;
     }>();
   });
 
@@ -162,6 +168,7 @@ describe('event bodies', () => {
       tool_name: string;
       outcome: ToolOutcome;
       child_session?: ChildSession | null;
+      agent_id?: string | null;
     }>();
   });
 
@@ -170,6 +177,11 @@ describe('event bodies', () => {
       kind: 'attention.requested';
       tool_use_id?: string | null;
       request: AttentionRequest;
+      prompt_id?: string | null;
+      agent_id?: string | null;
+      input_digest?: string | null;
+      mcp_server?: string | null;
+      reminder?: boolean;
     }>();
   });
 
@@ -177,6 +189,8 @@ describe('event bodies', () => {
     expectTypeOf<Body<'attention.resolved'>>().branded.toEqualTypeOf<{
       kind: 'attention.resolved';
       tool_use_id?: string | null;
+      prompt_id?: string | null;
+      mcp_server?: string | null;
     }>();
   });
 

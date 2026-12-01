@@ -39,6 +39,8 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     parent: null,
     running_tool: null,
     attention: null,
+    attentions: [],
+    plan: null,
     error: null,
     end_reason: null,
     last_prompt_preview: null,
@@ -70,7 +72,17 @@ export function fixture(): SessionSummary[] {
       attention: {
         request: { type: 'permission', tool_name: 'Bash', summary: 'cargo add serde' },
         since: agoUs(240),
+        agent_id: null,
+        mcp_server: null,
       },
+      attentions: [
+        {
+          request: { type: 'permission', tool_name: 'Bash', summary: 'cargo add serde' },
+          since: agoUs(240),
+          agent_id: null,
+          mcp_server: null,
+        },
+      ],
       last_event_kind: 'attention.requested',
     }),
     summary('a-question', {
@@ -81,7 +93,17 @@ export function fixture(): SessionSummary[] {
       attention: {
         request: { type: 'question', origin: 'ask_user_question', question: 'Which name?' },
         since: agoUs(720),
+        agent_id: null,
+        mcp_server: null,
       },
+      attentions: [
+        {
+          request: { type: 'question', origin: 'ask_user_question', question: 'Which name?' },
+          since: agoUs(720),
+          agent_id: null,
+          mcp_server: null,
+        },
+      ],
       last_event_kind: 'attention.requested',
     }),
     summary('a-work-new', {

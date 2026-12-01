@@ -44,6 +44,7 @@ fn scripted(index: usize) -> SessionEvent {
             tool_use_id: Some(format!("call-{index}")),
             tool_name: "Bash".to_owned(),
             summary: Some(format!("make test-{index}")),
+            ..Default::default()
         }),
         2 => EventBody::AttentionRequested(AttentionRequested {
             tool_use_id: None,
@@ -52,12 +53,18 @@ fn scripted(index: usize) -> SessionEvent {
                 summary: Some("rm -rf build".to_owned()),
                 message: None,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
         3 => EventBody::ToolFinished(ToolFinished {
             tool_use_id: None,
             tool_name: "Bash".to_owned(),
             outcome: ToolOutcome::Succeeded,
             child_session: None,
+            ..Default::default()
         }),
         _ => EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some(format!("done {index}")),
@@ -309,6 +316,7 @@ fn starts_child(index: usize) -> SessionEvent {
                 host_session_id: CHILD_HOST.to_owned(),
                 title: Some("Write the docs".to_owned()),
             }),
+            ..Default::default()
         }),
     )
 }
@@ -438,8 +446,12 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 20, "{fields:?}");
+    assert_eq!(fields.len(), 22, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
+    // The wait, with who waits (HKH-3); the main agent's has no sub-agent.
+    assert_eq!(json["attentions"][0], json["attention"]);
+    assert!(json["attention"]["agent_id"].is_null());
+    assert!(json["attention"]["mcp_server"].is_null());
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
     assert_eq!(json["key"]["source"], "claude-code");
@@ -997,6 +1009,37 @@ fn list_reports_its_sessions_before_queueing_their_folders() {
 }
 
 #[test]
+fn visible_summaries_only_read() {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn counting(
+        _folder: &Path,
+    ) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(nakama_core::worktree::Unreadable)
+    }
+    let dir = TempDir::new().unwrap();
+    let path = stored(dir.path(), &in_own_folders(dir.path(), 5));
+    let (reader, _sender, mut receiver) = reporting_reader(&path, counting);
+
+    let calls = || CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let summaries = async_runtime::block_on(reader.visible_summaries()).unwrap();
+    assert_eq!(summaries.len(), 5);
+    // Nothing handed to the change events.
+    assert!(receiver.try_recv().is_err());
+    // Each unknown folder is looked at once, as any summary does; none is queued again.
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    while calls() < 5 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    async_runtime::block_on(reader.visible_summaries()).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(calls(), 5);
+    // `list` does both, which is what the startup count must not repeat.
+    async_runtime::block_on(reader.list()).unwrap();
+    assert!(matches!(receiver.try_recv(), Ok(Change::Seen(_))));
+}
+
+#[test]
 fn get_reports_its_session_before_queueing_its_folder() {
     checking_resolver!(resolve, SEEN, REPORTED, CALLS);
     let dir = TempDir::new().unwrap();
@@ -1056,6 +1099,7 @@ fn worked_in(id: &str, micros: u64, project: Option<&Path>, cwd: &Path) -> Sessi
             tool_use_id: Some(id.to_owned()),
             tool_name: "Bash".to_owned(),
             summary: None,
+            ..Default::default()
         });
     }
     event

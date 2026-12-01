@@ -3,14 +3,20 @@
 use std::collections::BTreeMap;
 
 use nakama_schema::{
-    AttentionRequest, EventBody, EventKind, Plan, ReportingTool, SessionEvent, SessionKey,
-    SubagentState, Timestamp,
+    EventBody, EventKind, Plan, PlanChange, ReportingTool, SessionEvent, SessionKey, SubagentState,
+    Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
+use super::is_end_of_turn;
+use super::is_soft_end;
 use super::order::{Fact, OrderKey, Seen, StartFact};
-use super::{is_end_of_turn, is_soft_end};
 use crate::launcher::Launcher;
+
+mod attention;
+
+pub use attention::{ASK_USER_QUESTION, Attention};
+use attention::{AgentMarks, Asked, Dialog, Signature, TurnEdge};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,30 +30,6 @@ pub enum Status {
     NeedsYou,
     /// Closed, or its process is gone.
     Ended,
-}
-
-/// Why a session needs the user, and since when (FR-13).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attention {
-    /// The permission (tool and summary) or question (with options) the session waits on.
-    pub request: AttentionRequest,
-    /// The tool call the attention belongs to, when known.
-    pub tool_use_id: Option<String>,
-    key: OrderKey,
-}
-
-impl Attention {
-    /// When the session started waiting.
-    #[must_use]
-    pub const fn since(&self) -> Timestamp {
-        self.key.timestamp()
-    }
-
-    /// Whether this is a question that ended the turn (PRD 04 FR-8).
-    #[must_use]
-    pub fn is_end_of_turn(&self) -> bool {
-        is_end_of_turn(&self.request)
-    }
 }
 
 /// The error marker a failed turn leaves on an Idle session (FR-11).
@@ -171,8 +153,12 @@ pub struct SessionFacts {
     pub permission_mode: Fact<String>,
     /// The agent's reasoning effort.
     pub effort: Fact<String>,
-    /// The agent's current plan.
+    /// The agent's newest full plan; [`SessionFacts::current_plan`] applies the changes since.
     pub plan: Fact<Plan>,
+    /// Changes to the plan's progress (Claude Desktop's `update_plan` with `advance`, `done` or
+    /// `start`) not older than the newest full plan, by key.
+    #[serde(default)]
+    pub plan_changes: Vec<(OrderKey, PlanChange)>,
     /// The start of the last prompt.
     pub last_prompt_preview: Fact<String>,
     /// The start of the agent's last message.
@@ -183,7 +169,47 @@ pub struct SessionFacts {
     pub subagents: BTreeMap<String, Fact<Subagent>>,
 }
 
+/// How many plan changes are kept: those since the newest full plan.
+const MAX_PLAN_CHANGES: usize = 64;
+
 impl SessionFacts {
+    /// The agent's current plan: its newest full plan with every change since applied in order
+    /// (PRD 04 FR-9). The same whatever order the events arrived in.
+    #[must_use]
+    pub fn current_plan(&self) -> Option<Plan> {
+        let base = self.plan.key();
+        let plan = self.plan.get()?.clone();
+        Some(
+            self.plan_changes
+                .iter()
+                .filter(|(at, _)| Some(*at) > base)
+                .fold(plan, |plan, (_, change)| change.apply(plan)),
+        )
+    }
+
+    /// Records a change to the plan's progress, unless the newest full plan is newer.
+    fn change_plan(&mut self, change: &PlanChange, at: OrderKey) {
+        let order = |(key, change): &(OrderKey, PlanChange)| {
+            (*key, change.advance, change.done.clone(), change.start)
+        };
+        let entry = (at, change.clone());
+        if let Err(index) = self
+            .plan_changes
+            .binary_search_by(|other| order(other).cmp(&order(&entry)))
+        {
+            self.plan_changes.insert(index, entry);
+        }
+    }
+
+    /// Drops the plan changes a newer full plan replaced, and the oldest beyond the cap.
+    fn forget_old_plan_changes(&mut self) {
+        if let Some(base) = self.plan.key() {
+            self.plan_changes.retain(|(at, _)| *at > base);
+        }
+        let excess = self.plan_changes.len().saturating_sub(MAX_PLAN_CHANGES);
+        self.plan_changes.drain(..excess);
+    }
+
     /// Ids of the sub-agents that are running.
     pub fn running_subagents(&self) -> impl Iterator<Item = &str> {
         self.subagents
@@ -237,6 +263,10 @@ impl SessionFacts {
                     .set_some(body.permission_mode.as_ref(), at);
                 self.effort.set_some(body.effort.as_ref(), at);
                 self.plan.set_some(body.plan.as_ref(), at);
+                if let Some(change) = &body.plan_change {
+                    self.change_plan(change, at);
+                }
+                self.forget_old_plan_changes();
                 if let Some(activity) = &body.subagent {
                     let agent = Subagent {
                         agent_type: activity.agent_type.clone(),
@@ -292,21 +322,98 @@ fn bump(slot: &mut Option<OrderKey>, at: OrderKey) {
     *slot = (*slot).max(Some(at));
 }
 
-/// The newest keys of one tool call's events.
+/// The newest keys of one tool call's events, the sub-agent that made it, and what ties a request
+/// that cannot name the call to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Call {
     started: Option<OrderKey>,
     finished: Option<OrderKey>,
     resolved: Option<OrderKey>,
+    /// The sub-agent that made the call; `None` for the main agent.
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    signature: Option<Signature>,
+    /// The nearest main-agent turn start or end before the call started, of every one seen while
+    /// the call was kept: whether it ran in a `<task-notification>` turn. Recorded here, since
+    /// the kept turns are trimmed ([`attention::MAX_TURNS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_before: Option<(OrderKey, TurnEdge)>,
+    /// The call started when the turns before it may already have been trimmed: what it
+    /// recorded may miss its `<task-notification>` turn, so it never counts as the agent going
+    /// on past a question.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    blind: bool,
+}
+
+/// `seen` with `edge` if `edge` is before `at` and nearer to it.
+fn nearest_before(
+    seen: Option<(OrderKey, TurnEdge)>,
+    edge: (OrderKey, TurnEdge),
+    at: Option<OrderKey>,
+) -> Option<(OrderKey, TurnEdge)> {
+    let seen = seen.filter(|seen| Some(seen.0) < at);
+    if Some(edge.0) < at && seen.is_none_or(|seen| edge > seen) {
+        Some(edge)
+    } else {
+        seen
+    }
 }
 
 impl Call {
     /// Forgets keys older than `boundary`; whether the call is now empty.
-    fn forget_before(&mut self, boundary: OrderKey) -> bool {
+    fn forget_before(&mut self, boundary: Option<OrderKey>) -> bool {
+        let Some(boundary) = boundary else {
+            return false;
+        };
         for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
             slot.take_if(|key| *key < boundary);
         }
-        self.started.is_none() && self.finished.is_none() && self.resolved.is_none()
+        if self.started.is_none() {
+            self.turn_before = None;
+        }
+        self.signature.take_if(|signature| signature.at < boundary);
+        self.started.is_none()
+            && self.finished.is_none()
+            && self.resolved.is_none()
+            && self.signature.is_none()
+    }
+
+    /// The newest of its events.
+    fn newest(&self) -> Option<OrderKey> {
+        self.started
+            .max(self.finished)
+            .max(self.resolved)
+            .max(self.signature.as_ref().map(|signature| signature.at))
+    }
+
+    /// Records the agent that made the call and what ties requests to it, when an event says.
+    fn describe(
+        &mut self,
+        agent: Option<&String>,
+        prompt_id: Option<&String>,
+        tool_name: Option<&str>,
+        digest: Option<&String>,
+        at: OrderKey,
+    ) {
+        if agent.is_some() {
+            self.agent = agent.cloned();
+        }
+        let (Some(tool_name), Some(digest)) = (tool_name, digest) else {
+            return;
+        };
+        if self
+            .signature
+            .as_ref()
+            .is_none_or(|signature| at < signature.at)
+        {
+            self.signature = Some(Signature {
+                prompt_id: prompt_id.cloned(),
+                tool_name: tool_name.to_owned(),
+                digest: digest.clone(),
+                at,
+            });
+        }
     }
 }
 
@@ -325,24 +432,48 @@ struct Marks {
     /// Newest event that means a turn is running: `turn.started`, `tool.*`, and
     /// `attention.requested` other than an end-of-turn question.
     activity: Option<OrderKey>,
-    /// Newest `tool.started` or `tool.finished`, of any call.
-    tool_any: Option<OrderKey>,
     /// Newest `tool.finished`, of any call.
     tool_finished_any: Option<OrderKey>,
-    /// Newest `tool.*` without a `tool_use_id`.
-    tool_unknown: Option<OrderKey>,
-    /// Newest `tool.started` without a `tool_use_id`.
-    tool_started_unknown: Option<OrderKey>,
     /// Newest `tool.finished` without a `tool_use_id`.
     tool_finished_unknown: Option<OrderKey>,
-    /// Newest `attention.resolved`, of any call.
-    resolved_any: Option<OrderKey>,
-    /// Newest `attention.resolved` without a `tool_use_id`.
+    /// Newest `tool.*` of the main agent.
+    #[serde(default)]
+    main_tool: Option<OrderKey>,
+    /// Newest `tool.*` of the main agent without a `tool_use_id`.
+    #[serde(default)]
+    main_tool_unknown: Option<OrderKey>,
+    /// Newest `tool.started` of the main agent without a `tool_use_id`.
+    #[serde(default)]
+    main_tool_started_unknown: Option<OrderKey>,
+    /// Newest `attention.resolved` that names no call and no dialog: it settles every wait of the
+    /// main agent.
     resolved_unknown: Option<OrderKey>,
-    /// Tool calls with an event since the newest turn start ([`Marks::turn_start`]).
+    /// Tool calls with an event that is not settled yet: the main agent's since the newest turn
+    /// start ([`Marks::turn_start`]), a sub-agent's until it stops.
     calls: BTreeMap<String, Call>,
-    /// The newest `attention.requested`, open or not.
-    attention: Option<Attention>,
+    /// The `attention.requested` events nothing settled for good yet, by key
+    /// ([`attention`]).
+    #[serde(default)]
+    asked: Vec<Asked>,
+    /// Sub-agents' newest events, by agent id.
+    #[serde(default)]
+    agents: BTreeMap<String, AgentMarks>,
+    /// MCP dialogs' newest `attention.resolved`, by prompt and server.
+    #[serde(default)]
+    dialogs: Vec<Dialog>,
+    /// The newest main-agent turn starts and ends, by key ([`attention::MAX_TURNS`]).
+    #[serde(default)]
+    turns: Vec<(OrderKey, TurnEdge)>,
+    /// Newest `turn.started` from the user, not Claude Code's own `<task-notification>` (Q48).
+    #[serde(default)]
+    user_turn_started: Option<OrderKey>,
+    /// The nearest main-agent turn start or end before [`Marks::main_tool_started_unknown`], as
+    /// [`Call::turn_before`] keeps it for a named call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_tool_started_unknown_turn: Option<(OrderKey, TurnEdge)>,
+    /// [`Call::blind`] for [`Marks::main_tool_started_unknown`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    main_tool_started_unknown_blind: bool,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -361,6 +492,16 @@ impl Marks {
         self.session_started
             .max(self.session_ended)
             .max(self.turn_started)
+            .max(self.turn_failed_key)
+    }
+
+    /// Newest start of a turn the user started: [`Marks::turn_start`] without the turns Claude
+    /// Code starts itself to report finished background work (Q48). Those answer no question
+    /// that ended the turn before.
+    fn user_turn_start(&self) -> Option<OrderKey> {
+        self.session_started
+            .max(self.session_ended)
+            .max(self.user_turn_started)
             .max(self.turn_failed_key)
     }
 
@@ -385,39 +526,6 @@ impl Marks {
 
     fn call(&self, id: Option<&str>) -> Option<&Call> {
         id.and_then(|id| self.calls.get(id))
-    }
-
-    /// The newest attention, unless an event newer than it closed it (module docs, "Status").
-    fn open_attention(&self) -> Option<&Attention> {
-        let attention = self.attention.as_ref()?;
-        let newer = |mark: Option<OrderKey>| mark > Some(attention.key);
-        let id = attention.tool_use_id.as_deref();
-        let call = self.call(id);
-        let resolved = match id {
-            None => newer(self.resolved_any),
-            Some(_) => newer(self.resolved_unknown) || newer(call.and_then(|call| call.resolved)),
-        };
-        let closed = newer(self.turn_start())
-            || resolved
-            || if attention.is_end_of_turn() {
-                // A new tool call other than the question's own: the agent went on working.
-                newer(self.tool_started_unknown)
-                    || self
-                        .calls
-                        .iter()
-                        .any(|(other, call)| Some(other.as_str()) != id && newer(call.started))
-            } else {
-                newer(self.turn_finished)
-                    || match id {
-                        None => newer(self.tool_any),
-                        Some(_) => {
-                            newer(self.tool_unknown)
-                                || call
-                                    .is_some_and(|call| newer(call.started) || newer(call.finished))
-                        }
-                    }
-            };
-        (!closed).then_some(attention)
     }
 
     /// The newest tool call, unless it finished or its turn ended.
@@ -447,7 +555,7 @@ impl Marks {
     fn status(&self) -> Status {
         if self.ended() {
             Status::Ended
-        } else if self.open_attention().is_some() {
+        } else if !self.open_attentions().is_empty() {
             Status::NeedsYou
         } else if self.running() {
             Status::Working
@@ -472,12 +580,22 @@ impl Marks {
                 }
                 bump(&mut self.session_ended, at);
             }
-            EventBody::TurnStarted(_) => {
+            EventBody::TurnStarted(body) => {
+                if body.task_notification {
+                    self.turn_edge(TurnEdge::TaskNotification, at);
+                } else {
+                    self.turn_edge(TurnEdge::Prompt, at);
+                    bump(&mut self.user_turn_started, at);
+                }
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
-            EventBody::TurnFinished(_) => bump(&mut self.turn_finished, at),
+            EventBody::TurnFinished(_) => {
+                self.turn_edge(TurnEdge::End, at);
+                bump(&mut self.turn_finished, at);
+            }
             EventBody::TurnFailed(body) => {
+                self.turn_edge(TurnEdge::End, at);
                 if Some(at) >= self.turn_failed_key {
                     self.turn_failed_key = Some(at);
                     self.turn_failed = Some(TurnError {
@@ -486,63 +604,117 @@ impl Marks {
                     });
                 }
             }
-            EventBody::ToolStarted(body) => {
-                bump(&mut self.activity, at);
-                bump(&mut self.tool_any, at);
-                match body.tool_use_id.as_deref() {
-                    None => {
-                        bump(&mut self.tool_unknown, at);
-                        bump(&mut self.tool_started_unknown, at);
-                    }
-                    Some(id) => bump(&mut self.call_mut(id).started, at),
-                }
-                if self.tool.as_ref().is_none_or(|tool| at >= tool.key) {
-                    self.tool = Some(RunningTool {
-                        tool_use_id: body.tool_use_id.clone(),
-                        tool_name: body.tool_name.clone(),
-                        summary: body.summary.clone(),
-                        key: at,
-                    });
-                }
-            }
+            EventBody::ToolStarted(body) => self.tool_started(body, at),
             EventBody::ToolFinished(body) => {
                 bump(&mut self.activity, at);
-                bump(&mut self.tool_any, at);
                 bump(&mut self.tool_finished_any, at);
+                self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
                 match body.tool_use_id.as_deref() {
-                    None => {
-                        bump(&mut self.tool_unknown, at);
-                        bump(&mut self.tool_finished_unknown, at);
+                    None => bump(&mut self.tool_finished_unknown, at),
+                    Some(id) => {
+                        let call = self.call_mut(id);
+                        bump(&mut call.finished, at);
+                        call.describe(body.agent_id.as_ref(), None, None, None, at);
                     }
-                    Some(id) => bump(&mut self.call_mut(id).finished, at),
                 }
             }
             EventBody::AttentionRequested(body) => {
                 if !is_end_of_turn(&body.request) {
                     bump(&mut self.activity, at);
                 }
-                if self.attention.as_ref().is_none_or(|open| at >= open.key) {
-                    self.attention = Some(Attention {
-                        request: body.request.clone(),
-                        tool_use_id: body.tool_use_id.clone(),
-                        key: at,
-                    });
+                if let Some(id) = body.tool_use_id.as_deref() {
+                    self.call_mut(id).describe(
+                        body.agent_id.as_ref(),
+                        body.prompt_id.as_ref(),
+                        attention::tool_name(&body.request),
+                        body.input_digest.as_ref(),
+                        at,
+                    );
                 }
+                self.ask(body, at);
             }
             EventBody::AttentionResolved(body) => {
-                bump(&mut self.resolved_any, at);
-                match body.tool_use_id.as_deref() {
-                    None => bump(&mut self.resolved_unknown, at),
-                    Some(id) => bump(&mut self.call_mut(id).resolved, at),
+                match (body.tool_use_id.as_deref(), body.mcp_server.as_deref()) {
+                    (Some(id), _) => bump(&mut self.call_mut(id).resolved, at),
+                    (None, Some(server)) => {
+                        self.resolve_dialog(body.prompt_id.as_ref(), server, at);
+                    }
+                    (None, None) => bump(&mut self.resolved_unknown, at),
                 }
             }
-            EventBody::SessionUpdated(_) => {}
+            EventBody::SessionUpdated(body) => {
+                if let Some(activity) = &body.subagent
+                    && activity.state == SubagentState::Stopped
+                {
+                    bump(&mut self.agent_mut(&activity.agent_id).stopped, at);
+                }
+            }
         }
 
-        // Anything older than the newest turn start is settled by it, so tool calls only need
-        // keys from the current turn.
-        if let Some(boundary) = self.turn_start() {
-            self.calls.retain(|_, call| !call.forget_before(boundary));
+        // Anything a turn start or a sub-agent stopping settled is dropped, so tool calls and
+        // requests only need what is still open.
+        self.forget_settled();
+    }
+
+    /// Applies a `tool.started`: activity, its call, and the newest call.
+    fn tool_started(&mut self, body: &nakama_schema::ToolStarted, at: OrderKey) {
+        bump(&mut self.activity, at);
+        self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
+        let turns = self.turns.clone();
+        if body.agent_id.is_none() && body.tool_use_id.is_none() {
+            if self
+                .main_tool_started_unknown
+                .is_none_or(|newest| at > newest)
+            {
+                self.main_tool_started_unknown_blind = self.turns_trimmed_before(at);
+            }
+            bump(&mut self.main_tool_started_unknown, at);
+            for edge in &turns {
+                self.main_tool_started_unknown_turn = nearest_before(
+                    self.main_tool_started_unknown_turn,
+                    *edge,
+                    self.main_tool_started_unknown,
+                );
+            }
+        }
+        if let Some(id) = body.tool_use_id.as_deref() {
+            let blind = self.turns_trimmed_before(at);
+            let call = self.call_mut(id);
+            if call.started.is_none_or(|started| at > started) {
+                call.blind = blind;
+            }
+            bump(&mut call.started, at);
+            for edge in &turns {
+                call.turn_before = nearest_before(call.turn_before, *edge, call.started);
+            }
+            call.describe(
+                body.agent_id.as_ref(),
+                body.prompt_id.as_ref(),
+                Some(&body.tool_name),
+                body.input_digest.as_ref(),
+                at,
+            );
+        }
+        if self.tool.as_ref().is_none_or(|tool| at >= tool.key) {
+            self.tool = Some(RunningTool {
+                tool_use_id: body.tool_use_id.clone(),
+                tool_name: body.tool_name.clone(),
+                summary: body.summary.clone(),
+                key: at,
+            });
+        }
+    }
+
+    /// Raises the marks a tool event of `agent` (`None` for the main agent) raises.
+    fn tool_event(&mut self, agent: Option<&str>, unknown_call: bool, at: OrderKey) {
+        match agent {
+            None => {
+                bump(&mut self.main_tool, at);
+                if unknown_call {
+                    bump(&mut self.main_tool_unknown, at);
+                }
+            }
+            Some(agent) => bump(&mut self.agent_mut(agent).tool, at),
         }
     }
 }
@@ -664,6 +836,11 @@ pub struct Launch {
     pub pid: u32,
     /// The launching app; `None` when the process was gone or nothing in its ancestry is known.
     pub launcher: Option<Launcher>,
+    /// When the process started, so liveness can tell after a restart whether the PID still
+    /// belongs to it (PRD 03 FR-15, `crate::liveness`). `None` when the process was gone, or was
+    /// stored before Nakama recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Timestamp>,
 }
 
 impl SessionState {
@@ -686,13 +863,21 @@ impl SessionState {
         self.status_since
     }
 
-    /// Why the session needs the user. `Some` exactly while it is [`Status::NeedsYou`].
+    /// Why the session needs the user: the wait it has waited on longest. `Some` exactly while it
+    /// is [`Status::NeedsYou`].
     #[must_use]
-    pub fn attention(&self) -> Option<&Attention> {
+    pub fn attention(&self) -> Option<Attention> {
+        self.attentions().into_iter().next()
+    }
+
+    /// Every wait the session needs the user for, oldest first: at most one per agent (the main
+    /// agent and each sub-agent). Empty unless it is [`Status::NeedsYou`].
+    #[must_use]
+    pub fn attentions(&self) -> Vec<Attention> {
         if self.status == Status::NeedsYou {
-            self.marks.open_attention()
+            self.marks.open_attentions()
         } else {
-            None
+            Vec::new()
         }
     }
 

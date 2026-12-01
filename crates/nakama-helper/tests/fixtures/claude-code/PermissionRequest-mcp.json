@@ -1,0 +1,31 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000002",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000002.jsonl",
+  "cwd": "/work/project",
+  "scratchpad_dir": "/tmp/PRIVATE-scratchpad",
+  "prompt_id": "00000000-0000-4000-9000-000000000024",
+  "permission_mode": "default",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "mcp__probe-elicit__ask_color",
+  "tool_input": {},
+  "permission_suggestions": [
+    {
+      "type": "addRules",
+      "rules": [
+        {
+          "toolName": "Bash",
+          "ruleContent": "PRIVATE-rule"
+        }
+      ],
+      "behavior": "allow",
+      "destination": "localSettings"
+    }
+  ],
+  "mcp_server": {
+    "name": "probe-elicit",
+    "source": "project"
+  }
+}

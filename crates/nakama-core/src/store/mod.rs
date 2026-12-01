@@ -94,7 +94,10 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 5: the `cwds` fact. It was written as 4 in parallel with the facts above, so 5 makes a
 ///   database written by either rebuild.
 /// - 6: the plain fact columns (migration 3, ING-6), filled for every existing session.
-pub const STATE_FORMAT: i64 = 6;
+/// - 7: attention as a set of open waits, tied to their calls (HKH-3): the kept requests, each
+///   call's sub-agent and signature, sub-agents' marks and MCP dialogs.
+/// - 8: the `plan_changes` fact (HKH-4).
+pub const STATE_FORMAT: i64 = 8;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

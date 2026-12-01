@@ -105,6 +105,32 @@ describe('sourceLines', () => {
     }
   });
 
+  it('flags a connected Claude Code that is not reporting, with no link (Q40)', () => {
+    const quiet: ConnectionStatus = {
+      ...status('connected'),
+      reporting: { state: 'not_reporting', message: 'Run /doctor.' },
+    };
+    expect(look(quiet)).toEqual({
+      detail: 'May not be reporting',
+      tone: 'attention',
+      shape: 'ring-dot',
+      action: null,
+    });
+    expect(sourceTooltip(line(quiet))).toBe('Claude Code may not be reporting');
+    // Blocked hooks explain the silence themselves.
+    expect(
+      look({
+        ...quiet,
+        blocked: [
+          { reason: 'disabled_by_user', source: '~/.claude/settings.json', message: 'Off.' },
+        ],
+      }).detail,
+    ).toBe('Hooks blocked');
+    expect(
+      look({ ...status('connected'), reporting: { state: 'reporting', message: null } }).detail,
+    ).toBe('Connected · hooks');
+  });
+
   it('is checking until the backend answers, and says so when it cannot', () => {
     expect(look(null).detail).toBe('Checking…');
     expect(look(null, { kind: 'other', message: 'no backend', path: null }).detail).toBe(

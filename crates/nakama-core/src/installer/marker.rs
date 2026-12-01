@@ -49,12 +49,20 @@ pub struct TargetMarker {
     /// unknown version, entries added later use it, so they match the installed ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_form: Option<HookForm>,
+    /// Entries Nakama installed and then took out on its own, because a Claude Code that reads
+    /// the file is too old for them (INS-8). The integration stays connected; once every reader
+    /// has them again, the status asks for a Connect, which puts them back.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired: BTreeSet<String>,
 }
 
 impl TargetMarker {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.files.is_empty() && self.hook_form.is_none()
+        self.entries.is_empty()
+            && self.files.is_empty()
+            && self.hook_form.is_none()
+            && self.retired.is_empty()
     }
 
     /// The marker for `path`, or an empty one.

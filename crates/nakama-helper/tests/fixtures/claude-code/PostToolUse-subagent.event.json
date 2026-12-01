@@ -1,0 +1,25 @@
+{
+  "body": {
+    "agent_id": "agent0000000002",
+    "kind": "tool.finished",
+    "outcome": "succeeded",
+    "tool_name": "Bash",
+    "tool_use_id": "toolu_0005"
+  },
+  "cwd": "/work/project",
+  "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+  "host_title": "Fix flaky test",
+  "id": "00000000000000000000000000000001",
+  "inbox_socket": "/tmp/cc-socks/4242.sock",
+  "pid": 4242,
+  "project_dir": "/work/project",
+  "schema_version": 1,
+  "session": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "source": "claude-code"
+  },
+  "timestamp_us": 1764400000000000,
+  "tool": {
+    "kind": "claude_code"
+  }
+}

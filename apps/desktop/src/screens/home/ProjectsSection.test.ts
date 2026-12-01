@@ -15,7 +15,7 @@ import {
   unhover,
 } from '../../test-utils/tooltip';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
-import { ATTENTION, type ConnectionState } from './projects';
+import { ATTENTION, type ConnectionState, NOT_REPORTING } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
 import { HOLD_MAX_MS } from './useExpiryHold';
 
@@ -348,6 +348,28 @@ describe('ProjectsSection', () => {
     await view.setProps({ connection: 'connected' });
     expect(view.find('[data-test="attention"]').exists()).toBe(false);
   });
+
+  it(
+    'says a connected Claude Code is not reporting, with the /doctor hint (Q40)',
+    async () => {
+      listed = [summary('a')];
+      mockBackend();
+      const view = await render({ connection: 'quiet' });
+
+      const block = view.find('[data-test="not-reporting"]');
+      expect(block.text()).toContain(NOT_REPORTING.title);
+      expect(block.text()).toContain('/doctor');
+      // Nothing in Nakama fixes it, so there is no button.
+      expect(block.find('button').exists()).toBe(false);
+      expect(view.find('[data-test="attention"]').exists()).toBe(false);
+      expect(view.find('[data-test="projects-grid"]').exists()).toBe(true);
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+
+      await view.setProps({ connection: 'connected' });
+      expect(view.find('[data-test="not-reporting"]').exists()).toBe(false);
+    },
+    AXE_TIMEOUT_MS,
+  );
 
   it('drops the connection note once Claude Code is known to be connected', async () => {
     listed = [];

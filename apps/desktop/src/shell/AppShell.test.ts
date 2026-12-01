@@ -495,6 +495,20 @@ describe('the window shell', () => {
     },
   );
 
+  it('shows a connected Claude Code that is not reporting in the footer and on Home', async () => {
+    mockBackend({
+      ...status('connected'),
+      reporting: { state: 'not_reporting', message: 'Run /doctor in Claude Code.' },
+    });
+    const { wrapper: view } = await render('/');
+
+    expect(sourceText(view)).toEqual(['Claude Code', 'May not be reporting']);
+    const dot = view.find('[data-test="sources"] [data-test="connection-dot"]');
+    expect(dot.attributes('data-tone')).toBe('attention');
+    expect(dot.attributes('data-shape')).toBe('ring-dot');
+    expect(view.find('[data-test="not-reporting"]').text()).toContain('/doctor');
+  });
+
   it('shows hooks blocked by a setting in amber, over a connected state', async () => {
     mockBackend(blockedStatus());
     const { wrapper: view } = await render('/stats');

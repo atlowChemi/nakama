@@ -44,6 +44,24 @@ export const commands = {
 	 *  holds the preview while it writes.
 	 */
 	installerCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("installer_cancel", { id }, options),
+	/**  Whether Nakama opens at login, as macOS reports it. */
+	loginItemStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LoginItemStatus>("login_item_status", undefined, options),
+	/**
+	 *  Turns start at login on, and returns the state after. Rejects with a `LoginItemError` outside
+	 *  the app bundle or when macOS refuses. The state may be `requires_approval`: the user then
+	 *  allows Nakama in System Settings (`login_item_open_settings`).
+	 */
+	loginItemRegister: (options?: InvokeOptions) => __TAURI_INVOKE<LoginItemStatus>("login_item_register", undefined, options),
+	/**
+	 *  Turns start at login off, and returns the state after. Does nothing when it is already off.
+	 *  Rejects with a `LoginItemError` outside the app bundle or when macOS refuses.
+	 */
+	loginItemUnregister: (options?: InvokeOptions) => __TAURI_INVOKE<LoginItemStatus>("login_item_unregister", undefined, options),
+	/**
+	 *  Opens System Settings › General › Login Items & Extensions. Rejects with a `LoginItemError`
+	 *  outside the app bundle.
+	 */
+	loginItemOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("login_item_open_settings", undefined, options),
 };
 
 /** Events */
@@ -63,12 +81,23 @@ export type AppInfo = {
 	version: string,
 };
 
-/**  Why a session needs the user, and since when (PRD 03 FR-13). */
+/**
+ *  Why a session needs the user, and since when (PRD 03 FR-13): one wait. Its kind is the
+ *  request's `type`: a permission (tool and one-line summary) or a question (the ask, its options
+ *  and where it came from).
+ */
 export type Attention = {
 	/**  The permission (tool and summary) or question (with options) the session waits on. */
 	request: AttentionRequest,
 	/**  When the session started waiting, in microseconds since 1970. */
 	since: Timestamp,
+	/**
+	 *  The sub-agent that waits, by the agent's id for it; `null` for the session's main agent.
+	 *  A sub-agent can wait after the main agent's turn ended.
+	 */
+	agent_id: string | null,
+	/**  The MCP server whose form waits, for a question from one (`mcp_elicitation`). */
+	mcp_server: string | null,
 };
 
 /**  One option offered with a question. */
@@ -164,6 +193,13 @@ export type ConnectionStatus = {
 	 *  user's own settings (PRD 05 FR-7). Empty when they run.
 	 */
 	blocked: HooksBlocked[],
+	/**  Whether a connected Claude Code's sessions report (Q40, INS-9). */
+	reporting: ReportingStatus,
+	/**
+	 *  Which Claude Code the hooks are planned for; `null` when its version is unknown or too
+	 *  old (INS-8).
+	 */
+	planned_for: PlannedFor | null,
 };
 
 /**
@@ -334,6 +370,76 @@ export type LaunchingAppKind =
 /**  Whether a diff line is unchanged, added or removed. */
 export type LineChange = "unchanged" | "added" | "removed";
 
+/**  Why changing the login item failed. */
+export type LoginItemError = 
+/**  This build cannot be a login item (see [`LoginItemState::Unavailable`]). */
+{ kind: "unavailable"; 
+/**  Why. */
+message: string } | 
+/**  macOS refused the change. */
+{ kind: "failed"; 
+/**  macOS's reason. */
+message: string };
+
+/**  Whether Nakama opens at login, for Settings' toggle. */
+export type LoginItemState = 
+/**  On: macOS opens Nakama at login. */
+"enabled" | 
+/**
+ *  On, but the user has to allow it in System Settings › General › Login Items & Extensions
+ *  first ([`login_item_open_settings`]). The toggle shows on, with that note.
+ */
+"requires_approval" | 
+/**  Off. */
+"disabled" | 
+/**
+ *  This build cannot be a login item: it does not run from an `.app` bundle. The toggle is
+ *  disabled, with the note.
+ */
+"unavailable";
+
+/**  The login item's state, with a sentence to show next to the toggle when there is one. */
+export type LoginItemStatus = {
+	/**  The state. */
+	state: LoginItemState,
+	/**  What the user should know: why it is unavailable, or that it needs their approval. */
+	note: string | null,
+};
+
+/**  An agent's plan: its steps in order, each with a status. */
+export type Plan = {
+	/**  The steps, in order. */
+	steps: PlanStep[],
+};
+
+/**  One step of a [`Plan`]. */
+export type PlanStep = {
+	/**  What the step does. */
+	content: string,
+	/**  Where the step stands. */
+	status: PlanStepStatus,
+};
+
+/**  Where a [`PlanStep`] stands. */
+export type PlanStepStatus = 
+/**  Not started. */
+"pending" | 
+/**  Being worked on. */
+"in_progress" | 
+/**  Done. */
+"completed";
+
+/**  Which Claude Code a hook plan is for (INS-8, Q45): the oldest that reads the settings. */
+export type PlannedFor = {
+	/**  Its version, `2.1.331`. */
+	version: string,
+	/**
+	 *  Where it was read, in words: `Claude Desktop`, the launcher with `~` (`~/.local/bin/claude`),
+	 *  or `a running claude`.
+	 */
+	source: string,
+};
+
 /**
  *  Shown on a Connect review from a development build started with [`PROBE_EXTRA_HOOKS_ENV`]:
  *  the extra hooks it also installs for a probe capture.
@@ -376,6 +482,25 @@ export type QuestionOrigin =
 "end_of_turn" | 
 /**  An MCP server's dialog (`Elicitation`). */
 "mcp_elicitation";
+
+/**  Whether Claude Code's sessions reach Nakama. */
+export type ReportingState = 
+/**  Nothing to judge: not connected, no Claude Code running, or none started long enough ago. */
+"not_checked" | 
+/**  A new Claude Code session reported. */
+"reporting" | 
+/**
+ *  Claude Code sessions have run for minutes and sent nothing: Claude Code may be ignoring its
+ *  hooks. `message` says what to check.
+ */
+"not_reporting";
+
+/**  Whether a connected Claude Code reports, and what to do when it does not. */
+export type ReportingStatus = {
+	state: ReportingState,
+	/**  For `not_reporting`: what happened and the `/doctor` hint, in words. */
+	message: string | null,
+};
 
 /**
  *  The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).
@@ -426,6 +551,11 @@ export type Review = {
 	dev_warning: DevBuildWarning | null,
 	/**  Set on a Connect from a development build with the probe's extra hooks; `null` otherwise. */
 	probe_hooks: ProbeHooksNote | null,
+	/**
+	 *  Which Claude Code a Connect's hooks are for; `null` when its version is unknown or too old
+	 *  (the hooks every supported version has), and on a Disconnect.
+	 */
+	planned_for: PlannedFor | null,
 };
 
 /**  Which plan a review is for. */
@@ -562,13 +692,26 @@ export type SessionSummary = {
 	parent: SessionKey | null,
 	/**  The newest tool call, while it runs. Never set on an Ended session. */
 	running_tool: RunningTool | null,
-	/**  Why the session needs the user. Set exactly while the status is Needs you. */
+	/**
+	 *  Why the session needs the user: the wait it has waited on longest. Set exactly while the
+	 *  status is Needs you.
+	 */
 	attention: Attention | null,
+	/**
+	 *  Every wait the session needs the user for, oldest first: at most one for the main agent
+	 *  and one for each sub-agent. Empty unless the status is Needs you; `attention` is the first.
+	 */
+	attentions: Attention[],
 	/**
 	 *  The error of the last turn, if it failed and nothing ran since. Never set on an Ended
 	 *  session.
 	 */
 	error: TurnError | null,
+	/**
+	 *  The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
+	 *  one.
+	 */
+	plan: Plan | null,
 	/**
 	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
 	 *  while the status is Ended, and only when the agent gave a reason.

@@ -7,7 +7,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::super::targets::claude_hooks::{
-    EVENTS, EXEC_FORM_SINCE, HookForm, hook_form, is_nakama_group, runs_async,
+    EVENTS, EXEC_FORM_SINCE, HookForm, hook_form, is_nakama_group, planned_events, runs_async,
 };
 use super::super::{
     Action, ChangeKind, ClaudeCodeVersion, ClaudeHooksTarget, Finding, GuardTarget, InstallError,
@@ -180,7 +180,10 @@ fn a_missing_settings_file_is_created_and_removed_again() {
     assert_eq!(plan.changes[1].backup, None);
     assert_eq!(mode(&home.settings()), 0o644);
     let connected: Value = serde_json::from_str(&home.read_settings()).unwrap();
-    assert_eq!(connected["hooks"].as_object().unwrap().len(), EVENTS.len());
+    assert_eq!(
+        connected["hooks"].as_object().unwrap().len(),
+        planned_events(None).len()
+    );
     let plan = run(&integration, Action::Disconnect);
     assert_eq!(plan.changes[0].kind, ChangeKind::Delete);
     assert!(!home.settings().exists());
@@ -243,7 +246,8 @@ fn tool_hooks_match_every_tool() {
         run(&integration, Action::Connect);
         let value: Value = serde_json::from_str(&home.read_settings()).unwrap();
         for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
-            for group in value["hooks"][event].as_array().unwrap() {
+            // `PostToolUseFailure` is not in the set for an unknown version.
+            for group in value["hooks"][event].as_array().into_iter().flatten() {
                 assert!(group.get("matcher").is_none(), "{event}: {group}");
             }
         }
@@ -331,7 +335,10 @@ fn shell_form_entries_are_written_exactly() {
 #[test]
 fn sync_and_async_per_event() {
     let home = Home::new();
-    run(&home.claude_code(), Action::Connect);
+    run(
+        &home.claude_code_at(ClaudeCodeVersion::new(2, 1, 322)),
+        Action::Connect,
+    );
     let sync = ["PermissionRequest", "Stop", "StopFailure", "SessionEnd"];
     for &event in EVENTS {
         let handler = handler(&home, event);
@@ -368,20 +375,27 @@ fn sync_and_async_per_event() {
     );
 }
 
-/// Connect after a Claude Code upgrade switches the entries to exec form in place.
+/// Connect after a Claude Code upgrade switches the entries to exec form in place. A repair does
+/// not: the user reviews the change (INS-8).
 #[test]
 fn a_new_hook_form_replaces_the_entries_in_place() {
     let home = Home::new();
     home.write_settings(&fixture("user-hooks.json"));
     run(
-        &home.claude_code_at(ClaudeCodeVersion::new(2, 1, 100)),
+        &home.claude_code_at(ClaudeCodeVersion::new(2, 1, 120)),
         Action::Connect,
     );
     let shell = home.read_settings();
     let upgraded = home.claude_code_at(ClaudeCodeVersion::new(2, 1, 322));
-    let plan = run(&upgraded, Action::Repair);
-    assert_eq!(plan.changes.len(), 1);
-    let diff = plan.changes[0].diff();
+    assert!(upgraded.repair().unwrap().changes.is_empty());
+    assert_eq!(home.read_settings(), shell);
+    let plan = run(&upgraded, Action::Connect);
+    let diff = plan
+        .changes
+        .iter()
+        .find(|change| change.path == home.settings())
+        .unwrap()
+        .diff();
     assert!(diff.removed >= EVENTS.len(), "a command line per event");
     assert_ne!(home.read_settings(), shell);
     assert_eq!(handler(&home, "Stop")["args"], json!(["Stop"]));

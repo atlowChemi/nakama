@@ -36,10 +36,25 @@
 //! status lists the blocks (`blocked`), so a policy that arrives after Connect is flagged too
 //! (INS-5, PRD 05 FR-7). The managed files are only read.
 //!
+//! # Claude Code's version
+//!
+//! The hooks follow the oldest Claude Code that reads `settings.json`, the terminal's or Claude
+//! Desktop's bundled one (INS-8, Q45). It is read without starting a process
+//! ([`ClaudeCodeVersions::detect`]: where the `claude` launchers lead, and the running agents'
+//! executable paths), on the launch check and on each preview, and kept for the status and the
+//! confirm, so a confirm applies the plan its preview showed. A launch after Claude Code updated
+//! adds the hooks the new version has; one after a downgrade retires those it lacks.
+//!
+//! # Not reporting (Q40)
+//!
+//! A connected Claude Code whose new sessions send nothing (an invalid value elsewhere in its
+//! `settings.json` stops every hook) is reported in the status's `reporting`, with a hint to run
+//! `/doctor` (INS-9, [`nakama_core::installer::reporting`]). The status reads the running agents
+//! and the ingest server's last batch ([`Activity`]) each time, and [`spawn_reporting_watch`]
+//! announces it when it changes, so the sidebar and Home follow without a reload.
+//!
 //! # Not here yet
 //!
-//! - The Claude Code version is not read, so the hooks target plans for an unknown version (shell
-//!   form, which every version runs). INS-8 reads it.
 //! - There is no restore from backup (INS-7c). When it comes, it must warn before restoring a
 //!   backup that still holds Nakama's hooks.
 
@@ -53,10 +68,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use nakama_core::ingest::Activity;
+use nakama_core::installer::claude_versions;
 use nakama_core::installer::{
-    Action, ChangeKind, ClaudeCodeVersion, DiffLine, DiffRow, FileChange, Finding, HookBlock,
-    InstallError, Integration, LineKind, Paths, Plan, Purpose, TargetState,
+    Action, ChangeKind, ClaudeCodeVersions, ClaudeKind, ClaudeProcess, DiffLine, DiffRow,
+    FileChange, Finding, HookBlock, InstallError, Integration, LineKind, Paths, Plan, Purpose,
+    Reader, Reporting, ReportingInput, TargetState,
 };
+use nakama_schema::Timestamp;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Runtime, State};
@@ -69,9 +88,9 @@ use tauri_specta::Event;
 pub const INSTALLER_HOME_ENV: &str = "NAKAMA_INSTALLER_HOME";
 
 /// Environment variable that, in debug builds only, makes Connect also install the hooks a probe
-/// capture needs (`1` to set; HKH-P1b): `Elicitation`, `ElicitationResult`, `PostToolBatch`,
-/// `PreCompact`, `PostCompact`, `SubagentStart` and `SubagentStop`. Repair leaves them as they are
-/// with or without it; a Connect without it removes them. Release builds ignore it.
+/// capture needs that the plan leaves out (`1` to set; HKH-P1b): `PostToolBatch`, `PreCompact` and
+/// `PostCompact`. Repair leaves them as they are with or without it; a Connect without it removes
+/// them. Release builds ignore it.
 #[cfg(debug_assertions)]
 pub const PROBE_EXTRA_HOOKS_ENV: &str = "NAKAMA_PROBE_EXTRA_HOOKS";
 
@@ -143,6 +162,97 @@ pub struct ConnectionStatus {
     /// Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
     /// user's own settings (PRD 05 FR-7). Empty when they run.
     pub blocked: Vec<HooksBlocked>,
+    /// Whether a connected Claude Code's sessions report (Q40, INS-9).
+    pub reporting: ReportingStatus,
+    /// Which Claude Code the hooks are planned for; `null` when its version is unknown or too
+    /// old (INS-8).
+    pub planned_for: Option<PlannedFor>,
+}
+
+/// Which Claude Code a hook plan is for (INS-8, Q45): the oldest that reads the settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PlannedFor {
+    /// Its version, `2.1.331`.
+    pub version: String,
+    /// Where it was read, in words: `Claude Desktop`, the launcher with `~` (`~/.local/bin/claude`),
+    /// or `a running claude`.
+    pub source: String,
+}
+
+impl PlannedFor {
+    fn new(reader: &Reader, home: &Path) -> Self {
+        let source = match (&reader.launcher, reader.kind) {
+            (_, ClaudeKind::Desktop) => "Claude Desktop".to_owned(),
+            (Some(launcher), ClaudeKind::Terminal) => display_path(launcher, home),
+            (None, ClaudeKind::Terminal) => "a running claude".to_owned(),
+        };
+        Self {
+            version: reader.version.to_string(),
+            source,
+        }
+    }
+
+    /// "Claude Code 2.1.331 (Claude Desktop)".
+    fn describe(&self) -> String {
+        format!("Claude Code {} ({})", self.version, self.source)
+    }
+}
+
+/// Whether Claude Code's sessions reach Nakama.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportingState {
+    /// Nothing to judge: not connected, no Claude Code running, or none started long enough ago.
+    NotChecked,
+    /// A new Claude Code session reported.
+    Reporting,
+    /// Claude Code sessions have run for minutes and sent nothing: Claude Code may be ignoring its
+    /// hooks. `message` says what to check.
+    NotReporting,
+}
+
+/// Whether a connected Claude Code reports, and what to do when it does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ReportingStatus {
+    pub state: ReportingState,
+    /// For `not_reporting`: what happened and the `/doctor` hint, in words.
+    pub message: Option<String>,
+}
+
+impl ReportingStatus {
+    const NOT_CHECKED: Self = Self {
+        state: ReportingState::NotChecked,
+        message: None,
+    };
+
+    fn new(reporting: Reporting, now: Timestamp) -> Self {
+        match reporting {
+            Reporting::NotChecked => Self::NOT_CHECKED,
+            Reporting::Reporting => Self {
+                state: ReportingState::Reporting,
+                message: None,
+            },
+            Reporting::NotReporting { since } => {
+                let minutes = now.as_micros().saturating_sub(since.as_micros()) / 60_000_000;
+                let message = [
+                    format!(
+                        "Claude Code is running, but Nakama has heard nothing from its new \
+                         sessions for {minutes} minutes."
+                    ),
+                    "If they should be reporting, Claude Code may be ignoring its hooks: an \
+                     invalid value in its settings, or disableAllHooks in a project’s \
+                     .claude/settings.json or .claude/settings.local.json, turns them off. Run \
+                     /doctor in Claude Code to check."
+                        .to_owned(),
+                ]
+                .join(" ");
+                Self {
+                    state: ReportingState::NotReporting,
+                    message: Some(message),
+                }
+            }
+        }
+    }
 }
 
 /// What keeps Claude Code from running hooks.
@@ -317,6 +427,9 @@ pub struct Review {
     pub dev_warning: Option<DevBuildWarning>,
     /// Set on a Connect from a development build with the probe's extra hooks; `null` otherwise.
     pub probe_hooks: Option<ProbeHooksNote>,
+    /// Which Claude Code a Connect's hooks are for; `null` when its version is unknown or too old
+    /// (the hooks every supported version has), and on a Disconnect.
+    pub planned_for: Option<PlannedFor>,
 }
 
 /// What a confirm did.
@@ -437,7 +550,21 @@ pub struct Installer {
     /// The home directory paths are shown relative to.
     home: PathBuf,
     paths: Paths,
-    version: Option<ClaudeCodeVersion>,
+    /// The Claude Code versions read at the last launch check or preview.
+    versions: Mutex<ClaudeCodeVersions>,
+    /// Lists the running Claude Code processes, for their versions and whether they report: the
+    /// process table in the app, nothing in tests.
+    processes: Source<Vec<ClaudeProcess>>,
+    /// The time: the system clock in the app, a fake one in tests.
+    clock: Source<Timestamp>,
+    /// When the ingest server last received a batch; `None` without a server, and then whether
+    /// sessions report is not checked.
+    activity: Option<Activity>,
+    /// Since when every new Claude Code session should report: the app's start, or the last time
+    /// Nakama wrote the hooks (a Connect or a launch repair), whichever is later.
+    since: Mutex<Timestamp>,
+    /// What [`reporting_changed`](Self::reporting_changed) last saw.
+    reported: Mutex<ReportingStatus>,
     /// The kept preview. Held throughout every write (a confirm, the launch repair), so writes
     /// never interleave.
     pending: Mutex<Option<Pending>>,
@@ -459,7 +586,12 @@ impl Installer {
         Self {
             home,
             paths,
-            version: None,
+            versions: Mutex::new(ClaudeCodeVersions::default()),
+            processes: Source::new(Vec::new),
+            clock: Source::new(Timestamp::now),
+            activity: None,
+            since: Mutex::new(Timestamp::now()),
+            reported: Mutex::new(ReportingStatus::NOT_CHECKED),
             pending: Mutex::new(None),
             launch: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -467,6 +599,68 @@ impl Installer {
             #[cfg(debug_assertions)]
             probe_extra_hooks: false,
         }
+    }
+
+    /// Reads the running Claude Code processes with `processes`: their versions count (INS-8),
+    /// and whether they report (INS-9).
+    #[must_use]
+    pub fn with_processes(
+        mut self,
+        processes: impl Fn() -> Vec<ClaudeProcess> + Send + Sync + 'static,
+    ) -> Self {
+        self.processes = Source::new(processes);
+        self
+    }
+
+    /// Reads the time from `clock`, from now on: the app's start is its current answer. For
+    /// tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
+        self.since = Mutex::new(clock());
+        self.clock = Source::new(clock);
+        self
+    }
+
+    /// Checks whether Claude Code's sessions report against the ingest server's `activity`
+    /// (Q40). Without it, that is never checked.
+    #[must_use]
+    pub fn with_activity(mut self, activity: Activity) -> Self {
+        self.activity = Some(activity);
+        self
+    }
+
+    /// Nakama just wrote the hooks: only sessions that start from now on are expected to report.
+    fn hooks_written(&self) {
+        *self.since.lock().unwrap_or_else(PoisonError::into_inner) = (self.clock.0)();
+    }
+
+    /// Reads the Claude Code versions again, for the next plans. Cheap: no process is started.
+    pub fn refresh_versions(&self) -> ClaudeCodeVersions {
+        let versions = ClaudeCodeVersions::detect(&self.paths, &(self.processes.0)());
+        let mut kept = self.versions.lock().unwrap_or_else(PoisonError::into_inner);
+        if *kept != versions {
+            tracing::info!(?versions, "Claude Code versions");
+            kept.clone_from(&versions);
+        }
+        versions
+    }
+
+    fn versions(&self) -> ClaudeCodeVersions {
+        self.versions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Which Claude Code the hook plan is for (INS-8): the oldest that reads the settings, with
+    /// where its version was read. `None` when the version is unknown or too old.
+    fn planned_for(&self) -> Option<PlannedFor> {
+        let versions = self.versions();
+        versions.planned()?;
+        versions
+            .oldest()
+            .map(|reader| PlannedFor::new(reader, &self.home))
     }
 
     /// Makes Connect also install the probe's extra hooks (HKH-P1b). Development builds only.
@@ -527,7 +721,11 @@ impl Installer {
             let home = PathBuf::from(home);
             tracing::info!(home = %home.display(), "installer uses a fake home");
             let paths = Paths::for_home(&home, helper);
-            return Some(Self::new(home, paths).with_probe_extra_hooks(probe));
+            return Some(
+                Self::new(home, paths)
+                    .with_processes(claude_versions::running)
+                    .with_probe_extra_hooks(probe),
+            );
         }
         let home = std::env::home_dir()?;
         let paths = Paths::from_env(helper)?;
@@ -540,18 +738,21 @@ impl Installer {
                  NAKAMA_INSTALLER_HOME to a test folder to use a sandbox"
             );
         }
-        let installer = Self::new(home, paths).warning_dev_build(dev_build);
+        let installer = Self::new(home, paths)
+            .with_processes(claude_versions::running)
+            .warning_dev_build(dev_build);
         #[cfg(debug_assertions)]
         let installer = installer.with_probe_extra_hooks(probe);
         Some(installer)
     }
 
     fn integration(&self) -> Integration {
+        let version = self.versions().planned();
         #[cfg(debug_assertions)]
         if self.probe_extra_hooks {
-            return Integration::claude_code_with_probe_hooks(&self.paths, self.version, true);
+            return Integration::claude_code_with_probe_hooks(&self.paths, version, true);
         }
-        Integration::claude_code(&self.paths, self.version)
+        Integration::claude_code(&self.paths, version)
     }
 
     /// The launch check: repairs what is Nakama's, records it, and returns the new status
@@ -559,6 +760,8 @@ impl Installer {
     /// wait for it. Blocking: [`spawn_launch_check`] runs it off the main thread.
     pub fn check_on_launch(&self) -> ConnectionStatus {
         let _writes = self.lock();
+        // Claude Code may have updated since the last launch: plan for the versions now.
+        self.refresh_versions();
         let integration = self.integration();
         let check = if self.dev_build {
             // A development build on the real home writes nothing on its own: the user moves the
@@ -588,6 +791,7 @@ impl Installer {
         };
         if !check.repaired.is_empty() {
             tracing::info!(files = ?check.repaired, "repaired Claude Code's integration");
+            self.hooks_written();
         }
         *self.launch.lock().unwrap_or_else(PoisonError::into_inner) = Some(check);
         self.status()
@@ -606,7 +810,17 @@ impl Installer {
     pub fn status(&self) -> ConnectionStatus {
         let integration = self.integration();
         let installed = integration.detect().installed;
+        let now = (self.clock.0)();
         let health = integration.verify();
+        let health = match &self.activity {
+            Some(activity) => health.with_reporting(&ReportingInput {
+                now,
+                since: *self.since.lock().unwrap_or_else(PoisonError::into_inner),
+                last_batch: activity.last_batch(),
+                processes: &(self.processes.0)(),
+            }),
+            None => health,
+        };
         let removed = health
             .targets
             .iter()
@@ -633,6 +847,7 @@ impl Installer {
                 )),
                 _ => None,
             })
+            .chain(self.version_notices(&health.targets))
             .chain(health.unreadable_policy.iter().map(|(path, why)| {
                 format!(
                     "Claude Code cannot read its managed settings in {} ({why}), so it does not \
@@ -680,6 +895,8 @@ impl Installer {
             removed,
             notices,
             blocked,
+            reporting: ReportingStatus::new(health.reporting, now),
+            planned_for: self.planned_for(),
             launch: self
                 .launch
                 .lock()
@@ -695,6 +912,7 @@ impl Installer {
     ///
     /// The plan's error (a file that is not strict JSON, say).
     pub fn preview(&self, action: ReviewAction) -> Result<Review, InstallerError> {
+        self.refresh_versions();
         let plan = self.plan(action)?;
         let mut pending = self.lock();
         Ok(self.keep(&mut pending, action, plan))
@@ -733,9 +951,12 @@ impl Installer {
             return Ok(ConfirmOutcome::Changed { review });
         }
         match integration.apply(&kept.plan) {
-            Ok(()) => Ok(ConfirmOutcome::Applied {
-                status: self.status(),
-            }),
+            Ok(()) => {
+                self.hooks_written();
+                Ok(ConfirmOutcome::Applied {
+                    status: self.status(),
+                })
+            }
             // Written between the re-plan and the write: plan once more and show that.
             Err(InstallError::Changed { .. }) => {
                 let fresh = integration
@@ -766,6 +987,79 @@ impl Installer {
         }
     }
 
+    /// The status, when whether sessions report changed since the last call: what
+    /// [`spawn_reporting_watch`] announces. `None` when it did not.
+    pub fn reporting_changed(&self) -> Option<ConnectionStatus> {
+        let status = self.settled_status();
+        let mut seen = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+        // The minutes in the message grow; only the state is news.
+        (seen.state != status.reporting.state).then(|| {
+            seen.clone_from(&status.reporting);
+            status
+        })
+    }
+
+    /// What the status says about Claude Code's versions (INS-8): a reader too old to plan for,
+    /// hooks Nakama took out for an older reader, and changes that wait for a reviewed Connect.
+    fn version_notices(&self, targets: &[nakama_core::installer::TargetHealth]) -> Vec<String> {
+        let versions = self.versions();
+        let named = |reader: &Reader| PlannedFor::new(reader, &self.home).describe();
+        let mut notices = Vec::new();
+        if let Some(reader) = versions.unsupported() {
+            notices.push(format!(
+                "{} is older than Claude Code {}, the oldest Nakama plans its hooks for, so Nakama \
+                 leaves them as they are. Update it to get every hook.",
+                named(reader),
+                nakama_core::installer::targets::claude_hooks::OLDEST_SUPPORTED,
+            ));
+        }
+        let findings = || targets.iter().flat_map(|t| &t.findings);
+        let entries = |pick: fn(&Finding) -> Option<&String>| -> Vec<String> {
+            findings().filter_map(pick).cloned().collect()
+        };
+        let oldest = versions
+            .oldest()
+            .map_or_else(|| "Claude Code".to_owned(), named);
+        let retired = entries(|f| match f {
+            Finding::Retired { entry, .. } => Some(entry),
+            _ => None,
+        });
+        if !retired.is_empty() {
+            notices.push(format!(
+                "Nakama took out its {} hook{}: {oldest} does not have {}. Connect puts {} back \
+                 once every Claude Code here does.",
+                retired.join(", "),
+                if retired.len() == 1 { "" } else { "s" },
+                if retired.len() == 1 { "it" } else { "them" },
+                if retired.len() == 1 { "it" } else { "them" },
+            ));
+        }
+        let available = entries(|f| match f {
+            Finding::Available { entry, .. } => Some(entry),
+            _ => None,
+        });
+        if !available.is_empty() {
+            notices.push(format!(
+                "{oldest} has hooks Nakama can add: {}. Review the connection to add them.",
+                available.join(", ")
+            ));
+        }
+        if findings().any(|f| matches!(f, Finding::NewForm { .. })) {
+            notices.push(format!(
+                "{oldest} can run Nakama’s hooks without a shell. Review the connection to \
+                 switch them."
+            ));
+        }
+        if findings().any(|f| matches!(f, Finding::NoHooks { .. })) {
+            notices.push(format!(
+                "None of Nakama’s hooks are left in {}, so no session reports. Connect puts them \
+                 back; Disconnect forgets them.",
+                display_path(&self.paths.claude_settings(), &self.home)
+            ));
+        }
+        notices
+    }
+
     fn plan(&self, action: ReviewAction) -> Result<Plan, InstallerError> {
         self.integration()
             .plan(action.into())
@@ -785,6 +1079,9 @@ impl Installer {
         let mut review = review(&id, action, &plan, &self.home, self.installed());
         review.dev_warning = self.dev_warning();
         review.probe_hooks = self.probe_hooks(action);
+        if action == ReviewAction::Connect {
+            review.planned_for = self.planned_for();
+        }
         *slot = Some(Pending { id, action, plan });
         review
     }
@@ -819,6 +1116,72 @@ pub fn spawn_launch_check(
     std::thread::Builder::new()
         .name("installer-launch-check".to_owned())
         .spawn(move || done(installer.check_on_launch()))
+}
+
+/// Starts the installer's background checks, each on a thread of its own so startup never waits:
+/// the launch check (INS-4), which announces the state it ends with, and the reporting watch
+/// (INS-9), which announces when whether sessions report changes.
+pub fn start_checks<R: Runtime>(app: &AppHandle<R>, installer: &Arc<Installer>) {
+    let handle = app.clone();
+    let check = spawn_launch_check(Arc::clone(installer), move |status| {
+        announce(&handle, status);
+    });
+    if let Err(error) = check {
+        // Without its thread, read the state here once (no repair), so the menu does not stay on
+        // Connect.
+        tracing::warn!(%error, "could not start the installer's launch check");
+        menu::update(app, installer.status().state);
+    }
+    let handle = app.clone();
+    let watch = spawn_reporting_watch(Arc::clone(installer), move |status| {
+        announce(&handle, status);
+    });
+    if let Err(error) = watch {
+        tracing::warn!(%error, "could not start the installer's reporting check");
+    }
+}
+
+/// How often [`spawn_reporting_watch`] checks whether Claude Code's sessions report.
+pub const REPORTING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Starts a thread that checks every [`REPORTING_INTERVAL`] whether Claude Code's sessions report
+/// (Q40, INS-9), and calls `changed` with the status when that changes. It runs for the app's
+/// life; the check reads the process table and the ingest server's last batch, no file but the
+/// ones the status always reads.
+///
+/// # Errors
+///
+/// The thread could not be started.
+pub fn spawn_reporting_watch(
+    installer: Arc<Installer>,
+    changed: impl Fn(ConnectionStatus) + Send + 'static,
+) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("installer-reporting".to_owned())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(REPORTING_INTERVAL);
+                if let Some(status) = installer.reporting_changed() {
+                    changed(status);
+                }
+            }
+        })
+}
+
+/// Something the installer reads on demand: the clock, the process table. A function, so tests
+/// give fakes.
+struct Source<T>(Arc<dyn Fn() -> T + Send + Sync>);
+
+impl<T> Source<T> {
+    fn new(read: impl Fn() -> T + Send + Sync + 'static) -> Self {
+        Self(Arc::new(read))
+    }
+}
+
+impl<T> std::fmt::Debug for Source<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Source")
+    }
 }
 
 /// The helper binary the guard script runs: `nakama`, next to the app's own binary
@@ -925,6 +1288,7 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
         empty: plan.is_empty(),
         dev_warning: None,
         probe_hooks: None,
+        planned_for: None,
         findings: plan
             .findings
             .iter()
@@ -1019,6 +1383,7 @@ pub async fn installer_confirm<R: Runtime>(
 /// Updates the app menu and tells the webview, after an apply that may have changed the state.
 pub fn announce<R: Runtime>(app: &AppHandle<R>, status: ConnectionStatus) {
     menu::update(app, status.state);
+    crate::tray::reporting_changed(app, status.reporting.state == ReportingState::NotReporting);
     if let Err(error) = (ConnectionChanged { status }).emit(app) {
         tracing::warn!(%error, "could not send connection_changed to the webview");
     }

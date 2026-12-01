@@ -1,0 +1,27 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "scratchpad_dir": "/tmp/PRIVATE-scratchpad",
+  "prompt_id": "00000000-0000-4000-9000-000000000005",
+  "permission_mode": "default",
+  "agent_id": "agent0000000002",
+  "agent_type": "general-purpose",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_transcript_path": "/PRIVATE/agent.jsonl",
+  "last_assistant_message": "PRIVATE message",
+  "background_tasks": [
+    {
+      "id": "agent0000000002",
+      "type": "subagent",
+      "status": "running",
+      "description": "<description>",
+      "agent_type": "general-purpose"
+    }
+  ],
+  "session_crons": []
+}

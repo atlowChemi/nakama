@@ -501,15 +501,26 @@ export function sessionHref(key: SessionKey): string {
  * Whether an agent integration is connected to Nakama, from the installer's status. Unknown until
  * the backend answers (or when it cannot check); Home then says so instead of promising sessions.
  * `attention`: connected, but Nakama's entries are out of date and the launch check did not repair
- * them on its own (INS-4); a Connect review shows the fix.
+ * them on its own (INS-4); a Connect review shows the fix. `quiet`: connected and current, but
+ * Claude Code's new sessions send nothing (Q40, INS-9); the fix is in Claude Code's settings.
  */
-export type ConnectionState = 'unknown' | 'connected' | 'attention' | 'none';
+export type ConnectionState = 'unknown' | 'connected' | 'attention' | 'quiet' | 'none';
 
 /** What Home says while the connection needs attention. */
 export const ATTENTION = {
   title: 'Claude Code needs attention',
   hint: 'Nakama’s hooks are out of date, and Nakama did not repair them on its own. Review the change to fix them.',
   action: 'Review connection',
+} as const;
+
+/**
+ * What Home says while a connected Claude Code may not be reporting (Q40). It names no cause: the
+ * process table cannot tell every silent `claude` from a session. Nothing in Nakama fixes it;
+ * Claude Code's `/doctor` shows settings errors.
+ */
+export const NOT_REPORTING = {
+  title: 'Claude Code may not be reporting',
+  hint: 'Claude Code is running, but Nakama has heard nothing from its new sessions for a few minutes. If they should be reporting, Claude Code may be ignoring its hooks: an invalid value in its settings, or disableAllHooks in a project’s .claude/settings.json or .claude/settings.local.json, turns them off. Run /doctor in Claude Code to check.',
 } as const;
 
 export interface EmptyState {

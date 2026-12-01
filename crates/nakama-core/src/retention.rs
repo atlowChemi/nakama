@@ -8,12 +8,13 @@
 //!    end is soft, so the session's next event revives it if the entry is removed. A change to the
 //!    list wakes the thread for a pass at once.
 //!
-//! 1. **Staleness.** A session that is not Ended, has no PID and has had no event for
-//!    [`RetentionConfig::stale_after`] is ended with a synthetic `session.ended` (reason
-//!    [`STALE_REASON`]), stored and applied like any event, so a rebuild reproduces it. Sessions
-//!    with a PID are left to liveness (ING-5), which watches the process and ends the session when
-//!    it exits: liveness decides that a process is gone, staleness only covers sessions nothing
-//!    can watch. Both end a session the same way ([`synthetic_end`]). A stale end is soft: any
+//! 1. **Staleness.** A session that is not Ended, that liveness does not watch, and that has had
+//!    no event for [`RetentionConfig::stale_after`] is ended with a synthetic `session.ended`
+//!    (reason [`STALE_REASON`]), stored and applied like any event, so a rebuild reproduces it.
+//!    Liveness (ING-5) watches Claude Code sessions with a PID ([`crate::liveness::watchable`])
+//!    and ends each when its process exits: liveness decides that a process is gone, staleness
+//!    covers the sessions nothing watches (no PID, another agent's PID, or one liveness could not
+//!    watch), as if they had no PID. Both end a session the same way ([`synthetic_end`]). A stale end is soft: any
 //!    newer event revives the session (spec question Q49), so a session that was only quiet is
 //!    never kept Ended, nor deleted, while it works.
 //! 2. **Ended sessions** are deleted [`RetentionConfig::ended_sessions`] after Nakama stored their
@@ -51,6 +52,7 @@ use nakama_schema::{
 };
 
 use crate::ignore::{Ignore, Matcher};
+use crate::liveness::{Unwatched, watchable};
 use crate::reducer::{SessionState, Status};
 use crate::store::{Store, StoreError};
 
@@ -197,17 +199,24 @@ fn ago(now: Timestamp, age: Duration) -> Timestamp {
     Timestamp::from_micros(now.as_micros().saturating_sub(age))
 }
 
-/// Whether staleness ends `state` at `now` (FR-16): it is not Ended, it has no PID for liveness
-/// to watch, and its newest event is at least `after` old.
+/// Whether staleness ends `state` at `now` (FR-16): it is not Ended, liveness cannot watch it
+/// ([`watchable`]), and its newest event is at least `after` old.
 #[must_use]
 pub fn is_stale(state: &SessionState, now: Timestamp, after: Duration) -> bool {
-    stale_since(state, state.last_event_at(), now, after)
+    stale_since(state, state.last_event_at(), now, after, &watchable)
 }
 
 /// [`is_stale`], with the session last heard from at `heard` rather than its newest event's
-/// time: the store's, which is never later than when that event was stored.
-fn stale_since(state: &SessionState, heard: Timestamp, now: Timestamp, after: Duration) -> bool {
-    state.status() != Status::Ended && state.facts().pid.get().is_none() && heard <= ago(now, after)
+/// time (the store's, which is never later than when that event was stored), and `watched` saying
+/// whether liveness watches it.
+fn stale_since(
+    state: &SessionState,
+    heard: Timestamp,
+    now: Timestamp,
+    after: Duration,
+    watched: &dyn Fn(&SessionState) -> bool,
+) -> bool {
+    state.status() != Status::Ended && !watched(state) && heard <= ago(now, after)
 }
 
 /// A synthetic `session.ended` for `state` at `at`, with `reason`: how the backend ends a session
@@ -252,8 +261,10 @@ pub fn synthetic_end(state: &SessionState, reason: &str, at: Timestamp) -> Sessi
 }
 
 /// Runs one pass of every rule at `now` (module docs): reads and bulk deletes through `store`,
-/// a connection of the pass's own; the writes the app sees through `writer`. `stop` is checked
-/// between batches: once it returns true, the pass returns what it did so far.
+/// a connection of the pass's own; the writes the app sees through `writer`. `watched` says
+/// whether liveness watches a session, which staleness then leaves alone ([`watchable`] when
+/// liveness runs with nothing it failed to watch). `stop` is checked between batches: once it
+/// returns true, the pass returns what it did so far.
 ///
 /// # Errors
 ///
@@ -264,6 +275,7 @@ pub fn run_pass(
     writer: &mut impl Writer,
     config: &RetentionConfig,
     now: Timestamp,
+    watched: &dyn Fn(&SessionState) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Result<PassReport, RetentionError> {
     let mut report = PassReport::default();
@@ -279,7 +291,7 @@ pub fn run_pass(
     let stale: Vec<SessionEvent> = store
         .silent_since(ago(now, config.stale_after))?
         .iter()
-        .filter(|(state, heard)| stale_since(state, *heard, now, config.stale_after))
+        .filter(|(state, heard)| stale_since(state, *heard, now, config.stale_after, watched))
         .map(|(state, _)| synthetic_end(state, STALE_REASON, now))
         .collect();
     let ended_stale = stale.len();
@@ -423,13 +435,14 @@ pub fn end_ignored(
 /// Starts a thread that runs a pass at once and then every [`RetentionConfig::interval`], on a
 /// connection of its own to the database at `path`, writing through `writer`. With `ignore`, each
 /// pass first ends the sessions it hides ([`end_ignored`]), and a change to it starts a pass at
-/// once.
+/// once. With `unwatched`, staleness also covers the sessions liveness could not watch.
 pub(crate) fn spawn(
     path: PathBuf,
     mut writer: impl Writer + Send + 'static,
     config: RetentionConfig,
     clock: Clock,
     ignore: Option<Arc<Ignore>>,
+    unwatched: Option<Arc<Unwatched>>,
 ) -> std::io::Result<RetentionThread> {
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, sleep) = mpsc::channel::<()>();
@@ -445,6 +458,10 @@ pub(crate) fn spawn(
         .name("nakama-retention".to_owned())
         .spawn(move || {
             let stopped = || stopping.load(Ordering::Relaxed);
+            let watched = |state: &SessionState| match &unwatched {
+                Some(unwatched) => unwatched.watches(state),
+                None => watchable(state),
+            };
             let mut store: Option<Store> = None;
             loop {
                 if store.is_none() {
@@ -464,7 +481,7 @@ pub(crate) fn spawn(
                         Ok(ended) => tracing::info!(ended, "ended sessions the ignore list hides"),
                         Err(error) => tracing::warn!(%error, "ending ignored sessions failed"),
                     }
-                    match run_pass(store, &mut writer, &config, now, &stopped) {
+                    match run_pass(store, &mut writer, &config, now, &watched, &stopped) {
                         Ok(report) => tracing::info!(
                             ended_stale = report.ended_stale,
                             deleted_sessions = report.deleted_sessions.len(),

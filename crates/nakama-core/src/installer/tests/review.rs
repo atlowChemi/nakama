@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::{Home, fixture, round_trip_fixtures, run};
 
-const OLD: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 100);
+const OLD: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 120);
 const NEW: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 322);
 
 fn settings(home: &Home) -> Value {
@@ -138,7 +138,7 @@ fn the_users_fields_on_nakamas_entries_stay() {
     let guard = home.paths.guard().to_string_lossy().into_owned();
     home.write_settings(&edited.replace(&guard, "/Users/old/.nakama/bin/nakama-hook"));
     old.repair().unwrap();
-    run(&home.claude_code_at(NEW), Action::Repair);
+    run(&home.claude_code_at(NEW), Action::Connect);
     let group = nakama_group(&home, "PreToolUse");
     assert_eq!(group["matcher"], json!("Bash"));
     assert_eq!(

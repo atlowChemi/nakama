@@ -38,18 +38,58 @@ options?: AttentionOption[];
  */
 multi_select?: boolean };
 
-/**  Body of `attention.requested`. */
+/**
+ *  Body of `attention.requested`.
+ * 
+ *  The backend keeps one attention per tool call (spec question Q4). A hook that cannot name its
+ *  call (Claude Code's `PermissionRequest`) sends the call's `prompt_id`, `agent_id` and
+ *  `input_digest` instead, and the backend ties it to the `tool.started` with the same values,
+ *  whichever of the two arrives first.
+ */
 export type AttentionRequested = {
 	/**  The tool call this attention belongs to, when known. */
 	tool_use_id?: string | null,
 	/**  What the session is waiting for. */
 	request: AttentionRequest,
+	/**  The agent's id for the prompt the wait belongs to. */
+	prompt_id?: string | null,
+	/**
+	 *  The sub-agent that is waiting; absent for the session's main agent. A sub-agent's wait
+	 *  outlives the main agent's turn: only its own call's events, or the sub-agent stopping,
+	 *  close it (spec question Q48).
+	 */
+	agent_id?: string | null,
+	/**
+	 *  The digest of the call's input (`input_digest`), when `tool_use_id` is
+	 *  unknown.
+	 */
+	input_digest?: string | null,
+	/**
+	 *  The MCP server whose dialog is waiting (`McpElicitation`). Its
+	 *  `attention.resolved` names the same server and prompt.
+	 */
+	mcp_server?: string | null,
+	/**
+	 *  A reminder that a wait is still open (Claude Code's `Notification` `permission_prompt`,
+	 *  6 s later), which names no call: it belongs to the newest wait of the same prompt, and
+	 *  opens one only when there is none.
+	 */
+	reminder?: boolean,
 };
 
-/**  Body of `attention.resolved`. */
+/**
+ *  Body of `attention.resolved`.
+ * 
+ *  It settles the attention of its tool call, or else the dialog of its MCP server in its prompt;
+ *  with neither, every open attention.
+ */
 export type AttentionResolved = {
 	/**  The tool call whose attention was settled, when known. */
 	tool_use_id?: string | null,
+	/**  The agent's id for the prompt the settled wait belongs to. */
+	prompt_id?: string | null,
+	/**  The MCP server whose dialog was settled (`ElicitationResult`). */
+	mcp_server?: string | null,
 };
 
 /**
@@ -132,6 +172,20 @@ export type Message =
 export type Plan = {
 	/**  The steps, in order. */
 	steps: PlanStep[],
+};
+
+/**
+ *  A change to a `Plan`'s progress that names steps by position, applied in this order: the
+ *  `done` steps are completed, then `advance`, then `start`. A position past the plan's end is
+ *  ignored.
+ */
+export type PlanChange = {
+	/**  Completes the first step in progress and starts the next pending one. */
+	advance?: boolean,
+	/**  Steps to complete, by 1-based position. */
+	done?: number[],
+	/**  A step to start, by 1-based position. */
+	start?: number | null,
 };
 
 /**  One step of a `Plan`. */
@@ -284,6 +338,11 @@ export type SessionUpdated = {
 	effort?: string | null,
 	/**  The agent's current plan, replacing any earlier one (PRD 04 FR-9). */
 	plan?: Plan | null,
+	/**
+	 *  A change to the current plan's progress, applied to the newest `plan` before it (Claude
+	 *  Desktop's `update_plan` with `advance`, `done` or `start`).
+	 */
+	plan_change?: PlanChange | null,
 	/**  A sub-agent started or stopped (`SubagentStart`, `SubagentStop`). */
 	subagent?: SubagentActivity | null,
 };
@@ -334,6 +393,8 @@ export type ToolFinished = {
 	 *  new session's id and title are taken from the call; nothing else of its input or output.
 	 */
 	child_session?: ChildSession | null,
+	/**  The sub-agent that made the call; absent for the session's main agent. */
+	agent_id?: string | null,
 };
 
 /**  How a tool call ended. */
@@ -351,6 +412,19 @@ export type ToolStarted = {
 	tool_name: string,
 	/**  A one-line summary of the call (the first line of a command, a file path), in full. */
 	summary?: string | null,
+	/**
+	 *  The agent's id for the prompt the call belongs to (`prompt_id`). With
+	 *  `agent_id`, the tool name and `input_digest`, it ties a permission prompt that cannot name
+	 *  its call to it (`AttentionRequested`).
+	 */
+	prompt_id?: string | null,
+	/**  The sub-agent that made the call; absent for the session's main agent. */
+	agent_id?: string | null,
+	/**
+	 *  A digest of the call's input exactly as the agent sent it (`INPUT_DIGEST_HEX` hex
+	 *  digits). Never the input itself: it only tells whether two hooks describe the same call.
+	 */
+	input_digest?: string | null,
 };
 
 /**  Body of `turn.failed`. */
@@ -383,4 +457,10 @@ export type TurnStarted = {
 	permission_mode?: string | null,
 	/**  The agent's reasoning effort. */
 	effort?: string | null,
+	/**
+	 *  The prompt is the agent's own report that background work finished (Claude Code's
+	 *  `<task-notification>`), not the user's: it starts a turn, but answers no question that
+	 *  ended the previous one (spec question Q48).
+	 */
+	task_notification?: boolean,
 };

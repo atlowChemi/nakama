@@ -1,5 +1,6 @@
-//! The macOS process table, one process at a time: a process's name and parent ([`short_info`]),
-//! the same with its start time ([`info`]), and its executable path ([`path`]).
+//! The macOS process table: every process ID ([`pids`]), then one process at a time: a process's
+//! name, parent and owner ([`short_info`]), the same with its start time ([`info`]), and its
+//! executable path ([`path`]).
 //!
 //! Read with `libproc`, part of libSystem, which every macOS program links: no extra crate, no
 //! filesystem, and never `ps`, so each read is one system call of a few microseconds and safe to
@@ -23,6 +24,8 @@ pub struct ShortInfo {
     pub name: String,
     /// The parent's PID.
     pub parent: u32,
+    /// The user ID the process runs as (its effective user).
+    pub uid: u32,
 }
 
 /// One process, as the process table describes it to its own user.
@@ -35,6 +38,9 @@ pub struct ProcessInfo {
     pub parent: u32,
     /// When the process started, in microseconds since the Unix epoch.
     pub started_micros: u64,
+    /// Whether the process has a controlling terminal: one started from a shell in a terminal
+    /// does; one an app or `launchd` started does not.
+    pub terminal: bool,
 }
 
 /// The name and parent of process `pid`, whoever owns it: `None` if it does not exist, cannot be
@@ -58,6 +64,13 @@ pub fn path(pid: u32) -> Option<String> {
     sys::path(pid)
 }
 
+/// Every process ID in the table, in no particular order; empty if it cannot be read. A process
+/// may exit between this and a read of it, which then answers `None`.
+#[must_use]
+pub fn pids() -> Vec<u32> {
+    sys::pids()
+}
+
 #[cfg(target_os = "macos")]
 mod sys {
     use std::ffi::c_void;
@@ -68,6 +81,8 @@ mod sys {
     const PROC_PIDTBSDINFO: i32 = 3;
     /// `PROC_PIDT_SHORTBSDINFO`: a process's `proc_bsdshortinfo`.
     const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    /// `NODEV`, `(dev_t)-1`: the terminal device of a process with no controlling terminal.
+    const NODEV: u32 = u32::MAX;
     /// `PROC_PIDPATHINFO_MAXSIZE`: room for the longest executable path.
     const PATH_MAX_SIZE: usize = 4 * 1024;
 
@@ -129,7 +144,11 @@ mod sys {
     unsafe extern "C" {
         fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
         fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
+        fn proc_listallpids(buffer: *mut c_void, size: i32) -> i32;
     }
+
+    /// Room for processes started between counting and listing them.
+    const PID_SLACK: usize = 64;
 
     pub fn short_info(pid: u32) -> Option<ShortInfo> {
         let mut info = BsdShortInfo::default();
@@ -137,6 +156,7 @@ mod sys {
         Some(ShortInfo {
             name: text(&info.comm)?,
             parent: info.ppid,
+            uid: info.uid,
         })
     }
 
@@ -151,6 +171,7 @@ mod sys {
                 .start_sec
                 .saturating_mul(1_000_000)
                 .saturating_add(info.start_usec),
+            terminal: info.tdev != NODEV,
         })
     }
 
@@ -165,6 +186,29 @@ mod sys {
         let written = usize::try_from(written).ok().filter(|&len| len > 0)?;
         buffer.truncate(written);
         String::from_utf8(buffer).ok()
+    }
+
+    pub fn pids() -> Vec<u32> {
+        // SAFETY: a null buffer of size 0 asks only for the number of processes.
+        #[expect(unsafe_code, reason = "the call itself; see the SAFETY note")]
+        let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+        let Ok(count) = usize::try_from(count) else {
+            return Vec::new();
+        };
+        let mut buffer = vec![0_i32; count + PID_SLACK];
+        let Ok(size) = i32::try_from(buffer.len() * size_of::<i32>()) else {
+            return Vec::new();
+        };
+        // SAFETY: `buffer` is a live, writable allocation of `size` bytes, and `proc_listallpids`
+        // writes at most `size` bytes of `pid_t` into it. It returns how many PIDs it wrote.
+        #[expect(unsafe_code, reason = "the call itself; see the SAFETY note")]
+        let listed = unsafe { proc_listallpids(buffer.as_mut_ptr().cast::<c_void>(), size) };
+        let listed = usize::try_from(listed).unwrap_or(0).min(buffer.len());
+        buffer.truncate(listed);
+        buffer
+            .into_iter()
+            .filter_map(|pid| u32::try_from(pid).ok().filter(|&pid| pid > 0))
+            .collect()
     }
 
     /// Reads `flavor` of process `pid` into `out`, which must be that flavor's C struct: `None`
@@ -214,6 +258,10 @@ mod sys {
     pub fn path(_pid: u32) -> Option<String> {
         None
     }
+
+    pub fn pids() -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -242,6 +290,48 @@ mod tests {
         );
     }
 
+    /// `terminal` is set exactly when the process has a controlling terminal: this test process
+    /// has one when `/dev/tty` opens, and a process `script` starts in a pseudo-terminal has one.
+    #[test]
+    fn a_process_has_a_terminal_exactly_when_it_has_a_controlling_one() {
+        let me = info(std::process::id()).expect("this process");
+        assert_eq!(me.terminal, std::fs::File::open("/dev/tty").is_ok());
+
+        let mut script = std::process::Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null", "/bin/sleep", "5"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let script_pid = script.id();
+        let child = (0..500).find_map(|_| {
+            let child = pids()
+                .into_iter()
+                .find(|&pid| short_info(pid).is_some_and(|i| i.parent == script_pid));
+            if child.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child
+        });
+        let sleeper = child.and_then(info);
+        let _ = script.kill();
+        let _ = script.wait();
+        let sleeper = sleeper.expect("script's child");
+        assert!(sleeper.terminal, "{sleeper:?}");
+    }
+
+    #[test]
+    fn lists_this_process_and_launchd() {
+        let pids = pids();
+        assert!(pids.contains(&std::process::id()), "{} PIDs", pids.len());
+        assert!(pids.contains(&1));
+        assert!(
+            !pids.contains(&0),
+            "the kernel task is not a process to read"
+        );
+    }
+
     #[test]
     fn reads_the_short_info_of_this_process() {
         let me = short_info(std::process::id()).expect("this process");
@@ -262,6 +352,7 @@ mod tests {
         let launchd = short_info(1).expect("launchd's name and parent");
         assert_eq!(launchd.name, "launchd");
         assert_eq!(launchd.parent, 0);
+        assert_eq!(launchd.uid, 0);
         assert_eq!(path(1).as_deref(), Some("/sbin/launchd"));
         if !running_as_root() {
             assert_eq!(info(1), None);

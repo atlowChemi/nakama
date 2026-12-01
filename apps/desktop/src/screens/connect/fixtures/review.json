@@ -140,7 +140,7 @@
       ],
       "kind": "modify",
       "backup": "~/.claude/settings.json.nakama-backup",
-      "added": 102,
+      "added": 135,
       "removed": 0,
       "rows": [
         {
@@ -847,7 +847,7 @@
             "kind": "added",
             "old_line": null,
             "new_line": 84,
-            "text": "    \"PostToolUseFailure\": ["
+            "text": "    \"PermissionRequest\": ["
           }
         },
         {
@@ -892,7 +892,7 @@
             "kind": "added",
             "old_line": null,
             "new_line": 89,
-            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' PostToolUseFailure\","
+            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' PermissionRequest\""
           }
         },
         {
@@ -901,15 +901,6 @@
             "kind": "added",
             "old_line": null,
             "new_line": 90,
-            "text": "            \"async\": true"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 91,
             "text": "          }"
           }
         },
@@ -918,7 +909,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 92,
+            "new_line": 91,
             "text": "        ]"
           }
         },
@@ -927,7 +918,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 93,
+            "new_line": 92,
             "text": "      }"
           }
         },
@@ -936,7 +927,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 94,
+            "new_line": 93,
             "text": "    ],"
           }
         },
@@ -945,8 +936,8 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 95,
-            "text": "    \"PermissionRequest\": ["
+            "new_line": 94,
+            "text": "    \"Notification\": ["
           }
         },
         {
@@ -954,7 +945,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 96,
+            "new_line": 95,
             "text": "      {"
           }
         },
@@ -963,7 +954,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 97,
+            "new_line": 96,
             "text": "        \"hooks\": ["
           }
         },
@@ -972,7 +963,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 98,
+            "new_line": 97,
             "text": "          {"
           }
         },
@@ -981,7 +972,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 99,
+            "new_line": 98,
             "text": "            \"type\": \"command\","
           }
         },
@@ -990,8 +981,17 @@
           "line": {
             "kind": "added",
             "old_line": null,
+            "new_line": 99,
+            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' Notification\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
             "new_line": 100,
-            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' PermissionRequest\""
+            "text": "            \"async\": true"
           }
         },
         {
@@ -1036,7 +1036,7 @@
             "kind": "added",
             "old_line": null,
             "new_line": 105,
-            "text": "    \"Notification\": ["
+            "text": "    \"StopFailure\": ["
           }
         },
         {
@@ -1081,105 +1081,6 @@
             "kind": "added",
             "old_line": null,
             "new_line": 110,
-            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' Notification\","
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 111,
-            "text": "            \"async\": true"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 112,
-            "text": "          }"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 113,
-            "text": "        ]"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 114,
-            "text": "      }"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 115,
-            "text": "    ],"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 116,
-            "text": "    \"StopFailure\": ["
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 117,
-            "text": "      {"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 118,
-            "text": "        \"hooks\": ["
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 119,
-            "text": "          {"
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 120,
-            "text": "            \"type\": \"command\","
-          }
-        },
-        {
-          "type": "line",
-          "line": {
-            "kind": "added",
-            "old_line": null,
-            "new_line": 121,
             "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' StopFailure\""
           }
         },
@@ -1188,7 +1089,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 122,
+            "new_line": 111,
             "text": "          }"
           }
         },
@@ -1197,7 +1098,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 123,
+            "new_line": 112,
             "text": "        ]"
           }
         },
@@ -1206,7 +1107,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 124,
+            "new_line": 113,
             "text": "      }"
           }
         },
@@ -1215,7 +1116,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 125,
+            "new_line": 114,
             "text": "    ],"
           }
         },
@@ -1224,7 +1125,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 126,
+            "new_line": 115,
             "text": "    \"SessionEnd\": ["
           }
         },
@@ -1233,7 +1134,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 127,
+            "new_line": 116,
             "text": "      {"
           }
         },
@@ -1242,7 +1143,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 128,
+            "new_line": 117,
             "text": "        \"hooks\": ["
           }
         },
@@ -1251,7 +1152,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 129,
+            "new_line": 118,
             "text": "          {"
           }
         },
@@ -1260,7 +1161,7 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 130,
+            "new_line": 119,
             "text": "            \"type\": \"command\","
           }
         },
@@ -1269,8 +1170,404 @@
           "line": {
             "kind": "added",
             "old_line": null,
-            "new_line": 131,
+            "new_line": 120,
             "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' SessionEnd\""
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 121,
+            "text": "          }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 122,
+            "text": "        ]"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 123,
+            "text": "      }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 124,
+            "text": "    ],"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 125,
+            "text": "    \"Elicitation\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 126,
+            "text": "      {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 127,
+            "text": "        \"hooks\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 128,
+            "text": "          {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 129,
+            "text": "            \"type\": \"command\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 130,
+            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' Elicitation\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 131,
+            "text": "            \"async\": true"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 132,
+            "text": "          }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 133,
+            "text": "        ]"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 134,
+            "text": "      }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 135,
+            "text": "    ],"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 136,
+            "text": "    \"ElicitationResult\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 137,
+            "text": "      {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 138,
+            "text": "        \"hooks\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 139,
+            "text": "          {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 140,
+            "text": "            \"type\": \"command\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 141,
+            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' ElicitationResult\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 142,
+            "text": "            \"async\": true"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 143,
+            "text": "          }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 144,
+            "text": "        ]"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 145,
+            "text": "      }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 146,
+            "text": "    ],"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 147,
+            "text": "    \"SubagentStart\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 148,
+            "text": "      {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 149,
+            "text": "        \"hooks\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 150,
+            "text": "          {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 151,
+            "text": "            \"type\": \"command\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 152,
+            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' SubagentStart\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 153,
+            "text": "            \"async\": true"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 154,
+            "text": "          }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 155,
+            "text": "        ]"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 156,
+            "text": "      }"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 157,
+            "text": "    ],"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 158,
+            "text": "    \"SubagentStop\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 159,
+            "text": "      {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 160,
+            "text": "        \"hooks\": ["
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 161,
+            "text": "          {"
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 162,
+            "text": "            \"type\": \"command\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 163,
+            "text": "            \"command\": \"'/Users/me/.nakama/bin/nakama-hook' SubagentStop\","
+          }
+        },
+        {
+          "type": "line",
+          "line": {
+            "kind": "added",
+            "old_line": null,
+            "new_line": 164,
+            "text": "            \"async\": true"
           }
         },
         {
@@ -1278,7 +1575,7 @@
           "line": {
             "kind": "unchanged",
             "old_line": 30,
-            "new_line": 132,
+            "new_line": 165,
             "text": "          }"
           }
         },
@@ -1287,7 +1584,7 @@
           "line": {
             "kind": "unchanged",
             "old_line": 31,
-            "new_line": 133,
+            "new_line": 166,
             "text": "        ]"
           }
         },
@@ -1296,7 +1593,7 @@
           "line": {
             "kind": "unchanged",
             "old_line": 32,
-            "new_line": 134,
+            "new_line": 167,
             "text": "      }"
           }
         },
@@ -1306,49 +1603,49 @@
             {
               "kind": "unchanged",
               "old_line": 33,
-              "new_line": 135,
+              "new_line": 168,
               "text": "    ]"
             },
             {
               "kind": "unchanged",
               "old_line": 34,
-              "new_line": 136,
+              "new_line": 169,
               "text": "  },"
             },
             {
               "kind": "unchanged",
               "old_line": 35,
-              "new_line": 137,
+              "new_line": 170,
               "text": "  \"statusLine\": {"
             },
             {
               "kind": "unchanged",
               "old_line": 36,
-              "new_line": 138,
+              "new_line": 171,
               "text": "    \"type\": \"command\","
             },
             {
               "kind": "unchanged",
               "old_line": 37,
-              "new_line": 139,
+              "new_line": 172,
               "text": "    \"command\": \"jq -r '.model.display_name' | sed \\\"s/^/[/;s/$/]/\\\" && echo \\\"$PWD\\\"\","
             },
             {
               "kind": "unchanged",
               "old_line": 38,
-              "new_line": 140,
+              "new_line": 173,
               "text": "    \"padding\": 0"
             },
             {
               "kind": "unchanged",
               "old_line": 39,
-              "new_line": 141,
+              "new_line": 174,
               "text": "  }"
             },
             {
               "kind": "unchanged",
               "old_line": 40,
-              "new_line": 142,
+              "new_line": 175,
               "text": "}"
             }
           ]
@@ -1356,10 +1653,11 @@
       ]
     }
   ],
-  "added": 115,
+  "added": 148,
   "removed": 0,
   "findings": [],
   "empty": false,
   "dev_warning": null,
-  "probe_hooks": null
+  "probe_hooks": null,
+  "planned_for": null
 }

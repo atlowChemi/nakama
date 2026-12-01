@@ -10,8 +10,10 @@ mod managed;
 #[cfg(debug_assertions)]
 mod probe_hooks;
 mod repair;
+mod reporting;
 mod review;
 mod safety;
+mod versions;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -51,6 +53,7 @@ impl Home {
         ]
         .into_iter()
         .chain(&self.paths.managed_preferences)
+        .chain(&self.paths.claude_launchers)
         {
             assert!(
                 path.starts_with(root),

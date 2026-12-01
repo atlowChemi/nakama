@@ -72,6 +72,20 @@ export const SettingsFileUnfolded: Story = {
   },
 };
 
+/** The plan names the oldest Claude Code that reads these settings, and where it was found. */
+export const PlannedFor: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      review: review({ planned_for: { version: '2.1.331', source: 'Claude Desktop' } }),
+    }),
+  play: async ({ canvasElement }) => {
+    await loaded(canvasElement);
+    await expect(canvasElement.querySelector('[data-test="planned-for"]')).toHaveTextContent(
+      'For Claude Code 2.1.331 (Claude Desktop)',
+    );
+  },
+};
+
 /** A development build pointed at the real home warns before anything else. */
 export const DevelopmentBuild: Story = {
   beforeEach: () => fakeBackend({ review: review({ dev_warning: DEV_WARNING }) }),

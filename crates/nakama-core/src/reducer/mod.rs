@@ -14,9 +14,12 @@
 //! - session starts, session ends, turn starts, turn finishes and turn failures;
 //! - activity: `turn.started`, `tool.*`, and `attention.requested` other than an end-of-turn
 //!   question;
-//! - per tool call, its newest `tool.started`, `tool.finished` and `attention.resolved`, plus the
-//!   same for events with no `tool_use_id`;
-//! - the newest `attention.requested` and the newest `tool.started`, with their details;
+//! - per tool call, its newest `tool.started`, `tool.finished` and `attention.resolved`, the
+//!   sub-agent that made it and what ties a request that cannot name it to it, plus the same for
+//!   events with no `tool_use_id`;
+//! - per sub-agent, its newest tool event and its newest stop;
+//! - every `attention.requested` that nothing has settled for good, and the newest
+//!   `tool.started`, with its details;
 //! - each fact (title, working directory, plan, previews, …), which keeps the value from the
 //!   newest event that carried it ([`Fact`]);
 //! - the host session (Claude Desktop's session id), the project folder and the starting working
@@ -54,7 +57,7 @@
 //! - **Ended** while the newest `session.ended` is newer than the newest `session.started`. Ended
 //!   has no way out except a newer `session.started` (a resumed session), or, after a stale end
 //!   ([`STALE_REASON`]) or an end for the ignore list ([`IGNORED_REASON`]), any newer event.
-//! - **Needs you** while the newest attention is open (below).
+//! - **Needs you** while any wait is open ("Attention", below).
 //! - **Working** while the newest activity is newer than the newest turn end (`turn.finished`,
 //!   `turn.failed` or `session.started`).
 //! - **Idle** otherwise, with an error marker while the newest turn end is a `turn.failed` (FR-11).
@@ -63,29 +66,25 @@
 //!
 //! | Event                           | Effect                                                     |
 //! | ------------------------------- | ---------------------------------------------------------- |
-//! | `turn.started`                  | Working; closes any older attention, clears the error      |
-//! | `tool.started`, `tool.finished` | Working; closes an older attention of the same call        |
+//! | `turn.started`                  | Working; closes the main agent's waits, clears the error   |
+//! | `tool.started`, `tool.finished` | Working; closes an older wait of the same call             |
 //! | `attention.requested`           | Needs you, recording kind, details and since (FR-13)       |
-//! | `attention.resolved`            | closes an older attention of the same call                 |
-//! | `turn.finished`                 | Idle, unless an end-of-turn question is open (FR-10)       |
+//! | `attention.resolved`            | closes an older wait of the same call or MCP dialog        |
+//! | `turn.finished`                 | Idle, unless an end-of-turn question or a sub-agent waits  |
 //! | `turn.failed`                   | Idle with an error marker (FR-11)                          |
 //! | `session.started`               | Idle (a new or resumed process)                            |
 //! | `session.ended`                 | Ended                                                      |
-//! | `session.updated`               | facts only                                                 |
+//! | `session.updated`               | facts; a sub-agent stopping closes its waits               |
 //!
-//! The newest attention is closed by any newer turn start (`turn.started`, `turn.failed`,
-//! `session.started`, `session.ended`) or newer `attention.resolved` of the same call, and:
+//! # Attention (FR-13, spec questions Q4, Q7 and Q48)
 //!
-//! - an ordinary attention also by a newer `turn.finished`, or a newer `tool.started` or
-//!   `tool.finished` of the same call;
-//! - an end-of-turn question ([`QuestionOrigin::EndOfTurn`], PRD 04 FR-8) not by its own tool
-//!   finishing nor by `turn.finished`, but by a newer `tool.started` of another call (the agent
-//!   went on working).
-//!
-//! "Same call" means the same `tool_use_id`; an event or attention without one matches any call.
-//! An attention tied to one call is not closed by another call's events, since parallel calls fire
-//! their `PreToolUse` hooks together (spec question Q7). The reducer keeps one attention: a newer
-//! `attention.requested` replaces the older one, even when the older is still pending.
+//! The session needs you while any wait is open, at most one per agent (the main agent and each
+//! sub-agent): the requests are grouped into waits, one per tool call, whichever hook described
+//! it (Claude Code's `PermissionRequest` names no call, so it is tied to its `tool.started` by
+//! prompt, agent, tool and input digest, in either arrival order; its `Notification` 6 s later
+//! is a reminder that joins it). A main-agent wait closes on a new prompt or turn end, a
+//! sub-agent's only on its own call's events or its stop. The rules are in `state/attention.rs`;
+//! [`SessionState::attention`] is the wait the session has waited on longest.
 
 mod order;
 mod state;
@@ -95,8 +94,8 @@ mod tests;
 
 pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
-    Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink, RunningTool, SessionBase,
-    SessionFacts, SessionState, StartedSession, Status, Subagent, TurnError,
+    ASK_USER_QUESTION, Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink, RunningTool,
+    SessionBase, SessionFacts, SessionState, StartedSession, Status, Subagent, TurnError,
 };
 
 /// The `session.ended` reason of a stale end, which the backend writes for a session that went

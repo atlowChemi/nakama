@@ -69,6 +69,7 @@ pub fn bodies() -> Vec<EventBody> {
                 agent_type: Some("explore".to_owned()),
                 state: SubagentState::Started,
             }),
+            plan_change: None,
         }),
         EventBody::SessionEnded(SessionEnded {
             reason: Some("logout".to_owned()),
@@ -79,11 +80,13 @@ pub fn bodies() -> Vec<EventBody> {
             title: Some("Fix the parser".to_owned()),
             permission_mode: Some("default".to_owned()),
             effort: Some("medium".to_owned()),
+            task_notification: false,
         }),
         EventBody::ToolStarted(ToolStarted {
             tool_use_id: Some("tool-1".to_owned()),
             tool_name: "Bash".to_owned(),
             summary: Some("cargo test".to_owned()),
+            ..Default::default()
         }),
         EventBody::ToolFinished(ToolFinished {
             tool_use_id: Some("tool-1".to_owned()),
@@ -93,6 +96,7 @@ pub fn bodies() -> Vec<EventBody> {
                 host_session_id: "local_00000000-0000-4000-8000-000000000002".to_owned(),
                 title: Some("Write the docs".to_owned()),
             }),
+            ..Default::default()
         }),
         EventBody::AttentionRequested(AttentionRequested {
             tool_use_id: Some("tool-2".to_owned()),
@@ -111,9 +115,15 @@ pub fn bodies() -> Vec<EventBody> {
                 ],
                 multi_select: false,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
         EventBody::AttentionResolved(AttentionResolved {
             tool_use_id: Some("tool-2".to_owned()),
+            ..Default::default()
         }),
         EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some("The tests pass now.".to_owned()),

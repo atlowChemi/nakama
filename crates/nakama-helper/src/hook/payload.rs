@@ -14,7 +14,10 @@
 //! only where those are absent ([`HookPayload::with_camel_case`]), so its runs are reported like
 //! the others (PRD 04 FR-12). A payload with both forms keeps the `snake_case` one and still maps.
 
-use serde::Deserialize;
+use nakama_schema::INPUT_DIGEST_HEX;
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use super::desktop::SessionIds;
 use super::lenient;
@@ -53,17 +56,37 @@ pub struct HookPayload {
     pub prompt_id: Option<String>,
     /// `UserPromptSubmit`: the prompt, already cut to the preview length while parsing. The full
     /// prompt is never kept.
-    #[serde(rename = "prompt", deserialize_with = "lenient::prompt_preview")]
-    pub prompt_preview: Option<String>,
+    #[serde(rename = "prompt", deserialize_with = "lenient::prompt")]
+    pub prompt: Option<lenient::Prompt>,
     /// Tool hooks: the tool's name.
     #[serde(deserialize_with = "lenient::text")]
     pub tool_name: Option<String>,
     /// Tool hooks: the tool call's id.
     #[serde(deserialize_with = "lenient::text")]
     pub tool_use_id: Option<String>,
-    /// Tool hooks: the few input fields a one-line summary is built from.
-    #[serde(deserialize_with = "lenient::object")]
+    /// Tool hooks and `PermissionRequest`: the few input fields a one-line summary, a question
+    /// or Desktop's enrichment is built from, and a digest of the whole input.
+    #[serde(deserialize_with = "tool_input")]
     pub tool_input: Option<ToolInput>,
+    /// Tool hooks and `PermissionRequest` inside a sub-agent: the sub-agent's id. `SubagentStop`:
+    /// the sub-agent that stopped.
+    #[serde(deserialize_with = "lenient::text")]
+    pub agent_id: Option<String>,
+    /// `SubagentStop`: the sub-agent's type. Blank for a compaction, which is no sub-agent.
+    #[serde(deserialize_with = "lenient::text")]
+    pub agent_type: Option<String>,
+    /// `Notification`: its type (`permission_prompt`, `idle_prompt`, …).
+    #[serde(deserialize_with = "lenient::text")]
+    pub notification_type: Option<String>,
+    /// `Notification`: Claude Code's message. `Elicitation`: the MCP server's question, in full.
+    #[serde(deserialize_with = "lenient::text")]
+    pub message: Option<String>,
+    /// `Elicitation` and `ElicitationResult`: the MCP server asking.
+    #[serde(deserialize_with = "lenient::text")]
+    pub mcp_server_name: Option<String>,
+    /// `Elicitation`: the form's fields, for their titles and choices only.
+    #[serde(deserialize_with = "lenient::object")]
+    pub requested_schema: Option<FormSchema>,
     /// `PostToolUse`: the Desktop session ids in the tool's response, and nothing else of it
     /// ([`SessionIds`]). Used only for Desktop's start tools ([`super::desktop`]), whose response
     /// names the session they started.
@@ -88,7 +111,7 @@ pub struct HookPayload {
     #[serde(rename = "toolName", deserialize_with = "lenient::text")]
     pub camel_tool_name: Option<String>,
     /// Grok Build's `toolInput`: [`Self::tool_input`] when that is absent.
-    #[serde(rename = "toolInput", deserialize_with = "lenient::object")]
+    #[serde(rename = "toolInput", deserialize_with = "tool_input")]
     pub camel_tool_input: Option<ToolInput>,
 }
 
@@ -104,13 +127,42 @@ impl HookPayload {
     }
 }
 
-/// The input fields tool summaries use ([`super::summary`]), each kept to its first line.
+/// The input fields tool summaries use ([`super::summary`]), each kept to its first line, the
+/// questions of `AskUserQuestion`, and a digest of the whole input.
 ///
 /// Everything else in a tool's input (file contents, edit strings, a command's other lines) is
 /// skipped.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ToolInput {
+    /// A digest of the input's JSON text exactly as the agent sent it ([`digest`]): the same call
+    /// gives the same digest in `PreToolUse` and `PermissionRequest`, which is how the backend
+    /// ties the two (spec question Q4). Never the input itself.
+    #[serde(skip)]
+    pub digest: Option<String>,
+    /// `AskUserQuestion`: the questions, each with its options.
+    #[serde(deserialize_with = "lenient::list")]
+    pub questions: Option<Vec<AskedQuestion>>,
+    /// Desktop's `wrap_up` ([`super::desktop::WRAP_UP`]): the question that ends the turn, in
+    /// full. Its `recap` is never read.
+    #[serde(deserialize_with = "lenient::text")]
+    pub ask: Option<String>,
+    /// Desktop's `wrap_up`: the answers offered as buttons, and the app's own actions
+    /// ([`Choice::action`]), which are not answers.
+    #[serde(deserialize_with = "lenient::list")]
+    pub actions: Option<Vec<Choice>>,
+    /// Desktop's `update_plan` ([`super::desktop::UPDATE_PLAN`]): the whole plan.
+    #[serde(deserialize_with = "lenient::list")]
+    pub items: Option<Vec<PlanItem>>,
+    /// Desktop's `update_plan`: complete the step in progress and start the next.
+    #[serde(deserialize_with = "lenient::flag")]
+    pub advance: Option<bool>,
+    /// Desktop's `update_plan`: steps completed, by 1-based position.
+    #[serde(deserialize_with = "lenient::position_list")]
+    pub done: Option<Vec<u32>>,
+    /// Desktop's `update_plan`: the step started, by 1-based position.
+    #[serde(deserialize_with = "lenient::position")]
+    pub start: Option<u32>,
     /// `Bash`.
     #[serde(deserialize_with = "lenient::first_line")]
     pub command: Option<String>,
@@ -143,4 +195,149 @@ pub struct ToolInput {
     /// it is sent. Their prompt and background are never read.
     #[serde(deserialize_with = "lenient::text")]
     pub title: Option<String>,
+}
+
+/// One question of an `AskUserQuestion` call.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AskedQuestion {
+    /// The question, in full.
+    #[serde(deserialize_with = "lenient::text")]
+    pub question: Option<String>,
+    /// Whether several options may be chosen.
+    #[serde(rename = "multiSelect", deserialize_with = "lenient::flag")]
+    pub multi_select: Option<bool>,
+    /// The options offered.
+    #[serde(deserialize_with = "lenient::list")]
+    pub options: Option<Vec<Choice>>,
+}
+
+/// One step of Desktop's `update_plan`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PlanItem {
+    /// What the step does, in full.
+    #[serde(deserialize_with = "lenient::text")]
+    pub content: Option<String>,
+    /// `pending`, `in_progress` or `completed`.
+    #[serde(deserialize_with = "lenient::text")]
+    pub status: Option<String>,
+}
+
+/// One option of a question: a label and an optional description, in full.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    /// The option's label.
+    #[serde(deserialize_with = "lenient::text")]
+    pub label: Option<String>,
+    /// Desktop's `wrap_up`: the app action a button runs (`commit`, `create_pr`, …). Such a
+    /// button is the app's, not a reply the agent offered.
+    #[serde(deserialize_with = "lenient::text")]
+    pub action: Option<String>,
+    /// What the option means.
+    #[serde(deserialize_with = "lenient::text")]
+    pub description: Option<String>,
+}
+
+/// An MCP form's schema (`Elicitation`'s `requested_schema`): its fields, in order, for their
+/// titles and choices. Nothing else of it is read.
+#[derive(Debug, Default)]
+pub struct FormSchema {
+    /// The form's fields: each name with its title and choices.
+    pub fields: Vec<(String, FormField)>,
+}
+
+/// One field of an MCP form.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct FormField {
+    /// The field's title.
+    #[serde(deserialize_with = "lenient::text")]
+    pub title: Option<String>,
+    /// The field's choices, when it offers some.
+    #[serde(rename = "enum", deserialize_with = "lenient::text_list")]
+    pub choices: Option<Vec<String>>,
+}
+
+impl<'de> Deserialize<'de> for FormSchema {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The schema object: only `properties` is read.
+        #[derive(Deserialize)]
+        struct Schema {
+            #[serde(default, deserialize_with = "lenient::object")]
+            properties: Option<Fields>,
+        }
+        Schema::deserialize(deserializer).map(|schema| Self {
+            fields: schema.properties.map(|fields| fields.0).unwrap_or_default(),
+        })
+    }
+}
+
+/// A form's `properties` object, in order: each field read leniently, one of another type
+/// skipped.
+struct Fields(Vec<(String, FormField)>);
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FieldsVisitor {
+            type Value = Fields;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Fields, A::Error> {
+                let mut fields = Vec::new();
+                while let Some(name) = map.next_key::<String>()? {
+                    let field: Field = map.next_value()?;
+                    if let Some(field) = field.0 {
+                        fields.push((name, field));
+                    }
+                }
+                Ok(Fields(fields))
+            }
+        }
+
+        /// One field, or `None` when it is not an object.
+        struct Field(Option<FormField>);
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                lenient::object(deserializer).map(Self)
+            }
+        }
+
+        deserializer.deserialize_map(FieldsVisitor)
+    }
+}
+
+/// Reads a tool input: its fields leniently ([`lenient::object`]), and the [`digest`] of its
+/// exact text. Anything other than an object reads as absent.
+fn tool_input<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ToolInput>, D::Error> {
+    let raw = <&RawValue>::deserialize(deserializer)?;
+    let text = raw.get();
+    let mut fields = serde_json::Deserializer::from_str(text);
+    let Ok(Some(mut input)) = lenient::object::<_, ToolInput>(&mut fields) else {
+        return Ok(None);
+    };
+    input.digest = Some(digest(text.as_bytes()));
+    Ok(Some(input))
+}
+
+/// The input digest: the first [`INPUT_DIGEST_HEX`] lowercase hex digits of the SHA-256 of
+/// `bytes`.
+pub fn digest(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(INPUT_DIGEST_HEX);
+    for byte in hash.iter().take(INPUT_DIGEST_HEX / 2) {
+        hex.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        hex.push(char::from_digit(u32::from(byte & 0xf), 16).unwrap_or('0'));
+    }
+    hex
 }

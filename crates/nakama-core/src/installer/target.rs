@@ -243,13 +243,33 @@ pub enum Finding {
     /// (a disk image, App Translocation), so repair left it. Hooks do nothing until Nakama runs
     /// from its installed place, or a Connect points them here.
     TemporaryLocation { target: TargetId, helper: PathBuf },
+    /// Every Claude Code that reads the settings now has this hook, and Nakama has not installed
+    /// it (a newer Claude Code, or one Nakama took out for an older one). A repair adds no hook
+    /// on its own (INS-8): a Connect, which the user reviews, does.
+    Available { target: TargetId, entry: String },
+    /// Every Claude Code that reads the settings runs hooks in exec form (Q35), but Nakama's are
+    /// shell command lines. A Connect, which the user reviews, rewrites them.
+    NewForm { target: TargetId },
+    /// Nakama took this hook out on its own: a Claude Code that reads the settings is too old for
+    /// it. It comes back through a Connect once every reader has it ([`Finding::Available`]).
+    Retired { target: TargetId, entry: String },
+    /// Nothing of Nakama's is left in the file although it is connected: no session reports. A
+    /// Connect puts the hooks back; a Disconnect forgets them.
+    NoHooks { target: TargetId },
 }
 
 impl Finding {
-    /// Whether it leaves the integration short of working, so it needs the user's attention.
+    /// Whether it leaves the integration short of working, or waiting on a change the user
+    /// reviews, so it needs the user's attention.
     #[must_use]
     pub fn needs_attention(&self) -> bool {
-        matches!(self, Self::TemporaryLocation { .. })
+        matches!(
+            self,
+            Self::TemporaryLocation { .. }
+                | Self::Available { .. }
+                | Self::NewForm { .. }
+                | Self::NoHooks { .. }
+        )
     }
 }
 

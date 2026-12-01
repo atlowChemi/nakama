@@ -1,5 +1,6 @@
 {
   "body": {
+    "input_digest": "3b0f4f825b8221f33cd26e1727eae113",
     "kind": "tool.started",
     "summary": "cargo test -p parser …",
     "tool_name": "Bash",

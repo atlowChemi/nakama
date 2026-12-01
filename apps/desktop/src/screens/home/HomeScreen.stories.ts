@@ -172,6 +172,9 @@ export const WithNotice: Story = {
 /** Connected, but Nakama's hooks are out of date. */
 export const NeedsAttention: Story = { args: { connection: 'attention' } };
 
+/** Connected and current, but Claude Code's new sessions send nothing (Q40). */
+export const NotReporting: Story = { args: { connection: 'quiet' } };
+
 /** Empty: Claude Code is not connected, so Home offers Connect. */
 export const NothingConnected: Story = {
   args: { connection: 'none' },

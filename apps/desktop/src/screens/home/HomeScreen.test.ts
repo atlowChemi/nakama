@@ -158,7 +158,17 @@ describe('HomeScreen header and counts', () => {
           attention: {
             request: { type: 'permission', tool_name: 'Bash', summary: 'rm -r dist' },
             since: agoUs(0),
+            agent_id: null,
+            mcp_server: null,
           },
+          attentions: [
+            {
+              request: { type: 'permission', tool_name: 'Bash', summary: 'rm -r dist' },
+              since: agoUs(0),
+              agent_id: null,
+              mcp_server: null,
+            },
+          ],
           last_event_at: agoUs(0),
         }),
       ],

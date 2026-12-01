@@ -54,7 +54,7 @@ use nakama_core::launcher::{Launcher, LauncherKind};
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
 use nakama_core::store::{FolderMemory, Store, StoreError};
 use nakama_core::worktree::{Look, Resolution, Worktrees};
-use nakama_schema::{AttentionRequest, EventKind, ReportingTool, SessionKey, Timestamp};
+use nakama_schema::{AttentionRequest, EventKind, Plan, ReportingTool, SessionKey, Timestamp};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -98,13 +98,31 @@ pub struct RunningTool {
     pub since: Timestamp,
 }
 
-/// Why a session needs the user, and since when (PRD 03 FR-13).
+/// Why a session needs the user, and since when (PRD 03 FR-13): one wait. Its kind is the
+/// request's `type`: a permission (tool and one-line summary) or a question (the ask, its options
+/// and where it came from).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct Attention {
     /// The permission (tool and summary) or question (with options) the session waits on.
     pub request: AttentionRequest,
     /// When the session started waiting, in microseconds since 1970.
     pub since: Timestamp,
+    /// The sub-agent that waits, by the agent's id for it; `null` for the session's main agent.
+    /// A sub-agent can wait after the main agent's turn ended.
+    pub agent_id: Option<String>,
+    /// The MCP server whose form waits, for a question from one (`mcp_elicitation`).
+    pub mcp_server: Option<String>,
+}
+
+impl From<&nakama_core::reducer::Attention> for Attention {
+    fn from(attention: &nakama_core::reducer::Attention) -> Self {
+        Self {
+            request: attention.request.clone(),
+            since: attention.since(),
+            agent_id: attention.agent_id.clone(),
+            mcp_server: attention.mcp_server.clone(),
+        }
+    }
 }
 
 /// Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
@@ -221,11 +239,18 @@ pub struct SessionSummary {
     pub parent: Option<SessionKey>,
     /// The newest tool call, while it runs. Never set on an Ended session.
     pub running_tool: Option<RunningTool>,
-    /// Why the session needs the user. Set exactly while the status is Needs you.
+    /// Why the session needs the user: the wait it has waited on longest. Set exactly while the
+    /// status is Needs you.
     pub attention: Option<Attention>,
+    /// Every wait the session needs the user for, oldest first: at most one for the main agent
+    /// and one for each sub-agent. Empty unless the status is Needs you; `attention` is the first.
+    pub attentions: Vec<Attention>,
     /// The error of the last turn, if it failed and nothing ran since. Never set on an Ended
     /// session.
     pub error: Option<TurnError>,
+    /// The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
+    /// one.
+    pub plan: Option<Plan>,
     /// Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
     /// while the status is Ended, and only when the agent gave a reason.
     pub end_reason: Option<String>,
@@ -261,10 +286,9 @@ impl From<&SessionState> for SessionSummary {
                 summary: tool.summary.clone(),
                 since: tool.since(),
             }),
-            attention: state.attention().map(|attention| Attention {
-                request: attention.request.clone(),
-                since: attention.since(),
-            }),
+            attention: state.attention().as_ref().map(Attention::from),
+            attentions: state.attentions().iter().map(Attention::from).collect(),
+            plan: facts.current_plan(),
             error: state.error().map(|error| TurnError {
                 message: error.message.clone(),
                 at: error.at,
@@ -1034,6 +1058,19 @@ impl SessionReader {
         // a folder's answer can arrive, and send them again when it does.
         self.report_seen(states.clone());
         refresh_worktrees(&states, &self.places);
+        let ignore = self.ignore.matcher();
+        Ok(states
+            .iter()
+            .filter_map(|state| SessionSummary::visible(state, &self.places, &ignore))
+            .collect())
+    }
+
+    /// Every visible session, most recently active first, as far as the folders have resolved, for
+    /// readers inside the app (the menu bar count). Unlike [`Self::list`], it does not hand the
+    /// sessions to the change events or queue their worktrees for a re-read; like any summary, it
+    /// asks once about a folder never looked at.
+    pub async fn visible_summaries(&self) -> Result<Vec<SessionSummary>, SessionsError> {
+        let states = self.states().await?;
         let ignore = self.ignore.matcher();
         Ok(states
             .iter()

@@ -10,6 +10,9 @@ use nakama_schema::{
 
 use super::{SessionState, Status, reduce, replay};
 
+mod attention;
+mod desktop;
+
 fn key() -> SessionKey {
     SessionKey {
         source: Source::ClaudeCode,
@@ -54,6 +57,7 @@ fn tool_started(id: Option<&str>) -> EventBody {
         tool_use_id: id.map(str::to_owned),
         tool_name: "Bash".to_owned(),
         summary: Some("cargo test".to_owned()),
+        ..Default::default()
     })
 }
 
@@ -63,6 +67,7 @@ fn tool_finished(id: Option<&str>) -> EventBody {
         tool_name: "Bash".to_owned(),
         outcome: ToolOutcome::Succeeded,
         child_session: None,
+        ..Default::default()
     })
 }
 
@@ -74,6 +79,11 @@ fn permission(id: Option<&str>) -> EventBody {
             summary: Some("rm -rf target".to_owned()),
             message: None,
         },
+        prompt_id: None,
+        agent_id: None,
+        input_digest: None,
+        mcp_server: None,
+        reminder: false,
     })
 }
 
@@ -95,6 +105,11 @@ fn question(origin: QuestionOrigin, id: Option<&str>) -> EventBody {
             ],
             multi_select: false,
         },
+        prompt_id: None,
+        agent_id: None,
+        input_digest: None,
+        mcp_server: None,
+        reminder: false,
     })
 }
 
@@ -105,6 +120,7 @@ fn end_of_turn_question() -> EventBody {
 fn resolved(id: Option<&str>) -> EventBody {
     EventBody::AttentionResolved(AttentionResolved {
         tool_use_id: id.map(str::to_owned),
+        ..Default::default()
     })
 }
 
@@ -933,6 +949,12 @@ struct Trace<'r> {
     rng: &'r mut Rng,
     now: u64,
     calls: usize,
+    /// Counts the prompts, for their ids.
+    prompts: usize,
+    /// Counts the sub-agents, for their ids.
+    agents: usize,
+    /// A sub-agent's permission is still open: it outlives the main agent's turns (Q48).
+    open_subagent: bool,
     /// Counts the processes: each `session.started` starts one, possibly in another folder.
     process: usize,
     events: Vec<SessionEvent>,
@@ -964,11 +986,147 @@ impl Trace<'_> {
         format!("call-{}", self.calls)
     }
 
+    fn prompt_id(&self) -> Option<String> {
+        (self.prompts > 0).then(|| format!("prompt-{}", self.prompts))
+    }
+
+    /// `tool.started` as the helper sends it: with the prompt, the agent and the input digest.
+    fn started(&self, id: &str, agent: Option<&str>, digest: &str) -> EventBody {
+        EventBody::ToolStarted(ToolStarted {
+            tool_use_id: Some(id.to_owned()),
+            tool_name: "Bash".to_owned(),
+            summary: None,
+            prompt_id: self.prompt_id(),
+            agent_id: agent.map(str::to_owned),
+            input_digest: Some(digest.to_owned()),
+        })
+    }
+
+    fn finished(id: &str, agent: Option<&str>) -> EventBody {
+        EventBody::ToolFinished(ToolFinished {
+            tool_use_id: Some(id.to_owned()),
+            tool_name: "Bash".to_owned(),
+            agent_id: agent.map(str::to_owned),
+            ..ToolFinished::default()
+        })
+    }
+
+    /// `PermissionRequest` as the helper sends it: no call id.
+    fn asks(&self, request: AttentionRequest, agent: Option<&str>, digest: &str) -> EventBody {
+        EventBody::AttentionRequested(AttentionRequested {
+            prompt_id: self.prompt_id(),
+            agent_id: agent.map(str::to_owned),
+            input_digest: Some(digest.to_owned()),
+            ..AttentionRequested::new(request)
+        })
+    }
+
+    fn bash_permission() -> AttentionRequest {
+        AttentionRequest::Permission {
+            tool_name: Some("Bash".to_owned()),
+            summary: None,
+            message: None,
+        }
+    }
+
+    /// A background sub-agent's call that asks for permission after the main turn ended; left
+    /// open sometimes.
+    fn subagent(&mut self) {
+        self.agents += 1;
+        let agent_id = format!("agent-{}", self.agents);
+        let agent = Some(agent_id.as_str());
+        let id = self.new_call();
+        let digest = format!("digest-{id}");
+        if self.rng.below(2) == 0 {
+            self.push(self.started(&id, agent, &digest));
+            self.push(self.asks(Self::bash_permission(), agent, &digest));
+        } else {
+            self.push(self.asks(Self::bash_permission(), agent, &digest));
+            self.push(self.started(&id, agent, &digest));
+        }
+        if self.rng.below(3) == 0 {
+            self.open_subagent = true;
+        } else {
+            // Its activity after the main turn ended reads as Working (Q48) until Claude Code's
+            // `<task-notification>` turn, or the user's next one.
+            self.expected = Some(Status::Working);
+            if self.rng.below(2) == 0 {
+                self.push(Self::finished(&id, agent));
+            }
+            self.push(EventBody::SessionUpdated(SessionUpdated {
+                subagent: Some(SubagentActivity {
+                    agent_id: agent_id.clone(),
+                    agent_type: Some("general-purpose".to_owned()),
+                    state: SubagentState::Stopped,
+                }),
+                ..SessionUpdated::default()
+            }));
+        }
+    }
+
     /// One tool call, sometimes asking for permission or asking a question.
     fn tool_call(&mut self) {
         let id = self.new_call();
+        let digest = format!("digest-{id}");
+        let call = id.clone();
         let id = Some(id.as_str());
-        match self.rng.below(6) {
+        match self.rng.below(9) {
+            6 => {
+                // `PermissionRequest` tied to its call by digest, sometimes with its reminder,
+                // and sometimes stamped before its async `PreToolUse`.
+                if self.rng.below(2) == 0 {
+                    self.push(self.started(&call, None, &digest));
+                    self.push(self.asks(Self::bash_permission(), None, &digest));
+                } else {
+                    self.push(self.asks(Self::bash_permission(), None, &digest));
+                    self.push(self.started(&call, None, &digest));
+                }
+                if self.rng.below(2) == 0 {
+                    let mut reminder = AttentionRequested::new(AttentionRequest::Permission {
+                        tool_name: None,
+                        summary: None,
+                        message: Some("Claude needs your permission".to_owned()),
+                    });
+                    reminder.prompt_id = self.prompt_id();
+                    reminder.reminder = true;
+                    self.push(EventBody::AttentionRequested(reminder));
+                }
+                self.push(Self::finished(&call, None));
+            }
+            7 => {
+                // `AskUserQuestion`: the question from `PreToolUse` and from `PermissionRequest`.
+                let EventBody::AttentionRequested(mut asked) =
+                    question(QuestionOrigin::AskUserQuestion, id)
+                else {
+                    unreachable!();
+                };
+                asked.prompt_id = self.prompt_id();
+                asked.input_digest = Some(digest.clone());
+                self.push(EventBody::AttentionRequested(asked.clone()));
+                asked.tool_use_id = None;
+                self.push(EventBody::AttentionRequested(asked));
+                self.push(Self::finished(&call, None));
+            }
+            8 => {
+                // An MCP tool asks for permission, then its server shows a form.
+                self.push(self.started(&call, None, &digest));
+                self.push(self.asks(Self::bash_permission(), None, &digest));
+                let mut form = AttentionRequested::new(AttentionRequest::Question {
+                    origin: QuestionOrigin::McpElicitation,
+                    question: "Pick one".to_owned(),
+                    options: Vec::new(),
+                    multi_select: false,
+                });
+                form.prompt_id = self.prompt_id();
+                form.mcp_server = Some("server".to_owned());
+                self.push(EventBody::AttentionRequested(form));
+                self.push(EventBody::AttentionResolved(AttentionResolved {
+                    prompt_id: self.prompt_id(),
+                    mcp_server: Some("server".to_owned()),
+                    ..AttentionResolved::default()
+                }));
+                self.push(Self::finished(&call, None));
+            }
             0 | 1 => {
                 self.push(tool_started(id));
                 self.push(tool_finished(id));
@@ -1006,7 +1164,11 @@ impl Trace<'_> {
     }
 
     fn turn(&mut self) {
-        self.push(prompt());
+        self.prompts += 1;
+        self.push(EventBody::TurnStarted(TurnStarted {
+            prompt_id: self.prompt_id(),
+            ..TurnStarted::default()
+        }));
         for _ in 0..self.rng.below(4) {
             self.tool_call();
         }
@@ -1016,10 +1178,35 @@ impl Trace<'_> {
                 ..SessionUpdated::default()
             }));
         }
+        // Desktop's plan, then changes to its progress (HKH-4).
+        match self.rng.below(4) {
+            0 => self.push(EventBody::SessionUpdated(SessionUpdated {
+                plan: Some(Plan {
+                    steps: (0..3)
+                        .map(|n| PlanStep {
+                            content: format!("step {n}"),
+                            status: PlanStepStatus::Pending,
+                        })
+                        .collect(),
+                }),
+                ..SessionUpdated::default()
+            })),
+            1 => self.push(EventBody::SessionUpdated(SessionUpdated {
+                plan_change: Some(nakama_schema::PlanChange {
+                    advance: true,
+                    ..nakama_schema::PlanChange::default()
+                }),
+                ..SessionUpdated::default()
+            })),
+            _ => {}
+        }
         match self.rng.below(10) {
             0..=4 => {
                 self.push(turn_finished());
                 self.expected = Some(Status::Idle);
+                if self.rng.below(3) == 0 {
+                    self.subagent();
+                }
             }
             5 | 6 => {
                 self.push(tool_started(Some("wrap")));
@@ -1047,6 +1234,9 @@ impl Trace<'_> {
             rng,
             now: 0,
             calls: 0,
+            prompts: 0,
+            agents: 0,
+            open_subagent: false,
             process: 0,
             events: Vec::new(),
             expected: None,
@@ -1061,10 +1251,15 @@ impl Trace<'_> {
         if trace.rng.below(4) == 0 {
             trace.push(session_ended());
             trace.expected = Some(Status::Ended);
+            trace.open_subagent = false;
             if trace.rng.below(2) == 0 {
                 trace.push(session_started());
                 trace.turn();
             }
+        }
+        // A sub-agent's open permission outlives every later main-agent turn.
+        if trace.open_subagent && trace.expected != Some(Status::Ended) {
+            trace.expected = Some(Status::NeedsYou);
         }
         (trace.events, trace.expected)
     }
@@ -1075,13 +1270,22 @@ impl Trace<'_> {
 fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
     (
         state.status(),
-        state.attention(),
+        state.attentions(),
         state.error(),
         state.running_tool(),
         state.facts(),
+        state.facts().current_plan(),
         state.first_event_at(),
         state.last_event_at(),
     )
+}
+
+/// The state as the store keeps it, without [`SessionState::status_since`], which depends on the
+/// arrival order: a rebuild from the stored events must give the stored state (FR-6, Q32).
+fn stored_form(state: &SessionState) -> serde_json::Value {
+    let mut value = serde_json::to_value(state).expect("serializes");
+    value["status_since"] = serde_json::Value::Null;
+    value
 }
 
 /// FR-12 and FR-6: delivering a well-formed trace shuffled, with some events delivered twice,
@@ -1113,7 +1317,9 @@ fn delivery_order_does_not_change_the_state() {
             delivery.swap(i, rng.below(i + 1));
         }
         let shuffled = run(&delivery);
-        if observable(&shuffled) != observable(&in_order) {
+        if observable(&shuffled) != observable(&in_order)
+            || stored_form(&shuffled) != stored_form(&in_order)
+        {
             if failures.is_empty() {
                 first = format!(
                     "case {case}: in order {:?}, shuffled {:?}\nevents {events:#?}\ndelivered {delivery:#?}",
@@ -1319,6 +1525,7 @@ fn a_starting_call_records_the_session_it_started() {
                     host_session_id: HOST.to_owned(),
                     title: Some(title.to_owned()),
                 }),
+                ..Default::default()
             }),
         )
     };

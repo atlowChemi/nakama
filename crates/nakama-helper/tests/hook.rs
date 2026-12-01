@@ -460,8 +460,9 @@ fn an_unmapped_hook_exits_silently_without_sending() {
     let socket = dir.socket();
     let listener = UnixListener::bind(&socket).unwrap();
     for hook in [
-        "Elicitation",
+        // No `mcp_server_name`, `agent_id` or `notification_type` in the payload.
         "ElicitationResult",
+        "Notification",
         "PostToolBatch",
         "PreCompact",
         "PostCompact",
@@ -631,7 +632,54 @@ fn permission_request_prints_no_decision_on_every_path() {
         assert!(output.stderr.is_empty());
         assert!(elapsed < STUCK_SOCKET_BUDGET, "took {elapsed:?}");
     }
-    // Not mapped yet (HKH-3): nothing is sent.
+    // Only the readable payload sent to the listening socket was sent (HKH-3): a permission
+    // tied to its call by digest. The socket never reads, so the event is not checked here.
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_ok(), "the valid payload connects");
+    assert_no_connection(&listener);
+}
+
+#[test]
+fn a_permission_request_sends_its_attention_and_still_prints_no_decision() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    let payload = std::fs::read(fixtures.join("PermissionRequest-Bash.json")).unwrap();
+    let received = reading_listener(&socket);
+    let (output, _) = run(
+        delivering(helper(
+            &["hook", "PermissionRequest"],
+            &dir.0,
+            Some(&socket),
+        )),
+        &payload,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"{}");
+    assert!(output.stderr.is_empty());
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+    let event = single_event(&bytes);
+    let nakama_schema::EventBody::AttentionRequested(body) = event.body else {
+        panic!("{event:?}");
+    };
+    assert!(body.input_digest.is_some());
+}
+
+#[test]
+fn claude_desktops_mcp_forms_send_nothing() {
+    // Claude Desktop declines every MCP form itself (spec question Q47).
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    for hook in ["Elicitation", "ElicitationResult"] {
+        let payload = std::fs::read(fixtures.join(format!("{hook}.json"))).unwrap();
+        let mut command = helper(&["hook", hook], &dir.0, Some(&socket));
+        command.env("CLAUDE_CODE_ENTRYPOINT", "claude-desktop");
+        let (output, _) = run(command, &payload);
+        assert_silent_success(&output);
+    }
     assert_no_connection(&listener);
 }
 
@@ -649,6 +697,23 @@ fn every_mapped_hook_is_silent_and_sends_its_event() {
         ("Stop", "Stop", "turn.finished"),
         ("StopFailure", "StopFailure", "turn.failed"),
         ("SessionEnd", "SessionEnd", "session.ended"),
+        (
+            "PreToolUse-AskUserQuestion",
+            "PreToolUse",
+            "attention.requested",
+        ),
+        (
+            "Notification-permission_prompt",
+            "Notification",
+            "attention.requested",
+        ),
+        ("Elicitation", "Elicitation", "attention.requested"),
+        (
+            "ElicitationResult",
+            "ElicitationResult",
+            "attention.resolved",
+        ),
+        ("SubagentStop", "SubagentStop", "session.updated"),
     ] {
         let payload = std::fs::read(fixtures.join(format!("{fixture}.json"))).unwrap();
         let received = reading_listener(&socket);
@@ -1087,4 +1152,35 @@ fn an_orphaned_tool_started_from_a_session_never_gets_its_inbox() {
     assert_eq!(event.host_session_id, None);
     assert_eq!(event.project_dir, None);
     assert_eq!(event.pid, Some(1));
+}
+
+#[test]
+fn a_hook_is_stamped_when_it_starts_not_when_its_payload_arrives() {
+    // An async hook's stdin can take seconds. The backend orders `PreToolUse` and the waited-for
+    // `PermissionRequest` by their stamps, so a late payload must not move its stamp, or a
+    // `wrap_up` question could be stamped after the turn's `Stop`.
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let received = reading_listener(&socket);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    let payload = std::fs::read(fixtures.join("PreToolUse-Bash.json")).unwrap();
+    // A first run of a new binary is slow to start on macOS.
+    warm_up();
+    let _guard = one_helper_at_a_time();
+    let mut child = delivering(helper(&["hook", "PreToolUse"], &dir.0, Some(&socket)))
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let written = nakama_schema::Timestamp::now();
+    let mut pipe = child.stdin.take().unwrap();
+    pipe.write_all(&payload).unwrap();
+    drop(pipe);
+    let output = child.wait_with_output().unwrap();
+    assert_silent_success(&output);
+    let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+    let late = written.as_micros() - event.timestamp.as_micros().min(written.as_micros());
+    assert!(
+        late >= 300_000,
+        "stamped {late} µs before the payload arrived; want about 400 ms"
+    );
 }

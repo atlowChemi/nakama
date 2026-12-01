@@ -96,8 +96,40 @@
       ]
     },
     "AttentionRequested": {
-      "description": "Body of `attention.requested`.",
+      "description": "Body of `attention.requested`.\n\nThe backend keeps one attention per tool call (spec question Q4). A hook that cannot name its\ncall (Claude Code's `PermissionRequest`) sends the call's `prompt_id`, `agent_id` and\n`input_digest` instead, and the backend ties it to the `tool.started` with the same values,\nwhichever of the two arrives first.",
       "properties": {
+        "agent_id": {
+          "description": "The sub-agent that is waiting; absent for the session's main agent. A sub-agent's wait\noutlives the main agent's turn: only its own call's events, or the sub-agent stopping,\nclose it (spec question Q48).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_digest": {
+          "description": "The digest of the call's input (`input_digest`), when `tool_use_id` is\nunknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mcp_server": {
+          "description": "The MCP server whose dialog is waiting (`McpElicitation`). Its\n`attention.resolved` names the same server and prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_id": {
+          "description": "The agent's id for the prompt the wait belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reminder": {
+          "description": "A reminder that a wait is still open (Claude Code's `Notification` `permission_prompt`,\n6 s later), which names no call: it belongs to the newest wait of the same prompt, and\nopens one only when there is none.",
+          "type": "boolean"
+        },
         "request": {
           "$ref": "#/$defs/AttentionRequest",
           "description": "What the session is waiting for."
@@ -116,8 +148,22 @@
       "type": "object"
     },
     "AttentionResolved": {
-      "description": "Body of `attention.resolved`.",
+      "description": "Body of `attention.resolved`.\n\nIt settles the attention of its tool call, or else the dialog of its MCP server in its prompt;\nwith neither, every open attention.",
       "properties": {
+        "mcp_server": {
+          "description": "The MCP server whose dialog was settled (`ElicitationResult`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_id": {
+          "description": "The agent's id for the prompt the settled wait belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "tool_use_id": {
           "description": "The tool call whose attention was settled, when known.",
           "type": [
@@ -326,6 +372,34 @@
       "required": [
         "steps"
       ],
+      "type": "object"
+    },
+    "PlanChange": {
+      "description": "A change to a `Plan`'s progress that names steps by position, applied in this order: the\n`done` steps are completed, then `advance`, then `start`. A position past the plan's end is\nignored.",
+      "properties": {
+        "advance": {
+          "description": "Completes the first step in progress and starts the next pending one.",
+          "type": "boolean"
+        },
+        "done": {
+          "description": "Steps to complete, by 1-based position.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "start": {
+          "description": "A step to start, by 1-based position.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "PlanStep": {
@@ -650,6 +724,17 @@
           ],
           "description": "The agent's current plan, replacing any earlier one (PRD 04 FR-9)."
         },
+        "plan_change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A change to the current plan's progress, applied to the newest `plan` before it (Claude\nDesktop's `update_plan` with `advance`, `done` or `start`)."
+        },
         "subagent": {
           "anyOf": [
             {
@@ -742,6 +827,13 @@
     "ToolFinished": {
       "description": "Body of `tool.finished`.",
       "properties": {
+        "agent_id": {
+          "description": "The sub-agent that made the call; absent for the session's main agent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "child_session": {
           "anyOf": [
             {
@@ -793,6 +885,27 @@
     "ToolStarted": {
       "description": "Body of `tool.started`.",
       "properties": {
+        "agent_id": {
+          "description": "The sub-agent that made the call; absent for the session's main agent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_digest": {
+          "description": "A digest of the call's input exactly as the agent sent it (`INPUT_DIGEST_HEX` hex\ndigits). Never the input itself: it only tells whether two hooks describe the same call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_id": {
+          "description": "The agent's id for the prompt the call belongs to (`prompt_id`). With\n`agent_id`, the tool name and `input_digest`, it ties a permission prompt that cannot name\nits call to it (`AttentionRequested`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "summary": {
           "description": "A one-line summary of the call (the first line of a command, a file path), in full.",
           "type": [
@@ -873,6 +986,10 @@
             "string",
             "null"
           ]
+        },
+        "task_notification": {
+          "description": "The prompt is the agent's own report that background work finished (Claude Code's\n`<task-notification>`), not the user's: it starts a turn, but answers no question that\nended the previous one (spec question Q48).",
+          "type": "boolean"
         },
         "title": {
           "description": "The session's title (`session_title`), if set.",

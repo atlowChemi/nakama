@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use nakama_schema::{EventBody, SessionEvent, Timestamp};
+use nakama_schema::{EventBody, SessionEvent, SessionKey, Timestamp};
 use rusqlite::Connection;
 
 use super::StoreError;
@@ -31,6 +31,15 @@ pub trait Intake: std::fmt::Debug {
     fn ignores_folders(&self, folders: &[&str]) -> bool {
         let _ = folders;
         false
+    }
+
+    /// When process `pid`, which an event seen at `seen_at` reported, started: recorded with the
+    /// session's launch so liveness can tell later whether the PID still belongs to the same
+    /// process ([`crate::liveness`]). `None` when unknown, or when the process now holding the PID
+    /// started after `seen_at` (it is another process). Asked with [`Intake::launcher`].
+    fn process_started(&mut self, pid: u32, seen_at: Timestamp) -> Option<Timestamp> {
+        let _ = (pid, seen_at);
+        None
     }
 
     /// Whether a session launched by `launcher` is ignored: its event is then dropped.
@@ -64,6 +73,7 @@ pub(super) fn launch(
         _ => Some(Launch {
             pid,
             launcher: intake.launcher(pid, event.timestamp),
+            started: intake.process_started(pid, event.timestamp),
         }),
     }
 }
@@ -107,6 +117,29 @@ impl super::Store {
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
         rows.map(|state| Ok(serde_json::from_str(&state?)?))
             .collect()
+    }
+
+    /// The keys of every session not Ended that has a PID, for liveness to check at startup
+    /// ([`crate::liveness`]).
+    ///
+    /// # Errors
+    ///
+    /// On a database error.
+    pub fn open_with_pid(&self) -> Result<Vec<SessionKey>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT source, session_id FROM sessions WHERE status != 'ended' AND pid IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let (source, id) = row?;
+            if let Some(source) = super::source_from_name(&source) {
+                keys.push(SessionKey { source, id });
+            }
+        }
+        Ok(keys)
     }
 }
 

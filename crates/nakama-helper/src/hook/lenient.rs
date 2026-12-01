@@ -29,13 +29,82 @@ pub fn first_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<S
     deserializer.deserialize_any(Text(Shape::FirstLine))
 }
 
-/// The prompt preview: the text after any leading app-injected blocks
-/// ([`strip_leading_blocks`]), cut to [`PROMPT_PREVIEW_CHARS`]. A prompt made only of such blocks
-/// has no preview, so Home falls back to its next title source.
-pub fn prompt_preview<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    deserializer.deserialize_any(Text(Shape::Prompt(PROMPT_PREVIEW_CHARS)))
+/// What the helper keeps of a prompt: its preview, and whether it is Claude Code's own report of
+/// finished background work.
+#[derive(Debug, Default)]
+pub struct Prompt {
+    /// The preview: the text after any leading app-injected blocks ([`strip_leading_blocks`]),
+    /// cut to [`PROMPT_PREVIEW_CHARS`]. A prompt made only of such blocks has no preview, so Home
+    /// falls back to its next title source.
+    pub preview: Option<String>,
+    /// The prompt begins with [`TASK_NOTIFICATION`].
+    pub task_notification: bool,
+}
+
+/// How Claude Code's prompt reporting a finished background task begins (HKH-P1b).
+pub const TASK_NOTIFICATION: &str = "<task-notification>";
+
+/// A prompt, read into a [`Prompt`] without keeping the rest of it; anything but text is
+/// absent.
+pub fn prompt<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Prompt>, D::Error> {
+    deserializer.deserialize_any(PromptText)
+}
+
+/// Reads a [`Prompt`].
+#[derive(Debug)]
+struct PromptText;
+
+impl<'de> Visitor<'de> for PromptText {
+    type Value = Option<Prompt>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Some(Prompt {
+            preview: Shape::Prompt(PROMPT_PREVIEW_CHARS).apply(value),
+            task_notification: value
+                .trim_start_matches(is_space)
+                .starts_with(TASK_NOTIFICATION),
+        }))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        skip_seq(seq).map(|()| None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        skip_map(map).map(|()| None)
+    }
 }
 
 /// The last message preview: the text cut to [`LAST_MESSAGE_PREVIEW_CHARS`].
@@ -63,6 +132,37 @@ where
     T: Deserialize<'de>,
 {
     deserializer.deserialize_any(Object(PhantomData))
+}
+
+/// A JSON array of objects, each read as `T`; elements of another type are skipped, and anything
+/// other than an array reads as absent.
+pub fn list<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    deserializer.deserialize_any(List(PhantomData::<ObjectElement<T>>))
+}
+
+/// A JSON array of strings, each in full; elements of another type and blank ones are skipped,
+/// and anything other than an array reads as absent.
+pub fn text_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    deserializer.deserialize_any(List(PhantomData::<TextElement>))
+}
+
+/// A non-negative whole number that fits a `u32`; anything else reads as absent.
+pub fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    deserializer.deserialize_any(Position)
+}
+
+/// A JSON array of [`position`]s; other elements are skipped, and anything other than an array
+/// reads as absent.
+pub fn position_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<u32>>, D::Error> {
+    deserializer.deserialize_any(List(PhantomData::<PositionElement>))
 }
 
 /// `text` without the blocks an app or another session injects ahead of the user's words, such as
@@ -316,6 +416,169 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
     }
 }
 
+/// One element of a [`list`]: an object read as `T`, or `None`.
+struct ObjectElement<T>(Option<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectElement<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        object(deserializer).map(Self)
+    }
+}
+
+/// One element of a [`text_list`]: text in full, or `None`.
+struct TextElement(Option<String>);
+
+impl<'de> Deserialize<'de> for TextElement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        text(deserializer).map(Self)
+    }
+}
+
+/// One element of a [`position_list`].
+struct PositionElement(Option<u32>);
+
+impl<'de> Deserialize<'de> for PositionElement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        position(deserializer).map(Self)
+    }
+}
+
+impl Element for PositionElement {
+    type Value = u32;
+    fn into_value(self) -> Option<u32> {
+        self.0
+    }
+}
+
+/// Reads a [`position`]; any other value reads as `None`.
+#[derive(Debug)]
+struct Position;
+
+impl<'de> Visitor<'de> for Position {
+    type Value = Option<u32>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(u32::try_from(value).ok())
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(u32::try_from(value).ok())
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        skip_seq(seq).map(|()| None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        skip_map(map).map(|()| None)
+    }
+}
+
+/// An element that may read as absent.
+trait Element {
+    type Value;
+    fn into_value(self) -> Option<Self::Value>;
+}
+
+impl<T> Element for ObjectElement<T> {
+    type Value = T;
+    fn into_value(self) -> Option<T> {
+        self.0
+    }
+}
+
+impl Element for TextElement {
+    type Value = String;
+    fn into_value(self) -> Option<String> {
+        self.0
+    }
+}
+
+/// Reads an array of `E`, keeping the elements that are present; any other value reads as
+/// `None`.
+#[derive(Debug)]
+struct List<E>(PhantomData<E>);
+
+impl<'de, E: Element + Deserialize<'de>> Visitor<'de> for List<E> {
+    type Value = Option<Vec<E::Value>>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(element) = seq.next_element::<E>()? {
+            values.extend(element.into_value());
+        }
+        Ok(Some(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        skip_map(map).map(|()| None)
+    }
+
+    fn visit_str<E2: de::Error>(self, _: &str) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_bool<E2: de::Error>(self, _: bool) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_i64<E2: de::Error>(self, _: i64) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_u64<E2: de::Error>(self, _: u64) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_f64<E2: de::Error>(self, _: f64) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_unit<E2: de::Error>(self) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_none<E2: de::Error>(self) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
 pub(super) fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
     Ok(())
@@ -331,6 +594,13 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+
+    /// The preview of a [`prompt`].
+    fn prompt_preview<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        prompt(deserializer).map(|prompt| prompt.and_then(|prompt| prompt.preview))
+    }
 
     #[derive(Debug, Default, Deserialize)]
     #[serde(default)]

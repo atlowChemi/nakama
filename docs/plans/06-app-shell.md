@@ -67,6 +67,10 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
     login launch follows Q42.
   - **Bundle only.** Without an `.app` bundle (`pnpm tauri dev`) the login item is disabled with a
     note. Manual checks use `pnpm tauri build --debug --bundles app`.
+  - **Built (SHL-3).** The login item is off until onboarding (M5) turns it on; until Settings
+    (INS-7) exists, its commands (`login_item_status`, `login_item_register`,
+    `login_item_unregister`, `login_item_open_settings`) have no caller. The menu bar menu also
+    shows the app menu's Connect or Disconnect items until INS-7a removes them.
 - **Touches:** `apps/desktop/src-tauri/src/tray*`, `apps/desktop/src-tauri/src/macos*` (the
   AppKit and ServiceManagement calls, which need `unsafe`), `apps/desktop/src-tauri/Info.plist`,
   `apps/desktop/src-tauri/Cargo.toml` (`tray-icon`), icon assets

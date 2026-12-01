@@ -59,6 +59,13 @@ All answered.
     permission.
   - A sub-agent's `PreToolUse` and `PermissionRequest` both carry `agent_id` and `agent_type`, as
     prior art said. `agent_id` joins the match key; a main-agent call has none.
+- **HKH-3 (2026-12-01):** built as proposed. The match also requires the call not to have
+  finished before the request; with no such call, the first matching call that started after it
+  is its call, since the async `PreToolUse` can be stamped after the waited-for
+  `PermissionRequest` (seen in 3 of 150 runs under load). Both hooks are stamped when the helper
+  starts, before stdin. With no match, the wait is keyed by prompt, agent, tool and
+  digest rather than by prompt alone, so two lost `PreToolUse` in one prompt stay two waits (an
+  agent asks one at a time, so the newer replaces the older anyway).
 - **Blocks:** HKH-3.
 
 ### Q5 · Events while Nakama is not running
@@ -306,6 +313,8 @@ All answered.
 - **Probe (SHL-P1):** Both options work in Tauri 2.12, with no Dock icon at launch either way
   (`LSUIElement` plus the accessory policy set before the app runs). Showing the icon switches the
   activation policy when the window opens and closes; see `docs/probes/SHL-P1-menu-bar.md`.
+- **Built (SHL-3, 2026-12-01):** the proposal, pending an answer. `src-tauri/src/window.rs` holds
+  the rule in one place, so the other option means changing one step there.
 - **Blocks:** SHL-3.
 
 ### Q41 · ⌘Q while Nakama should keep running
@@ -319,6 +328,8 @@ All answered.
   1. ⌘Q quits Nakama, as in any Mac app (what Tauri does by default).
   2. ⌘Q closes the window and Nakama keeps running; only the menu bar menu's Quit quits.
 - **Proposal:** Option 1. It is the macOS convention, and Nakama starts again at the next login.
+- **Built (SHL-3, 2026-12-01):** option 1, pending an answer: the default app menu's Quit stays.
+  Every quit path ends in `RunEvent::Exit`, which flushes state.
 - **Blocks:** SHL-3.
 
 ### Q42 · The window when Nakama starts at login
@@ -332,6 +343,11 @@ All answered.
 - **Proposal:** A login launch shows only the menu bar item. A manual launch, or launching Nakama
   again while it runs, opens the window. If a login launch cannot be recognised, the window opens
   on launch only until onboarding is done.
+- **Built (SHL-3, 2026-12-01):** the proposal, pending an answer. The window is created hidden; at
+  launch, an `oapp` Apple event with `prdt` `lgit` keeps it hidden, and any other launch opens it.
+  Debug builds append each launch's event to `$TMPDIR/nakama-launch.log`, for the logout and login
+  check in the SHL-3 pull request. If that check shows a login launch carries no `lgit`, the
+  fallback (open until onboarding is done) waits for onboarding (M5).
 - **Blocks:** SHL-3.
 
 ### Q43 · When to ask for notification permission
@@ -381,25 +397,10 @@ All answered.
      to read transcripts, and the backend reads only that line.
 - **Proposal:** Option 1 now; revisit option 2 with the conversation view (plan 08), which reads
   transcripts anyway.
+- **HKH-4 (2026-12-01):** the "New session" part of option 1 is built: from Desktop's own Claude
+  Code, `session_title` "New session" reads as no title. The spec and PRD 04 FR-5b and FR-7 are
+  not corrected yet.
 - **Affects:** HKH-4, the spec's Claude Code section and decision "Hook data only", PRD 04.
-
-### Q45 · Desktop and the terminal run different Claude Code versions
-
-- **Spec:** The installer reads "the installed Claude Code version" and installs only the hooks it
-  supports (PRD 05 FR-11a).
-- **Issue:** Claude Desktop runs its own bundled Claude Code (2.1.331 in HKH-P1's capture), apart
-  from the terminal's (2.1.332 the same day). Both read `~/.claude/settings.json`, so one hook plan
-  serves two versions that update on their own schedules. Hook payloads carry no version, and
-  `CLAUDE_CODE_EXECPATH` was in no record. Desktop's version shows only in its running agents'
-  executable path, under Desktop's private folder.
-- **Options:**
-  1. Plan for the terminal's version only. Desktop is rarely far behind.
-  2. Plan for the lower of the two. Learn Desktop's from a running Desktop agent's executable path
-     (from the process table, without reading Desktop's files), and from the helper's own parent
-     when a Desktop hook runs.
-  3. Install only hooks supported by every version still supported, with no version gate.
-- **Proposal:** Option 2. When Desktop's version is unknown, fall back to option 1.
-- **Affects:** INS-8.
 
 ### Q46 · Desktop's `/clear` starts its successor with `startup`
 
@@ -438,6 +439,11 @@ All answered.
   3. Both.
 - **Proposal:** Option 1. It needs no knowledge of Desktop, and keeps working if Desktop starts
   showing forms.
+- **HKH-3 (2026-12-01):** takes option 2 for now: the helper sends nothing for
+  `Elicitation` and `ElicitationResult` when `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`, so a
+  Desktop form is never a Needs-you. Option 1's grace still matters for other instant
+  resolutions and stays with SHL-4. If Desktop starts showing forms, the helper's check is the
+  one line to remove.
 - **Affects:** HKH-3, the notifications task (SHL-4).
 
 ### Q48 · Background work after a turn ends
@@ -465,6 +471,16 @@ All answered.
      prompt preview, or as the title fallback.
   4. A tool event under a `prompt_id` the backend has not seen sets Working, as any tool event
      does.
+- **HKH-3 (2026-12-01):** proposal 1 is built: a wait carries its `agent_id`, and a sub-agent's
+  wait closes only on its own call's events, that sub-agent's other tool events when its call is
+  unknown, its `SubagentStop`, another of its calls starting (it asks one at a time), or a
+  session start or end; and the next main prompt when it was asked inside a main turn with no
+  turn end since (a foreground sub-agent, whose Esc fires no hook). A session can wait on the
+  main agent and a sub-agent at once. Rule 4 holds: a sub-agent's tool events after the main `Stop` read as
+  Working until the next turn ends.
+- **HKH-4 (2026-12-01):** proposal 3 is built for questions: `turn.started` carries
+  `task_notification` for a prompt that begins with `<task-notification>`, which then has no
+  preview; such a turn, and its calls, leave a question that ended the previous turn open.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ### Q50 · Are an ignored session's events stored?
@@ -851,6 +867,17 @@ All answered.
 - **Answer (2026-11-29):** Option 2, as proposed. A running Claude Code process that sends no event
   for a while marks the integration "not reporting", with a hint to check `/doctor` for settings
   errors.
+- **Follow-up (INS-9, 2026-12-01):** "Running" and "a while" are made concrete without reading
+  any process's arguments or Claude Code's files. Every session fires `SessionStart` as its process
+  starts (ING-P1), so an agent that has run for two minutes with no batch at all arriving since it
+  started is not reporting. Only agents started since the app's start or the last Connect or
+  repair are judged, so a launch never begins with an alarm. Only sessions count: Claude Desktop's
+  agents, and a terminal's `claude` with a controlling terminal whose parent is a shell (an MCP
+  server or a script's `claude -p` is left out). A batch of an ignored session's events still
+  counts as arriving. With no Claude Code running, or no ingest server, nothing is judged. A
+  `claude` subcommand typed at a prompt, or a session left at its trust prompt, can still look
+  silent, so the status says Claude Code _may_ not be reporting and names what to check (`/doctor`,
+  and `disableAllHooks` in a project's settings) rather than a cause.
 
 ### Q49 · How long before a silent session is stale, and is a stale end final
 
@@ -878,3 +905,63 @@ All answered.
   without an event (configurable); the synthetic `session.ended` has reason `stale`, and any event
   newer than a stale end revives the session. An end from a hook stays final. PRD 03 FR-8 and
   FR-16 say so.
+
+### Q45 · Desktop and the terminal run different Claude Code versions
+
+- **Spec:** The installer reads "the installed Claude Code version" and installs only the hooks it
+  supports (PRD 05 FR-11a).
+- **Issue:** Claude Desktop runs its own bundled Claude Code (2.1.331 in HKH-P1's capture), apart
+  from the terminal's (2.1.332 the same day). Both read `~/.claude/settings.json`, so one hook plan
+  serves two versions that update on their own schedules. Hook payloads carry no version, and
+  `CLAUDE_CODE_EXECPATH` was in no record. Desktop's version shows only in its running agents'
+  executable path, under Desktop's private folder.
+- **Options:**
+  1. Plan for the terminal's version only. Desktop is rarely far behind.
+  2. Plan for the lower of the two. Learn Desktop's from a running Desktop agent's executable path
+     (from the process table, without reading Desktop's files), and from the helper's own parent
+     when a Desktop hook runs.
+  3. Install only hooks supported by every version still supported, with no version gate.
+- **Proposal:** Option 2. When Desktop's version is unknown, fall back to option 1.
+- **Affects:** INS-8.
+- **Answer (2026-12-01):** As proposed, together with Q51. The plan holds for the older of the
+  two versions. The terminal's is the `claude` the user runs (`~/.local/bin/claude`, then `PATH`
+  order), or an older terminal agent still running; Desktop's comes from its running agents'
+  executable paths. When Desktop runs no agent, the terminal's version decides alone. The review
+  and the status name the version and where it was read.
+
+### Q51 · What the launch check changes when Claude Code's version changes
+
+- **Spec:** The plan installs the hooks the installed Claude Code supports, "retiring entries for
+  hooks an older version rejects" (PRD 05 FR-11a). On launch, Nakama repairs its own entries
+  silently and records it (FR-6, INS-4).
+- **Issue:** INS-8's first draft repaired version changes silently. On every existing install's
+  first launch, that added hooks the user never reviewed (the four of HKH-P1b) and rewrote every
+  entry into exec form. That goes past FR-6's "Nakama's entries brought up to date", and Q45 (which
+  version decides) has no answer yet. Two related choices need the same sign-off:
+  - Claude Code before 2.1.101 ignores the whole `settings.json` when it finds an event name it does
+    not know, so a single hook too new for it voids every setting in the file.
+  - The version may be unknown (no launcher found, no agent running).
+- **Options:**
+  1. Repair every version change silently, as in the first draft.
+  2. **Additions wait for review; safety removals happen on their own.** A hook every reader now
+     has, a hook Nakama took out that is back, or exec form now available makes the status "needs
+     attention" ("Review and reconnect"). The reviewed Connect adds it. A hook an older reader lacks,
+     and exec form a reader cannot run, are taken out at launch, with a backup, recorded and named in
+     the status. The integration stays connected, and the marker keeps the retired hooks so the
+     Connect can put them back.
+  3. Change nothing at launch; report every version change and leave all of it to Connect.
+- **Proposal:** Option 2, with three more rules:
+  - **Oldest supported version: 2.1.101.** With an older reader the version counts as unknown:
+    nothing installed changes, and the status names that Claude Code and asks for an update.
+  - **Unknown version.** A fresh Connect plans for 2.1.101, the conservative set: no
+    `PostToolUseFailure`, and shell form. Entries already installed keep their form (FR-11a).
+  - **Q45.** The plan holds for the older of the terminal's and Desktop's versions. The terminal's
+    is the `claude` the user runs (`~/.local/bin/claude`, then `PATH` order) or an older running
+    agent, not every install found. The review and status name the version and where it was read.
+- **Affects:** INS-8, Q45.
+- **Answer (2026-12-01):** As proposed. New hooks and exec form wait for a reviewed Connect (the
+  status needs attention); hooks an older reader lacks, and exec form it cannot run, are taken out
+  at launch on their own and reported, and come back through a Connect. 2.1.101 is the oldest
+  supported version: an older reader counts as an unknown version and is named in the status. An
+  unknown version gets the conservative set (that of 2.1.101). The version that decides follows
+  Q45's answer.

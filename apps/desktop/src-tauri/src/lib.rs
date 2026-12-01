@@ -5,7 +5,12 @@ mod commands;
 mod ignore;
 mod ingest;
 mod installer;
+mod login_item;
+#[cfg(target_os = "macos")]
+mod macos;
 mod sessions;
+mod tray;
+mod window;
 
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
@@ -26,6 +31,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             installer::installer_preview,
             installer::installer_confirm::<tauri::Wry>,
             installer::installer_cancel,
+            login_item::login_item_status,
+            login_item::login_item_register,
+            login_item::login_item_unregister,
+            login_item::login_item_open_settings,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
@@ -68,6 +77,13 @@ pub fn run() {
     ));
     // The store drops ignored sessions' events, and retention ends the stored ones it hides.
     let server = server.map(|server| server.with_ignore(std::sync::Arc::clone(&ignore)));
+    // When the last batch arrived, for the installer's "not reporting" check (INS-9). Only for a
+    // server that runs (it starts below only with a database): without one, nothing can arrive,
+    // so whether sessions report is not checked.
+    let activity = server
+        .as_ref()
+        .filter(|_| database_path.is_some())
+        .map(nakama_core::ingest::IngestServer::activity);
 
     let builder = specta_builder();
     let app = tauri::Builder::default()
@@ -75,7 +91,19 @@ pub fn run() {
         .setup(move |app| {
             // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
-            let installer = installer::Installer::from_env().map(std::sync::Arc::new);
+            let installer = installer::Installer::from_env()
+                .map(|installer| match activity {
+                    Some(activity) => installer.with_activity(activity),
+                    None => installer,
+                })
+                .map(std::sync::Arc::new);
+            // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
+            if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected)
+            {
+                tracing::warn!(%error, "could not add the menu bar item");
+            }
+            // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
+            app.manage(login_item::LoginItem::for_this_app());
             // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
             // Disconnect item. It shows Connect until the launch check reports the state.
             if let Err(error) =
@@ -83,18 +111,9 @@ pub fn run() {
             {
                 tracing::warn!(%error, "could not set the app menu");
             }
-            // Verify and repair on launch (INS-4), off the main thread: startup never waits.
+            // The launch check (INS-4) and the reporting watch (INS-9), off the main thread.
             if let Some(installer) = &installer {
-                let handle = app.handle().clone();
-                let check = installer::spawn_launch_check(std::sync::Arc::clone(installer), move |status| {
-                    installer::announce(&handle, status);
-                });
-                if let Err(error) = check {
-                    // Without its thread, read the state here once (no repair), so the menu does
-                    // not stay on Connect.
-                    tracing::warn!(%error, "could not start the installer's launch check");
-                    installer::menu::update(app.handle(), installer.status().state);
-                }
+                installer::start_checks(app.handle(), installer);
             }
             app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {
@@ -124,38 +143,67 @@ pub fn run() {
                         if let Err(error) = changed.emit(&handle) {
                             tracing::warn!(%error, "could not send sessions_changed to the webview");
                         }
+                        tray::sessions_changed(&handle, &changed);
                     },
                     move |removed: sessions::SessionsRemoved| {
                         if let Err(error) = removed.emit(&removed_handle) {
                             tracing::warn!(%error, "could not send sessions_removed to the webview");
                         }
+                        tray::sessions_removed(&removed_handle, &removed.sessions);
                     },
                 );
+                tray::count_from(app.handle(), reader.clone());
                 app.manage(reader);
                 app.manage(ingest::start(server, on_change, on_removed));
             } else {
                 app.manage(sessions::SessionReader::unavailable());
             }
+            // The window is created hidden; a login launch leaves it so (Q42).
+            window::at_launch(app.handle());
             Ok(())
         })
+        // Closing the window hides it.
+        .on_window_event(window::on_window_event)
         .build(tauri::generate_context!())
         .expect("error while building the Nakama app");
-    app.run(|app, event| {
-        if let tauri::RunEvent::Exit = event {
-            // Commit every batch already received before the process ends.
-            if let Some(ingest) = app.try_state::<ingest::Running>() {
-                ingest.stop();
-            }
-            // Then let the change events emit what is left, and save the placements queued by
-            // then, waiting a bounded time: a disk that does not answer never holds the exit up
-            // for long. (Folder answers are saved as they are found; see `finish`.)
-            if let Some(reader) = app.try_state::<sessions::SessionReader>()
-                && !reader.finish(sessions::SAVE_WAIT_AT_EXIT)
-            {
-                tracing::warn!("some placements were not saved before exit");
-            }
+    // No Dock icon until the window opens (window.rs). Set here, on the built app, so tao applies
+    // it as the app finishes launching; set in `setup()`, the Dock icon would flash first.
+    #[cfg(target_os = "macos")]
+    let mut app = app;
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    app.run(on_run_event);
+}
+
+/// What the app does on its run loop's events.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands the run loop's handler an owned event"
+)]
+fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunEvent) {
+    // A Dock click, or launching Nakama again while it runs (Q42).
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen { .. } = event {
+        window::open(app);
+    }
+    // ⌘Q, the Dock's Quit, logout and the menu bar's Quit all end here (Q41).
+    if let tauri::RunEvent::Exit = event {
+        // First: the main thread now waits for the change task below, so nothing may queue work
+        // for it from there (`tray.rs`).
+        tray::stop(app);
+        // Commit every batch already received before the process ends.
+        if let Some(ingest) = app.try_state::<ingest::Running>() {
+            ingest.stop();
         }
-    });
+        // Then let the change events emit what is left, and save the placements queued by
+        // then, waiting a bounded time: a disk that does not answer never holds the exit up
+        // for long. (Folder answers are saved as they are found; see `finish`.)
+        if let Some(reader) = app.try_state::<sessions::SessionReader>()
+            && !reader.finish(sessions::SAVE_WAIT_AT_EXIT)
+        {
+            tracing::warn!("some placements were not saved before exit");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +213,19 @@ mod tests {
     use specta_typescript::Typescript;
 
     use super::*;
+
+    /// `Exit` stops the menu bar updates before it waits for the change task; other events do
+    /// not. (`Reopen` cannot be built outside Tauri: it is `non_exhaustive`.)
+    #[test]
+    fn exit_stops_the_menu_bar_updates_first() {
+        let app = tauri::test::mock_app();
+        tray::manage_for_test(app.handle());
+
+        on_run_event(app.handle(), tauri::RunEvent::Ready);
+        assert!(!tray::is_stopped(app.handle()));
+        on_run_event(app.handle(), tauri::RunEvent::Exit);
+        assert!(tray::is_stopped(app.handle()));
+    }
 
     /// Where the generated TypeScript bindings live, relative to this crate's manifest.
     const BINDINGS_PATH: &str = "../src/bindings.ts";

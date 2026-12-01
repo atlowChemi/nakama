@@ -24,6 +24,15 @@ const BLOCKED: ConnectionStatus = {
   ],
 };
 
+/** Connected, but Claude Code's new sessions send nothing (Q40). */
+const NOT_REPORTING: ConnectionStatus = {
+  ...status('connected'),
+  reporting: {
+    state: 'not_reporting',
+    message: 'Claude Code sessions have run for minutes and sent nothing. Run /doctor to check.',
+  },
+};
+
 const CHECK_FAILED: InstallerError = {
   kind: 'io',
   message: 'Could not read ~/.claude/settings.json',
@@ -163,6 +172,13 @@ export const HooksBlocked: Story = { beforeEach: () => windowState({ status: BLO
 
 export const HooksBlockedCollapsed: Story = {
   beforeEach: () => windowState({ status: BLOCKED }, true),
+};
+
+/** Connected, but nothing reports: the line needs attention and has no link (Home says why). */
+export const NotReporting: Story = { beforeEach: () => windowState({ status: NOT_REPORTING }) };
+
+export const NotReportingCollapsed: Story = {
+  beforeEach: () => windowState({ status: NOT_REPORTING }, true),
 };
 
 /** Before the first answer from the backend. */

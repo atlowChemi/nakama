@@ -81,12 +81,12 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 Additional hooks, not in the spec's table, that prior art ([Orca](../prior-art.md)) registers for
 good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 
-| Claude Code hook                   | Event                                                  | Why                                                                                          |
-| ---------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `Elicitation`, `ElicitationResult` | `attention.requested` (question), `attention.resolved` | An MCP server's dialog blocks on the user: another Needs you source                          |
-| `PostToolBatch`                    | `attention.resolved` for waits it settles              | Ends a permission wait that Claude denied itself, which fires no `Post*` hook (spec Q7)      |
-| `PostCompact`                      | `turn.finished` when a manual compaction ends a turn   | A manual `/compact` may not fire `Stop`; `PreCompact` can fire on abort, so it is not mapped |
-| `SubagentStart`, `SubagentStop`    | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn           |
+| Claude Code hook                   | Event                                                  | Why                                                                                                                                  |
+| ---------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `Elicitation`, `ElicitationResult` | `attention.requested` (question), `attention.resolved` | An MCP server's dialog blocks on the user: another Needs you source. Not from Claude Desktop, which declines every form itself (Q47) |
+| `PostToolBatch`                    | not mapped                                             | The only calls it settles alone are ones a rule refused, which never asked (HKH-P1b, spec Q7)                                        |
+| `PostCompact`                      | `turn.finished` when a manual compaction ends a turn   | A manual `/compact` may not fire `Stop`; `PreCompact` can fire on abort, so it is not mapped                                         |
+| `SubagentStart`, `SubagentStop`    | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn                                                   |
 
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,
   `permission_mode`, `effort`, `prompt_id`. `session_title` is the session's custom title only
@@ -99,7 +99,8 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   with an `ask` and options, the helper sends the question and options so the following `Stop` maps
   to Needs you (question).
 - **FR-9 Desktop plans.** When `PreToolUse` reports `mcp__ccd_turn__update_plan`, the helper sends a
-  `session.updated` with plan steps and progress.
+  `session.updated` with plan steps and progress: the whole plan for `items`, or a change to its
+  progress for `advance`, `done` and `start`, which the backend applies to the newest plan.
 - **FR-9a Desktop child sessions.** When `PostToolUse` reports Desktop's
   `mcp__ccd_session__start_session` or `mcp__ccd_session__hand_off_to_session`, the helper adds to
   its `tool.finished` the session it started and the title from `tool_input.title`. The session is
@@ -122,8 +123,9 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 - **FR-11** `PermissionRequest` and `Notification` (`permission_prompt`) can describe the same
   moment. Both carry enough to let the backend treat them as one attention (dedup key per spec
   question Q4). `PermissionRequest` carries no `tool_use_id`, so it is matched to the open
-  `PreToolUse` with the same agent id, agent type, tool name and input; open tool calls are capped
-  (interrupted calls never resolve).
+  `PreToolUse` with the same prompt id, agent id, tool name and input digest (a digest of the
+  input's exact text, never the input); open tool calls are capped (interrupted calls never
+  resolve). `Notification` carries only the prompt id, and joins the newest request of its prompt.
 
 ### Tools and environment (spec question Q28)
 

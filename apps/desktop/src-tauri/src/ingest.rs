@@ -57,6 +57,7 @@ fn config_from(env: impl Fn(&str) -> Option<OsString>) -> Option<IngestConfig> {
                 database_path.or_else(nakama_core::store::default_path)?,
             );
             config.retention = Some(nakama_core::retention::RetentionConfig::default());
+            config.liveness = Some(nakama_core::liveness::LivenessConfig::default());
             return Some(config);
         }
     }
@@ -156,6 +157,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::Path;
 
+    use nakama_core::liveness::LivenessConfig;
     use nakama_core::retention::RetentionConfig;
     use nakama_core::store::Store;
     use nakama_schema::framing::encode_batch;
@@ -183,6 +185,7 @@ mod tests {
         let config = config_from(|_| None).expect("home directory");
         assert_eq!(Some(&config), IngestConfig::default_paths().as_ref());
         assert_eq!(config.retention, Some(RetentionConfig::default()));
+        assert_eq!(config.liveness, Some(LivenessConfig::default()));
         assert!(config.socket_path.ends_with(".nakama/nakama.sock"));
         assert!(
             config
@@ -202,6 +205,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.socket_path, Path::new("/tmp/test/nakama.sock"));
         assert_eq!(config.database_path, Path::new("/tmp/test/data/nakama.db"));
+        assert_eq!(config.liveness, Some(LivenessConfig::default()));
 
         // One override alone keeps the other path real; an empty one counts as unset.
         let config =

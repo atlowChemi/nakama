@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="7.4 18.75 74.5 74.5">
+  <!--
+    Nakama's menu bar icon: the app icon's drawing ("the crook", from the design canvas's Icon
+    board, in its 100 by 100 box) as a one-colour template image. Black on clear; macOS tints it
+    for light, dark and tinted menu bars. The faces are cut out of the heads.
+    Regenerate tray-template.png (36 by 36 px, 18 pt at 2x) with:
+    swift apps/desktop/src-tauri/icons/render-tray-template.swift
+  -->
+  <defs>
+    <mask id="faces" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+      <rect width="100" height="100" fill="#fff"/>
+      <circle cx="26.5" cy="71" r="1.8" fill="#000"/>
+      <circle cx="33.5" cy="71" r="1.8" fill="#000"/>
+      <circle cx="44" cy="76" r="1.6" fill="#000"/>
+      <circle cx="50" cy="76" r="1.6" fill="#000"/>
+      <circle cx="46.5" cy="45" r="1.9" fill="#000"/>
+      <circle cx="53.5" cy="45" r="1.9" fill="#000"/>
+      <path d="M46 50.5 Q50 48.5 54 50.5" stroke="#000" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <g mask="url(#faces)" fill="#000">
+    <circle cx="30" cy="72" r="10"/>
+    <circle cx="47" cy="77" r="8.5"/>
+    <path d="M66 88 V40 A16 16 0 0 0 34 40 V44" stroke="#000" stroke-width="6.5" fill="none" stroke-linecap="round"/>
+    <circle cx="50" cy="46" r="10"/>
+  </g>
+</svg>
