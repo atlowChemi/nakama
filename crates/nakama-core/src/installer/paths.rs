@@ -33,6 +33,14 @@ pub struct Paths {
     /// (`/Library/Managed Preferences/<user>/`, then the device-wide one). Claude Code's docs name
     /// only the domain; these are where macOS keeps managed preferences. Read only.
     pub managed_preferences: Vec<PathBuf>,
+    /// Where the terminal's `claude` may be installed, in the order a shell finds it: the native
+    /// installer's `~/.local/bin/claude`, `claude` in each `PATH` folder, an install in Claude
+    /// Code's config directory (`local/claude`), then Homebrew's and `/usr/local`'s `bin/claude`.
+    /// The first that exists is the one the user runs; only its version is read
+    /// ([`claude_versions`]).
+    ///
+    /// [`claude_versions`]: super::claude_versions
+    pub claude_launchers: Vec<PathBuf>,
 }
 
 /// Claude Code's managed settings directory on macOS.
@@ -55,6 +63,15 @@ fn user_name() -> Option<String> {
     (output.status.success() && !name.is_empty() && !name.contains('/')).then(|| name.to_owned())
 }
 
+/// Where Homebrew and other package managers put `claude`, outside the home directory.
+pub const SYSTEM_LAUNCHERS: [&str; 2] = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
+
+/// The launchers inside `home` and Claude Code's config directory `config`: the native
+/// installer's, and an install's wrapper script in the config directory.
+fn home_launchers(home: &Path, config: &Path) -> [PathBuf; 2] {
+    [home.join(".local/bin/claude"), config.join("local/claude")]
+}
+
 /// The managed preferences domain Claude Code reads, as a plist file name.
 pub const MANAGED_PREFERENCES_FILE: &str = "com.anthropic.claudecode.plist";
 
@@ -68,8 +85,13 @@ impl Paths {
     #[must_use]
     pub fn for_home(home: &Path, helper: PathBuf) -> Self {
         let system = |path: &str| home.join(path.trim_start_matches('/'));
+        let claude_config_dir = home.join(".claude");
+        let claude_launchers = home_launchers(home, &claude_config_dir)
+            .into_iter()
+            .chain(SYSTEM_LAUNCHERS.map(system))
+            .collect();
         Self {
-            claude_config_dir: home.join(".claude"),
+            claude_config_dir,
             nakama_dir: home.join(".nakama"),
             support_dir: home.join(DATA_DIR),
             helper,
@@ -77,6 +99,7 @@ impl Paths {
             managed_preferences: vec![
                 system(MANAGED_PREFERENCES_DIR).join(MANAGED_PREFERENCES_FILE),
             ],
+            claude_launchers,
         }
     }
 
@@ -84,10 +107,33 @@ impl Paths {
     /// it, and the system's managed settings. `None` when the home directory is unknown.
     #[must_use]
     pub fn from_env(helper: PathBuf) -> Option<Self> {
-        let mut paths = Self::for_home(&std::env::home_dir()?, helper);
+        let home = std::env::home_dir()?;
+        let mut paths = Self::for_home(&home, helper);
         if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
             paths.claude_config_dir = PathBuf::from(dir);
         }
+        // The native installer's first, then `PATH` order: the `claude` a shell would run.
+        let on_path = std::env::var_os("PATH")
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .filter(|dir| dir.is_absolute())
+                    .map(|dir| dir.join("claude"))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let [native, local] = home_launchers(&home, &paths.claude_config_dir);
+        let mut launchers = Vec::new();
+        for launcher in [native]
+            .into_iter()
+            .chain(on_path)
+            .chain([local])
+            .chain(SYSTEM_LAUNCHERS.map(PathBuf::from))
+        {
+            if !launchers.contains(&launcher) {
+                launchers.push(launcher);
+            }
+        }
+        paths.claude_launchers = launchers;
         paths.managed_dir = PathBuf::from(MANAGED_DIR);
         let preferences = Path::new(MANAGED_PREFERENCES_DIR);
         paths.managed_preferences = user_name()

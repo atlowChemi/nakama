@@ -109,6 +109,17 @@ function leave(): void {
           To remove them, start Nakama without it, then Disconnect and Connect again.
         </span>
       </p>
+      <!-- Which Claude Code the hooks are for: the oldest that reads the settings (INS-8). -->
+      <p class="connect-notice" data-test="planned-for">
+        <template v-if="review.planned_for">
+          For Claude Code {{ review.planned_for.version }} ({{ review.planned_for.source }}), the
+          oldest that reads these settings.
+        </template>
+        <template v-else>
+          Claude Code’s version could not be read, so Connect adds only the hooks every version
+          Nakama supports has.
+        </template>
+      </p>
       <p v-if="!review.installed" class="connect-notice" data-test="not-installed">
         Claude Code’s settings folder was not found on this Mac. Connecting creates it, and sessions
         report once Claude Code runs.

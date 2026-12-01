@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::super::targets::claude_hooks::{
-    EVENTS, PROBE_EXTRA_EVENTS, is_nakama_group, runs_async,
+    PROBE_EXTRA_EVENTS, is_nakama_group, planned_events, runs_async,
 };
 use super::super::{Action, ClaudeHooksTarget, TargetState};
 use super::{Home, fixture, run};
@@ -66,7 +66,7 @@ fn the_switch_adds_the_extra_hooks_sync_and_only_with_it() {
     let plan = run(&integration, Action::Connect);
     let text = hooks_settings_diff(&plan, &home);
     let value = settings(&home);
-    for &event in EVENTS.iter().chain(PROBE_EXTRA_EVENTS) {
+    for &event in planned_events(None).iter().chain(PROBE_EXTRA_EVENTS) {
         assert!(text.contains(event), "{event} is in the reviewed diff");
         assert_eq!(nakama_groups(&value, event), 1, "{event}");
     }

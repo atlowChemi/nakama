@@ -1068,3 +1068,155 @@ fn connect_from_a_disk_image_is_refused() {
     );
     assert_eq!(home.files(), files);
 }
+
+/// Points the home's `~/.local/bin/claude` at the native installer's `version`, as an update does.
+fn install_claude(home: &Home, version: &str) {
+    let real = home.home.join(".local/share/claude/versions").join(version);
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "").unwrap();
+    let launcher = home.home.join(".local/bin/claude");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(&launcher);
+    std::os::unix::fs::symlink(&real, &launcher).unwrap();
+}
+
+fn nakama_events(home: &Home) -> Vec<String> {
+    use nakama_core::installer::targets::claude_hooks::is_nakama_group;
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.settings()).unwrap()).unwrap();
+    value["hooks"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, groups)| groups.as_array().unwrap().iter().any(is_nakama_group))
+        .map(|(event, _)| event.clone())
+        .collect()
+}
+
+fn connect(installer: &Installer) {
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    assert!(matches!(
+        installer.confirm(&review.id).unwrap(),
+        ConfirmOutcome::Applied { .. }
+    ));
+}
+
+/// INS-8: the plan follows the installed version. After Claude Code updated, the launch check
+/// writes nothing: the status asks for a reviewed Connect, which names the version it plans for.
+#[test]
+fn a_claude_code_update_waits_for_a_reviewed_connect() {
+    let home = Home::new();
+    install_claude(&home, "2.1.110");
+    let installer = home.installer_here();
+    connect(&installer);
+    assert!(!nakama_events(&home).contains(&"PostToolUseFailure".to_owned()));
+
+    install_claude(&home, "2.1.332");
+    let installer = home.installer_here();
+    let before = fs::read_to_string(home.settings()).unwrap();
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::NeedsRepair, "{status:?}");
+    assert!(status.launch.unwrap().repaired.is_empty());
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), before);
+    let notices = status.notices.join(" ");
+    assert!(
+        notices.contains(
+            "Claude Code 2.1.332 (~/.local/bin/claude) has hooks Nakama can add: PostToolUseFailure"
+        ),
+        "{notices}"
+    );
+    assert!(notices.contains("without a shell"), "{notices}");
+    assert_eq!(
+        status.planned_for,
+        Some(super::PlannedFor {
+            version: "2.1.332".to_owned(),
+            source: "~/.local/bin/claude".to_owned(),
+        })
+    );
+
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    assert_eq!(review.planned_for, status.planned_for);
+    assert!(matches!(
+        installer.confirm(&review.id).unwrap(),
+        ConfirmOutcome::Applied { .. }
+    ));
+    assert!(nakama_events(&home).contains(&"PostToolUseFailure".to_owned()));
+    assert_eq!(installer.status().state, ConnectionState::Connected);
+}
+
+fn desktop_at(version: (u32, u32, u32)) -> Vec<nakama_core::installer::ClaudeProcess> {
+    use nakama_core::installer::{ClaudeCodeVersion, ClaudeKind, ClaudeProcess};
+    vec![ClaudeProcess {
+        pid: 1,
+        kind: ClaudeKind::Desktop,
+        version: Some(ClaudeCodeVersion::new(version.0, version.1, version.2)),
+        started: None,
+        terminal: false,
+    }]
+}
+
+/// A Claude Desktop agent running an older bundled version: the plan holds for it too (Q45), and
+/// the review says so.
+#[test]
+fn a_running_desktop_agent_holds_the_plan_to_its_version() {
+    let home = Home::new();
+    install_claude(&home, "2.1.332");
+    let installer = home
+        .installer_here()
+        .with_processes(|| desktop_at((2, 1, 110)));
+    let review = installer.preview(ReviewAction::Connect).unwrap();
+    assert_eq!(
+        review.planned_for,
+        Some(super::PlannedFor {
+            version: "2.1.110".to_owned(),
+            source: "Claude Desktop".to_owned(),
+        })
+    );
+    let text = side(&review.files[1], LineChange::Removed).join("\n");
+    assert!(!text.contains("PostToolUseFailure"), "{text}");
+    assert!(text.contains("SubagentStart"), "{text}");
+}
+
+/// Desktop bundling an older Claude Code after Connect: the launch check takes out the hook it
+/// lacks on its own, and the status says so.
+#[test]
+fn an_older_reader_at_launch_retires_hooks_and_says_so() {
+    let home = Home::new();
+    install_claude(&home, "2.1.332");
+    connect(&home.installer_here());
+    let installer = home
+        .installer_here()
+        .with_processes(|| desktop_at((2, 1, 110)));
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected, "{status:?}");
+    assert_eq!(status.launch.unwrap().repaired, ["~/.claude/settings.json"]);
+    assert!(!nakama_events(&home).contains(&"PostToolUseFailure".to_owned()));
+    let notices = status.notices.join(" ");
+    assert!(
+        notices.contains(
+            "Nakama took out its PostToolUseFailure hook: Claude Code 2.1.110 (Claude Desktop) does not have it."
+        ),
+        "{notices}"
+    );
+}
+
+/// A Claude Code older than Nakama supports: nothing installed changes, and the status names it.
+#[test]
+fn a_reader_too_old_is_named_and_changes_nothing() {
+    let home = Home::new();
+    install_claude(&home, "2.1.332");
+    connect(&home.installer_here());
+    let before = fs::read_to_string(home.settings()).unwrap();
+    install_claude(&home, "2.0.30");
+    let installer = home.installer_here();
+    let status = installer.check_on_launch();
+    assert_eq!(status.state, ConnectionState::Connected, "{status:?}");
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), before);
+    assert_eq!(status.planned_for, None);
+    let notices = status.notices.join(" ");
+    assert!(
+        notices
+            .contains("Claude Code 2.0.30 (~/.local/bin/claude) is older than Claude Code 2.1.101"),
+        "{notices}"
+    );
+}
