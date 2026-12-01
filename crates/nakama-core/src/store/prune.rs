@@ -264,6 +264,18 @@ impl Store {
         .collect()
     }
 
+    /// Copies what the write-ahead log holds into the database, without waiting for any lock
+    /// (`PRAGMA wal_checkpoint(PASSIVE)`), so the next commit past the log's limit, often the
+    /// ingest server's, has little to copy. Best effort: a failure is logged and skipped.
+    pub fn checkpoint(&self) {
+        let checkpoint = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+        if let Err(error) = checkpoint {
+            tracing::debug!(%error, "a retention checkpoint was skipped");
+        }
+    }
+
     /// Free pages in the database file: pages retention emptied, not yet returned to the file
     /// system.
     ///

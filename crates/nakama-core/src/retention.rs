@@ -261,7 +261,12 @@ pub fn run_pass(
 ) -> Result<PassReport, RetentionError> {
     let mut report = PassReport::default();
     let batch = config.batch.max(1);
-    let pause = || std::thread::sleep(config.pause);
+    // After each batch: return the batch's write-ahead log pages to the database on this
+    // connection, so no ingest commit runs a large checkpoint for it, then let the writer in.
+    let pause = |store: &Store| {
+        store.checkpoint();
+        std::thread::sleep(config.pause);
+    };
 
     // 1. Staleness.
     let stale: Vec<SessionEvent> = store
@@ -300,7 +305,7 @@ pub fn run_pass(
                 if deleted < batch {
                     break;
                 }
-                pause();
+                pause(store);
             }
         }
         let deleted = writer.delete_ended(keys.clone(), ended_before)?;
@@ -309,7 +314,7 @@ pub fn run_pass(
         if !more {
             break;
         }
-        pause();
+        pause(store);
     }
     report.ended_stale = ended_stale;
     report.deleted_sessions = deleted_sessions;
@@ -331,8 +336,10 @@ pub fn run_pass(
         if deleted < batch {
             break;
         }
-        pause();
+        pause(store);
     }
+
+    store.checkpoint();
 
     // 4. Vacuum, in bounded steps.
     report.free_pages_left = store.free_pages()?;
@@ -350,8 +357,9 @@ pub fn run_pass(
         if vacuumed.freed() == 0 {
             break;
         }
-        pause();
+        pause(store);
     }
+    store.checkpoint();
     Ok(report)
 }
 
