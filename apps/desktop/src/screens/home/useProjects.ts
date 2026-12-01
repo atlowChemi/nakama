@@ -3,7 +3,6 @@ import { computed, type ComputedRef, type MaybeRefOrGetter, type Ref, ref, toVal
 
 import type { SessionsError } from '../../bindings';
 import { useNow } from '../../components/time/useNow';
-import { useSessions } from '../../sessions/useSessions';
 import {
   type ConnectionState,
   emptyState,
@@ -11,6 +10,7 @@ import {
   groupProjects,
   type Project,
 } from './projects';
+import { useHomeSessions } from './useHomeSessions';
 
 /**
  * The user's home directory, for writing paths as `~/…`. Null until it is known, and for good if
@@ -44,12 +44,13 @@ export interface Projects {
 }
 
 /**
- * The Projects section's data, kept live from `sessions_changed` through {@link useSessions}.
+ * The Projects section's data, kept live from `sessions_changed` through the sessions Home shares
+ * ({@link useHomeSessions}).
  * Call it in a component's setup: it stops listening when the component unmounts. `connection`
  * says whether Claude Code is connected, for the empty state; unknown until INS-3.
  */
 export function useProjects(connection: MaybeRefOrGetter<ConnectionState> = 'unknown'): Projects {
-  const { sessions, loading, error } = useSessions();
+  const { sessions, loading, error } = useHomeSessions();
   const home = useHomeDir();
   const now = useNow();
   // Projects that ended a day ago leave Home: a minute's precision is plenty, and regrouping once a
