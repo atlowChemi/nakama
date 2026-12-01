@@ -69,6 +69,7 @@ pub fn bodies() -> Vec<EventBody> {
                 agent_type: Some("explore".to_owned()),
                 state: SubagentState::Started,
             }),
+            plan_change: None,
         }),
         EventBody::SessionEnded(SessionEnded {
             reason: Some("logout".to_owned()),

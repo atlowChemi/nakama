@@ -96,7 +96,8 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 6: the plain fact columns (migration 3, ING-6), filled for every existing session.
 /// - 7: attention as a set of open waits, tied to their calls (HKH-3): the kept requests, each
 ///   call's sub-agent and signature, sub-agents' marks and MCP dialogs.
-pub const STATE_FORMAT: i64 = 7;
+/// - 8: the `plan_changes` fact (HKH-4).
+pub const STATE_FORMAT: i64 = 8;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

@@ -25,10 +25,10 @@ mod validate;
 pub use batch::{Batch, Message};
 pub use event::{
     AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, ChildSession,
-    EventBody, EventKind, INPUT_DIGEST_HEX, Plan, PlanStep, PlanStepStatus, QuestionOrigin,
-    ReportingTool, SessionEnded, SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source,
-    SubagentActivity, SubagentState, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed,
-    TurnFinished, TurnStarted,
+    EventBody, EventKind, INPUT_DIGEST_HEX, Plan, PlanChange, PlanStep, PlanStepStatus,
+    QuestionOrigin, ReportingTool, SessionEnded, SessionEvent, SessionKey, SessionStarted,
+    SessionUpdated, Source, SubagentActivity, SubagentState, Timestamp, ToolFinished, ToolOutcome,
+    ToolStarted, TurnFailed, TurnFinished, TurnStarted,
 };
 pub use schema::batch_schema;
 /// Rewrites rustdoc links as plain code. For the code generators only; not part of the contract.

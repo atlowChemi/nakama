@@ -83,6 +83,19 @@ pub fn text_list<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(List(PhantomData::<TextElement>))
 }
 
+/// A non-negative whole number that fits a `u32`; anything else reads as absent.
+pub fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    deserializer.deserialize_any(Position)
+}
+
+/// A JSON array of [`position`]s; other elements are skipped, and anything other than an array
+/// reads as absent.
+pub fn position_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<u32>>, D::Error> {
+    deserializer.deserialize_any(List(PhantomData::<PositionElement>))
+}
+
 /// `text` without the blocks an app or another session injects ahead of the user's words, such as
 /// `<system-reminder>…</system-reminder>`: each leading `<tag>…</tag>` whose tag is made of
 /// `[a-z0-9_-]` and contains `-` or `_` (as every harness tag does, and no HTML element), several
@@ -349,6 +362,74 @@ struct TextElement(Option<String>);
 impl<'de> Deserialize<'de> for TextElement {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         text(deserializer).map(Self)
+    }
+}
+
+/// One element of a [`position_list`].
+struct PositionElement(Option<u32>);
+
+impl<'de> Deserialize<'de> for PositionElement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        position(deserializer).map(Self)
+    }
+}
+
+impl Element for PositionElement {
+    type Value = u32;
+    fn into_value(self) -> Option<u32> {
+        self.0
+    }
+}
+
+/// Reads a [`position`]; any other value reads as `None`.
+#[derive(Debug)]
+struct Position;
+
+impl<'de> Visitor<'de> for Position {
+    type Value = Option<u32>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(u32::try_from(value).ok())
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(u32::try_from(value).ok())
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        skip_seq(seq).map(|()| None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        skip_map(map).map(|()| None)
     }
 }
 

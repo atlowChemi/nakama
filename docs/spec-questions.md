@@ -397,6 +397,9 @@ All answered.
      to read transcripts, and the backend reads only that line.
 - **Proposal:** Option 1 now; revisit option 2 with the conversation view (plan 08), which reads
   transcripts anyway.
+- **HKH-4 (2026-12-01):** the "New session" part of option 1 is built: from Desktop's own Claude
+  Code, `session_title` "New session" reads as no title. The spec and PRD 04 FR-5b and FR-7 are
+  not corrected yet.
 - **Affects:** HKH-4, the spec's Claude Code section and decision "Hook data only", PRD 04.
 
 ### Q46 · Desktop's `/clear` starts its successor with `startup`

@@ -206,6 +206,18 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   `Stop` is Needs you with options; a `recap`-only `wrap_up` then `Stop` is Idle; "New session"
   gives no title.
 - **Done when:** A Desktop question shows as Needs you with options, and plan progress is stored.
+- **As built:** In `hook/desktop.rs`. `wrap_up`'s `PreToolUse` with a non-blank `ask` is sent as
+  an end-of-turn question (`attention.requested`, origin `end_of_turn`, the call id, `actions[]`
+  labels as options) instead of `tool.started`; `recap` is never read. The reducer shows an
+  end-of-turn question only once a newer `turn.finished` is in, so the session stays Working for
+  the 1.4 s before `Stop`, and a turn stopped without `Stop` never shows it; the next prompt (a
+  clicked button) closes it. `update_plan`'s `items` are sent as `session.updated` `plan`
+  (steps with an unknown status are skipped); `advance`, `done` and `start` (not recorded by
+  HKH-P2; shapes from Desktop's tool description) as an additive `plan_change`, which the reducer
+  applies in order on top of the newest full plan, whatever order they arrive in.
+  `SessionSummary.plan` carries the result. `session_title` "New session" from Desktop's own
+  Claude Code (`CLAUDE_CODE_ENTRYPOINT` `claude-desktop`) reads as no title (Q44).
+  `STATE_FORMAT` 8.
 
 ### HKH-5 · Tool detection and environment guards
 

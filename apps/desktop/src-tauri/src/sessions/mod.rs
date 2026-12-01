@@ -54,7 +54,7 @@ use nakama_core::launcher::{Launcher, LauncherKind};
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
 use nakama_core::store::{FolderMemory, Store, StoreError};
 use nakama_core::worktree::{Look, Resolution, Worktrees};
-use nakama_schema::{AttentionRequest, EventKind, ReportingTool, SessionKey, Timestamp};
+use nakama_schema::{AttentionRequest, EventKind, Plan, ReportingTool, SessionKey, Timestamp};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -248,6 +248,9 @@ pub struct SessionSummary {
     /// The error of the last turn, if it failed and nothing ran since. Never set on an Ended
     /// session.
     pub error: Option<TurnError>,
+    /// The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
+    /// one.
+    pub plan: Option<Plan>,
     /// Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
     /// while the status is Ended, and only when the agent gave a reason.
     pub end_reason: Option<String>,
@@ -285,6 +288,7 @@ impl From<&SessionState> for SessionSummary {
             }),
             attention: state.attention().as_ref().map(Attention::from),
             attentions: state.attentions().iter().map(Attention::from).collect(),
+            plan: facts.current_plan(),
             error: state.error().map(|error| TurnError {
                 message: error.message.clone(),
                 at: error.at,

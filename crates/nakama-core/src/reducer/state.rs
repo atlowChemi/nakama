@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use nakama_schema::{
-    EventBody, EventKind, Plan, ReportingTool, SessionEvent, SessionKey, SubagentState, Timestamp,
+    EventBody, EventKind, Plan, PlanChange, ReportingTool, SessionEvent, SessionKey, SubagentState,
+    Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -152,8 +153,12 @@ pub struct SessionFacts {
     pub permission_mode: Fact<String>,
     /// The agent's reasoning effort.
     pub effort: Fact<String>,
-    /// The agent's current plan.
+    /// The agent's newest full plan; [`SessionFacts::current_plan`] applies the changes since.
     pub plan: Fact<Plan>,
+    /// Changes to the plan's progress (Claude Desktop's `update_plan` with `advance`, `done` or
+    /// `start`) not older than the newest full plan, by key.
+    #[serde(default)]
+    pub plan_changes: Vec<(OrderKey, PlanChange)>,
     /// The start of the last prompt.
     pub last_prompt_preview: Fact<String>,
     /// The start of the agent's last message.
@@ -164,7 +169,47 @@ pub struct SessionFacts {
     pub subagents: BTreeMap<String, Fact<Subagent>>,
 }
 
+/// How many plan changes are kept: those since the newest full plan.
+const MAX_PLAN_CHANGES: usize = 64;
+
 impl SessionFacts {
+    /// The agent's current plan: its newest full plan with every change since applied in order
+    /// (PRD 04 FR-9). The same whatever order the events arrived in.
+    #[must_use]
+    pub fn current_plan(&self) -> Option<Plan> {
+        let base = self.plan.key();
+        let plan = self.plan.get()?.clone();
+        Some(
+            self.plan_changes
+                .iter()
+                .filter(|(at, _)| Some(*at) > base)
+                .fold(plan, |plan, (_, change)| change.apply(plan)),
+        )
+    }
+
+    /// Records a change to the plan's progress, unless the newest full plan is newer.
+    fn change_plan(&mut self, change: &PlanChange, at: OrderKey) {
+        let order = |(key, change): &(OrderKey, PlanChange)| {
+            (*key, change.advance, change.done.clone(), change.start)
+        };
+        let entry = (at, change.clone());
+        if let Err(index) = self
+            .plan_changes
+            .binary_search_by(|other| order(other).cmp(&order(&entry)))
+        {
+            self.plan_changes.insert(index, entry);
+        }
+    }
+
+    /// Drops the plan changes a newer full plan replaced, and the oldest beyond the cap.
+    fn forget_old_plan_changes(&mut self) {
+        if let Some(base) = self.plan.key() {
+            self.plan_changes.retain(|(at, _)| *at > base);
+        }
+        let excess = self.plan_changes.len().saturating_sub(MAX_PLAN_CHANGES);
+        self.plan_changes.drain(..excess);
+    }
+
     /// Ids of the sub-agents that are running.
     pub fn running_subagents(&self) -> impl Iterator<Item = &str> {
         self.subagents
@@ -218,6 +263,10 @@ impl SessionFacts {
                     .set_some(body.permission_mode.as_ref(), at);
                 self.effort.set_some(body.effort.as_ref(), at);
                 self.plan.set_some(body.plan.as_ref(), at);
+                if let Some(change) = &body.plan_change {
+                    self.change_plan(change, at);
+                }
+                self.forget_old_plan_changes();
                 if let Some(activity) = &body.subagent {
                     let agent = Subagent {
                         agent_type: activity.agent_type.clone(),

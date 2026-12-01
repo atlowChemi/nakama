@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use nakama_schema::framing::encode_batch;
 use nakama_schema::limits::{ELLIPSIS, HOST_TITLE_CHARS, PROMPT_PREVIEW_CHARS};
 use nakama_schema::{
-    AttentionRequest, AttentionRequested, AttentionResolved, Batch, EventBody, QuestionOrigin,
-    ReportingTool, SubagentActivity, SubagentState, ToolOutcome,
+    AttentionRequest, AttentionRequested, AttentionResolved, Batch, EventBody, PlanChange,
+    QuestionOrigin, ReportingTool, SubagentActivity, SubagentState, ToolOutcome,
 };
 use serde_json::{Value, json};
 
@@ -81,6 +81,10 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "subagent.agent_id",
             "subagent.agent_type",
             "subagent.state",
+            "plan.steps",
+            "plan_change.advance",
+            "plan_change.done",
+            "plan_change.start",
         ],
         "turn.started" => &[
             "prompt_id",
@@ -1125,5 +1129,155 @@ fn sub_agent_calls_carry_their_agent() {
         let event = map_json(hook, &payload).unwrap();
         let body = serde_json::to_value(&event.body).unwrap();
         assert_eq!(body["agent_id"], "a1", "{hook}");
+    }
+}
+
+// --- Claude Desktop's turn tools and title (HKH-4) ---
+
+fn in_desktop(hook: &str, payload: &Value) -> Option<SessionEvent> {
+    let mut envelope = envelope();
+    envelope.entrypoint = Some(desktop::DESKTOP_ENTRYPOINT.to_owned());
+    to_event(
+        hook,
+        parse_payload(&mut payload.to_string().into_bytes()).unwrap(),
+        envelope,
+    )
+}
+
+#[test]
+fn a_wrap_up_that_asks_ends_the_turn_with_its_question() {
+    let payload = json!({
+        "session_id": "s",
+        "prompt_id": "p",
+        "tool_name": desktop::WRAP_UP,
+        "tool_use_id": "toolu_w",
+        "tool_input": {
+            "recap": "PRIVATE recap",
+            "ask": "Merge it?",
+            "actions": [
+                {"label": "Yes, merge"},
+                {"action": "commit"},
+                {"label": "Not now", "action": "PRIVATE"},
+                7,
+            ],
+            "blocked": true,
+        },
+    });
+    let event = in_desktop("PreToolUse", &payload).unwrap();
+    assert_only_allowlisted(&event, "wrap_up");
+    let body = attention_of(&event);
+    assert_eq!(body.tool_use_id.as_deref(), Some("toolu_w"));
+    let AttentionRequest::Question {
+        origin,
+        question,
+        options,
+        ..
+    } = &body.request
+    else {
+        panic!("{event:?}");
+    };
+    assert_eq!(*origin, QuestionOrigin::EndOfTurn);
+    assert_eq!(question, "Merge it?");
+    let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Yes, merge", "Not now"]);
+
+    // A recap alone, or a blank ask, is an ordinary call.
+    for input in [
+        json!({"recap": "PRIVATE recap"}),
+        json!({"recap": "PRIVATE recap", "ask": "  ", "actions": [{"label": "x"}]}),
+        json!({"recap": "PRIVATE recap", "ask": 7}),
+    ] {
+        let mut payload = payload.clone();
+        payload["tool_input"] = input;
+        let event = in_desktop("PreToolUse", &payload).unwrap();
+        assert_eq!(event.body.kind(), "tool.started", "{payload}");
+        assert_only_allowlisted(&event, "wrap_up recap");
+    }
+}
+
+#[test]
+fn update_plan_sends_the_plan_or_its_change() {
+    let call = |input: Value| {
+        let payload = json!({
+            "session_id": "s",
+            "tool_name": desktop::UPDATE_PLAN,
+            "tool_use_id": "toolu_p",
+            "tool_input": input,
+        });
+        in_desktop("PreToolUse", &payload).unwrap()
+    };
+    let plan = call(json!({"scope": "first_task", "items": [
+        {"content": "Read the code", "status": "completed"},
+        {"content": "Write it", "status": "in_progress"},
+        {"content": "No status"},
+        {"content": "Odd", "status": "blocked"},
+        {"status": "pending"},
+        {"content": "Test it", "status": "pending"},
+    ]}));
+    let EventBody::SessionUpdated(body) = &plan.body else {
+        panic!("{plan:?}");
+    };
+    let steps = &body.plan.as_ref().unwrap().steps;
+    let contents: Vec<_> = steps.iter().map(|step| step.content.as_str()).collect();
+    assert_eq!(contents, ["Read the code", "Write it", "Test it"]);
+    assert_eq!(body.plan.as_ref().unwrap().progress(), (1, 3));
+
+    for (input, change) in [
+        (
+            json!({"advance": true}),
+            PlanChange {
+                advance: true,
+                ..PlanChange::default()
+            },
+        ),
+        (
+            json!({"done": [2, "x", -1], "start": 4}),
+            PlanChange {
+                done: vec![2],
+                start: Some(4),
+                ..PlanChange::default()
+            },
+        ),
+    ] {
+        let event = call(input);
+        assert_only_allowlisted(&event, "update_plan");
+        let EventBody::SessionUpdated(body) = event.body else {
+            panic!("update_plan");
+        };
+        assert_eq!(body.plan_change, Some(change));
+    }
+
+    // Nothing to show: an ordinary call.
+    for input in [
+        json!({}),
+        json!({"advance": false, "done": []}),
+        json!({"items": 7}),
+    ] {
+        assert_eq!(call(input).body.kind(), "tool.started");
+    }
+}
+
+#[test]
+fn desktops_placeholder_title_is_no_title() {
+    for (hook, payload) in [
+        (
+            "UserPromptSubmit",
+            json!({"session_id": "s", "prompt": "hi", "session_title": "New session"}),
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "resume", "session_title": "New session"}),
+        ),
+    ] {
+        let body = serde_json::to_value(in_desktop(hook, &payload).unwrap().body).unwrap();
+        assert!(body.get("title").is_none(), "{hook}");
+        // A terminal session someone named "New session" keeps it.
+        let body = serde_json::to_value(map_json(hook, &payload).unwrap().body).unwrap();
+        assert_eq!(body["title"], "New session", "{hook}");
+        // Desktop's generated title is kept.
+        let mut titled = payload.clone();
+        titled["session_title"] = json!("Fix the login bug");
+        let body = serde_json::to_value(in_desktop(hook, &titled).unwrap().body).unwrap();
+        assert_eq!(body["title"], "Fix the login bug", "{hook}");
     }
 }

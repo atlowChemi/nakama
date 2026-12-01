@@ -1,0 +1,33 @@
+{
+  "body": {
+    "kind": "session.updated",
+    "plan": {
+      "steps": [
+        {
+          "content": "Step 1",
+          "status": "in_progress"
+        },
+        {
+          "content": "Step 2",
+          "status": "pending"
+        }
+      ]
+    }
+  },
+  "cwd": "/work/project",
+  "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+  "host_title": "Fix flaky test",
+  "id": "00000000000000000000000000000001",
+  "inbox_socket": "/tmp/cc-socks/4242.sock",
+  "pid": 4242,
+  "project_dir": "/work/project",
+  "schema_version": 1,
+  "session": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "source": "claude-code"
+  },
+  "timestamp_us": 1764400000000000,
+  "tool": {
+    "kind": "claude_code"
+  }
+}

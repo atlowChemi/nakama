@@ -22,6 +22,16 @@
 //!   parsing and never held, except the sentence itself until the id is read from it. A proposal
 //!   (`Proposed "<title>" (task_id: …)`), an error result and any other text name no session.
 //!
+//! - [`WRAP_UP`] and [`UPDATE_PLAN`] (HKH-4, from HKH-P2): Desktop's turn tools, which Claude Code
+//!   reports like any MCP tool. A `wrap_up` with a non-blank `ask` ends the turn with a question
+//!   (PRD 04 FR-8): its `PreToolUse` becomes an end-of-turn question whose options are its
+//!   `actions[].label`, and the backend shows it once the turn's `Stop` is in. One with a `recap`
+//!   only is an ordinary tool call; the recap is never read. A clicked option arrives as the next
+//!   prompt, whose text is its label, which closes the question like any prompt. `update_plan`'s
+//!   `items` become the session's plan, and `advance`, `done` and `start` a change to it (FR-9).
+//! - [`PLACEHOLDER_TITLE`]: the title Desktop hands Claude Code in `session_title` before it
+//!   generated one (spec question Q44). From Desktop's own Claude Code it reads as no title.
+//!
 //! The title is echoed inside the sentence and is the caller's own text, so it can contain
 //! anything, `session_id: local_…` included, and so may the session's `name` after the id.
 //! [`started_id`] therefore reads the id only from the parenthesis right after the echoed title,
@@ -33,7 +43,13 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use nakama_schema::{
+    AttentionOption, AttentionRequest, AttentionRequested, EventBody, Plan, PlanChange, PlanStep,
+    PlanStepStatus, QuestionOrigin, SessionUpdated,
+};
+
 use super::lenient;
+use super::payload::{HookPayload, ToolInput};
 
 /// The host app's id for the session running this process: Desktop's `local_<uuid>`.
 pub const HOST_SESSION_ID_ENV: &str = "CLAUDE_CODE_HOST_SESSION_ID";
@@ -63,6 +79,109 @@ pub const DESKTOP_ENTRYPOINT: &str = "claude-desktop";
 
 /// The prefix of a Desktop session id.
 const ID_PREFIX: &str = "local_";
+
+/// Desktop's tool that ends a turn, with a recap and sometimes a question.
+pub const WRAP_UP: &str = "mcp__ccd_turn__wrap_up";
+
+/// Desktop's tool that shows the agent's plan and its progress.
+pub const UPDATE_PLAN: &str = "mcp__ccd_turn__update_plan";
+
+/// The title Desktop sends before it generated one, or after an interrupted first turn.
+pub const PLACEHOLDER_TITLE: &str = "New session";
+
+/// `session_title`, unless it is Desktop's [`PLACEHOLDER_TITLE`] from Desktop's own Claude
+/// Code (`in_desktop`).
+pub fn session_title(title: Option<String>, in_desktop: bool) -> Option<String> {
+    title.filter(|title| !(in_desktop && title.trim() == PLACEHOLDER_TITLE))
+}
+
+/// Whether a `PreToolUse` is one [`body`] maps: a `wrap_up` that asks, or an `update_plan` with
+/// a plan or a change to it.
+pub fn enriches(payload: &HookPayload) -> bool {
+    let input = payload.tool_input.as_ref();
+    match payload.tool_name.as_deref() {
+        Some(WRAP_UP) => input.and_then(|input| input.ask.as_ref()).is_some(),
+        Some(UPDATE_PLAN) => input.is_some_and(|input| plan_update(input).is_some()),
+        _ => false,
+    }
+}
+
+/// The event body of a `PreToolUse` that [`enriches`]: a `wrap_up`'s end-of-turn question, or
+/// `update_plan`'s plan.
+pub fn body(payload: HookPayload) -> Option<EventBody> {
+    let HookPayload {
+        tool_name,
+        tool_use_id,
+        tool_input,
+        prompt_id,
+        agent_id,
+        ..
+    } = payload;
+    let input = tool_input?;
+    match tool_name.as_deref()? {
+        WRAP_UP => {
+            let options = input
+                .actions
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|action| {
+                    Some(AttentionOption {
+                        label: action.label?,
+                        description: action.description,
+                    })
+                })
+                .collect();
+            Some(EventBody::AttentionRequested(AttentionRequested {
+                tool_use_id,
+                prompt_id,
+                agent_id,
+                ..AttentionRequested::new(AttentionRequest::Question {
+                    origin: QuestionOrigin::EndOfTurn,
+                    question: input.ask?,
+                    options,
+                    multi_select: false,
+                })
+            }))
+        }
+        UPDATE_PLAN => plan_update(&input).map(EventBody::SessionUpdated),
+        _ => None,
+    }
+}
+
+/// `update_plan`'s plan (`items`), else its change (`advance`, `done`, `start`); `None` when it
+/// carries neither. Steps with no text or an unknown status are skipped.
+fn plan_update(input: &ToolInput) -> Option<SessionUpdated> {
+    if let Some(items) = input.items.as_deref() {
+        let steps = items
+            .iter()
+            .filter_map(|item| {
+                let status = match item.status.as_deref()? {
+                    "pending" => PlanStepStatus::Pending,
+                    "in_progress" => PlanStepStatus::InProgress,
+                    "completed" => PlanStepStatus::Completed,
+                    _ => return None,
+                };
+                Some(PlanStep {
+                    content: item.content.clone()?,
+                    status,
+                })
+            })
+            .collect();
+        return Some(SessionUpdated {
+            plan: Some(Plan { steps }),
+            ..SessionUpdated::default()
+        });
+    }
+    let change = PlanChange {
+        advance: input.advance.unwrap_or(false),
+        done: input.done.clone().unwrap_or_default(),
+        start: input.start,
+    };
+    (change != PlanChange::default()).then(|| SessionUpdated {
+        plan_change: Some(change),
+        ..SessionUpdated::default()
+    })
+}
 
 /// Whether `tool_name` is one of [`START_SESSION_TOOLS`].
 pub fn starts_session(tool_name: &str) -> bool {

@@ -15,6 +15,7 @@ import type {
   EventBody,
   Message,
   Plan,
+  PlanChange,
   PlanStep,
   PlanStepStatus,
   QuestionOrigin,
@@ -125,6 +126,7 @@ describe('event bodies', () => {
       effort?: string | null;
       plan?: Plan | null;
       subagent?: SubagentActivity | null;
+      plan_change?: PlanChange | null;
     }>();
   });
 

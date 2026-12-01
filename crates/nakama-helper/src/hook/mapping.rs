@@ -24,6 +24,13 @@
 //! | `ElicitationResult` (not in Desktop)     | `attention.resolved`  | the MCP server                               |
 //! | `SubagentStop` (not for a compaction)    | `session.updated`     | the sub-agent that stopped                   |
 //!
+//! Claude Desktop's turn tools ([`desktop`], HKH-4):
+//!
+//! | Hook                                      | Event                 | Body fields                         |
+//! | ----------------------------------------- | --------------------- | ----------------------------------- |
+//! | `PreToolUse` for `wrap_up` with an `ask`  | `attention.requested` | end-of-turn question, its buttons   |
+//! | `PreToolUse` for `update_plan`            | `session.updated`     | the plan, or a change to its progress |
+//!
 //! Tool events and requests also carry the prompt id, the sub-agent id (inside a sub-agent) and,
 //! for `PreToolUse` and `PermissionRequest`, a digest of the call's input ([`HookPayload`]).
 //! `PermissionRequest` cannot name its call, so the backend ties it to the `tool.started` with the
@@ -45,8 +52,8 @@
 //! Every event also carries the session id, working directory, agent PID, and what
 //! [`super::guards`] decided from the environment: the tool that ran the hook, the project
 //! folder, host session id and title (Desktop's, [`desktop`]), the session that started it and
-//! the inbox socket. Other hooks send nothing until a later task maps them (Desktop enrichment
-//! in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read at all is decided in
+//! the inbox socket. Other hooks send nothing until a later task maps them (lifecycle hooks in
+//! HKH-6). Desktop's placeholder title "New session" reads as no title ([`desktop`]). Which payload fields are read at all is decided in
 //! [`HookPayload`].
 
 use nakama_schema::{
@@ -107,13 +114,15 @@ pub fn to_event(
         "PreToolUse" if attention::asks_user(&payload) => {
             attention::body(hook_name, payload, envelope.in_desktop())?
         }
-        _ => body(hook_name, payload)?,
+        // Desktop's turn tools: a question that ends the turn, and the plan (HKH-4).
+        "PreToolUse" if desktop::enriches(&payload) => desktop::body(payload)?,
+        _ => body(hook_name, payload, envelope.in_desktop())?,
     };
     Some(event(envelope, session_id, cwd, body))
 }
 
 /// The body of a lifecycle or tool hook's event ([`attention::body`] maps the waits).
-fn body(hook_name: &str, payload: HookPayload) -> Option<EventBody> {
+fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<EventBody> {
     let HookPayload {
         transcript_path,
         permission_mode,
@@ -144,6 +153,7 @@ fn body(hook_name: &str, payload: HookPayload) -> Option<EventBody> {
         camel_tool_name: _,
         camel_tool_input: _,
     } = payload;
+    let session_title = desktop::session_title(session_title, in_desktop);
     Some(match hook_name {
         "SessionStart" if source.as_deref() == Some("compact") => {
             EventBody::SessionUpdated(SessionUpdated {

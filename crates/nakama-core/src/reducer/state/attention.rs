@@ -22,7 +22,9 @@
 //!   a wait of its own;
 //! - anything else is a wait of its own prompt, agent, tool and digest.
 //!
-//! A wait is asked by its oldest request, and waits since then.
+//! A wait is asked by its oldest request, and waits since then. An end-of-turn question (Claude
+//! Desktop's `wrap_up`, PRD 04 FR-8) waits only once a newer `turn.finished` came: it is asked
+//! about 1.4 s before the turn ends, and a turn stopped without `Stop` never shows it.
 //!
 //! # Closing (Q7, Q48)
 //!
@@ -270,7 +272,7 @@ impl Marks {
         let groups = self.groups();
         groups
             .iter()
-            .filter(|group| !self.closed(group, &groups))
+            .filter(|group| !self.closed(group, &groups) && !self.pending(group))
             .map(|group| Attention {
                 request: group.first.body.request.clone(),
                 tool_use_id: match group.wait {
@@ -513,6 +515,15 @@ impl Marks {
     /// trimmed.
     pub(super) fn turns_trimmed_before(&self, at: OrderKey) -> bool {
         self.turns.len() >= MAX_TURNS && self.turns.first().is_some_and(|(oldest, _)| at < *oldest)
+    }
+
+    /// Whether `group` is an end-of-turn question whose turn has not ended yet: it waits on the
+    /// user only once the turn's `turn.finished` is in (PRD 04 FR-8). A turn stopped without one
+    /// (Claude Desktop's Stop button) leaves it pending until the next prompt closes it.
+    fn pending(&self, group: &Group<'_>) -> bool {
+        group.agent.is_none()
+            && is_end_of_turn(&group.first.body.request)
+            && self.turn_finished <= Some(group.newest)
     }
 
     /// Where `agent`'s state settles: a session start or end, or the sub-agent stopping.
