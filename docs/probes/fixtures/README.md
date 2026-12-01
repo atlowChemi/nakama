@@ -1,8 +1,9 @@
 # Probe fixtures
 
-Sanitized timelines from the hook capture behind [HKH-P1](../HKH-P1-permission-events.md),
-[HKH-P2](../HKH-P2-agent-needs-input.md) and [ING-P1](../ING-P1-desktop-liveness.md). One JSON
-Lines file per scenario, in time order:
+Sanitized timelines from the hook captures behind [HKH-P1](../HKH-P1-permission-events.md),
+[HKH-P2](../HKH-P2-agent-needs-input.md), [ING-P1](../ING-P1-desktop-liveness.md) (`hkh-p1/`,
+`hkh-p2/`, `ing-p1/`) and [HKH-P1b](../HKH-P1b-second-capture.md) (`hkh-p1b/`). One JSON Lines
+file per scenario, in time order:
 
 - **First line:** `{"scenario": "<probe>/<name>", "note": "<what the owner did>"}`.
 - **A hook run:** `t_ms` (milliseconds from the scenario's first hook), `hook`, `session` (the

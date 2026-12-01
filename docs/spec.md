@@ -401,17 +401,18 @@ Status is a pure reducer over events: no clock, no I/O. Events older than the la
 
 ### Storage
 
-| Table                               | Holds                                                                                   | Retention                     |
-| ----------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------- |
-| `events`                            | Every accepted event, append-only                                                       | 7 days, configurable          |
-| `sessions`                          | Current state per session; source of truth                                              | Until ended plus 7 days       |
-| `session_hosts`, `session_children` | Host session ids each session carried or started, to link sessions; rebuilt from events | With their sessions           |
-| `panels`                            | Current panel state, owner session, staleness                                           | 24 hours after the owner ends |
-| `usage_snapshots`                   | Usage windows over time                                                                 | 90 days                       |
-| `workstreams`, `phases`, `links`    | Workstream model with provenance per fact                                               | While active, then archived   |
-| `stats_cache`                       | Aggregated git and GitHub figures                                                       | Refreshed hourly              |
-| `folders` (in `folders.db`)         | Each project folder's last known repository                                             | Kept; a cache, safe to delete |
-| `placements` (in `folders.db`)      | The repository card each Claude Desktop session was placed on                           | With their sessions           |
+| Table                               | Holds                                                                                                                           | Retention                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `events`                            | Every accepted event, append-only                                                                                               | 7 days, configurable                    |
+| `sessions`                          | Current state per session; source of truth                                                                                      | Until ended plus 7 days                 |
+| `session_hosts`, `session_children` | Host session ids each session carried or started, to link sessions; rebuilt from the kept events, a trimmed session's rows kept | With their sessions                     |
+| `deleted_host_reports`              | Which deleted session first reported each host session id, so a nested session stays nested                                     | While the host session holds a session  |
+| `panels`                            | Current panel state, owner session, staleness                                                                                   | 24 hours after the owner ends           |
+| `usage_snapshots`                   | Usage windows over time                                                                                                         | 90 days                                 |
+| `workstreams`, `phases`, `links`    | Workstream model with provenance per fact                                                                                       | While active, then archived             |
+| `stats_cache`                       | Aggregated git and GitHub figures                                                                                               | Refreshed hourly                        |
+| `folders` (in `folders.db`)         | Each project folder's last known repository; a cache, safe to delete                                                            | While a stored session names the folder |
+| `placements` (in `folders.db`)      | The repository card each Claude Desktop session was placed on                                                                   | With their sessions                     |
 
 The `folders` table lives in a database of its own next to the session database, written only by the threads that resolve project folders, so ingest never waits on its lock. It holds only folders in a repository, and the resolver threads wait at most 100 ms for its lock before skipping a lookup or save. Losing it only regroups sessions whose folders were deleted, and lets Desktop sessions be placed again; a saved answer may name a repository's old location after the repository moves. The `placements` table, in the same file and written by a thread of its own, keeps where each Claude Desktop session was placed, so a restart shows it on the same card.
 

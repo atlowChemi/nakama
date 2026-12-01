@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use nakama_core::ingest::{IngestConfig, IngestError, IngestServer, IngestStats};
 use nakama_core::reducer::SessionState;
+use nakama_schema::SessionKey;
 use tauri::async_runtime::{self, JoinHandle};
 use tokio::sync::oneshot;
 
@@ -51,10 +52,12 @@ fn config_from(env: impl Fn(&str) -> Option<OsString>) -> Option<IngestConfig> {
         let database_path =
             set(DATA_DIR_ENV).map(|dir| dir.join(nakama_core::store::DATABASE_FILE));
         if socket_path.is_some() || database_path.is_some() {
-            return Some(IngestConfig::new(
+            let mut config = IngestConfig::new(
                 socket_path.or_else(nakama_core::ingest::default_socket_path)?,
                 database_path.or_else(nakama_core::store::default_path)?,
-            ));
+            );
+            config.retention = Some(nakama_core::retention::RetentionConfig::default());
+            return Some(config);
         }
     }
     IngestConfig::default_paths()
@@ -106,12 +109,15 @@ pub struct Running {
 }
 
 /// Starts accepting connections on Tauri's async runtime. `on_change` gets the new state of the
-/// sessions each committed batch changed, on the store thread, in commit order: it must return
-/// quickly, since the next batch waits for it, and must not panic (release builds abort).
+/// sessions each committed batch changed, and `on_removed` the sessions retention deleted, on the
+/// store thread, in commit order: both must return quickly, since the next batch waits for them,
+/// and must not panic (release builds abort).
 pub fn start(
-    server: IngestServer,
+    mut server: IngestServer,
     on_change: impl FnMut(Vec<SessionState>) + Send + 'static,
+    on_removed: impl FnMut(Vec<SessionKey>) + Send + 'static,
 ) -> Running {
+    server.on_removed(on_removed);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = async_runtime::spawn(server.run(on_change, async move {
         // Either a stop request or the sender dropped: shut down.
@@ -150,6 +156,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::Path;
 
+    use nakama_core::retention::RetentionConfig;
     use nakama_core::store::Store;
     use nakama_schema::framing::encode_batch;
     use nakama_schema::{
@@ -175,6 +182,7 @@ mod tests {
     fn without_overrides_the_real_paths_are_used() {
         let config = config_from(|_| None).expect("home directory");
         assert_eq!(Some(&config), IngestConfig::default_paths().as_ref());
+        assert_eq!(config.retention, Some(RetentionConfig::default()));
         assert!(config.socket_path.ends_with(".nakama/nakama.sock"));
         assert!(
             config
@@ -226,7 +234,7 @@ mod tests {
         let Startup::Bound(server) = bind(Some(config.clone())) else {
             panic!("bind failed");
         };
-        let running = start(server, |_| {});
+        let running = start(server, |_| {}, |_| {});
 
         let event = SessionEvent {
             schema_version: SCHEMA_VERSION,

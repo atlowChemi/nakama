@@ -6,8 +6,9 @@
 //! give a wrong link.
 //!
 //! [`HOST_SESSION_ID_ENV`] is also inherited by processes started from a session's shell (a
-//! `claude -p`, a background job). The helper cannot tell, so it forwards `SessionStart`'s
-//! `source`, and the backend decides which sessions are a host session's own.
+//! `claude -p`, a background job). Another agent or an unknown tool forwards neither variable
+//! ([`super::guards`]). For a Claude Code run the helper cannot tell, so it forwards
+//! `SessionStart`'s `source`, and the backend decides which sessions are a host session's own.
 //!
 //! - [`HOST_SESSION_ID_ENV`] and [`HOST_TITLE_ENV`]: Desktop sets them in the environment of every
 //!   Claude Code process it starts, and hooks inherit them. They are read once per hook into the
@@ -60,14 +61,14 @@ pub fn starts_session(tool_name: &str) -> bool {
     START_SESSION_TOOLS.contains(&tool_name)
 }
 
-/// The host session id, from the environment: `None` when unset, empty or not UTF-8.
-pub fn host_session_id() -> Option<String> {
-    super::non_empty_env(HOST_SESSION_ID_ENV).filter(|id| !id.trim().is_empty())
+/// The host session id, from [`HOST_SESSION_ID_ENV`]'s value: `None` when it is unset or blank.
+pub fn host_session_id(value: Option<String>) -> Option<String> {
+    value.filter(|id| !id.trim().is_empty())
 }
 
-/// The host title, from the environment, trimmed and cut like the payload's titles.
-pub fn host_title() -> Option<String> {
-    super::non_empty_env(HOST_TITLE_ENV).and_then(|title| lenient::cap_host_title(&title))
+/// The host title, from [`HOST_TITLE_ENV`]'s value, trimmed and cut like the payload's titles.
+pub fn host_title(value: Option<String>) -> Option<String> {
+    value.and_then(|title| lenient::cap_host_title(&title))
 }
 
 /// The started-session sentences found in a tool response, to read the id from with the call's

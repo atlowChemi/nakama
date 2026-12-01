@@ -12,14 +12,19 @@
 //! statement waits at most [`BUSY_TIMEOUT`] for a lock, then is skipped, so a locked file never
 //! holds up the resolver threads for long.
 //!
-//! It also keeps where each Claude Desktop session was placed (`placements`), for the app.
+//! It also keeps where each Claude Desktop session was placed (`placements`), for the app: only
+//! sessions that joined another folder's repository than their project folder's have a row. The
+//! placement text carries its own format number, which the app reads first (its
+//! `sessions::PLACEMENT_FORMAT`), so a change of shape needs no migration here.
 //!
-//! TODO(ING-6): when retention deletes sessions, delete their placements and the rows of folders
-//! no stored session names any more; until then the file only grows, by one short row per
-//! project folder and per Desktop session placed on a repository's card.
+//! Retention (ING-6) keeps the file small: the app forgets the placement of each session
+//! retention deletes ([`FolderMemory::forget_placement`]), and after each pass that deleted
+//! sessions drops the rows of folders no stored session names any more
+//! ([`FolderMemory::retain_folders`]).
 //!
 //! [`Worktrees`]: crate::worktree::Worktrees
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -189,6 +194,27 @@ impl FolderMemory {
             )?;
             Ok(())
         });
+    }
+}
+
+impl FolderMemory {
+    /// Deletes the saved answer of every folder not in `keep`: the folders stored sessions still
+    /// name. Returns how many were deleted; 0 when the database cannot be read.
+    pub fn retain_folders(&self, keep: &HashSet<String>) -> usize {
+        self.with(|conn| {
+            let saved: Vec<String> = {
+                let mut statement = conn.prepare("SELECT folder FROM folders")?;
+                let rows = statement.query_map([], |row| row.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            let mut deleted = 0;
+            for folder in saved.iter().filter(|folder| !keep.contains(*folder)) {
+                deleted +=
+                    conn.execute("DELETE FROM folders WHERE folder = ?1", params![folder])?;
+            }
+            Ok(deleted)
+        })
+        .unwrap_or(0)
     }
 }
 

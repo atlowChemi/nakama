@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use nakama_schema::framing::encode_batch;
 use nakama_schema::limits::{ELLIPSIS, HOST_TITLE_CHARS, PROMPT_PREVIEW_CHARS};
-use nakama_schema::{Batch, EventBody, ToolOutcome};
+use nakama_schema::{Batch, EventBody, ReportingTool, ToolOutcome};
 use serde_json::{Value, json};
 
 use super::*;
@@ -115,12 +115,15 @@ fn envelope() -> Envelope {
     Envelope {
         id: "00000000000000000000000000000001".into(),
         timestamp: Timestamp::from_micros(1_764_400_000_000_000),
-        pid: 4242,
-        project_dir: Some("/work/project".into()),
-        host_session_id: Some("local_00000000-0000-4000-8000-000000000001".into()),
-        host_title: Some("Fix flaky test".into()),
-        inbox_socket: Some("/tmp/cc-socks/4242.sock".into()),
-        tool: ReportingTool::ClaudeCode,
+        origin: Origin {
+            tool: ReportingTool::ClaudeCode,
+            pid: 4242,
+            project_dir: Some("/work/project".into()),
+            host_session_id: Some("local_00000000-0000-4000-8000-000000000001".into()),
+            host_title: Some("Fix flaky test".into()),
+            parent_session: None,
+            inbox_socket: Some("/tmp/cc-socks/4242.sock".into()),
+        },
     }
 }
 
@@ -394,9 +397,10 @@ fn the_project_folder_comes_from_the_environment_and_cwd_from_the_payload() {
             &mut br#"{"session_id": "abc", "cwd": "/work", "project_dir": "/PRIVATE"}"#.to_vec(),
         )
         .unwrap(),
-        Envelope {
-            project_dir: None,
-            ..envelope()
+        {
+            let mut envelope = envelope();
+            envelope.origin.project_dir = None;
+            envelope
         },
     )
     .unwrap();
@@ -520,12 +524,18 @@ fn large_tool_input_is_stripped() {
 }
 
 #[test]
-fn carries_the_reporting_tool() {
+fn carries_the_reporting_tool_and_its_parent() {
+    let parent = SessionKey {
+        source: Source::ClaudeCode,
+        id: "dispatcher".into(),
+    };
     let mut envelope = envelope();
-    envelope.tool = ReportingTool::ClaudeCodeBackgroundJob;
+    envelope.origin.tool = ReportingTool::ClaudeCodeBackgroundJob;
+    envelope.origin.parent_session = Some(parent.clone());
     let payload = parse_payload(&mut br#"{"session_id": "s"}"#.to_vec()).unwrap();
     let event = to_event("Stop", payload, envelope).unwrap();
     assert_eq!(event.tool, ReportingTool::ClaudeCodeBackgroundJob);
+    assert_eq!(event.parent_session, Some(parent));
 }
 
 const CHILD: &str = "local_00000000-0000-4000-8000-000000000002";
@@ -663,10 +673,11 @@ fn every_event_carries_the_host_session() {
                 .to_vec(),
         )
         .unwrap(),
-        Envelope {
-            host_session_id: None,
-            host_title: None,
-            ..envelope()
+        {
+            let mut envelope = envelope();
+            envelope.origin.host_session_id = None;
+            envelope.origin.host_title = None;
+            envelope
         },
     )
     .unwrap();
@@ -733,4 +744,61 @@ fn prompt_preview_skips_injected_blocks() {
     );
     // Nothing but injected blocks: the turn still starts, without a preview.
     assert_eq!(preview("<system-reminder>status</system-reminder>"), None);
+}
+
+#[test]
+fn reads_grok_camel_case_payloads() {
+    // Grok Build's documented field names (PRD 04 FR-12: its runs are reported too).
+    let event = map_json(
+        "PreToolUse",
+        &json!({
+            "hookEventName": "PreToolUse",
+            "sessionId": "grok-session",
+            "cwd": "/work",
+            "workspaceRoot": "/work",
+            "toolName": "Bash",
+            "toolInput": {"command": "ls -la\nPRIVATE"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(event.session.id, "grok-session");
+    let EventBody::ToolStarted(body) = event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(body.tool_name, "Bash");
+    let summary = body.summary.unwrap();
+    assert!(summary.starts_with("ls -la"), "{summary}");
+    assert!(!summary.contains("PRIVATE"), "{summary}");
+
+    // Both forms: the event still goes out, and the snake_case form wins.
+    let event = map_json(
+        "PreToolUse",
+        &json!({
+            "session_id": "snake-session",
+            "sessionId": "camel-session",
+            "tool_name": "Read",
+            "toolName": "Bash",
+            "tool_input": {"file_path": "/work/a.txt"},
+            "toolInput": {"command": "PRIVATE"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(event.session.id, "snake-session");
+    let EventBody::ToolStarted(body) = event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(body.tool_name, "Read");
+    assert_eq!(body.summary.as_deref(), Some("/work/a.txt"));
+
+    // A camelCase field fills in only the snake_case one that is missing.
+    let event = map_json(
+        "PreToolUse",
+        &json!({"session_id": "snake-session", "toolName": "Bash", "toolInput": {"command": "ls"}}),
+    )
+    .unwrap();
+    assert_eq!(event.session.id, "snake-session");
+    let EventBody::ToolStarted(body) = event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(body.tool_name, "Bash");
 }

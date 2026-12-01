@@ -36,7 +36,8 @@ All answered.
   because interrupted calls never resolve. Adopt that rule; HKH-P1 confirms the fields.
 - **HKH-P1 (2026-11-30):** Both hooks fire, in Desktop and the terminal.
   [HKH-P1](probes/HKH-P1-permission-events.md) found:
-  - `PermissionRequest` follows `PreToolUse` within 6 to 221 ms on every prompt. It has no
+  - `PermissionRequest` follows `PreToolUse` within 6 to 221 ms on every prompt (2 to 192 ms in
+    HKH-P1b). It has no
     `tool_use_id` and, in a main-agent call, no agent fields. It shares `session_id`, `prompt_id`
     and `tool_name` with its `PreToolUse`, and has a byte-identical `tool_input` (12 of 12).
   - `Notification` (`permission_prompt`) fires exactly 6 s later, and only if the prompt is still
@@ -52,6 +53,12 @@ All answered.
     `prompt_id`, tool name and digest re-keys the open attention to its `tool_use_id`.
   - The notification only updates an open attention with the same `prompt_id`. It opens one only
     when none is open.
+- **HKH-P1b (2026-11-30):** [HKH-P1b](probes/HKH-P1b-second-capture.md) found:
+  - `AskUserQuestion` fires a `PermissionRequest` for the same call, with the same `tool_input`.
+    It joins the question attention its `PreToolUse` opened, as an update, and never adds a
+    permission.
+  - A sub-agent's `PreToolUse` and `PermissionRequest` both carry `agent_id` and `agent_type`, as
+    prior art said. `agent_id` joins the match key; a main-agent call has none.
 - **Blocks:** HKH-3.
 
 ### Q5 · Events while Nakama is not running
@@ -106,6 +113,25 @@ All answered.
     and parallel calls were not run.
   - `PostToolBatch`, `PostCompact` and `Elicitation` were not installed in the capture, so they are
     still unconfirmed.
+- **HKH-P1b (2026-11-30):** [HKH-P1b](probes/HKH-P1b-second-capture.md) found, in both launchers:
+  - **Rule 2 holds within one agent's batch.** Several calls in one message ask for permission one
+    at a time: the next call's `PreToolUse` fires only after the previous call's `Post*`. Two of
+    its permission prompts were never open at once. Untested: a main agent and a background
+    sub-agent, or two sub-agents, each with a prompt open at once. A background sub-agent asks
+    after the turn's `Stop` (Q48), so this is plausible.
+  - **Denying a call ends the batch.** No hook fires for the calls after it, not even
+    `PostToolBatch` or `Stop`.
+  - **`PostToolBatch` settles only a call a rule refused.** For such a call it is the only hook,
+    and its `tool_response` is the denial. But that call never opened an attention, so
+    `PostToolBatch` adds nothing to resolving one.
+  - **Dismissing `AskUserQuestion` with Esc fires nothing**, like Esc at a permission prompt.
+  - **Compaction ends no turn.** A manual `/compact` opens no turn (no `UserPromptSubmit`, no
+    `Stop`), and an auto-compaction mid-turn lets the turn go on. So `PostCompact` must not be
+    mapped to a turn end.
+  - **`ElicitationResult` closes an MCP form**, whatever its `action`.
+- **Affects:** PRD 04's table of additional hooks. Its `PostToolBatch` row (`attention.resolved`)
+  and `PostCompact` row (`turn.finished`) no longer hold. HKH-3 maps neither, and HKH-6 keeps
+  compaction out of turn state.
 - **Blocks:** RPL-2.
 
 ### Q8 · Quick replies to `AskUserQuestion`
@@ -116,6 +142,9 @@ All answered.
   message likely queues until after the tool call, so it would not answer the question.
 - **Proposal:** RPL-P3 tests it. If it does not work, quick replies apply only to Desktop's end-of-turn
   questions, and `AskUserQuestion` cards say to answer in the session.
+- **HKH-P1b (2026-11-30):** `AskUserQuestion` also fires a `PermissionRequest` for the same call
+  (2 to 5 ms after `PreToolUse`). It is the same question: RPL-1 does not hold it, and RPL-2
+  offers its options, never Allow or Deny. Allowing it would answer nothing.
 - **Blocks:** RPL-5.
 
 ### Q10 · MCP server identity, tokens and its config entry
@@ -335,7 +364,8 @@ All answered.
   - `CLAUDE_CODE_SESSION_NAME` was in none of the 160 records: not in new sessions, not in resumed
     ones, not after `/clear`.
   - Desktop's generated title arrives as `session_title` on `UserPromptSubmit` from the second
-    prompt on, and on `SessionStart` (`resume`). It never arrives on `Stop`.
+    prompt on, and on `SessionStart` (`resume`). HKH-P1b found it on Desktop's `SessionStart`
+    (`compact`) too. It never arrives on `Stop`.
   - The helper already forwards `session_title`, so the title appears from the second prompt on. A
     one-prompt session never gets it.
   - After `/clear`, the new process had no title on its first prompt; its later prompts were not
@@ -388,6 +418,54 @@ All answered.
   a session's shell runs while that session runs, so it stays nested. The remaining risk is a
   background `claude -p` from that shell that starts after the session ended, which is rare.
 - **Affects:** the store's host links (`store/links.rs`, ING-2), HKH-4.
+
+### Q47 · Desktop declines MCP forms by itself
+
+- **Spec:** `Elicitation` and `ElicitationResult` open and close a question attention (PRD 04's
+  additional hooks), and a question needs you.
+- **Issue:** In [HKH-P1b](probes/HKH-P1b-second-capture.md), Claude Desktop showed no MCP form.
+  - Each `Elicitation` was followed 21 to 26 ms later by `ElicitationResult` with
+    `action: "decline"`, so the tool got a decline it never asked the user about.
+  - The terminal showed the form and waited for the answer. No `Notification` fires while a form
+    is open, in either launcher.
+  - Mapped as is, every Desktop elicitation is a Needs-you that lasts 20 ms. It could still raise
+    a notification, or a badge flash, for a question nobody can answer.
+- **Options:**
+  1. Open the attention on `Elicitation` in every launcher, and hold notifications and the badge
+     for a short grace (about 1 s). An attention resolved within the grace never notifies. This
+     applies to every attention, so it also covers other instant resolutions.
+  2. Ignore `Elicitation` from `claude-desktop` entirely.
+  3. Both.
+- **Proposal:** Option 1. It needs no knowledge of Desktop, and keeps working if Desktop starts
+  showing forms.
+- **Affects:** HKH-3, the notifications task (SHL-4).
+
+### Q48 · Background work after a turn ends
+
+- **Spec:** A turn runs from `UserPromptSubmit` to `Stop`. Needs you comes from attentions during
+  it, and Home previews the latest prompt.
+- **Issue:** In [HKH-P1b](probes/HKH-P1b-second-capture.md), the model ran a sub-agent in the
+  background, in both launchers.
+  - The turn's `Stop` came first, listing the sub-agent in `background_tasks`.
+  - The sub-agent's permission prompt came after that `Stop`.
+  - When the sub-agent finished, Claude Code started a turn of its own. Its `UserPromptSubmit`
+    prompt was a `<task-notification>…</task-notification>` block written by Claude Code, not by
+    the user.
+  - In the terminal, a prompt the owner typed during that turn shared its `prompt_id`, and its tool
+    calls ran under a new `prompt_id` with no `UserPromptSubmit` of their own.
+- **Proposal:**
+  1. An attention opens whatever the turn state, so a permission after `Stop` shows Needs you. An
+     attention with an `agent_id` closes only on its own call's events, or on that sub-agent's
+     `SubagentStop`. A main-agent turn end or a new prompt does not close it: under Q7's rule 1 it
+     would close while the sub-agent still waits.
+  2. The session shows running background work, from `Stop`'s `background_tasks` and from
+     `SubagentStart` and `SubagentStop`, keyed by `agent_id`. It clears on the matching
+     `SubagentStop`, or on a `Stop` that no longer lists the task.
+  3. A prompt that begins with `<task-notification>` starts a turn but is never used as the
+     prompt preview, or as the title fallback.
+  4. A tool event under a `prompt_id` the backend has not seen sets Working, as any tool event
+     does.
+- **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ## Answered
 
@@ -752,3 +830,30 @@ All answered.
 - **Answer (2026-11-29):** Option 2, as proposed. A running Claude Code process that sends no event
   for a while marks the integration "not reporting", with a hint to check `/doctor` for settings
   errors.
+
+### Q49 · How long before a silent session is stale, and is a stale end final
+
+- **Spec:** "Sessions with no PID and no events for a configurable period are marked Ended as
+  stale" (PRD 03, FR-16). "Ended has no way out except a newer `session.started`" (FR-8).
+- **Issue:** FR-16 gives no default for the period. A session with no PID is one nothing can
+  watch, so silence is the only signal, and a quiet session looks the same as a dead one. If a
+  stale end were final under FR-8, a session that was only quiet would stay Ended while it works
+  again, and retention would delete it 7 days later while it was still in use. The Claude Code
+  helper always sends a PID, so today only other producers' sessions can go stale. Liveness
+  (ING-5) watches the rest.
+- **Options:**
+  1. A short period, such as 1 hour: Home clears quickly, but a session left open over lunch
+     reads Ended.
+  2. 1 day: a session nobody touched for a day is stale; one used daily never is.
+  3. A week, matching retention: stale sessions linger on Home for days.
+- **And for the end itself:**
+  1. Final, as FR-8 says for every end.
+  2. Soft: any event newer than the stale end revives the session; an end from a hook stays
+     final.
+- **Proposal:** 1 day (option 2), configurable, and a soft end. ING-6 builds this: the synthetic
+  `session.ended` has reason `stale`, and the reducer lets any newer event revive the session.
+- **Affects:** the reducer (`reducer/state.rs`), ING-6 (`retention.rs`), PRD 03 FR-8 and FR-16.
+- **Answer (2026-12-01):** As proposed. A session with no PID is ended as stale after 1 day
+  without an event (configurable); the synthetic `session.ended` has reason `stale`, and any event
+  newer than a stale end revives the session. An end from a hook stays final. PRD 03 FR-8 and
+  FR-16 say so.
