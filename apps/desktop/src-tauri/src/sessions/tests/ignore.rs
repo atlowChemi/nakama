@@ -95,9 +95,13 @@ fn ignored_sessions_are_not_listed_got_or_sent() {
     );
 
     let (emitted, received) = std_mpsc::channel();
-    let mut on_change = changes(&reader, move |changed| {
-        let _ = emitted.send(changed);
-    });
+    let (mut on_change, _on_removed) = changes(
+        &reader,
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
     on_change(
         events
             .iter()
@@ -120,9 +124,13 @@ fn a_session_hidden_by_its_repository_is_dropped_once_resolved() {
     let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
     let reader = SessionReader::open(&path, worktrees).with_ignore(ignoring(&[&main]));
     let (emitted, received) = std_mpsc::channel();
-    let mut on_change = changes(&reader, move |changed| {
-        let _ = emitted.send(changed);
-    });
+    let (mut on_change, _on_removed) = changes(
+        &reader,
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
 
     on_change(vec![nakama_core::reducer::reduce(None, &event)]);
     let first = received.recv_timeout(RESOLVE_WAIT).expect("sent at once");
@@ -148,9 +156,13 @@ fn a_changed_list_sends_every_session_again() {
     let reader =
         SessionReader::open(&path, Arc::new(Worktrees::start())).with_ignore(Arc::clone(&ignore));
     let (emitted, received) = std_mpsc::channel();
-    let _on_change = changes(&reader, move |changed| {
-        let _ = emitted.send(changed);
-    });
+    let _callbacks = changes(
+        &reader,
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
     assert_eq!(async_runtime::block_on(reader.list()).unwrap().len(), 2);
 
     ignore.set(&list(&[&first])).unwrap();

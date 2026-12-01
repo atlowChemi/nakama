@@ -22,19 +22,21 @@
 //! input. A failed call (`PostToolUseFailure`), a response naming no id or several, and every
 //! other tool carry none.
 //!
-//! Every event also carries the session id, working directory, project folder
-//! (`CLAUDE_PROJECT_DIR`), host session id and title (Desktop's, [`desktop`]), agent PID, inbox
-//! socket and the tool that ran the hook. Other hooks send nothing until a later task maps them (attention in
+//! Every event also carries the session id, working directory, agent PID, and what
+//! [`super::guards`] decided from the environment: the tool that ran the hook, the project
+//! folder, host session id and title (Desktop's, [`desktop`]), the session that started it and
+//! the inbox socket. Other hooks send nothing until a later task maps them (attention in
 //! HKH-3, Desktop enrichment in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read
 //! at all is decided in [`HookPayload`].
 
 use nakama_schema::{
-    ChildSession, EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
+    ChildSession, EventBody, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
     SessionStarted, SessionUpdated, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted,
     TurnFailed, TurnFinished, TurnStarted,
 };
 
 use super::desktop::{self, SessionIds};
+use super::guards::Origin;
 use super::lenient;
 use super::payload::HookPayload;
 use super::summary::summary;
@@ -46,18 +48,12 @@ pub struct Envelope {
     pub id: String,
     /// When the helper saw the hook.
     pub timestamp: Timestamp,
-    /// The agent's PID: the helper's parent (PRD 04 FR-5).
-    pub pid: u32,
-    /// The session's project folder, from `CLAUDE_PROJECT_DIR` (PRD 04 FR-5a).
-    pub project_dir: Option<String>,
-    /// The host app's session id, from `CLAUDE_CODE_HOST_SESSION_ID` ([`desktop`]).
-    pub host_session_id: Option<String>,
-    /// The host app's session title, from `CLAUDE_CODE_SESSION_NAME`, already cut ([`desktop`]).
-    pub host_title: Option<String>,
-    /// The session's inbox socket path (PRD 04 FR-6).
-    pub inbox_socket: Option<String>,
-    /// The tool that ran the hook (spec question Q28).
-    pub tool: ReportingTool,
+    /// The tool that ran the hook, the agent's PID (PRD 04 FR-5) and the environment it
+    /// forwards: project folder
+    /// (`CLAUDE_PROJECT_DIR`, PRD 04 FR-5a), host session id and title ([`desktop`]), the
+    /// session that started it, and the inbox socket when it is the agent's (FR-6, FR-14).
+    /// Decided in [`super::guards`] (spec question Q28).
+    pub origin: Origin,
 }
 
 /// Maps one hook payload to the event to send, or `None` to send nothing.
@@ -82,6 +78,10 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         last_message_preview,
         error,
         reason,
+        // Already moved into the `snake_case` fields ([`HookPayload::with_camel_case`]).
+        camel_session_id: _,
+        camel_tool_name: _,
+        camel_tool_input: _,
     } = payload;
     let session_id = session_id?;
     let body = match hook_name {
@@ -145,24 +145,49 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         "SessionEnd" => EventBody::SessionEnded(SessionEnded { reason }),
         _ => return None,
     };
-    Some(SessionEvent {
+    Some(event(envelope, session_id, cwd, body))
+}
+
+/// The event to send: `body` in an envelope with the helper's own fields and the payload's
+/// session id and working directory.
+fn event(
+    envelope: Envelope,
+    session_id: String,
+    cwd: Option<String>,
+    body: EventBody,
+) -> SessionEvent {
+    let Envelope {
+        id,
+        timestamp,
+        origin:
+            Origin {
+                tool,
+                pid,
+                project_dir,
+                host_session_id,
+                host_title,
+                parent_session,
+                inbox_socket,
+            },
+    } = envelope;
+    SessionEvent {
         schema_version: SCHEMA_VERSION,
-        id: envelope.id,
-        timestamp: envelope.timestamp,
+        id,
+        timestamp,
         session: SessionKey {
             source: Source::ClaudeCode,
             id: session_id,
         },
-        tool: envelope.tool,
-        pid: Some(envelope.pid),
+        tool,
+        pid: Some(pid),
         cwd,
-        project_dir: envelope.project_dir,
-        host_session_id: envelope.host_session_id,
-        host_title: envelope.host_title,
-        parent_session: None,
-        inbox_socket: envelope.inbox_socket,
+        project_dir,
+        host_session_id,
+        host_title,
+        parent_session,
+        inbox_socket,
         body,
-    })
+    }
 }
 
 /// The session a Desktop start tool started: the id its response names, read with the call's

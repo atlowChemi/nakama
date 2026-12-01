@@ -14,19 +14,18 @@ A session is ignored when one of these matches the list:
 
 An ignored session never shows on Home, in the menu bar or in a notification. **Its events are not
 stored**: the backend drops them as they arrive, so Nakama keeps nothing of the session. (Spec
-question Q47 records this choice.) Some cases are hidden but still stored:
+question Q50 records this choice.) Some cases are hidden but still stored:
 
-- A session already stored before its folder was added stays in the database, hidden, until
-  retention removes it. It shows again if the entry is removed.
+- A session already stored before its folder was added stays in the database, hidden. If it was
+  still open, Nakama ends it at once (reason `ignored`), and retention deletes it in time like any
+  ended session. It shows again, ended, if the entry is removed first.
 - A session that matches only through its repository (a linked worktree outside the ignored
   folder), or that reported its folder through a symlink, is matched once its folder resolves:
   its events are stored, and it is hidden.
 
 Removing an entry shows the sessions it hid that are still stored, and the next events of any
-session it matched. Events dropped while it was listed are gone, so a stored session comes back
-with the status it had when it was hidden: one that was working then still shows as working, until
-its next event, its process's end or staleness ends it. (Ending such sessions when an entry is
-added is planned with retention's synthetic ends.)
+session it matched. Events dropped while it was listed are gone. A session Nakama ended for the
+list is ended softly: if it is still running, its next event brings it back.
 
 ## How entries match
 

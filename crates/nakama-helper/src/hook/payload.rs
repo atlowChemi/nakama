@@ -7,6 +7,12 @@
 //! are read leniently ([`lenient`]): one of an unexpected type reads as absent.
 //!
 //! Adding a field here is what lets it leave the session, so each one needs a reason.
+//!
+//! Grok Build runs the hooks in `~/.claude/settings.json` too, with a camelCase payload
+//! (`sessionId`, `toolName`, `toolInput`, by its documentation). Those few fields are also read
+//! under their camelCase names, into fields of their own, and stand in for the `snake_case` ones
+//! only where those are absent ([`HookPayload::with_camel_case`]), so its runs are reported like
+//! the others (PRD 04 FR-12). A payload with both forms keeps the `snake_case` one and still maps.
 
 use serde::Deserialize;
 
@@ -75,6 +81,27 @@ pub struct HookPayload {
     /// `SessionEnd`: why the session ended.
     #[serde(deserialize_with = "lenient::text")]
     pub reason: Option<String>,
+    /// Grok Build's `sessionId`: [`Self::session_id`] when that is absent.
+    #[serde(rename = "sessionId", deserialize_with = "lenient::text")]
+    pub camel_session_id: Option<String>,
+    /// Grok Build's `toolName`: [`Self::tool_name`] when that is absent.
+    #[serde(rename = "toolName", deserialize_with = "lenient::text")]
+    pub camel_tool_name: Option<String>,
+    /// Grok Build's `toolInput`: [`Self::tool_input`] when that is absent.
+    #[serde(rename = "toolInput", deserialize_with = "lenient::object")]
+    pub camel_tool_input: Option<ToolInput>,
+}
+
+impl HookPayload {
+    /// The payload with each camelCase field moved into its `snake_case` one where that is absent.
+    /// The `snake_case` form wins when both are present.
+    #[must_use]
+    pub fn with_camel_case(mut self) -> Self {
+        self.session_id = self.session_id.or(self.camel_session_id.take());
+        self.tool_name = self.tool_name.or(self.camel_tool_name.take());
+        self.tool_input = self.tool_input.or(self.camel_tool_input.take());
+        self
+    }
 }
 
 /// The input fields tool summaries use ([`super::summary`]), each kept to its first line.

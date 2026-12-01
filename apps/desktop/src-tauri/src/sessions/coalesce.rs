@@ -13,8 +13,15 @@
 //! folder, and the folders it worked in, one of which takes the project folder's place when that
 //! is in no repository.
 //!
+//! Sessions retention deleted ([`Change::Removed`]) are forgotten, index and all, and sent to the
+//! UI at once as [`SessionsRemoved`]. Their keys are kept, so a state a command read before the
+//! delete ([`Change::Seen`], which may arrive after it) cannot bring one back, and a later
+//! [`Change::Resolved`] never sends it again. Only a new committed state does: an event that
+//! arrived after the delete starts the session anew.
+//!
 //! A session the ignore list hides is sent by key only, under [`SessionsChanged::hidden`]. When the
-//! list changes ([`Change::Refilter`]), every session kept is sent again.
+//! list changes ([`Change::Refilter`]), every session kept is sent again;
+//! deleted ones are forgotten already, so they never come back that way.
 //!
 //! Time comes from [`tokio::time`], so tests run it in virtual time with a paused clock.
 
@@ -27,7 +34,7 @@ use nakama_schema::SessionKey;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
-use super::{SessionSummary, SessionsChanged};
+use super::{DeletedKeys, SessionSummary, SessionsChanged, SessionsRemoved};
 
 /// The shortest time between two events: at most five per second.
 pub const INTERVAL: Duration = Duration::from_millis(200);
@@ -43,6 +50,8 @@ pub enum Change {
     Seen(Vec<SessionState>),
     /// A project folder's answer arrived or changed: its sessions are sent again.
     Resolved(PathBuf),
+    /// Retention deleted these sessions from the store: forgotten, and sent to the UI at once.
+    Removed(Vec<SessionKey>),
     /// The ignore list changed: every session is sent again, visible or hidden.
     Refilter,
 }
@@ -51,18 +60,21 @@ pub enum Change {
 /// sending side is dropped and everything it sent has been emitted. Each session's summary is
 /// built through `summarize` when its event goes out, or listed as hidden when `summarize` gives
 /// none (the ignore list hides it); `folder` names the folders a state's session is indexed under.
+/// Deleted sessions go out through `emit_removed` as soon as they arrive, before any later change.
 pub async fn run(
     mut changes: UnboundedReceiver<Change>,
     interval: Duration,
     summarize: impl Fn(&SessionState) -> Option<SessionSummary>,
     folder: impl Fn(&SessionState) -> Vec<PathBuf>,
     mut emit: impl FnMut(SessionsChanged),
+    mut emit_removed: impl FnMut(SessionsRemoved),
 ) {
     let mut sessions = Sessions::default();
     // The earliest the next event may go out; `None` until the first one has.
     let mut next_emit: Option<Instant> = None;
     while let Some(change) = changes.recv().await {
         sessions.apply(change, &folder);
+        sessions.flush_removed(&mut emit_removed);
         if sessions.pending.is_empty() {
             continue;
         }
@@ -73,6 +85,10 @@ pub async fn run(
         // Take everything that arrived meanwhile, so the event carries the newest state.
         while let Ok(change) = changes.try_recv() {
             sessions.apply(change, &folder);
+            sessions.flush_removed(&mut emit_removed);
+        }
+        if sessions.pending.is_empty() {
+            continue;
         }
         emit(sessions.take(&summarize));
         next_emit = Some(Instant::now() + interval);
@@ -80,11 +96,8 @@ pub async fn run(
 }
 
 /// The newest state of every session seen, which sessions changed since the last event, and which
-/// sessions are in each project folder.
-///
-/// Sessions are never forgotten: nothing deletes sessions yet. TODO(ING-6): when retention deletes
-/// a session from the store, remove it here too (and from the index), so a later
-/// [`Change::Resolved`] cannot send a deleted session back to the UI.
+/// sessions are in each project folder. A session retention deleted is forgotten, and its key kept
+/// in `deleted` until a new committed state starts it anew (module docs).
 #[derive(Debug, Default)]
 struct Sessions {
     states: HashMap<SessionKey, SessionState>,
@@ -93,6 +106,10 @@ struct Sessions {
     /// Sessions to send, in the order they first changed since the last event.
     pending: Vec<SessionKey>,
     queued: HashSet<SessionKey>,
+    /// Sessions retention deleted, so a state read before the delete cannot bring one back.
+    deleted: DeletedKeys,
+    /// Deleted sessions not sent to the UI yet.
+    removed: Vec<SessionKey>,
 }
 
 impl Sessions {
@@ -101,6 +118,10 @@ impl Sessions {
             Change::Committed(states) => {
                 for state in states {
                     let key = state.key().clone();
+                    // A session deleted before this commit: the event started it anew.
+                    if self.deleted.remove(&key) {
+                        self.states.remove(&key);
+                    }
                     if self.keep(state, &folder, false) {
                         self.mark(key);
                     }
@@ -108,7 +129,18 @@ impl Sessions {
             }
             Change::Seen(states) => {
                 for state in states {
-                    self.keep(state, &folder, true);
+                    if !self.deleted.contains(state.key()) {
+                        self.keep(state, &folder, true);
+                    }
+                }
+            }
+            Change::Removed(keys) => {
+                for key in keys {
+                    self.forget(&key);
+                    self.deleted.insert(key.clone());
+                    if !self.removed.contains(&key) {
+                        self.removed.push(key);
+                    }
                 }
             }
             Change::Resolved(resolved) => {
@@ -146,14 +178,7 @@ impl Sessions {
         {
             return false;
         }
-        for old in self.folder_of.remove(&key).into_iter().flatten() {
-            if let Some(keys) = self.by_folder.get_mut(&old) {
-                keys.remove(&key);
-                if keys.is_empty() {
-                    self.by_folder.remove(&old);
-                }
-            }
-        }
+        self.unindex(&key);
         let paths = folder(&state);
         for path in &paths {
             self.by_folder
@@ -166,6 +191,36 @@ impl Sessions {
         }
         self.states.insert(key, state);
         true
+    }
+
+    /// Drops `key` from the folder index.
+    fn unindex(&mut self, key: &SessionKey) {
+        for old in self.folder_of.remove(key).into_iter().flatten() {
+            if let Some(keys) = self.by_folder.get_mut(&old) {
+                keys.remove(key);
+                if keys.is_empty() {
+                    self.by_folder.remove(&old);
+                }
+            }
+        }
+    }
+
+    /// Forgets a deleted session: its state, its folders and any change not sent yet.
+    fn forget(&mut self, key: &SessionKey) {
+        self.unindex(key);
+        self.states.remove(key);
+        if self.queued.remove(key) {
+            self.pending.retain(|pending| pending != key);
+        }
+    }
+
+    /// Sends the deleted sessions not sent yet.
+    fn flush_removed(&mut self, emit_removed: &mut impl FnMut(SessionsRemoved)) {
+        if !self.removed.is_empty() {
+            emit_removed(SessionsRemoved {
+                sessions: std::mem::take(&mut self.removed),
+            });
+        }
     }
 
     fn mark(&mut self, key: SessionKey) {

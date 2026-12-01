@@ -9,5 +9,6 @@ pub mod ingest;
 pub mod installer;
 pub mod launcher;
 pub mod reducer;
+pub mod retention;
 pub mod store;
 pub mod worktree;

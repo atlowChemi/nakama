@@ -128,7 +128,7 @@ Milestone: [03 Session ingest and status](https://github.com/atlowChemi/nakama/m
   directory prefix or launcher) to session lists and notifications.
 - **Touches:** `crates/nakama-core/src/launcher*`, `crates/nakama-core/src/ignore*`, the store's
   intake (`store/intake*`), the UI bridge (`sessions/`) and typed commands for the list (Settings
-  comes in INS-7b). Ignored sessions' events are not stored (spec question Q47); see
+  comes in INS-7b). Ignored sessions' events are not stored (spec question Q50); see
   [the ignore list](../ignore-list.md).
 - **Tests:** Ancestry fixtures map to Claude Desktop, Terminal, an IDE and another launcher; ignored
   sessions are excluded from lists and notifications.

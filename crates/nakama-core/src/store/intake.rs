@@ -93,6 +93,23 @@ pub(super) fn folders<'a>(
     folders
 }
 
+impl super::Store {
+    /// Every session not Ended, as stored, such as those the ignore list came to hide
+    /// ([`crate::retention::end_ignored`]).
+    ///
+    /// # Errors
+    ///
+    /// On a database error, or when a stored state cannot be read.
+    pub fn open_sessions(&self) -> Result<Vec<SessionState>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT state FROM sessions WHERE status != 'ended'")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|state| Ok(serde_json::from_str(&state?)?))
+            .collect()
+    }
+}
+
 /// The launch each stored session has, by source name and session id, so a replay keeps it.
 pub(super) fn stored_launches(
     conn: &Connection,

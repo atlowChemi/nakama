@@ -52,7 +52,8 @@
 //! In order of priority:
 //!
 //! - **Ended** while the newest `session.ended` is newer than the newest `session.started`. Ended
-//!   has no way out except a newer `session.started` (a resumed session).
+//!   has no way out except a newer `session.started` (a resumed session), or, after a stale end
+//!   ([`STALE_REASON`]) or an end for the ignore list ([`IGNORED_REASON`]), any newer event.
 //! - **Needs you** while the newest attention is open (below).
 //! - **Working** while the newest activity is newer than the newest turn end (`turn.finished`,
 //!   `turn.failed` or `session.started`).
@@ -94,9 +95,26 @@ mod tests;
 
 pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
-    Attention, HostLink, Launch, ParentLink, RunningTool, SessionFacts, SessionState,
-    StartedSession, Status, Subagent, TurnError,
+    Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink, RunningTool, SessionBase,
+    SessionFacts, SessionState, StartedSession, Status, Subagent, TurnError,
 };
+
+/// The `session.ended` reason of a stale end, which the backend writes for a session that went
+/// silent with nothing to watch its process (PRD 03 FR-16, `crate::retention`). Unlike any other
+/// end, it is soft: any newer event revives the session, since a stale session may only have
+/// been quiet (spec question Q49).
+pub const STALE_REASON: &str = "stale";
+
+/// The `session.ended` reason the backend writes for a session the ignore list came to hide
+/// (`crate::ignore`): its later events are dropped, so it would otherwise stay as it was. Soft like
+/// a stale end: if the entry is removed, the session's next event revives it.
+pub const IGNORED_REASON: &str = "ignored";
+
+/// Whether a `session.ended` with `reason` is soft: the backend's own ends for a session it could
+/// not watch, which any newer event revives.
+fn is_soft_end(reason: Option<&str>) -> bool {
+    matches!(reason, Some(STALE_REASON | IGNORED_REASON))
+}
 
 use nakama_schema::{QuestionOrigin, SessionEvent};
 

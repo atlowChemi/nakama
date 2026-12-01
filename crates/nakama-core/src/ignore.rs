@@ -15,10 +15,10 @@
 //! a session that matches only through its repository's folder, or through a symlink the agent
 //! reported unresolved, is stored and hidden. A session stored before its folder was added keeps
 //! its stored events, hidden, until retention removes them; it shows again if the entry is
-//! removed. Removing an entry never brings back events that were dropped, so such a session comes
-//! back with the status it had when it was hidden, until a later event, its process's end or
-//! staleness ends it. TODO(ING-6): end the stored sessions an added entry hides, with a synthetic
-//! `session.ended` (reason `ignored`) that the ignore check lets through.
+//! removed. Removing an entry never brings back events that were dropped. So that such a session
+//! is not frozen in the status it had, retention ends the open sessions the list comes to hide
+//! (`crate::retention::end_ignored`, reason `ignored`), at once when the list changes. The end is
+//! soft: the session's next event revives it if the entry is removed.
 //!
 //! # Matching
 //!
@@ -329,7 +329,6 @@ fn resolve_symlinks(path: &Path) -> Option<PathBuf> {
 
 /// The ignore list in effect, shared by the ingest store, the UI bridge and the commands that
 /// read and change it. Changes take effect at once (module docs).
-#[derive(Debug)]
 pub struct Ignore {
     /// Where the list is saved; `None` keeps it in memory only.
     path: Option<PathBuf>,
@@ -339,6 +338,18 @@ pub struct Ignore {
     saving: Mutex<()>,
     /// Why the file must not be overwritten: it could not be read at launch.
     keep_file: Option<String>,
+    /// Called after each change ([`Self::on_change`]).
+    listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for Ignore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ignore")
+            .field("path", &self.path)
+            .field("list", &self.list())
+            .field("keep_file", &self.keep_file)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Ignore {
@@ -358,6 +369,7 @@ impl Ignore {
             current: RwLock::default(),
             saving: Mutex::new(()),
             keep_file: None,
+            listeners: Mutex::default(),
         }
     }
 
@@ -443,7 +455,24 @@ impl Ignore {
             save(path, &list).map_err(IgnoreError::Io)?;
         }
         *self.write() = (list.clone(), Arc::new(matcher));
+        for listener in self
+            .listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            listener();
+        }
         Ok(list)
+    }
+
+    /// Calls `listener` after each change, once the new list is in effect. Keep it short: the
+    /// change waits for it.
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Box::new(listener));
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, (IgnoreList, Arc<Matcher>)> {
