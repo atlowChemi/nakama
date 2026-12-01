@@ -830,3 +830,30 @@ All answered.
 - **Answer (2026-11-29):** Option 2, as proposed. A running Claude Code process that sends no event
   for a while marks the integration "not reporting", with a hint to check `/doctor` for settings
   errors.
+
+### Q49 · How long before a silent session is stale, and is a stale end final
+
+- **Spec:** "Sessions with no PID and no events for a configurable period are marked Ended as
+  stale" (PRD 03, FR-16). "Ended has no way out except a newer `session.started`" (FR-8).
+- **Issue:** FR-16 gives no default for the period. A session with no PID is one nothing can
+  watch, so silence is the only signal, and a quiet session looks the same as a dead one. If a
+  stale end were final under FR-8, a session that was only quiet would stay Ended while it works
+  again, and retention would delete it 7 days later while it was still in use. The Claude Code
+  helper always sends a PID, so today only other producers' sessions can go stale. Liveness
+  (ING-5) watches the rest.
+- **Options:**
+  1. A short period, such as 1 hour: Home clears quickly, but a session left open over lunch
+     reads Ended.
+  2. 1 day: a session nobody touched for a day is stale; one used daily never is.
+  3. A week, matching retention: stale sessions linger on Home for days.
+- **And for the end itself:**
+  1. Final, as FR-8 says for every end.
+  2. Soft: any event newer than the stale end revives the session; an end from a hook stays
+     final.
+- **Proposal:** 1 day (option 2), configurable, and a soft end. ING-6 builds this: the synthetic
+  `session.ended` has reason `stale`, and the reducer lets any newer event revive the session.
+- **Affects:** the reducer (`reducer/state.rs`), ING-6 (`retention.rs`), PRD 03 FR-8 and FR-16.
+- **Answer (2026-12-01):** As proposed. A session with no PID is ended as stale after 1 day
+  without an event (configurable); the synthetic `session.ended` has reason `stale`, and any event
+  newer than a stale end revives the session. An end from a hook stays final. PRD 03 FR-8 and
+  FR-16 say so.

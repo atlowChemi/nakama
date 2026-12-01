@@ -63,6 +63,15 @@
 //! anyway, it logs that at once, and each batch that arrives later is counted
 //! ([`IngestStats::batches_lost`]) and logged.
 //!
+//! # Retention
+//!
+//! When [`IngestConfig::retention`] is set, [`IngestServer::run`] also starts the retention thread
+//! ([`crate::retention`]): a pass at startup and then on a schedule, on a database connection of
+//! its own. The writes the app must see in order with ingested batches (synthetic `session.ended`
+//! events for stale sessions, the final delete of ended sessions) go through the store thread;
+//! deleted sessions are reported to the callback set with [`IngestServer::on_removed`]. Shutdown
+//! stops the thread after the batch it is on, before the store thread finishes.
+//!
 //! # Shutdown
 //!
 //! When the shutdown future completes, the server removes the socket file so no new producer
@@ -92,7 +101,10 @@ use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
+use nakama_schema::{SessionKey, Timestamp};
+
 use crate::reducer::SessionState;
+use crate::retention::{self, RetentionConfig};
 use crate::store::{self, Store, StoreError};
 
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
@@ -126,11 +138,14 @@ pub struct IngestConfig {
     /// How long a line that has started may go without new bytes before its connection is closed
     /// and the partial line dropped. Idle time between lines never times out.
     pub line_progress_timeout: Duration,
+    /// Retention and staleness ([`crate::retention`]), or `None` to keep everything.
+    pub retention: Option<RetentionConfig>,
 }
 
 impl IngestConfig {
     /// A configuration with the given paths and the defaults: [`DEFAULT_SHUTDOWN_GRACE`],
-    /// [`DEFAULT_MAX_CONNECTIONS`] and [`DEFAULT_LINE_PROGRESS_TIMEOUT`].
+    /// [`DEFAULT_MAX_CONNECTIONS`] and [`DEFAULT_LINE_PROGRESS_TIMEOUT`], with no retention
+    /// (set [`IngestConfig::retention`] to turn it on; [`IngestConfig::default_paths`] does).
     #[must_use]
     pub fn new(socket_path: PathBuf, database_path: PathBuf) -> Self {
         Self {
@@ -139,15 +154,18 @@ impl IngestConfig {
             shutdown_grace: Some(DEFAULT_SHUTDOWN_GRACE),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             line_progress_timeout: DEFAULT_LINE_PROGRESS_TIMEOUT,
+            retention: None,
         }
     }
 
     /// The real paths (spec question Q6): the socket at `~/.nakama/nakama.sock` and the database
-    /// in `~/Library/Application Support/dev.atlow.nakama/`. `None` when the home directory is
-    /// unknown.
+    /// in `~/Library/Application Support/dev.atlow.nakama/`, with the default retention. `None`
+    /// when the home directory is unknown.
     #[must_use]
     pub fn default_paths() -> Option<Self> {
-        Some(Self::new(default_socket_path()?, store::default_path()?))
+        let mut config = Self::new(default_socket_path()?, store::default_path()?);
+        config.retention = Some(RetentionConfig::default());
+        Some(config)
     }
 }
 
@@ -159,6 +177,7 @@ impl IngestConfig {
 pub struct IngestServer {
     listener: std::os::unix::net::UnixListener,
     store: Store,
+    retention: Box<Retention>,
     shutdown_grace: Option<Duration>,
     max_connections: usize,
     line_progress_timeout: Duration,
@@ -184,11 +203,28 @@ impl IngestServer {
         Ok(Self {
             listener,
             store,
+            retention: Box::new(Retention {
+                database_path: config.database_path.clone(),
+                config: config.retention.clone(),
+                clock: Arc::new(Timestamp::now),
+                on_removed: None,
+            }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
             line_progress_timeout: config.line_progress_timeout,
             socket,
         })
+    }
+
+    /// Calls `on_removed` on the store thread with the sessions each retention pass deleted, in
+    /// order with the batches `on_change` reports ([`IngestServer::run`]). Keep it short too.
+    pub fn on_removed(&mut self, on_removed: impl FnMut(Vec<SessionKey>) + Send + 'static) {
+        self.retention.on_removed = Some(Box::new(on_removed));
+    }
+
+    /// Reads retention's time from `clock` instead of the system clock. For tests.
+    pub fn set_clock(&mut self, clock: retention::Clock) {
+        self.retention.clock = clock;
     }
 
     /// The socket this server listens on.
@@ -221,6 +257,7 @@ impl IngestServer {
         let Self {
             listener,
             store,
+            retention,
             shutdown_grace,
             max_connections,
             line_progress_timeout,
@@ -228,7 +265,26 @@ impl IngestServer {
         } = self;
         let counters = Arc::new(Counters::default());
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let writer = writer::spawn(store, Box::new(on_change), Arc::clone(&counters))?;
+        let Retention {
+            database_path,
+            config: retention,
+            clock,
+            on_removed,
+        } = *retention;
+        let callbacks = writer::Callbacks {
+            on_change: Box::new(on_change),
+            on_removed,
+        };
+        let writer = writer::spawn(store, callbacks, Arc::clone(&counters))?;
+        let retention = match retention {
+            Some(config) => Some(retention::spawn(
+                database_path,
+                writer.handle(),
+                config,
+                clock,
+            )?),
+            None => None,
+        };
         let mut connections = Connections {
             tasks: JoinSet::new(),
             next_id: 0,
@@ -292,6 +348,12 @@ impl IngestServer {
         }
         drop(listener);
         connections.finish(shutdown_grace).await;
+        // Retention holds a handle to the store thread too; it stops after its current batch.
+        if let Some(retention) = retention {
+            tokio::task::spawn_blocking(move || retention.stop())
+                .await
+                .map_err(io::Error::other)?;
+        }
         // Every connection is done, so the queue is closed once the writer's own handle goes.
         tokio::task::spawn_blocking(move || writer.finish())
             .await
@@ -300,6 +362,25 @@ impl IngestServer {
         let stats = counters.snapshot();
         tracing::info!(?stats, "ingest server stopped");
         Ok(stats)
+    }
+}
+
+/// What the server needs to run retention: where the database is, the rules (`None` keeps
+/// everything), the clock, and the removal callback.
+struct Retention {
+    database_path: PathBuf,
+    config: Option<RetentionConfig>,
+    clock: retention::Clock,
+    on_removed: Option<writer::OnRemoved>,
+}
+
+impl fmt::Debug for Retention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Retention")
+            .field("database_path", &self.database_path)
+            .field("config", &self.config)
+            .field("on_removed", &self.on_removed.is_some())
+            .finish_non_exhaustive()
     }
 }
 

@@ -26,6 +26,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             sessions::SessionsChanged,
+            sessions::SessionsRemoved,
             installer::ConnectionChanged,
             installer::ConnectionMenuPicked,
         ])
@@ -100,13 +101,22 @@ pub fn run() {
                 let reader =
                     sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places));
                 let handle = app.handle().clone();
-                let on_change = sessions::changes(&reader, move |changed: sessions::SessionsChanged| {
-                    if let Err(error) = changed.emit(&handle) {
-                        tracing::warn!(%error, "could not send sessions_changed to the webview");
-                    }
-                });
+                let removed_handle = app.handle().clone();
+                let (on_change, on_removed) = sessions::changes(
+                    &reader,
+                    move |changed: sessions::SessionsChanged| {
+                        if let Err(error) = changed.emit(&handle) {
+                            tracing::warn!(%error, "could not send sessions_changed to the webview");
+                        }
+                    },
+                    move |removed: sessions::SessionsRemoved| {
+                        if let Err(error) = removed.emit(&removed_handle) {
+                            tracing::warn!(%error, "could not send sessions_removed to the webview");
+                        }
+                    },
+                );
                 app.manage(reader);
-                app.manage(ingest::start(server, on_change));
+                app.manage(ingest::start(server, on_change, on_removed));
             } else {
                 app.manage(sessions::SessionReader::unavailable());
             }

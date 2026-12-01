@@ -15,6 +15,7 @@ import {
   type SessionKey,
   type SessionsChanged,
   type SessionsError,
+  type SessionsRemoved,
   type SessionSummary,
 } from '../bindings';
 
@@ -63,9 +64,13 @@ export interface Sessions {
   readonly reload: () => Promise<void>;
 }
 
+/** An event to apply: changed summaries, or sessions retention deleted. */
+type Update = { changed: SessionsChanged } | { removed: SessionsRemoved };
+
 /**
  * The sessions, kept live: loads them through `list_sessions`, then applies every
- * `sessions_changed` event, which carries the new summary of each session that changed.
+ * `sessions_changed` event, which carries the new summary of each session that changed, and every
+ * `sessions_removed` event, which names the sessions retention deleted.
  *
  * It listens before it lists, so no change is lost between the two, and holds back the events that
  * arrive while a list is in flight until the list is in. A summary older than the one shown (an
@@ -81,8 +86,8 @@ export function useSessions(): Sessions {
 
   // Lists in flight, and the events that arrived meanwhile, applied once the last one is in.
   let listing = 0;
-  let held: SessionsChanged[] = [];
-  let unlisten: UnlistenFn | null = null;
+  let held: Update[] = [];
+  let unlisten: UnlistenFn[] = [];
   let disposed = false;
 
   function apply(changed: readonly SessionSummary[]): void {
@@ -101,9 +106,21 @@ export function useSessions(): Sessions {
     byId.value = next;
   }
 
-  function onChange(changed: SessionsChanged): void {
-    if (listing > 0) held.push(changed);
-    else apply(changed.sessions);
+  function remove(removed: readonly SessionKey[]): void {
+    if (removed.length === 0) return;
+    const next = new Map(byId.value);
+    for (const key of removed) next.delete(sessionId(key));
+    byId.value = next;
+  }
+
+  function update(event: Update): void {
+    if ('changed' in event) apply(event.changed.sessions);
+    else remove(event.removed.sessions);
+  }
+
+  function onUpdate(event: Update): void {
+    if (listing > 0) held.push(event);
+    else update(event);
   }
 
   async function reload(): Promise<void> {
@@ -119,7 +136,7 @@ export function useSessions(): Sessions {
       if (listing === 0) {
         const pending = held;
         held = [];
-        for (const changed of pending) apply(changed.sessions);
+        for (const event of pending) update(event);
       }
       loading.value = false;
     }
@@ -127,12 +144,24 @@ export function useSessions(): Sessions {
 
   async function start(): Promise<void> {
     try {
-      const stop = await events.sessionsChanged.listen((event) => {
-        onChange(event.payload);
-      });
-      // The scope ended while the listener was being set up.
-      if (disposed) stop();
-      else unlisten = stop;
+      const listening = await Promise.allSettled([
+        events.sessionsChanged.listen((event) => {
+          onUpdate({ changed: event.payload });
+        }),
+        events.sessionsRemoved.listen((event) => {
+          onUpdate({ removed: event.payload });
+        }),
+      ]);
+      const stops = listening.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : [],
+      );
+      const failed = listening.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      // The scope ended while the listeners were being set up, or one could not be set up.
+      if (disposed || failed) for (const stop of stops) stop();
+      else unlisten = stops;
+      if (failed) throw failed.reason;
     } catch (cause) {
       error.value = toSessionsError(cause);
       loading.value = false;
@@ -144,8 +173,8 @@ export function useSessions(): Sessions {
   if (getCurrentScope()) {
     onScopeDispose(() => {
       disposed = true;
-      unlisten?.();
-      unlisten = null;
+      for (const stop of unlisten) stop();
+      unlisten = [];
     });
   } else if (import.meta.env.DEV) {
     console.warn('useSessions() was called outside a component or effectScope: it never stops.');

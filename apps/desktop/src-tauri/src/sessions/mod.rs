@@ -19,6 +19,13 @@
 //! a quiet spell goes out at once, then at most one event per [`coalesce::INTERVAL`], and the last
 //! change always goes out. Each event carries the newest summary of every session that changed
 //! since the previous one, so the UI updates without listing again.
+//!
+//! # Retention
+//!
+//! When retention (ING-6) deletes sessions, the ingest server hands their keys to [`changes`]'s
+//! second callback, on its store thread, in order with the commits. The callback forgets where
+//! they were placed, tells the change task to forget them and send [`SessionsRemoved`], and
+//! queues a [`reconcile`] of the folder database on the async runtime.
 
 pub mod coalesce;
 
@@ -27,7 +34,7 @@ use coalesce::Change;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -242,12 +249,68 @@ pub struct Places {
     /// ([`Self::remembering`]), so a restart puts every such session where it was, whatever the
     /// folders say by then.
     saver: Option<Saver>,
-    /// The folder database the placements are saved in, when it is one.
-    #[allow(
-        dead_code,
-        reason = "read by retention (ING-6), which prunes the folder database"
-    )]
+    /// The folder database `saver` writes to, pruned by [`reconcile`].
     memory: Option<Arc<FolderMemory>>,
+    /// Sessions retention deleted: never placed again, so a summary built from a state read
+    /// before the delete cannot save a placement [`Places::forget`] just dropped. A new
+    /// committed state clears its key ([`Places::revive`]).
+    ///
+    /// Lock order: `joined` before `forgotten`, everywhere both are held.
+    forgotten: Mutex<DeletedKeys>,
+}
+
+/// The keys of the sessions retention deleted most recently, at most [`DeletedKeys::CAP`]: what
+/// keeps a state read just before a delete from bringing the session back. Only recent deletes
+/// matter, since such a state is in flight for moments, so the oldest keys are dropped.
+#[derive(Debug, Default)]
+pub struct DeletedKeys {
+    keys: HashSet<SessionKey>,
+    order: VecDeque<SessionKey>,
+}
+
+impl DeletedKeys {
+    /// How many keys are kept.
+    pub const CAP: usize = 4096;
+
+    /// Records a deleted session.
+    pub fn insert(&mut self, key: SessionKey) {
+        if self.keys.insert(key.clone()) {
+            self.order.push_back(key);
+        }
+        while self.order.len() > Self::CAP {
+            if let Some(oldest) = self.order.pop_front() {
+                self.keys.remove(&oldest);
+            }
+        }
+    }
+
+    /// Forgets a deleted session that came back; whether it was recorded.
+    pub fn remove(&mut self, key: &SessionKey) -> bool {
+        let removed = self.keys.remove(key);
+        if removed {
+            self.order.retain(|kept| kept != key);
+        }
+        removed
+    }
+
+    /// Whether `key` was deleted.
+    #[must_use]
+    pub fn contains(&self, key: &SessionKey) -> bool {
+        self.keys.contains(key)
+    }
+
+    /// How many keys are kept.
+    #[cfg(test)]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Whether none are.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
 }
 
 /// The format placements are saved in ([`SavedPlacement`]): the JSON of [`Joined`], with the
@@ -449,13 +512,13 @@ impl Places {
             joined: Mutex::default(),
             saver: None,
             memory: None,
+            forgotten: Mutex::default(),
         }
     }
 
     /// Places resolved through `worktrees`, with the placements saved in the folder database
-    /// `memory` ([`Self::with_rows`]).
-    ///
-    /// TODO(ING-6): forget the placements of sessions retention deletes.
+    /// `memory` ([`Self::with_rows`]). The placements of sessions retention deletes are forgotten
+    /// ([`Self::forget`], [`reconcile`]).
     pub fn remembering(worktrees: Arc<Worktrees>, memory: Arc<FolderMemory>) -> Self {
         Self::with_rows(worktrees, Arc::clone(&memory) as _, Some(memory))
     }
@@ -506,7 +569,41 @@ impl Places {
             joined: Mutex::new(joined),
             saver: Some(saver),
             memory,
+            forgotten: Mutex::default(),
         }
+    }
+
+    /// Forgets where each of `keys` was placed, here and in the folder database, and places them
+    /// no more until they come back ([`Self::revive`]): retention deleted them. Never waits on
+    /// the disk.
+    pub fn forget(&self, keys: &[SessionKey]) {
+        // The lock order (see `forgotten`): `placement` checks `forgotten` while it holds
+        // `joined`, so a session is never placed between the two steps here.
+        let mut joined = self.joined();
+        let mut forgotten = self.forgotten();
+        for key in keys {
+            forgotten.insert(key.clone());
+            joined.remove(key);
+            self.save(key, None);
+        }
+    }
+
+    /// Places sessions retention deleted again, once a new event started them anew.
+    pub fn revive<'a>(&self, keys: impl IntoIterator<Item = &'a SessionKey>) {
+        let mut forgotten = self.forgotten();
+        if forgotten.is_empty() {
+            return;
+        }
+        for key in keys {
+            forgotten.remove(key);
+        }
+    }
+
+    fn forgotten(&self) -> std::sync::MutexGuard<'_, DeletedKeys> {
+        // Each step is an insert or a remove, so the set is consistent after any panic.
+        self.forgotten
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Waits up to `wait` for the placements queued so far to be saved, as the app exits.
@@ -645,6 +742,11 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
         folder: by.clone(),
         location: resolution.into(),
     };
+    // A session retention deleted: shown where it would go, never saved there. Checked while
+    // `joined` is held (the lock order), so a `forget` cannot slip in before the insert.
+    if places.forgotten().contains(state.key()) {
+        return Some((by, new.location));
+    }
     // Kept in memory either way, so the card holds for as long as the app runs.
     if new.took_its_place() {
         places.save(state.key(), Some(&new));
@@ -909,20 +1011,36 @@ pub async fn get_session(
     reader.get(key).await
 }
 
+/// Sessions retention deleted from the store (ING-6). Drop each one by its `key`; it comes back
+/// only through a later `sessions_changed`, as a new session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type, tauri_specta::Event)]
+pub struct SessionsRemoved {
+    /// The deleted sessions' keys.
+    pub sessions: Vec<SessionKey>,
+}
+
 /// Starts the task that turns committed changes into coalesced [`SessionsChanged`] events, passed
-/// to `emit`, and returns the callback for the ingest server to call after each commit.
+/// to `emit`, and returns the callbacks for the ingest server to call after each commit and after
+/// retention deletes sessions, whose keys go to `emit_removed` as [`SessionsRemoved`].
 ///
-/// The callback only queues the changes, so the store thread never waits on the UI. The task ends
-/// once the callback is dropped (the server stopped), after emitting what was still queued.
+/// The callbacks only queue the changes, so the store thread never waits on the UI. The task ends
+/// once both callbacks are dropped (the server stopped), after emitting what was still queued.
 ///
 /// Project folders are resolved on the reader's [`Worktrees`] threads, never on the store thread:
 /// the callback only queues each changed session's folder. When a folder's answer arrives or its
 /// worktree's branch changes, the sessions that depend on it ([`Places::folders`]) are sent again with the
 /// next event, from the newest states the task keeps (see [`coalesce`]); the store is not read.
+///
+/// Also queues one [`reconcile`] now, for sessions deleted by a run that stopped before it
+/// forgot them.
 pub fn changes(
     reader: &SessionReader,
     emit: impl FnMut(SessionsChanged) + Send + 'static,
-) -> impl FnMut(Vec<SessionState>) + Send + 'static {
+    emit_removed: impl FnMut(SessionsRemoved) + Send + 'static,
+) -> (
+    impl FnMut(Vec<SessionState>) + Send + 'static,
+    impl FnMut(Vec<SessionKey>) + Send + 'static,
+) {
     let (sender, receiver) = mpsc::unbounded_channel();
     let places = Arc::clone(&reader.places);
     let cache = Arc::clone(&places);
@@ -937,12 +1055,13 @@ pub fn changes(
             summarize,
             move |state: &SessionState| indexed.folders(state),
             emit,
+            emit_removed,
         )
         .await;
         let _ = drained.try_send(());
     });
 
-    // Weak, so the task still ends once the callback below is dropped.
+    // Weak, so the task still ends once the callbacks below are dropped.
     let _ = reader.seen.set(sender.downgrade());
     let resolved = sender.downgrade();
     places.worktrees.on_change(move |folder| {
@@ -950,10 +1069,83 @@ pub fn changes(
             let _ = resolved.send(Change::Resolved(folder.to_path_buf()));
         }
     });
+    async_runtime::spawn(reconcile(reader.clone()));
 
-    move |changed| {
+    let removed = sender.clone();
+    let removing = reader.clone();
+    let on_change = move |changed: Vec<SessionState>| {
+        // A deleted session that an event started anew is placed again.
+        places.revive(changed.iter().map(SessionState::key));
         refresh_worktrees(&changed, &places);
         // Fails only once the task is gone, when nobody is listening any more.
         let _ = sender.send(Change::Committed(changed));
+    };
+    let on_removed = move |keys: Vec<SessionKey>| {
+        removing.places.forget(&keys);
+        let _ = removed.send(Change::Removed(keys));
+        async_runtime::spawn(reconcile(removing.clone()));
+    };
+    (on_change, on_removed)
+}
+
+/// Brings the folder database in line with the stored sessions after retention deleted some:
+/// forgets the placements of sessions no longer stored (in memory, and every row on disk, of any
+/// format), and the saved answers of folders no stored
+/// session names (its project folder, starting folder, the folders it worked in, the folder it
+/// joined). Reads the store on the blocking pool; never runs on the store thread.
+///
+/// The placements are taken before the store is read, so a session placed meanwhile is never
+/// taken for a deleted one. A folder answer saved meanwhile for a new session may be dropped; the
+/// answers are a cache, and the folder is looked at again when it changes.
+async fn reconcile(reader: SessionReader) {
+    let Some(memory) = reader.places.memory.clone() else {
+        return;
+    };
+    // Both taken before the store is read (see above). The rows on disk include those this build
+    // does not load (written by a newer Nakama), which only this pass can drop.
+    let mut placed: Vec<SessionKey> = reader.places.joined().keys().cloned().collect();
+    let rows = Arc::clone(&memory);
+    if let Ok(saved) = async_runtime::spawn_blocking(move || rows.placements()).await {
+        for (session, _) in saved {
+            if let Ok(key) = serde_json::from_str::<SessionKey>(&session)
+                && !placed.contains(&key)
+            {
+                placed.push(key);
+            }
+        }
+    }
+    let stored = match reader.states().await {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(?error, "could not read the sessions to prune saved folders");
+            return;
+        }
+    };
+    let keys: HashSet<&SessionKey> = stored.iter().map(SessionState::key).collect();
+    let gone: Vec<SessionKey> = placed
+        .into_iter()
+        .filter(|key| !keys.contains(key))
+        .collect();
+    reader.places.forget(&gone);
+
+    let mut keep: HashSet<String> = HashSet::new();
+    for state in &stored {
+        let facts = state.facts();
+        keep.extend(facts.project_dir.get().cloned());
+        keep.extend(facts.start_cwd.get().cloned());
+        keep.extend(facts.cwds.iter().cloned());
+    }
+    for joined in reader.places.joined().values() {
+        keep.insert(joined.folder.clone());
+        keep.insert(joined.project_folder.clone());
+    }
+    let pruned = async_runtime::spawn_blocking(move || memory.retain_folders(&keep)).await;
+    if let Ok(pruned) = pruned
+        && pruned > 0
+    {
+        tracing::info!(
+            pruned,
+            "forgot the saved answers of folders no session names"
+        );
     }
 }
