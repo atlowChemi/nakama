@@ -33,7 +33,7 @@ list is ended softly: if it is still running, its next event brings it back.
   `~/agents/run-1`, never `~/agents-old`.
 - `~/` starts a path in your home folder. Every other entry must be absolute.
 - An entry that would ignore every session (`/`, or a path that resolves to it) or every one in
-  your home folder (`~`) is refused.
+  your home folder (`~`, or a folder above it such as `/Users`) is refused.
 - A trailing slash, `.` and repeated slashes make no difference.
 - Symlinks in an entry are resolved, so `/tmp/x` also matches `/private/tmp/x`.
 - Case is ignored, as macOS volumes ignore it by default.

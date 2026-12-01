@@ -84,6 +84,9 @@ fn entries_that_would_ignore_everything_are_refused() {
         "/a/..",
         "~",
         "~/",
+        "~/..",
+        "/Users",
+        "/Users/",
         "/Users/me",
         "/Users/me/x/..",
     ] {
@@ -98,8 +101,11 @@ fn entries_that_would_ignore_everything_are_refused() {
         Some(PathBuf::from("/"))
     });
     assert!(matches!(result, Err(IgnoreError::TooBroad(_))));
-    // A folder inside the home folder is fine.
+    // A folder inside the home folder is fine, and so is another user's.
     assert!(folders(&["~/x"], false).hides_folder("/Users/me/x/y"));
+    assert!(folders(&["/Users/other"], false).hides_folder("/Users/other/y"));
+    // Without a known home, only the root is too broad.
+    assert!(Matcher::with(&list(&["/Users"], &[]), None, false, |_| None).is_ok());
 }
 
 #[test]

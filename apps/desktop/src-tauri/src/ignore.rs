@@ -51,7 +51,7 @@ impl From<IgnoreList> for ignore::IgnoreList {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IgnoreListError {
     /// An entry is not valid: a folder that is not absolute and does not start with `~/`, or one
-    /// that would ignore everything (`/`) or the whole home folder (`~`).
+    /// that would ignore everything (`/`) or the whole home folder (`~`, or a folder above it).
     Invalid {
         /// Which entry, and why.
         message: String,

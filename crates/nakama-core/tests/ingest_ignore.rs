@@ -100,6 +100,18 @@ fn ignored_sessions_are_never_stored_and_the_list_applies_live() {
 
 const DAY_US: u64 = 24 * 60 * 60 * 1_000_000;
 
+/// Stops `server`, failing the test instead of hanging if it does not stop within `limit` (a
+/// retention thread that misses its wake-up would hold the store thread open).
+fn stop_within(server: common::Running, limit: Duration) {
+    let (stopped, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        server.stop();
+        let _ = stopped.send(());
+    });
+    done.recv_timeout(limit)
+        .expect("the server did not stop in time");
+}
+
 /// An event of `session` in `folder` at `micros`, from process `pid`.
 fn at(session: &str, id: &str, micros: u64, folder: &str, pid: Option<u32>) -> SessionEvent {
     let mut event = event(session, id, micros);
@@ -209,7 +221,7 @@ fn hidden_sessions_still_end_and_are_deleted() {
     deleted.sort();
     assert_eq!(deleted, ["hidden", "later"]);
     let database = server.database.clone();
-    server.stop();
+    stop_within(server, COMMIT_LIMIT);
     assert_eq!(status_of(&database, "hidden"), None);
     assert_eq!(status_of(&database, "shown").unwrap().0, Status::Working);
 }

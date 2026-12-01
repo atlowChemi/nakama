@@ -26,8 +26,8 @@
 //!   never `/a/bc`. A trailing slash, `.` components and repeated slashes make no difference,
 //!   and `..` is resolved by name.
 //! - `~/…` expands to the home directory. Entries must be absolute after that. An entry that
-//!   would ignore everything (`/`, or one resolving to it) or the whole home folder (`~`) is
-//!   refused.
+//!   would ignore everything (`/`, or one resolving to it) or the whole home folder (`~`, or a
+//!   folder above it such as `/Users`) is refused.
 //! - Each folder entry also matches through its symlinks resolved, as far as the path exists
 //!   (`/tmp/x` matches `/private/tmp/x`), so a session reported under either path matches.
 //! - On macOS, where volumes ignore case by default, folders match whatever their case.
@@ -93,7 +93,7 @@ pub enum IgnoreError {
     /// A folder entry starts with `~`, and the home directory is unknown.
     NoHome(String),
     /// A folder entry would ignore every session, or every session in the home folder: `/` (or
-    /// what resolves to it), `~` itself.
+    /// what resolves to it), `~` itself, or a folder above it such as `/Users`.
     TooBroad(String),
     /// The file could not be written, or could not be read at launch and is left as it is. The
     /// list in effect did not change.
@@ -202,8 +202,12 @@ impl Matcher {
                 let written = matcher.components(&path);
                 let resolved = resolve(&path).map(|path| matcher.components(&path));
                 let prefixes: Vec<_> = std::iter::once(written).chain(resolved).collect();
+                // The root, the home folder, or a folder above it (`/Users`).
                 let too_broad = |components: &Vec<String>| {
-                    components.is_empty() || Some(components) == home_components.as_ref()
+                    components.is_empty()
+                        || home_components
+                            .as_ref()
+                            .is_some_and(|home| home.starts_with(components))
                 };
                 if prefixes.iter().any(too_broad) {
                     Err(IgnoreError::TooBroad(entry.clone()))
