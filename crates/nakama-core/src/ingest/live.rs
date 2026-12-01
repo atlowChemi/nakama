@@ -7,6 +7,7 @@ use nakama_schema::Timestamp;
 
 use crate::ignore::Ignore;
 use crate::launcher::{Launcher, LauncherCache};
+use crate::liveness::CLOCK_STEP_TOLERANCE;
 use crate::store::Intake;
 
 /// Resolves each new agent process's launching app from the process table
@@ -44,8 +45,12 @@ impl Intake for LiveIntake {
     fn process_started(&mut self, pid: u32, seen_at: Timestamp) -> Option<Timestamp> {
         let info = nakama_proc::info(pid)?;
         let started = Timestamp::from_micros(info.started_micros);
-        // A process that started after the event cannot have sent it.
-        (started <= seen_at).then_some(started)
+        // A process that started after the event cannot have sent it, give or take the wall
+        // clock stepping back.
+        let latest = seen_at
+            .as_micros()
+            .saturating_add(u64::try_from(CLOCK_STEP_TOLERANCE.as_micros()).unwrap_or(u64::MAX));
+        (started.as_micros() <= latest).then_some(started)
     }
 
     fn ignores_folders(&self, folders: &[&str]) -> bool {

@@ -94,12 +94,16 @@ without polling.
 
 - **FR-14** On the first event carrying a PID, the backend registers a kqueue process-exit
   notification for it. When the process exits, the backend emits a synthetic `session.ended`
-  (reason `process_exited`) for each session still open on that process. It is a hard end, like
-  a hook's (FR-8): a newer `session.started`, such as a resume on a new PID, revives the session.
+  (reason `process_exited`) for each session still open on that process, dated just after the
+  session's newest event. It is a hard end, like a hook's (FR-8): a newer `session.started`, such
+  as a resume on a new PID, revives the session, and a hook's `SessionEnd` that arrives later keeps
+  its own reason. Only Claude Code sessions are watched: only their PID is known to be the agent
+  itself (ING-P1).
 - **FR-15** To protect against PID reuse across Nakama restarts, the backend records the process
   start time with the PID and, on startup, ends sessions whose PID is gone or now belongs to a
   different process.
-- **FR-16** Sessions with no PID and no events for a configurable period (default 1 day) are marked
+- **FR-16** Sessions that liveness does not watch (no PID, another agent's PID, or a process it
+  could not watch) and with no events for a configurable period (default 1 day) are marked
   Ended as stale, with a synthetic `session.ended` whose reason is `stale`. A stale end is soft:
   any newer event revives the session, since a session nothing can watch may only have been quiet
   (Q49).

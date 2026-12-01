@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use nakama_core::ignore::{Ignore, IgnoreList};
 use nakama_core::ingest::{IngestConfig, IngestServer};
 use nakama_core::launcher::Launcher;
-use nakama_core::liveness::{LivenessConfig, PROCESS_EXITED_REASON};
+use nakama_core::liveness::{CLOCK_STEP_TOLERANCE, LivenessConfig, PROCESS_EXITED_REASON};
 use nakama_core::reducer::{SessionState, Status};
 use nakama_core::store::{Intake, Store};
 use nakama_schema::framing::encode_batch;
@@ -335,7 +335,7 @@ fn the_hook_end_then_the_exit_ends_once() {
 }
 
 /// The exit first, then the hook's `SessionEnd` (sent before the exit, arriving after): the
-/// session ends once, and Nakama writes one end.
+/// session ends once, Nakama writes one end, and the hook's more specific reason is kept.
 #[test]
 fn the_exit_then_the_hook_end_ends_once() {
     let dir = TempDir::new().unwrap();
@@ -358,7 +358,99 @@ fn the_exit_then_the_hook_end_ends_once() {
     let ours: Vec<_> = ends.iter().filter(|id| id.starts_with("nakama-")).collect();
     assert_eq!(ours.len(), 1, "{ends:?}");
     assert_eq!(ends.len(), 2, "{ends:?}");
-    assert!(is_ended(&stored(&config.database_path, "a").unwrap()));
+    let state = stored(&config.database_path, "a").unwrap();
+    assert!(is_ended(&state));
+    assert_eq!(end_reason(&state), Some("other"));
+}
+
+/// A resume dated before Nakama handled the old process's exit (queued behind it, or sent while
+/// the exit was in flight) still revives the session, and the new process is watched.
+#[test]
+fn a_resume_dated_before_the_exit_was_handled_revives_the_session() {
+    let dir = TempDir::new().unwrap();
+    let config = liveness_config(dir.path());
+    let server = Server::start(&config);
+    let mut old = Sleeper::start();
+    let mut new = Sleeper::start();
+    server.send(vec![started("a", "a1", old.pid())]);
+    server.wait_for("a", |state| !is_ended(state));
+    std::thread::sleep(Duration::from_millis(2));
+    // The new process's `SessionStart`, timestamped now but delivered after the exit's end.
+    let resumed_at = Timestamp::now();
+    old.kill();
+    server.wait_for("a", is_ended);
+    server.send(vec![from(
+        "a",
+        "a2",
+        resumed_at,
+        Some(new.pid()),
+        started_body(),
+    )]);
+    let state = server.wait_for("a", |state| state.facts().pid.get() == Some(&new.pid()));
+    assert!(!is_ended(&state), "the resume did not revive the session");
+    new.kill();
+    let state = server.wait_for("a", is_ended);
+    assert_eq!(end_reason(&state), Some(PROCESS_EXITED_REASON));
+    server.stop_within(PATIENCE);
+}
+
+/// AC-5 holds during a long startup check: an exit is handed on between its jobs.
+#[test]
+fn an_exit_during_the_startup_check_ends_its_session_within_a_second() {
+    const STORED: usize = 3_000;
+    let dir = TempDir::new().unwrap();
+    let mut config = liveness_config(dir.path());
+    let mut gone = Sleeper::start();
+    {
+        let mut store = Store::open(&config.database_path).unwrap();
+        let now = Timestamp::now();
+        let events: Vec<SessionEvent> = (0..STORED)
+            .map(|n| {
+                from(
+                    &format!("s{n}"),
+                    &format!("e{n}"),
+                    now,
+                    Some(gone.pid()),
+                    started_body(),
+                )
+            })
+            .collect();
+        store.append_all(&events).unwrap();
+    }
+    gone.reap();
+    // One session per job: the check ends each stored session in a job of its own.
+    config.liveness = Some(LivenessConfig {
+        batch: 1,
+        ..LivenessConfig::default()
+    });
+    let server = Server::start(&config);
+    let mut live = Sleeper::start();
+    server.send(vec![started("live", "l1", live.pid())]);
+    let mut checked = 0;
+    loop {
+        let state = server.changes.recv_timeout(PATIENCE).expect("a change");
+        if state.key().id == "live" {
+            break;
+        }
+        checked += 1;
+    }
+    let killed = Instant::now();
+    live.kill();
+    loop {
+        let state = server.changes.recv_timeout(PATIENCE).expect("a change");
+        if state.key().id == "live" {
+            assert!(is_ended(&state));
+            break;
+        }
+        checked += 1;
+    }
+    let took = killed.elapsed();
+    assert!(
+        checked < STORED,
+        "the startup check finished first ({checked}); the test proves nothing"
+    );
+    assert!(took < Duration::from_secs(1), "ended after {took:?}");
+    server.stop_within(PATIENCE);
 }
 
 /// An ignored session's events are never stored, so its process is never watched: its exit
@@ -413,11 +505,16 @@ fn startup_ends_sessions_whose_process_is_gone_or_reused() {
             .append_all(&[
                 from("dead", "d1", now, Some(dead.pid()), started_body()),
                 from("alive", "a1", now, Some(alive.pid()), started_body()),
-                // Sent before the process now holding the PID started: by another process.
+                // Sent before the process now holding the PID started, by more than the clock may step
+                // back: by another process.
                 from(
                     "reused-unrecorded",
                     "u1",
-                    Timestamp::from_micros(reused.started().as_micros() - 1),
+                    Timestamp::from_micros(
+                        reused.started().as_micros()
+                            - u64::try_from(CLOCK_STEP_TOLERANCE.as_micros()).unwrap()
+                            - 1,
+                    ),
                     Some(reused.pid()),
                     started_body(),
                 ),

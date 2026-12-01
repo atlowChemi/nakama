@@ -264,7 +264,7 @@ impl IngestServer {
         self.retention.on_removed = Some(Box::new(on_removed));
     }
 
-    /// Reads retention's and liveness's time from `clock` instead of the system clock. For tests.
+    /// Reads retention's time from `clock` instead of the system clock. For tests.
     pub fn set_clock(&mut self, clock: retention::Clock) {
         self.retention.clock = clock;
     }
@@ -437,14 +437,17 @@ impl Retention {
             on_removed,
         };
         // Without a kqueue the server still runs: sessions then end by their hooks alone.
-        let (tracker, waiter) = match liveness
-            .map(|liveness| liveness::new(&liveness, Arc::clone(&clock)))
+        let (tracker, waiter, unwatched) = match liveness
+            .map(|liveness| liveness::new(&liveness, Box::new(liveness::LiveTable)))
             .transpose()
         {
-            Ok(halves) => halves.unzip(),
+            Ok(Some((tracker, waiter, unwatched))) => {
+                (Some(tracker), Some(waiter), Some(unwatched))
+            }
+            Ok(None) => (None, None, None),
             Err(error) => {
                 tracing::error!(%error, "liveness could not start: sessions end by their hooks alone");
-                (None, None)
+                (None, None, None)
             }
         };
         let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters), tracker)?;
@@ -459,6 +462,7 @@ impl Retention {
                 config,
                 clock,
                 ignore,
+                unwatched,
             )?),
             None => None,
         };

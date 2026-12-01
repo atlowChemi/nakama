@@ -234,13 +234,10 @@ impl StoreThread {
     /// Ends `states`, whose processes are gone, with a synthetic `session.ended` each, as one of
     /// Nakama's own batches.
     fn end(&mut self, states: &[SessionState]) {
-        let Some(tracker) = &self.tracker else {
-            return;
-        };
-        if states.is_empty() {
+        if self.tracker.is_none() || states.is_empty() {
             return;
         }
-        let ends = tracker.ends(states);
+        let ends = Tracker::ends(states);
         // Ended sessions are not followed further, so this does not come back here.
         if self.apply_batch(&ends, true).is_err() {
             tracing::warn!(

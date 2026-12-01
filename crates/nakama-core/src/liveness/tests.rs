@@ -4,6 +4,7 @@
 
 use std::process::{Child, Command};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use nakama_schema::{
@@ -12,7 +13,10 @@ use nakama_schema::{
 };
 
 use super::kqueue::{Kqueue, WatchError};
-use super::{LivenessConfig, PROCESS_EXITED_REASON, Tracker};
+use super::{
+    LiveTable, LivenessConfig, PROCESS_EXITED_REASON, ProcessTable, Tracker, tolerance_micros,
+    watchable,
+};
 use crate::launcher::Launcher;
 use crate::reducer::{SessionState, Status};
 use crate::store::{Intake, Store};
@@ -125,9 +129,11 @@ fn tracker() -> Tracker {
 }
 
 fn tracker_with(config: &LivenessConfig) -> Tracker {
-    super::new(config, Arc::new(Timestamp::now))
-        .expect("kqueue")
-        .0
+    tracker_reading(config, Box::new(LiveTable))
+}
+
+fn tracker_reading(config: &LivenessConfig, table: Box<dyn ProcessTable>) -> Tracker {
+    super::new(config, table).expect("kqueue").0
 }
 
 /// Applies `events` to `store` and has `tracker` follow what changed; returns the sessions whose
@@ -293,8 +299,9 @@ fn a_pid_another_process_holds_is_not_trusted() {
     let start = nakama_proc::info(child.pid()).unwrap().started_micros;
     let mut store = Store::open_in_memory().unwrap();
     let mut tracker = tracker();
-    // Nothing recorded: an event older than the process holding the PID was sent by another.
-    let before = Timestamp::from_micros(start - 1);
+    // Nothing recorded: an event older than the process holding the PID, by more than the wall
+    // clock may step back, was sent by another.
+    let before = Timestamp::from_micros(start - tolerance_micros() - 1);
     let gone = apply(
         &mut store,
         &mut tracker,
@@ -341,6 +348,31 @@ fn a_pid_another_process_holds_is_not_trusted() {
     );
     assert_eq!(gone, vec![key("e")]);
     assert_eq!(tracker.watched(), 1);
+    // Within the tolerance: the clock may have stepped back, so it is trusted.
+    let stepped = Timestamp::from_micros(start - tolerance_micros());
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started("f", "f1", stepped, child.pid())],
+    );
+    assert!(gone.is_empty());
+    assert_eq!(tracker.exited(&[child.pid()]).len(), 2, "c and f");
+}
+
+#[test]
+fn a_fresh_tracker_trusts_a_session_within_the_clock_tolerance() {
+    let child = Sleeper::start();
+    let start = nakama_proc::info(child.pid()).unwrap().started_micros;
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tracker = tracker();
+    let stepped = Timestamp::from_micros(start - tolerance_micros());
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started("a", "a1", stepped, child.pid())],
+    );
+    assert!(gone.is_empty());
+    assert_eq!(tracker.watched(), 1);
 }
 
 #[test]
@@ -364,11 +396,20 @@ fn launchd_and_pids_past_the_cap_are_not_watched() {
     );
     assert!(gone.is_empty());
     assert_eq!(tracker.watched(), 1);
+    // Past the cap: staleness covers it, as if it had no PID. `launchd` is never watchable.
+    let stored = |id: &str| store.session(&key(id)).unwrap().unwrap();
+    assert!(tracker.unwatched.watches(&stored("a")));
+    assert!(!tracker.unwatched.watches(&stored("b")));
+    assert!(!tracker.unwatched.watches(&stored("init")));
+    assert!(!watchable(&stored("init")));
     assert_eq!(
         tracker.exited(&[first.pid()]),
         vec![(key("a"), first.pid())]
     );
     assert!(tracker.exited(&[second.pid(), 1]).is_empty());
+    // Once it ends, it is no longer marked.
+    apply(&mut store, &mut tracker, &[ended("b", "b2", after(now, 1))]);
+    assert!(!tracker.unwatched.keys().contains(&key("b")));
 }
 
 #[test]
@@ -392,14 +433,14 @@ fn an_ignored_session_is_never_watched() {
 fn ends_are_process_exits_dated_after_the_newest_event() {
     let child = Sleeper::start();
     let mut store = Store::open_in_memory().unwrap();
-    let tracker = tracker();
     let future = after(Timestamp::now(), 60_000_000);
     let changed = store
         .append_all(&[started("a", "a1", future, child.pid())])
         .unwrap();
-    let ends = tracker.ends(&changed);
+    let ends = Tracker::ends(&changed);
     assert_eq!(ends.len(), 1);
-    assert!(ends[0].timestamp > future);
+    // Just after the newest event, so anything newer, such as a resume, outranks it.
+    assert_eq!(ends[0].timestamp, after(future, 1));
     let EventBody::SessionEnded(body) = &ends[0].body else {
         panic!("not an end");
     };
@@ -417,6 +458,163 @@ fn ends_are_process_exits_dated_after_the_newest_event() {
         .unwrap()
         .remove(0);
     assert_eq!(state.status(), Status::Idle);
+}
+
+#[test]
+fn only_claude_code_sessions_are_watched() {
+    let child = Sleeper::start();
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tracker = tracker();
+    let now = Timestamp::now();
+    let with_tool = |session: &str, tool: ReportingTool| SessionEvent {
+        tool,
+        ..started(session, &format!("{session}1"), now, child.pid())
+    };
+    let changed = store
+        .append_all(&[
+            with_tool(
+                "other",
+                ReportingTool::OtherAgent {
+                    name: "Agent".to_owned(),
+                },
+            ),
+            with_tool("unknown", ReportingTool::Unknown { process_name: None }),
+        ])
+        .unwrap();
+    assert!(tracker.observe(&changed).is_empty());
+    assert_eq!(tracker.watched(), 0);
+    for state in &changed {
+        assert!(!watchable(state));
+        // Staleness covers them, as if they had no PID.
+        let silent = Timestamp::from_micros(now.as_micros() + 2 * 24 * 3_600_000_000);
+        assert!(crate::retention::is_stale(
+            state,
+            silent,
+            std::time::Duration::from_hours(24)
+        ));
+    }
+
+    let changed = store
+        .append_all(&[with_tool("job", ReportingTool::ClaudeCodeBackgroundJob)])
+        .unwrap();
+    assert!(tracker.observe(&changed).is_empty());
+    assert_eq!(tracker.watched(), 1);
+    assert!(!crate::retention::is_stale(
+        &changed[0],
+        Timestamp::from_micros(now.as_micros() + 2 * 24 * 3_600_000_000),
+        std::time::Duration::from_hours(24)
+    ));
+}
+
+/// A root-owned process (another user's): its start time cannot be read, but it exists, so a
+/// session on it is watched, never ended for the failed read. Read-only: nothing is done to it.
+#[test]
+fn a_process_that_cannot_be_read_is_watched_not_ended() {
+    let Some(pid) = root_owned_process() else {
+        // Running as root, or no such process found: nothing to test.
+        return;
+    };
+    assert_eq!(LiveTable.started(pid), None);
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tracker = tracker();
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started("root", "r1", Timestamp::now(), pid)],
+    );
+    assert!(gone.is_empty(), "ended a live process it could not read");
+    assert_eq!(tracker.watched(), 1);
+    // A resume of it is not ended either.
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started("root", "r2", after(Timestamp::now(), 1), pid)],
+    );
+    assert!(gone.is_empty());
+    // A second session on it is not held to a start time that cannot be read.
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started("root2", "s1", Timestamp::from_micros(1), pid)],
+    );
+    assert!(gone.is_empty());
+    let mut on = tracker.exited(&[pid]);
+    on.sort_by(|left, right| left.0.id.cmp(&right.0.id));
+    assert_eq!(on, vec![(key("root"), pid), (key("root2"), pid)]);
+}
+
+/// A process of another user, root's (a system daemon), whose start time this user cannot read:
+/// `None` when the tests run as root, or none is found.
+fn root_owned_process() -> Option<u32> {
+    (2..5_000)
+        .find(|&pid| nakama_proc::short_info(pid).is_some() && nakama_proc::info(pid).is_none())
+}
+
+#[test]
+fn the_kernel_decides_that_a_process_is_gone() {
+    // The table reads a start time for a PID no process has (a reaped child): the watch's
+    // `ESRCH` still ends the session.
+    let mut child = Sleeper::start();
+    let started = Timestamp::from_micros(nakama_proc::info(child.pid()).unwrap().started_micros);
+    child.reap();
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tracker = tracker_reading(
+        &LivenessConfig::default(),
+        Box::new(Fixed::new(vec![Some(started)])),
+    );
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started_event("a", Timestamp::now(), child.pid())],
+    );
+    assert_eq!(gone, vec![key("a")]);
+    assert_eq!(tracker.watched(), 0);
+}
+
+#[test]
+fn a_pid_reused_between_the_read_and_the_watch_is_not_watched() {
+    // The process read before the watch is not the one holding the PID after it: the watch is on
+    // another process, so it is dropped and the session ended.
+    let child = Sleeper::start();
+    let started = Timestamp::from_micros(nakama_proc::info(child.pid()).unwrap().started_micros);
+    let later = after(started, 1);
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tracker = tracker_reading(
+        &LivenessConfig::default(),
+        Box::new(Fixed::new(vec![Some(started), Some(later)])),
+    );
+    let gone = apply(
+        &mut store,
+        &mut tracker,
+        &[started_event("a", Timestamp::now(), child.pid())],
+    );
+    assert_eq!(gone, vec![key("a")]);
+    assert_eq!(tracker.watched(), 0);
+}
+
+fn started_event(session: &str, at: Timestamp, pid: u32) -> SessionEvent {
+    started(session, &format!("{session}1"), at, pid)
+}
+
+/// A process table that answers from a list, one read after another, repeating the last.
+#[derive(Debug)]
+struct Fixed(Vec<Option<Timestamp>>, AtomicUsize);
+
+impl Fixed {
+    fn new(reads: Vec<Option<Timestamp>>) -> Self {
+        Self(reads, AtomicUsize::new(0))
+    }
+}
+
+impl ProcessTable for Fixed {
+    fn started(&self, _pid: u32) -> Option<Timestamp> {
+        let read = self.1.fetch_add(1, Ordering::Relaxed);
+        self.0
+            .get(read)
+            .or_else(|| self.0.last())
+            .copied()
+            .flatten()
+    }
 }
 
 /// Records a fixed start time for every process, as the app's intake records the real one.
