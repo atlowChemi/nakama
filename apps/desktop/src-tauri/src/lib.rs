@@ -26,6 +26,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             sessions::SessionsChanged,
+            sessions::SessionsRemoved,
             installer::ConnectionChanged,
             installer::ConnectionMenuPicked,
         ])
@@ -100,13 +101,22 @@ pub fn run() {
                 let reader =
                     sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places));
                 let handle = app.handle().clone();
-                let on_change = sessions::changes(&reader, move |changed: sessions::SessionsChanged| {
-                    if let Err(error) = changed.emit(&handle) {
-                        tracing::warn!(%error, "could not send sessions_changed to the webview");
-                    }
-                });
+                let removed_handle = app.handle().clone();
+                let (on_change, on_removed) = sessions::changes(
+                    &reader,
+                    move |changed: sessions::SessionsChanged| {
+                        if let Err(error) = changed.emit(&handle) {
+                            tracing::warn!(%error, "could not send sessions_changed to the webview");
+                        }
+                    },
+                    move |removed: sessions::SessionsRemoved| {
+                        if let Err(error) = removed.emit(&removed_handle) {
+                            tracing::warn!(%error, "could not send sessions_removed to the webview");
+                        }
+                    },
+                );
                 app.manage(reader);
-                app.manage(ingest::start(server, on_change));
+                app.manage(ingest::start(server, on_change, on_removed));
             } else {
                 app.manage(sessions::SessionReader::unavailable());
             }
@@ -115,11 +125,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the Nakama app");
     app.run(|app, event| {
-        // Commit every batch already received before the process ends.
-        if let tauri::RunEvent::Exit = event
-            && let Some(ingest) = app.try_state::<ingest::Running>()
-        {
-            ingest.stop();
+        if let tauri::RunEvent::Exit = event {
+            // Commit every batch already received before the process ends.
+            if let Some(ingest) = app.try_state::<ingest::Running>() {
+                ingest.stop();
+            }
+            // Then let the change events emit what is left, and save the placements queued by
+            // then, waiting a bounded time: a disk that does not answer never holds the exit up
+            // for long. (Folder answers are saved as they are found; see `finish`.)
+            if let Some(reader) = app.try_state::<sessions::SessionReader>()
+                && !reader.finish(sessions::SAVE_WAIT_AT_EXIT)
+            {
+                tracing::warn!("some placements were not saved before exit");
+            }
         }
     });
 }

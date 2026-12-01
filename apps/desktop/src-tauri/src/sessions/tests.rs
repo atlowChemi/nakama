@@ -156,6 +156,7 @@ fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, Sess
             move |changed| {
                 emitted.send((start.elapsed(), changed)).unwrap();
             },
+            |_| {},
         ));
         for changed in changes {
             sender.send(changed).unwrap();
@@ -553,13 +554,15 @@ fn events_through_the_socket_reach_the_ui_coalesced() {
         panic!("bind failed");
     };
     let (emitted, received) = std_mpsc::channel();
-    let running = ingest::start(
-        server,
-        // No worktree resolution here: these events name made-up folders.
-        changes(&SessionReader::unavailable(), move |changed| {
+    // No worktree resolution here: these events name made-up folders.
+    let (on_change, on_removed) = changes(
+        &SessionReader::unavailable(),
+        move |changed| {
             let _ = emitted.send((std::time::Instant::now(), changed));
-        }),
+        },
+        |_| {},
     );
+    let running = ingest::start(server, on_change, on_removed);
 
     let events = script(500);
     let mut stream = UnixStream::connect(&config.socket_path).unwrap();
@@ -772,9 +775,13 @@ fn a_resolved_folder_sends_its_sessions_again() {
     let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
     let reader = SessionReader::open(&path, worktrees);
     let (emitted, received) = std_mpsc::channel();
-    let mut on_change = changes(&reader, move |changed| {
-        let _ = emitted.send(changed);
-    });
+    let (mut on_change, _on_removed) = changes(
+        &reader,
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
 
     // What the store thread does after a commit: hand over the changed state, at once.
     on_change(vec![nakama_core::reducer::reduce(None, &event)]);
@@ -800,9 +807,13 @@ fn a_session_only_listed_is_sent_again_when_its_folder_resolves() {
     let worktrees = Arc::new(Worktrees::start_with(resolve, Duration::from_secs(60)));
     let reader = SessionReader::open(&path, worktrees);
     let (emitted, received) = std_mpsc::channel();
-    let _on_change = changes(&reader, move |changed| {
-        let _ = emitted.send(changed);
-    });
+    let _callbacks = changes(
+        &reader,
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
 
     // An idle session: nothing is committed, the UI only lists it.
     let listed = async_runtime::block_on(reader.list()).unwrap();
@@ -1633,6 +1644,7 @@ fn a_resume_whose_first_folder_resolves_later_is_sent_again() {
             move |state: &SessionState| SessionSummary::resolved(state, &summarize_places),
             move |state: &SessionState| index_places.folders(state),
             move |changed| out_tx.send(changed).unwrap(),
+            |_| {},
         ));
         sender
             .send(Change::Committed(vec![states[1].clone()]))
@@ -1731,4 +1743,727 @@ fn a_folder_on_a_stuck_mount_is_passed_over_in_time() {
     let joined = SessionSummary::resolved(&state, &places).project.unwrap();
     assert_eq!(joined.path, other.display().to_string());
     *STUCK_GATE.lock().unwrap() = true;
+}
+
+/// What the change task sent: changed summaries, or deleted sessions.
+#[derive(Debug, PartialEq)]
+enum Sent {
+    Changed(Vec<String>),
+    Removed(Vec<String>),
+}
+
+/// Runs the change task in virtual time over `changes`, `gap` apart, and returns what it sent, by
+/// session id, in order.
+fn coalesce_with_removals(changes: Vec<Change>, gap: Duration) -> Vec<Sent> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (out, emitted) = std_mpsc::channel();
+        let out_removed = out.clone();
+        let ids = |keys: &mut dyn Iterator<Item = &SessionKey>| -> Vec<String> {
+            keys.map(|key| key.id.clone()).collect()
+        };
+        let task = tokio::spawn(coalesce::run(
+            receiver,
+            INTERVAL,
+            |state: &SessionState| SessionSummary::from(state),
+            |state: &SessionState| Places::default().folders(state),
+            move |changed: SessionsChanged| {
+                let keys = ids(&mut changed.sessions.iter().map(|summary| &summary.key));
+                out.send(Sent::Changed(keys)).unwrap();
+            },
+            move |removed: SessionsRemoved| {
+                out_removed
+                    .send(Sent::Removed(ids(&mut removed.sessions.iter())))
+                    .unwrap();
+            },
+        ));
+        for change in changes {
+            sender.send(change).unwrap();
+            tokio::time::sleep(gap).await;
+        }
+        drop(sender);
+        task.await.unwrap();
+        emitted.try_iter().collect()
+    })
+}
+
+#[test]
+fn a_deleted_session_never_comes_back_through_the_change_events() {
+    // Sessions 0 and 3 are in `/work/project-0`.
+    let s0 = nakama_core::reducer::reduce(None, &scripted(0));
+    let s3 = nakama_core::reducer::reduce(None, &scripted(3));
+    let s0_again = nakama_core::reducer::reduce(None, &scripted(7));
+    let sent = coalesce_with_removals(
+        vec![
+            Change::Committed(vec![s0.clone()]),
+            // Pending when the delete arrives: dropped, never sent after it.
+            Change::Committed(vec![s3.clone()]),
+            Change::Removed(vec![key(3), key(0)]),
+            // A list read before the delete, reported after it.
+            Change::Seen(vec![s0, s3]),
+            Change::Resolved(PathBuf::from("/work/project-0")),
+        ],
+        Duration::from_millis(1),
+    );
+    assert_eq!(
+        sent,
+        [
+            Sent::Changed(vec!["s0".to_owned()]),
+            Sent::Removed(vec!["s3".to_owned(), "s0".to_owned()]),
+        ]
+    );
+
+    // An event after the delete starts the session anew.
+    let sent = coalesce_with_removals(
+        vec![
+            Change::Removed(vec![key(0)]),
+            Change::Committed(vec![s0_again]),
+            Change::Resolved(PathBuf::from("/work/project-0")),
+        ],
+        INTERVAL * 2,
+    );
+    assert_eq!(
+        sent,
+        [
+            Sent::Removed(vec!["s0".to_owned()]),
+            Sent::Changed(vec!["s0".to_owned()]),
+            Sent::Changed(vec!["s0".to_owned()]),
+        ]
+    );
+}
+
+/// A saved placement of a Desktop session started in `project` that joined `folder`'s
+/// repository, as rows of [`PLACEMENT_FORMAT`] read.
+fn joined_on(state: &SessionState, project: &Path, folder: &Path) -> String {
+    let folder = folder.display().to_string();
+    serde_json::to_string(&Joined {
+        seen: state.last_event_key(),
+        project_folder: project.display().to_string(),
+        folder: folder.clone(),
+        location: ProjectLocation {
+            key: folder.clone(),
+            path: folder,
+            worktree: None,
+        },
+    })
+    .unwrap()
+}
+
+fn saved(folder: &Path) -> nakama_core::worktree::Saved {
+    nakama_core::worktree::Saved {
+        key: folder.to_path_buf(),
+        path: folder.to_path_buf(),
+        worktree: None,
+        branch: None,
+    }
+}
+
+#[test]
+fn retention_prunes_placements_and_folder_answers() {
+    use nakama_core::worktree::Memory;
+
+    let dir = TempDir::new().unwrap();
+    // Session 0 started in a scratch folder and joined `app`; it is stored.
+    let (events, scratch, app) = joined_app_events(dir.path());
+    let state = nakama_core::reducer::replay(&events).unwrap();
+    let path = stored(dir.path(), &events);
+    let gone = dir.path().join("repos/gone");
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(
+        dir.path().join("folders.db"),
+    ));
+    let json = |key: &SessionKey| serde_json::to_string(key).unwrap();
+    memory.save_placement(&json(&key(0)), &joined_on(&state, &scratch, &app));
+    // Sessions 5 and 6 are not stored; 6 was saved by a newer Nakama, so it is never loaded.
+    memory.save_placement(&json(&key(5)), &joined_on(&state, &scratch, &gone));
+    memory.save_placement(&json(&key(6)), r#"{"format":99,"anything":"new"}"#);
+    memory.remember(&app, &saved(&app));
+    memory.remember(&gone, &saved(&gone));
+
+    let (worktrees, _) = resolving();
+    let places = Arc::new(Places::remembering(worktrees, Arc::clone(&memory)));
+    assert_eq!(places.joined().len(), 2);
+    let reader = SessionReader::open_with(&path, places);
+    async_runtime::block_on(reconcile(reader.clone()));
+
+    // Sessions 5 and 6 go, and so does the folder only 5 named.
+    assert_eq!(
+        reader.places.joined().keys().cloned().collect::<Vec<_>>(),
+        [key(0)]
+    );
+    // Waits for the placement writes already sent.
+    drop(reader);
+    let saved_placements: Vec<String> = memory
+        .placements()
+        .into_iter()
+        .map(|(session, _)| session)
+        .collect();
+    assert_eq!(saved_placements, [json(&key(0))]);
+    assert!(memory.recall(&app).is_some());
+    assert!(memory.recall(&gone).is_none());
+}
+
+#[test]
+fn deleted_sessions_are_forgotten_and_sent_to_the_ui() {
+    let dir = TempDir::new().unwrap();
+    let (events, scratch, app) = joined_app_events(dir.path());
+    let state = nakama_core::reducer::replay(&events).unwrap();
+    let path = stored(dir.path(), &events);
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(
+        dir.path().join("folders.db"),
+    ));
+    let json = serde_json::to_string(&key(0)).unwrap();
+    memory.save_placement(&json, &joined_on(&state, &scratch, &app));
+    let (worktrees, _) = resolving();
+    let places = Arc::new(Places::remembering(worktrees, Arc::clone(&memory)));
+    assert_eq!(places.joined().len(), 1);
+    let reader = SessionReader::open_with(&path, places);
+    let (removed_tx, removed) = std_mpsc::channel();
+    let (on_change, mut on_removed) = changes(
+        &reader,
+        |_| {},
+        move |deleted| {
+            let _ = removed_tx.send(deleted);
+        },
+    );
+
+    // What the store thread does after retention deleted session 0.
+    on_removed(vec![key(0)]);
+
+    let sent = removed.recv_timeout(RESOLVE_WAIT).unwrap();
+    assert_eq!(sent.sessions, [key(0)]);
+    assert!(reader.places.joined().is_empty());
+    drop((reader, on_change, on_removed));
+    // The saver thread may still hold `memory` for a moment; the placement is gone either way.
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    while !memory.placements().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(memory.placements().is_empty());
+}
+
+#[test]
+fn deleted_keys_are_bounded_and_keep_the_newest() {
+    let mut deleted = DeletedKeys::default();
+    let numbered = |n: usize| SessionKey {
+        source: Source::ClaudeCode,
+        id: format!("d{n}"),
+    };
+    for n in 0..DeletedKeys::CAP + 10 {
+        deleted.insert(numbered(n));
+    }
+    assert_eq!(deleted.len(), DeletedKeys::CAP);
+    assert!(!deleted.contains(&numbered(9)));
+    assert!(deleted.contains(&numbered(10)));
+    assert!(deleted.contains(&numbered(DeletedKeys::CAP + 9)));
+    assert!(deleted.remove(&numbered(10)));
+    assert!(!deleted.contains(&numbered(10)));
+    assert_eq!(deleted.len(), DeletedKeys::CAP - 1);
+}
+
+#[test]
+fn a_forgotten_session_is_not_placed_again_until_it_comes_back() {
+    let dir = TempDir::new().unwrap();
+    // Started in a scratch folder, it joins `app`: a placement that is saved.
+    let (state, scratch, app) = joined_app(dir.path());
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(
+        dir.path().join("folders.db"),
+    ));
+    let places = Places::remembering(worktrees, Arc::clone(&memory));
+
+    // A summary built from a state read before the delete, after the delete.
+    places.forget(std::slice::from_ref(state.key()));
+    let shown = SessionSummary::resolved(&state, &places).project;
+    assert!(shown.is_some(), "still shown where it would go");
+    assert!(places.joined().is_empty(), "but not placed");
+
+    // An event started it anew.
+    places.revive([state.key()]);
+    SessionSummary::resolved(&state, &places);
+    assert_eq!(places.joined().len(), 1);
+    drop(places);
+    assert_eq!(memory.placements().len(), 1);
+}
+
+/// One thread forgets and revives a Desktop session while another places it: both take `joined`
+/// and `forgotten`, so a lock-order mistake deadlocks at once. Fails rather than hangs.
+#[test]
+fn forgetting_while_placing_never_deadlocks() {
+    let dir = TempDir::new().unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&app]);
+    let places = Arc::new(Places::new(worktrees));
+    let state = nakama_core::reducer::reduce(None, &worked_in("e1", 1_000, Some(&app), &app));
+    let run_for = Duration::from_secs(2);
+
+    let (done, finished) = std_mpsc::channel();
+    let forgetting = {
+        let (places, key, done) = (Arc::clone(&places), state.key().clone(), done.clone());
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < run_for {
+                places.forget(std::slice::from_ref(&key));
+                places.revive([&key]);
+            }
+            done.send(()).unwrap();
+        })
+    };
+    let placing = {
+        let places = Arc::clone(&places);
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < run_for {
+                SessionSummary::resolved(&state, &places);
+            }
+            done.send(()).unwrap();
+        })
+    };
+    for _ in 0..2 {
+        finished
+            .recv_timeout(run_for + Duration::from_secs(20))
+            .expect("a thread is stuck: Places took its locks in two orders");
+    }
+    forgetting.join().unwrap();
+    placing.join().unwrap();
+}
+
+#[test]
+fn a_new_commit_brings_a_deleted_session_back_to_its_card() {
+    let dir = TempDir::new().unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let event = worked_in("e1", 1_000, Some(&app), &app);
+    let state = nakama_core::reducer::reduce(None, &event);
+    let path = stored(dir.path(), &[event]);
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&app]);
+    let places = Arc::new(Places::new(worktrees));
+    let reader = SessionReader::open_with(&path, Arc::clone(&places));
+    let (mut on_change, mut on_removed) = changes(&reader, |_| {}, |_| {});
+
+    // What the store thread does: retention deletes it, then a new event starts it anew.
+    on_removed(vec![state.key().clone()]);
+    SessionSummary::resolved(&state, &places);
+    assert!(places.joined().is_empty(), "not placed while deleted");
+    on_change(vec![state.clone()]);
+    assert!(
+        places.joined().contains_key(state.key()),
+        "placed again once committed"
+    );
+}
+
+/// Opens [`hangs_on_dead`]'s gate.
+static DEAD_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+/// How many folders [`hangs_on_dead`] has started on.
+static DEAD_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Resolves every folder at once, except those named `dead-…`, held until [`DEAD_GATE`] opens:
+/// folders on mounts that do not answer.
+fn hangs_on_dead(
+    folder: &Path,
+) -> Result<nakama_core::worktree::Resolution, nakama_core::worktree::Unreadable> {
+    let dead = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("dead-"));
+    if dead {
+        DEAD_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        while !*DEAD_GATE.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    nakama_core::worktree::resolve_folder(folder)
+}
+
+#[test]
+fn a_healthy_folder_queued_behind_stuck_mounts_is_waited_for_and_joined() {
+    // Every resolver thread is held by a dead mount. The session first worked in `healthy`, which
+    // is queued behind them, then in `other`, which is known. `healthy` was never looked at, so
+    // the session waits on its own card, however long, and nothing is saved; once a thread frees
+    // up, `healthy` is read and the session joins it, as a restart would place it.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let healthy = repository(dir.path(), "repos/healthy");
+    let other = repository(dir.path(), "repos/other");
+    let dead: Vec<PathBuf> = (0..nakama_core::worktree::RESOLVER_THREADS)
+        .map(|index| dir.path().join(format!("volume/dead-{index}")))
+        .collect();
+    for folder in &dead {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        worked_in("e2", 2_000, None, &healthy),
+        worked_in("e3", 3_000, None, &other),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let state = state.unwrap();
+    let slow_after = Duration::from_millis(50);
+    let worktrees = Arc::new(Worktrees::start_with(
+        hangs_on_dead,
+        Duration::from_secs(60),
+    ));
+    worktrees.set_slow_after(slow_after);
+    let (sender, changed) = std_mpsc::channel();
+    worktrees.on_change(move |folder| {
+        let _ = sender.send(folder.to_path_buf());
+    });
+    resolve_all(&worktrees, &[&scratch, &other]);
+    while changed.try_recv().is_ok() {}
+    for folder in &dead {
+        assert_eq!(worktrees.get(folder), None);
+    }
+    let deadline = std::time::Instant::now() + RESOLVE_WAIT;
+    while DEAD_CALLS.load(std::sync::atomic::Ordering::SeqCst) < dead.len() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the threads were never held"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let database = dir.path().join("data/folders.db");
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let places = Places::remembering(Arc::clone(&worktrees), memory);
+
+    let queued_at = std::time::Instant::now();
+    let waiting = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(waiting.path, scratch.display().to_string());
+    // The dead mounts are reported while they hold every thread; `healthy` is not.
+    let mut reported = HashSet::new();
+    while reported.len() < dead.len() {
+        let folder = changed
+            .recv_timeout(RESOLVE_WAIT)
+            .expect("reported in time");
+        assert!(dead.contains(&folder), "{folder:?} was reported");
+        reported.insert(folder);
+    }
+    std::thread::sleep((slow_after * 4).saturating_sub(queued_at.elapsed()));
+    assert_eq!(
+        worktrees.look(&healthy),
+        nakama_core::worktree::Look::Pending,
+        "a queued folder is not looked at yet, so it is not unreadable"
+    );
+    let still = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(
+        still.path,
+        scratch.display().to_string(),
+        "never joins `other`"
+    );
+    assert!(places.flush(RESOLVE_WAIT));
+    assert!(
+        nakama_core::store::FolderMemory::at(database.clone())
+            .placements()
+            .is_empty(),
+        "nothing saved while it waits"
+    );
+
+    *DEAD_GATE.lock().unwrap() = true;
+    // On a loaded machine the read itself may outlast `slow_after`, and be reported overdue
+    // first: wait for its answer.
+    while !matches!(
+        worktrees.look(&healthy),
+        nakama_core::worktree::Look::Answer(_)
+    ) {
+        changed
+            .recv_timeout(RESOLVE_WAIT)
+            .expect("`healthy` was never read");
+    }
+    let joined = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(joined.path, healthy.display().to_string());
+    assert!(places.flush(RESOLVE_WAIT));
+    let saved = nakama_core::store::FolderMemory::at(database).placements();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].1.contains("repos/healthy"), "{saved:?}");
+}
+
+/// A Desktop session that worked in `<dir>/scratch/session-1` and then in `<dir>/repos/app`.
+fn joined_app(dir: &Path) -> (SessionState, PathBuf, PathBuf) {
+    let (events, scratch, app) = joined_app_events(dir);
+    let state = nakama_core::reducer::replay(&events).unwrap();
+    (state, scratch, app)
+}
+
+/// [`joined_app`]'s events, to store them.
+fn joined_app_events(dir: &Path) -> (Vec<SessionEvent>, PathBuf, PathBuf) {
+    let scratch = dir.join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let app = repository(dir, "repos/app");
+    let events = vec![
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        worked_in("e2", 2_000, None, &app),
+    ];
+    (events, scratch, app)
+}
+
+#[test]
+fn placement_rows_keep_their_shape() {
+    // Fails when the JSON a placement is saved in changes: bump `PLACEMENT_FORMAT`, and teach
+    // `loaded` the old format (or drop it on purpose), before changing the expected text.
+    let state =
+        nakama_core::reducer::reduce(None, &worked_in("e1", 1_000, None, Path::new("/work/app")));
+    let joined = Joined {
+        seen: state.last_event_key(),
+        project_folder: "/scratch/session-1".to_owned(),
+        folder: "/work/app-feature".to_owned(),
+        location: ProjectLocation {
+            key: "/work/app".to_owned(),
+            path: "/work/app".to_owned(),
+            worktree: Some(Worktree {
+                name: "app-feature".to_owned(),
+                branch: Some("feature".to_owned()),
+            }),
+        },
+    };
+    let saved = serde_json::to_string(&SavedPlacement {
+        format: PLACEMENT_FORMAT,
+        joined: &joined,
+    })
+    .unwrap();
+    assert_eq!(
+        saved,
+        r#"{"format":1,"seen":{"timestamp":1000,"precedence":3},"project_folder":"/scratch/session-1","folder":"/work/app-feature","location":{"key":"/work/app","path":"/work/app","worktree":{"name":"app-feature","branch":"feature"}}}"#
+    );
+}
+
+#[test]
+fn saved_placement_rows_of_other_formats_are_handled_deliberately() {
+    let dir = TempDir::new().unwrap();
+    let (state, scratch, app) = joined_app(dir.path());
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let database = dir.path().join("data/folders.db");
+    let memory = || Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let session = serde_json::to_string(state.key()).unwrap();
+    let other = |id: &str| {
+        serde_json::to_string(&SessionKey {
+            source: Source::ClaudeCode,
+            id: id.to_owned(),
+        })
+        .unwrap()
+    };
+    // A row as saved before placements had a format: its card is used, whatever the folders say.
+    let saved_before_formats = serde_json::json!({
+        "seen": { "timestamp": 1_000, "precedence": 0 },
+        "project_folder": scratch.display().to_string(),
+        "folder": "/elsewhere/feature",
+        "location": {
+            "key": "/elsewhere/main",
+            "path": "/elsewhere/main",
+            "worktree": { "name": "feature", "branch": null },
+        },
+    });
+    let rows = memory();
+    rows.save_placement(&session, &saved_before_formats.to_string());
+    // A newer Nakama's row: left as it is, not used.
+    let newer = r#"{"format":99,"anything":"else"}"#;
+    rows.save_placement(&other("newer"), newer);
+    // An unknown older format, and a row that does not parse: dropped.
+    rows.save_placement(&other("older"), r#"{"format":0,"seen":1}"#);
+    // A row placing a session by its own project folder, as earlier builds saved: dropped.
+    let own_folder = serde_json::json!({
+        "format": 1,
+        "seen": { "timestamp": 1_000, "precedence": 0 },
+        "project_folder": "/work/own",
+        "folder": "/work/own",
+        "location": { "key": "/work/own", "path": "/work/own", "worktree": null },
+    });
+    rows.save_placement(&other("own"), &own_folder.to_string());
+    rows.save_placement(&other("broken"), r#"{"format":1,"folder":3}"#);
+    rows.save_placement(&other("garbage"), "not json");
+    drop(rows);
+
+    let places = Places::remembering(Arc::clone(&worktrees), memory());
+    let shown = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(shown.key, "/elsewhere/main", "the saved card, not `app`");
+    assert_eq!(
+        shown.worktree.map(|worktree| worktree.name).as_deref(),
+        Some("feature")
+    );
+    assert_eq!(places.joined().len(), 1, "only the readable row is used");
+    assert!(places.flush(RESOLVE_WAIT));
+    let mut left: Vec<(String, String)> = memory().placements();
+    left.sort();
+    let mut expected = vec![
+        (other("newer"), newer.to_owned()),
+        (session, saved_before_formats.to_string()),
+    ];
+    expected.sort();
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn placements_queued_at_exit_are_on_disk_after_the_flush() {
+    let dir = TempDir::new().unwrap();
+    let (state, scratch, app) = joined_app(dir.path());
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let database = dir.path().join("data/folders.db");
+    let sessions_db = dir.path().join("data/nakama.db");
+    drop(Store::open(&sessions_db).unwrap());
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let reader = SessionReader::open_with(
+        &sessions_db,
+        Arc::new(Places::remembering(Arc::clone(&worktrees), memory)),
+    );
+    let card = SessionSummary::resolved(&state, &reader.places)
+        .project
+        .unwrap();
+    assert_eq!(card.path, app.display().to_string());
+    // What the app does on its exit event, the reader still alive.
+    assert!(reader.finish(SAVE_WAIT_AT_EXIT));
+    let saved = nakama_core::store::FolderMemory::at(database).placements();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0].0, serde_json::to_string(state.key()).unwrap());
+    let row: serde_json::Value = serde_json::from_str(&saved[0].1).unwrap();
+    assert_eq!(
+        row["format"], PLACEMENT_FORMAT,
+        "saved with its format: {row}"
+    );
+}
+
+#[test]
+fn finishing_waits_for_the_change_events_to_emit_what_is_left() {
+    let dir = TempDir::new().unwrap();
+    let (events, scratch, app) = joined_app_events(dir.path());
+    let state = nakama_core::reducer::replay(&events).unwrap();
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let sessions_db = dir.path().join("data/nakama.db");
+    // Stored, as the ingest server would have: the startup reconcile keeps its placement.
+    Store::open(&sessions_db)
+        .unwrap()
+        .append_all(&events)
+        .unwrap();
+    let database = dir.path().join("data/folders.db");
+    let memory = Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let reader = SessionReader::open_with(
+        &sessions_db,
+        Arc::new(Places::remembering(Arc::clone(&worktrees), memory)),
+    );
+    let (emitted, received) = std_mpsc::channel();
+    let (mut on_change, on_removed) = changes(
+        &reader,
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
+    on_change(vec![state.clone()]);
+    // The ingest server still runs (its callbacks are alive): the change events have not ended.
+    assert!(!reader.finish(Duration::from_millis(50)));
+
+    // It stops: the change events emit what is left and end, and only then is it finished.
+    drop((on_change, on_removed));
+    assert!(reader.finish(SAVE_WAIT_AT_EXIT));
+    let sent: Vec<SessionsChanged> = received.try_iter().collect();
+    assert!(
+        sent.iter()
+            .flat_map(|changed| &changed.sessions)
+            .any(|summary| summary.key == *state.key()),
+        "emitted before `finish` returned"
+    );
+    assert_eq!(
+        nakama_core::store::FolderMemory::at(database)
+            .placements()
+            .len(),
+        1
+    );
+}
+
+/// Opens [`StuckRows`]' gate.
+static ROWS_GATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/// Placement rows on a disk that does not answer until [`ROWS_GATE`] opens.
+#[derive(Default)]
+struct StuckRows {
+    saved: std::sync::Mutex<Vec<String>>,
+}
+
+impl PlacementRows for StuckRows {
+    fn placements(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn save_placement(&self, session: &str, _: &str) {
+        while !*ROWS_GATE.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.saved.lock().unwrap().push(session.to_owned());
+    }
+
+    fn forget_placement(&self, _: &str) {}
+}
+
+#[test]
+fn the_flush_at_exit_gives_up_after_its_wait_when_the_disk_does_not_answer() {
+    let dir = TempDir::new().unwrap();
+    let (state, scratch, app) = joined_app(dir.path());
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let rows = Arc::new(StuckRows::default());
+    let places = Places::with_rows(Arc::clone(&worktrees), Arc::clone(&rows) as _, None);
+    let card = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(card.path, app.display().to_string(), "placing never waits");
+
+    let started = std::time::Instant::now();
+    let flushed = places.flush(Duration::from_millis(50));
+    let waited = started.elapsed();
+    let saved_meanwhile = rows.saved.lock().unwrap().len();
+    // Opened before any assertion, so a failure never leaves the saver held (dropping `places`
+    // waits for it).
+    *ROWS_GATE.lock().unwrap() = true;
+    assert!(!flushed, "not saved yet");
+    assert!(waited < RESOLVE_WAIT, "the wait is bounded");
+    assert_eq!(saved_meanwhile, 0);
+
+    assert!(places.flush(RESOLVE_WAIT));
+    assert_eq!(rows.saved.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn only_placements_that_took_another_folders_place_are_saved() {
+    let dir = TempDir::new().unwrap();
+    let database = dir.path().join("data/folders.db");
+    let memory = || Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let (worktrees, _) = resolving();
+
+    // A project folder that is a repository places its session by itself: no row.
+    let repo = repository(dir.path(), "repos/own");
+    let own = nakama_core::reducer::reduce(None, &worked_in("e1", 1_000, Some(&repo), &repo));
+    resolve_all(&worktrees, &[&repo]);
+    let places = Places::remembering(Arc::clone(&worktrees), memory());
+    let card = SessionSummary::resolved(&own, &places).project.unwrap();
+    assert_eq!(card.path, repo.display().to_string());
+    assert!(places.joined().contains_key(own.key()), "held in memory");
+    assert!(places.flush(RESOLVE_WAIT));
+    assert!(memory().placements().is_empty(), "no row for it");
+    drop(places);
+
+    // A session that joined another folder is saved, until it is found nested.
+    let (mut state, scratch, app) = joined_app(dir.path());
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let places = Places::remembering(Arc::clone(&worktrees), memory());
+    let card = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(card.path, app.display().to_string());
+    assert!(places.flush(RESOLVE_WAIT));
+    assert_eq!(memory().placements().len(), 1);
+
+    state.set_host_link(nakama_core::reducer::HostLink {
+        nested: true,
+        parent: None,
+    });
+    let nested = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(nested.path, scratch.display().to_string());
+    assert!(places.joined().is_empty());
+    assert!(places.flush(RESOLVE_WAIT));
+    assert!(memory().placements().is_empty(), "its row is dropped");
 }

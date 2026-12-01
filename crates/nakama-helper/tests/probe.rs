@@ -449,10 +449,13 @@ fn release_binary_has_no_capture() {
             .windows(needle.len())
             .any(|window| window == needle.as_bytes())
     };
-    // Strings only the capture uses ("nakama-probe" alone would also match a checkout's path).
+    // Strings only the capture uses ("nakama-probe" alone would also match a checkout's path):
+    // record fields, a variable only its allowlist reads, and its `ps` format. Not
+    // `CLAUDE_CODE_ENTRYPOINT`, which the release helper reads to tell Claude Code apart (HKH-5).
     for needle in [
         "stdin_read_at_us",
-        "CLAUDE_CODE_ENTRYPOINT",
+        "stdin_file",
+        "CLAUDE_CODE_EXECPATH",
         "pid=,ppid=,lstart=,comm=",
     ] {
         assert!(

@@ -79,8 +79,67 @@ CREATE TABLE session_children (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Version 3: retention (ING-6, spec question Q32). The `sessions` row becomes the source of
+/// truth and events a recent log deleted by age, so each session keeps the facts set once as
+/// plain columns, which outlive the events that set them and do not change with the reducer's
+/// serde form (`reducer::SessionBase`). `STATE_FORMAT` 6 fills them for existing rows.
+const V3: &str = "
+-- 1 once retention deleted any of the session's events: a rebuild then starts it from the
+-- columns below and replays its kept events on top.
+ALTER TABLE sessions ADD COLUMN events_trimmed INTEGER NOT NULL DEFAULT 0;
+-- When Nakama stored the session's end, while it is Ended: retention counts from here, so a
+-- producer's clock cannot shorten it.
+ALTER TABLE sessions ADD COLUMN ended_seen_us INTEGER;
+-- The newest event's kind, as on the wire (`turn.started`).
+ALTER TABLE sessions ADD COLUMN last_event_kind TEXT;
+-- When the session ended, by its end event, while it is Ended, and why.
+ALTER TABLE sessions ADD COLUMN ended_at_us INTEGER;
+ALTER TABLE sessions ADD COLUMN end_reason TEXT;
+-- The reporting tool, as JSON in the wire format (nakama_schema::ReportingTool).
+ALTER TABLE sessions ADD COLUMN tool TEXT;
+ALTER TABLE sessions ADD COLUMN pid INTEGER;
+ALTER TABLE sessions ADD COLUMN title TEXT;
+ALTER TABLE sessions ADD COLUMN host_title TEXT;
+ALTER TABLE sessions ADD COLUMN cwd TEXT;
+ALTER TABLE sessions ADD COLUMN project_dir TEXT;
+ALTER TABLE sessions ADD COLUMN start_cwd TEXT;
+ALTER TABLE sessions ADD COLUMN host_session_id TEXT;
+ALTER TABLE sessions ADD COLUMN start_source TEXT;
+-- The producer's parent session, as JSON in the wire format (nakama_schema::SessionKey).
+ALTER TABLE sessions ADD COLUMN parent_session TEXT;
+ALTER TABLE sessions ADD COLUMN transcript_path TEXT;
+ALTER TABLE sessions ADD COLUMN inbox_socket TEXT;
+ALTER TABLE sessions ADD COLUMN permission_mode TEXT;
+ALTER TABLE sessions ADD COLUMN effort TEXT;
+ALTER TABLE sessions ADD COLUMN last_prompt_preview TEXT;
+ALTER TABLE sessions ADD COLUMN last_message_preview TEXT;
+-- JSON arrays of objects: the host sessions this session started (host_session_id, title,
+-- at_us), every host session id it reported with its first report (host_session_id, at_us,
+-- precedence), and the folders it worked in (folder, last_us, last_precedence, and run_us and
+-- run_precedence when the current run worked there).
+ALTER TABLE sessions ADD COLUMN child_sessions TEXT;
+ALTER TABLE sessions ADD COLUMN host_reports TEXT;
+ALTER TABLE sessions ADD COLUMN cwds TEXT;
+
+-- The host session index is looked up by session when retention deletes one.
+CREATE INDEX session_hosts_by_session ON session_hosts (source, session_id);
+CREATE INDEX session_children_by_session ON session_children (source, session_id);
+
+-- The host session ids deleted sessions reported, with their first report: a host session's
+-- owner is the session that reported it first over all history, deleted or not. Kept while the
+-- host session holds another session; not derived from events, so a rebuild keeps it.
+CREATE TABLE deleted_host_reports (
+    host_session_id  TEXT    NOT NULL,
+    source           TEXT    NOT NULL,
+    session_id       TEXT    NOT NULL,
+    first_us         INTEGER NOT NULL,
+    first_precedence INTEGER NOT NULL,
+    PRIMARY KEY (host_session_id, source, session_id)
+) STRICT, WITHOUT ROWID;
+";
+
 /// The store's migrations, oldest first.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 /// The database version this build writes: the number of migrations.
 #[must_use]

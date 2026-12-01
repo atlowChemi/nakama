@@ -51,7 +51,8 @@ without polling.
   - Working to Needs you on a permission or question; Needs you to Working when answered or resumed.
   - Any state to Ended on session end or process exit. Ended has no way out except a newer
     `session.started` (a resumed session), which makes the session Idle; other events after the
-    end do not reopen it.
+    end do not reopen it. The one exception is a stale end (FR-16): any event newer than it
+    revives the session (Q49).
 - **FR-9** A session is created from whatever event arrives first, not only `session.started`.
 - **FR-10** A `turn.finished` after a Desktop question (PRD 04, FR-8) maps to Needs you (question)
   with its options, not Idle.
@@ -96,7 +97,10 @@ without polling.
 - **FR-15** To protect against PID reuse across Nakama restarts, the backend records the process
   start time with the PID and, on startup, ends sessions whose PID is gone or now belongs to a
   different process.
-- **FR-16** Sessions with no PID and no events for a configurable period are marked Ended as stale.
+- **FR-16** Sessions with no PID and no events for a configurable period (default 1 day) are marked
+  Ended as stale, with a synthetic `session.ended` whose reason is `stale`. A stale end is soft:
+  any newer event revives the session, since a session nothing can watch may only have been quiet
+  (Q49).
 
 ### Launcher and ignore list
 

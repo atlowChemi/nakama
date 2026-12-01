@@ -5,14 +5,23 @@
 //! [reducer](crate::reducer) and saves the session's new state, all in one transaction: either
 //! the event and its effect are both saved, or neither is.
 //!
-//! Session state can always be rebuilt from the events (FR-6). Replay applies the events in the
-//! order they were stored, which is the order they were first applied in, so it reproduces the
-//! stored state exactly, including [`SessionState::status_since`], the one field that depends on
-//! arrival order.
+//! The `sessions` row is the source of truth; the events are a recent log, for ordering,
+//! deduplication and repair, that retention deletes by age (FR-5 to FR-7, spec question Q32,
+//! [`crate::retention`]). Each row keeps the facts set once (title, working directory, project
+//! folder, host session, parent, start time, transcript path) as plain columns
+//! ([`SessionBase`](crate::reducer::SessionBase)), which outlive the events that set them.
+//!
+//! Session state can be rebuilt by replaying the kept events (FR-6). Replay applies them in the
+//! order they were stored, which is the order they were first applied in. A session whose events
+//! are all kept is replayed from nothing, so its state comes out exactly as stored, including
+//! [`SessionState::status_since`], the one field that depends on arrival order. A session whose
+//! oldest events retention deleted (`events_trimmed`) starts from its stored facts instead, and
+//! its kept events are replayed on top: it keeps its facts, and its status when it was active
+//! within the event window. The host session index keeps such a session's rows too.
 //!
 //! The `sessions` table stores the reducer's state in its serde form, tagged with
 //! [`STATE_FORMAT`]. When the store opens a database whose sessions were written in another format,
-//! it rebuilds them from the events, which are the source of truth.
+//! it rebuilds them that way.
 //!
 //! Nothing is rejected for its size (spec question Q30): an event is stored whole, however long
 //! its fields are.
@@ -24,15 +33,25 @@
 //! The store owns one SQLite connection and is not `Sync`; the ingest server (ING-3) serializes
 //! access to it.
 
+mod base;
 mod folders;
 mod links;
 mod migrations;
+mod prune;
 
 #[cfg(test)]
 mod tests;
 
 pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use migrations::latest_version;
+pub use prune::VacuumStep;
+
+/// The SQL that limits retention to the sources this build knows, for a test that checks it
+/// names them all.
+#[cfg(test)]
+pub(crate) const KNOWN_SOURCES_FOR_TESTS: &str = prune::KNOWN_SOURCES;
+
+use base::save_session;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -65,7 +84,8 @@ pub const DATABASE_FILE: &str = "nakama.db";
 ///   facts. The rebuild also fills the host session index (`session_hosts`, `session_children`).
 /// - 5: the `cwds` fact. It was written as 4 in parallel with the facts above, so 5 makes a
 ///   database written by either rebuild.
-pub const STATE_FORMAT: i64 = 5;
+/// - 6: the plain fact columns (migration 3, ING-6), filled for every existing session.
+pub const STATE_FORMAT: i64 = 6;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -83,10 +103,23 @@ pub fn default_path() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join(DATABASE_FILE))
 }
 
+/// What the store reads the time from: [`Timestamp::now`], or a fake clock in tests.
+pub type Clock = std::sync::Arc<dyn Fn() -> Timestamp + Send + Sync>;
+
 /// The event log and current session state, in one SQLite database.
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    clock: StoreClock,
+}
+
+/// The store's [`Clock`], in a type that can be `Debug`.
+struct StoreClock(Clock);
+
+impl fmt::Debug for StoreClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Clock")
+    }
 }
 
 impl Store {
@@ -143,9 +176,22 @@ impl Store {
         // Both steps re-check their work under the write lock, so retrying them after
         // SQLITE_BUSY is safe.
         retry_busy(|| migrations::run(&mut conn, migrations::MIGRATIONS))?;
-        let mut store = Self { conn };
+        let mut store = Self {
+            conn,
+            clock: StoreClock(std::sync::Arc::new(Timestamp::now)),
+        };
         retry_busy(|| store.check_state_format())?;
         Ok(store)
+    }
+
+    /// Reads the time from `clock` instead of the system clock: when an event or an end is
+    /// stored, which retention counts from. For tests.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = StoreClock(clock);
+    }
+
+    fn now(&self) -> Timestamp {
+        (self.clock.0)()
     }
 
     /// Rebuilds `sessions` when they were written in another [`STATE_FORMAT`], or by a build that
@@ -155,11 +201,12 @@ impl Store {
         if state_format(&self.conn)? == Some(STATE_FORMAT) {
             return Ok(());
         }
+        let now = self.now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if state_format(&tx)? != Some(STATE_FORMAT) {
-            rebuild_in(&tx)?;
+            rebuild_in(&tx, now)?;
         }
         tx.commit()?;
         Ok(())
@@ -177,8 +224,9 @@ impl Store {
     /// Sessions the event linked to it (children of a starting call) are saved too, but only the
     /// event's own session is returned; [`Store::append_all`] returns them all.
     pub fn append(&mut self, event: &SessionEvent) -> Result<Option<SessionState>, StoreError> {
+        let now = self.now();
         let tx = self.write()?;
-        let changed = append_in(&tx, event)?;
+        let changed = append_in(&tx, event, now)?;
         tx.commit()?;
         Ok(changed.into_iter().next())
     }
@@ -196,11 +244,12 @@ impl Store {
         &mut self,
         events: impl IntoIterator<Item = &'a SessionEvent>,
     ) -> Result<Vec<SessionState>, StoreError> {
+        let now = self.now();
         let tx = self.write()?;
         let mut changed: Vec<SessionState> = Vec::new();
         let mut index: HashMap<SessionKey, usize> = HashMap::new();
         for event in events {
-            for state in append_in(&tx, event)? {
+            for state in append_in(&tx, event, now)? {
                 if let Some(&at) = index.get(state.key()) {
                     changed[at] = state;
                 } else {
@@ -252,17 +301,18 @@ impl Store {
             .collect()
     }
 
-    /// Every session's state rebuilt from the stored events, without writing anything (FR-6).
-    /// Ordered like [`Store::sessions`], and equal to it.
+    /// Every session's state rebuilt from the kept events, on top of the stored facts of the
+    /// sessions whose oldest events were deleted, without writing anything (FR-6). Ordered like
+    /// [`Store::sessions`], and equal to it for every session whose events are all kept.
     ///
     /// # Errors
     ///
     /// On a database error, or when a stored event cannot be read.
     pub fn replay(&self) -> Result<Vec<SessionState>, StoreError> {
-        replay_in(&self.conn).map(|(sessions, _)| sessions)
+        replay_in(&self.conn).map(|replayed| replayed.sessions)
     }
 
-    /// Replaces the `sessions` table with the state replayed from the stored events, in one
+    /// Replaces the `sessions` table with the state replayed from the kept events ([`Store::replay`]), in one
     /// transaction that holds the write lock from the replay to the save. For a change of
     /// [`STATE_FORMAT`], and for recovery.
     ///
@@ -270,8 +320,9 @@ impl Store {
     ///
     /// On a database or serialization error. Nothing changes then.
     pub fn rebuild(&mut self) -> Result<(), StoreError> {
+        let now = self.now();
         let tx = self.write()?;
-        rebuild_in(&tx)?;
+        rebuild_in(&tx, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -285,10 +336,27 @@ impl Store {
     }
 }
 
-/// Every session's state rebuilt from the stored events, ordered like [`Store::sessions`], with
-/// the host session index those events build ([`links`]).
-fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex), StoreError> {
+/// What a replay rebuilt: every session's state, ordered like [`Store::sessions`], the host
+/// session index, and the sessions that started from their stored facts.
+struct Replayed {
+    sessions: Vec<SessionState>,
+    index: links::MemoryIndex,
+    trimmed: Vec<SessionKey>,
+}
+
+/// Rebuilds every session from the kept events (module docs): a session whose events were
+/// trimmed starts from its stored facts and keeps its rows of the host session index.
+fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
     let mut index = links::MemoryIndex::default();
+    let mut trimmed = Vec::new();
+    for base in base::trimmed_bases(conn)? {
+        trimmed.push(base.key.clone());
+        index
+            .sessions
+            .insert(base.key.clone(), SessionState::from_base(&base));
+    }
+    let trimmed_hosts = index.load_trimmed(conn)?;
+    index.load_deleted(conn)?;
     let mut statement = conn.prepare("SELECT event FROM events ORDER BY seq")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -301,6 +369,11 @@ fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex
             index.sessions.insert(other.key().clone(), other);
         }
     }
+    // No kept event may touch a trimmed session's host session again, so its links are set here,
+    // from everything replayed.
+    for host in &trimmed_hosts {
+        index.relink(host)?;
+    }
     let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
     sessions.sort_by(|a, b| {
         b.last_event_at()
@@ -308,15 +381,42 @@ fn replay_in(conn: &Connection) -> Result<(Vec<SessionState>, links::MemoryIndex
             .then_with(|| source_name(a.key().source).cmp(source_name(b.key().source)))
             .then_with(|| a.key().id.cmp(&b.key().id))
     });
-    Ok((sessions, index))
+    Ok(Replayed {
+        sessions,
+        index,
+        trimmed,
+    })
 }
 
-/// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`].
-fn rebuild_in(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let (sessions, index) = replay_in(tx)?;
+/// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`]. A session still
+/// Ended keeps when its end was stored; one ended before that was recorded counts from `now`.
+fn rebuild_in(tx: &Transaction<'_>, now: Timestamp) -> Result<(), StoreError> {
+    let Replayed {
+        sessions,
+        index,
+        trimmed,
+    } = replay_in(tx)?;
+    let seen: Vec<(String, String, i64)> = {
+        let mut statement = tx.prepare(
+            "SELECT source, session_id, ended_seen_us FROM sessions
+             WHERE ended_seen_us IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
     tx.execute("DELETE FROM sessions", [])?;
     for state in &sessions {
-        save_session(tx, state)?;
+        save_session(tx, state, now)?;
+    }
+    for (source, id, ended_seen) in &seen {
+        tx.execute(
+            "UPDATE sessions SET ended_seen_us = ?3
+             WHERE source = ?1 AND session_id = ?2 AND status = 'ended'",
+            params![source, id, ended_seen],
+        )?;
+    }
+    for key in &trimmed {
+        base::mark_trimmed(tx, key)?;
     }
     index.save(tx)?;
     tx.execute(
@@ -341,7 +441,14 @@ fn state_format(conn: &Connection) -> Result<Option<i64>, StoreError> {
 /// Stores `event` unless its id is stored already, then applies it, links it ([`links`]) and
 /// saves every session that changed: the event's own first, then any it linked. Empty for a
 /// duplicate.
-fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionState>, StoreError> {
+///
+/// `now` is when it is stored. Retention ages the event by its timestamp, but never by one later
+/// than `now`: an event a producer dated in the future still ages out.
+fn append_in(
+    tx: &Transaction<'_>,
+    event: &SessionEvent,
+    now: Timestamp,
+) -> Result<Vec<SessionState>, StoreError> {
     let inserted = tx.execute(
         "INSERT INTO events (id, source, session_id, timestamp_us, kind, event)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -350,7 +457,7 @@ fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionSt
             event.id,
             source_name(event.session.source),
             event.session.id,
-            micros(event.timestamp),
+            micros(event.timestamp.min(now)),
             event.body.kind(),
             serde_json::to_string(event)?,
         ],
@@ -361,9 +468,9 @@ fn append_in(tx: &Transaction<'_>, event: &SessionEvent) -> Result<Vec<SessionSt
     let before = load_session(tx, &event.session)?;
     let mut state = reduce(before.clone(), event);
     let linked = links::link(&mut links::SqlIndex(tx), event, before.as_ref(), &mut state)?;
-    save_session(tx, &state)?;
+    save_session(tx, &state, now)?;
     for other in &linked {
-        save_session(tx, other)?;
+        save_session(tx, other, now)?;
     }
     let mut changed = Vec::with_capacity(1 + linked.len());
     changed.push(state);
@@ -382,31 +489,6 @@ fn load_session(conn: &Connection, key: &SessionKey) -> Result<Option<SessionSta
     Ok(state
         .map(|state| serde_json::from_str(&state))
         .transpose()?)
-}
-
-fn save_session(conn: &Connection, state: &SessionState) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO sessions
-             (source, session_id, status, status_since_us, first_event_at_us, last_event_at_us,
-              state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (source, session_id) DO UPDATE SET
-             status = excluded.status,
-             status_since_us = excluded.status_since_us,
-             first_event_at_us = excluded.first_event_at_us,
-             last_event_at_us = excluded.last_event_at_us,
-             state = excluded.state",
-        params![
-            source_name(state.key().source),
-            state.key().id,
-            status_name(state.status()),
-            micros(state.status_since()),
-            micros(state.first_event_at()),
-            micros(state.last_event_at()),
-            serde_json::to_string(state)?,
-        ],
-    )?;
-    Ok(())
 }
 
 /// Runs `step` again while SQLite reports the database busy, with a short backoff, until
