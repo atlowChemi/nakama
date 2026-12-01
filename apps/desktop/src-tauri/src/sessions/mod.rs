@@ -30,6 +30,7 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
 use nakama_core::store::{FolderMemory, Store, StoreError};
@@ -237,9 +238,76 @@ pub struct Places {
     worktrees: Arc<Worktrees>,
     /// Where each Desktop session was first placed on a repository's card.
     joined: Mutex<HashMap<SessionKey, Joined>>,
-    /// Saves `joined` ([`Self::remembering`]), so a restart puts every session where it was,
-    /// whatever the folders say by then.
+    /// Saves the placements in `joined` that took another folder's place
+    /// ([`Self::remembering`]), so a restart puts every such session where it was, whatever the
+    /// folders say by then.
     saver: Option<Saver>,
+    /// The folder database the placements are saved in, when it is one.
+    #[allow(
+        dead_code,
+        reason = "read by retention (ING-6), which prunes the folder database"
+    )]
+    memory: Option<Arc<FolderMemory>>,
+}
+
+/// The format placements are saved in ([`SavedPlacement`]): the JSON of [`Joined`], with the
+/// [`OrderKey`], [`ProjectLocation`] and [`Worktree`] in it.
+///
+/// Bump it whenever that JSON changes shape (`placement_rows_keep_their_shape` fails until it
+/// is), and teach [`loaded`] to read the old format, or to drop it on purpose: a dropped row's
+/// session is placed again by today's rule, which may put it on another card than before.
+const PLACEMENT_FORMAT: u32 = 1;
+
+/// A placement as it is saved: [`Joined`]'s fields, and the format they were written in.
+#[derive(Debug, Serialize)]
+struct SavedPlacement<'a> {
+    format: u32,
+    #[serde(flatten)]
+    joined: &'a Joined,
+}
+
+/// The format of a saved placement, read before the rest so a row of another format is never
+/// parsed as today's. Rows saved before formats existed have none: they are format 1, the shape
+/// they were written in.
+#[derive(Debug, Deserialize)]
+struct SavedFormat {
+    #[serde(default = "first_format")]
+    format: u32,
+}
+
+const fn first_format() -> u32 {
+    1
+}
+
+/// What a saved placement row reads as.
+#[derive(Debug)]
+enum Loaded {
+    /// A placement to keep.
+    Placement(SessionKey, Joined),
+    /// Written by a newer Nakama: left on disk as it is, and not used. The session is placed
+    /// again, and saving that placement replaces the row.
+    Newer,
+    /// Cannot be read (an unknown older format, or a row that does not parse): deleted, and the
+    /// session placed again.
+    Unusable,
+}
+
+/// Reads one saved placement row ([`PLACEMENT_FORMAT`]).
+fn loaded(session: &str, placement: &str) -> Loaded {
+    let Ok(SavedFormat { format }) = serde_json::from_str::<SavedFormat>(placement) else {
+        return Loaded::Unusable;
+    };
+    match format {
+        PLACEMENT_FORMAT => match (
+            serde_json::from_str::<SessionKey>(session),
+            serde_json::from_str::<Joined>(placement),
+        ) {
+            (Ok(key), Ok(joined)) => Loaded::Placement(key, joined),
+            _ => Loaded::Unusable,
+        },
+        newer if newer > PLACEMENT_FORMAT => Loaded::Newer,
+        _ => Loaded::Unusable,
+    }
 }
 
 /// Where a Desktop session was first placed on a repository's card.
@@ -262,10 +330,47 @@ impl Joined {
         self.project_folder == project_folder
             || state.run_started().is_none_or(|run| run <= self.seen)
     }
+
+    /// Whether another folder took the project folder's place: only such placements are saved.
+    /// A project folder in a repository places its session by itself after a restart too (and
+    /// its answer is saved with the folder's, should the folder be deleted).
+    fn took_its_place(&self) -> bool {
+        self.folder != self.project_folder
+    }
 }
 
+/// Where placements are saved: the folder database ([`FolderMemory`]), or a stand-in in tests.
+pub trait PlacementRows: Send + Sync {
+    /// Every saved placement, as (session, placement) JSON pairs.
+    fn placements(&self) -> Vec<(String, String)>;
+    /// Saves `session`'s placement, replacing any saved before.
+    fn save_placement(&self, session: &str, placement: &str);
+    /// Drops `session`'s saved placement.
+    fn forget_placement(&self, session: &str);
+}
+
+impl PlacementRows for FolderMemory {
+    fn placements(&self) -> Vec<(String, String)> {
+        Self::placements(self)
+    }
+
+    fn save_placement(&self, session: &str, placement: &str) {
+        Self::save_placement(self, session, placement);
+    }
+
+    fn forget_placement(&self, session: &str) {
+        Self::forget_placement(self, session);
+    }
+}
+
+/// How long the app waits at exit for the change events to end and the placements still queued
+/// to be saved ([`SessionReader::finish`]): each statement waits at most 100 ms for a lock, so
+/// this only runs out when the disk itself does not answer.
+pub const SAVE_WAIT_AT_EXIT: Duration = Duration::from_secs(2);
+
 /// Writes [`Places`]' placements to the folder database on a thread of its own, so placing a
-/// session never waits on the disk. Dropping it waits for the writes already sent.
+/// session never waits on the disk. [`Self::flush`] waits, for a bounded time, for the writes
+/// sent so far; dropping it waits for them without a bound.
 #[derive(Debug)]
 struct Saver {
     sender: Option<std::sync::mpsc::Sender<Save>>,
@@ -274,12 +379,19 @@ struct Saver {
 
 #[derive(Debug)]
 enum Save {
-    Put { session: String, placement: String },
-    Forget { session: String },
+    Put {
+        session: String,
+        placement: String,
+    },
+    Forget {
+        session: String,
+    },
+    /// Answered once every write sent before it is done.
+    Flush(std::sync::mpsc::SyncSender<()>),
 }
 
 impl Saver {
-    fn start(memory: Arc<FolderMemory>) -> Self {
+    fn start(rows: Arc<dyn PlacementRows>) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<Save>();
         let thread = std::thread::Builder::new()
             .name("nakama-placements".to_owned())
@@ -287,9 +399,11 @@ impl Saver {
                 for save in receiver {
                     match save {
                         Save::Put { session, placement } => {
-                            memory.save_placement(&session, &placement);
+                            rows.save_placement(&session, &placement);
                         }
-                        Save::Forget { session } => memory.forget_placement(&session),
+                        Save::Forget { session } => rows.forget_placement(&session),
+                        // The flusher may have stopped waiting.
+                        Save::Flush(done) => drop(done.try_send(())),
                     }
                 }
             })
@@ -305,6 +419,15 @@ impl Saver {
         if let Some(sender) = &self.sender {
             let _ = sender.send(save);
         }
+    }
+
+    /// Waits up to `wait` for every write sent so far to be done. Whether they all were.
+    fn flush(&self, wait: Duration) -> bool {
+        let Some(sender) = &self.sender else {
+            return true;
+        };
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        sender.send(Save::Flush(done)).is_ok() && finished.recv_timeout(wait).is_ok()
     }
 }
 
@@ -325,29 +448,71 @@ impl Places {
             worktrees,
             joined: Mutex::default(),
             saver: None,
+            memory: None,
         }
     }
 
-    /// Places resolved through `worktrees`, with the placements saved in `memory` (read now, on
-    /// the caller's thread: one small table, at startup) and every change saved there.
+    /// Places resolved through `worktrees`, with the placements saved in the folder database
+    /// `memory` ([`Self::with_rows`]).
     ///
     /// TODO(ING-6): forget the placements of sessions retention deletes.
     pub fn remembering(worktrees: Arc<Worktrees>, memory: Arc<FolderMemory>) -> Self {
-        let joined = memory
-            .placements()
-            .into_iter()
-            .filter_map(|(session, placement)| {
-                Some((
-                    serde_json::from_str::<SessionKey>(&session).ok()?,
-                    serde_json::from_str::<Joined>(&placement).ok()?,
-                ))
-            })
-            .collect();
+        Self::with_rows(worktrees, Arc::clone(&memory) as _, Some(memory))
+    }
+
+    /// Places resolved through `worktrees`, with the placements saved in `rows` (read now, on
+    /// the caller's thread: one small table, at startup) and every change saved there; `memory`
+    /// is the folder database, when `rows` is one. A row of another format is handled as
+    /// [`PLACEMENT_FORMAT`] says. A row placing a session by its own project folder (saved by
+    /// earlier builds) is deleted: that folder places it by itself.
+    pub fn with_rows(
+        worktrees: Arc<Worktrees>,
+        rows: Arc<dyn PlacementRows>,
+        memory: Option<Arc<FolderMemory>>,
+    ) -> Self {
+        let mut joined = HashMap::new();
+        let mut unusable = Vec::new();
+        let mut newer = 0_usize;
+        for (session, placement) in rows.placements() {
+            match loaded(&session, &placement) {
+                Loaded::Placement(key, placement) if placement.took_its_place() => {
+                    joined.insert(key, placement);
+                }
+                Loaded::Newer => newer += 1,
+                // A placement by the session's own folder is of no use (no longer created), so it
+                // is dropped too.
+                Loaded::Placement(..) | Loaded::Unusable => unusable.push(session),
+            }
+        }
+        if newer > 0 {
+            tracing::warn!(
+                newer,
+                "placements saved by a newer Nakama are not used; those sessions are placed again"
+            );
+        }
+        if !unusable.is_empty() {
+            tracing::info!(
+                dropped = unusable.len(),
+                "saved placements that cannot be read, or that place a session by its own folder, \
+                 are dropped; those sessions are placed again"
+            );
+        }
+        let saver = Saver::start(rows);
+        for session in unusable {
+            saver.send(Save::Forget { session });
+        }
         Self {
             worktrees,
             joined: Mutex::new(joined),
-            saver: Some(Saver::start(memory)),
+            saver: Some(saver),
+            memory,
         }
+    }
+
+    /// Waits up to `wait` for the placements queued so far to be saved, as the app exits.
+    /// Whether they all were.
+    pub fn flush(&self, wait: Duration) -> bool {
+        self.saver.as_ref().is_none_or(|saver| saver.flush(wait))
     }
 
     fn joined(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, Joined>> {
@@ -362,7 +527,13 @@ impl Places {
         let (Some(saver), Ok(key)) = (&self.saver, serde_json::to_string(session)) else {
             return;
         };
-        saver.send(match joined.map(serde_json::to_string) {
+        let row = joined.map(|joined| {
+            serde_json::to_string(&SavedPlacement {
+                format: PLACEMENT_FORMAT,
+                joined,
+            })
+        });
+        saver.send(match row {
             Some(Ok(placement)) => Save::Put {
                 session: key,
                 placement,
@@ -418,11 +589,14 @@ fn gives_way(state: &SessionState) -> bool {
 ///   them) that is in one. While an older folder of the run has not been looked at yet, the
 ///   session waits on its project folder's card, so the choice never depends on which folder
 ///   resolved first. A folder that cannot be read is passed over, and so is one not looked at
-///   within [`nakama_core::worktree::SLOW_AFTER`] (a stuck mount). The session is sent again
-///   whenever one of those folders resolves or is passed over.
+///   within [`nakama_core::worktree::SLOW_AFTER`] of a resolver starting on it (a stuck mount).
+///   A folder still queued behind stuck mounts has not been looked at, so it is waited for, never
+///   passed over. The session is sent again whenever one of those folders resolves or is passed
+///   over.
 /// - Once a Desktop session is on a repository's card it stays there ([`Places`]), whatever
 ///   arrives or resolves later, until a resume (a `session.started` newer than any event it had
-///   seen) changes its project folder. The placement is saved, so a restart keeps it too.
+///   seen) changes its project folder. When the card came from another folder than the project
+///   folder, the placement is saved, so a restart keeps it too.
 ///
 /// Never waits on the disk.
 fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLocation)> {
@@ -430,6 +604,10 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
     let folder = project_folder(facts)?;
     let project = places.worktrees.get(Path::new(folder))?;
     if !gives_way(state) {
+        // A Desktop session found nested since it was placed: the placement is of no more use.
+        if state.host_session_id().is_some() && places.joined().remove(state.key()).is_some() {
+            places.save(state.key(), None);
+        }
         return Some((folder.to_owned(), project.into()));
     }
     let mut joined = places.joined();
@@ -467,7 +645,10 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
         folder: by.clone(),
         location: resolution.into(),
     };
-    places.save(state.key(), Some(&new));
+    // Kept in memory either way, so the card holds for as long as the app runs.
+    if new.took_its_place() {
+        places.save(state.key(), Some(&new));
+    }
     let location = new.location.clone();
     joined.insert(state.key().clone(), new);
     Some((by, location))
@@ -578,6 +759,8 @@ pub struct SessionReader {
     /// Where the states a command read are reported, once [`changes`] has started: so a session
     /// that has not changed since the app started is still sent again when its folder resolves.
     seen: Arc<OnceLock<mpsc::WeakUnboundedSender<Change>>>,
+    /// Told when [`changes`]' task has ended, after its last event: see [`Self::finish`].
+    drained: Arc<OnceLock<Mutex<std::sync::mpsc::Receiver<()>>>>,
 }
 
 impl SessionReader {
@@ -598,6 +781,7 @@ impl SessionReader {
                 store: Some(Arc::new(Mutex::new(store))),
                 places,
                 seen: Arc::default(),
+                drained: Arc::default(),
             },
             Err(error) => {
                 tracing::error!(%error, "the session database could not be opened for reading");
@@ -612,6 +796,7 @@ impl SessionReader {
             store: None,
             places: Arc::default(),
             seen: Arc::default(),
+            drained: Arc::default(),
         }
     }
 
@@ -666,6 +851,35 @@ impl SessionReader {
             .map(|state| SessionSummary::resolved(state, &self.places)))
     }
 
+    /// Saves what is left as the app exits, once the ingest server has stopped (so the change
+    /// callback is gone), waiting at most `wait` in all. Whether it all was:
+    ///
+    /// 1. Waits for [`changes`]' task to end: it emits what is still queued, and the placements
+    ///    those summaries make are queued for saving.
+    /// 2. Waits for every queued placement to be saved ([`Places::flush`]).
+    ///
+    /// Folder answers have no queue: a resolver thread saves each as it finds it. One being read
+    /// at exit is not waited for (its read may be on a mount that does not answer); it is read
+    /// again at the next start, and only a folder deleted before then loses its answer.
+    pub fn finish(&self, wait: Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        let drained = self.drained.get().is_none_or(|drained| {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            // Disconnected: the task is gone (it panicked); nothing more will be queued.
+            !matches!(
+                drained
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(remaining),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            )
+        });
+        let flushed = self
+            .places
+            .flush(deadline.saturating_duration_since(std::time::Instant::now()));
+        drained && flushed
+    }
+
     /// Hands states a command read to the change events, if they have started.
     fn report_seen(&self, states: Vec<SessionState>) {
         if let Some(seen) = self.seen.get().and_then(mpsc::WeakUnboundedSender::upgrade) {
@@ -714,13 +928,19 @@ pub fn changes(
     let cache = Arc::clone(&places);
     let summarize = move |state: &SessionState| SessionSummary::resolved(state, &cache);
     let indexed = Arc::clone(&places);
-    async_runtime::spawn(coalesce::run(
-        receiver,
-        coalesce::INTERVAL,
-        summarize,
-        move |state: &SessionState| indexed.folders(state),
-        emit,
-    ));
+    let (drained, ended) = std::sync::mpsc::sync_channel(1);
+    let _ = reader.drained.set(Mutex::new(ended));
+    async_runtime::spawn(async move {
+        coalesce::run(
+            receiver,
+            coalesce::INTERVAL,
+            summarize,
+            move |state: &SessionState| indexed.folders(state),
+            emit,
+        )
+        .await;
+        let _ = drained.try_send(());
+    });
 
     // Weak, so the task still ends once the callback below is dropped.
     let _ = reader.seen.set(sender.downgrade());
