@@ -59,6 +59,10 @@ All answered.
     permission.
   - A sub-agent's `PreToolUse` and `PermissionRequest` both carry `agent_id` and `agent_type`, as
     prior art said. `agent_id` joins the match key; a main-agent call has none.
+- **HKH-3 (2026-12-01):** built as proposed. The match also requires the call not to have
+  finished before the request. With no match, the wait is keyed by prompt, agent, tool and
+  digest rather than by prompt alone, so two lost `PreToolUse` in one prompt stay two waits (an
+  agent asks one at a time, so the newer replaces the older anyway).
 - **Blocks:** HKH-3.
 
 ### Q5 · Events while Nakama is not running
@@ -429,6 +433,11 @@ All answered.
   3. Both.
 - **Proposal:** Option 1. It needs no knowledge of Desktop, and keeps working if Desktop starts
   showing forms.
+- **HKH-3 (2026-12-01):** takes option 2 for now: the helper sends nothing for
+  `Elicitation` and `ElicitationResult` when `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`, so a
+  Desktop form is never a Needs-you. Option 1's grace still matters for other instant
+  resolutions and stays with SHL-4. If Desktop starts showing forms, the helper's check is the
+  one line to remove.
 - **Affects:** HKH-3, the notifications task (SHL-4).
 
 ### Q48 · Background work after a turn ends
@@ -456,6 +465,11 @@ All answered.
      prompt preview, or as the title fallback.
   4. A tool event under a `prompt_id` the backend has not seen sets Working, as any tool event
      does.
+- **HKH-3 (2026-12-01):** proposal 1 is built: a wait carries its `agent_id`, and a sub-agent's
+  wait closes only on its own call's events, that sub-agent's other tool events when its call is
+  unknown, its `SubagentStop`, or a session start or end. A session can wait on the main agent
+  and a sub-agent at once. Rule 4 holds: a sub-agent's tool events after the main `Stop` read as
+  Working until the next turn ends.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ### Q50 · Are an ignored session's events stored?

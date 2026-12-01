@@ -1,0 +1,14 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000002",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000002.jsonl",
+  "cwd": "/work/project",
+  "scratchpad_dir": "/tmp/PRIVATE-scratchpad",
+  "prompt_id": "00000000-0000-4000-9000-000000000024",
+  "hook_event_name": "ElicitationResult",
+  "mcp_server_name": "probe-elicit",
+  "mode": "form",
+  "action": "accept",
+  "content": {
+    "color": "PRIVATE-answer"
+  }
+}

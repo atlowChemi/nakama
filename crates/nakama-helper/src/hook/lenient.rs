@@ -65,6 +65,24 @@ where
     deserializer.deserialize_any(Object(PhantomData))
 }
 
+/// A JSON array of objects, each read as `T`; elements of another type are skipped, and anything
+/// other than an array reads as absent.
+pub fn list<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    deserializer.deserialize_any(List(PhantomData::<ObjectElement<T>>))
+}
+
+/// A JSON array of strings, each in full; elements of another type and blank ones are skipped,
+/// and anything other than an array reads as absent.
+pub fn text_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    deserializer.deserialize_any(List(PhantomData::<TextElement>))
+}
+
 /// `text` without the blocks an app or another session injects ahead of the user's words, such as
 /// `<system-reminder>…</system-reminder>`: each leading `<tag>…</tag>` whose tag is made of
 /// `[a-z0-9_-]` and contains `-` or `_` (as every harness tag does, and no HTML element), several
@@ -313,6 +331,101 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         skip_seq(seq).map(|()| None)
+    }
+}
+
+/// One element of a [`list`]: an object read as `T`, or `None`.
+struct ObjectElement<T>(Option<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectElement<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        object(deserializer).map(Self)
+    }
+}
+
+/// One element of a [`text_list`]: text in full, or `None`.
+struct TextElement(Option<String>);
+
+impl<'de> Deserialize<'de> for TextElement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        text(deserializer).map(Self)
+    }
+}
+
+/// An element that may read as absent.
+trait Element {
+    type Value;
+    fn into_value(self) -> Option<Self::Value>;
+}
+
+impl<T> Element for ObjectElement<T> {
+    type Value = T;
+    fn into_value(self) -> Option<T> {
+        self.0
+    }
+}
+
+impl Element for TextElement {
+    type Value = String;
+    fn into_value(self) -> Option<String> {
+        self.0
+    }
+}
+
+/// Reads an array of `E`, keeping the elements that are present; any other value reads as
+/// `None`.
+#[derive(Debug)]
+struct List<E>(PhantomData<E>);
+
+impl<'de, E: Element + Deserialize<'de>> Visitor<'de> for List<E> {
+    type Value = Option<Vec<E::Value>>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(element) = seq.next_element::<E>()? {
+            values.extend(element.into_value());
+        }
+        Ok(Some(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        skip_map(map).map(|()| None)
+    }
+
+    fn visit_str<E2: de::Error>(self, _: &str) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_bool<E2: de::Error>(self, _: bool) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_i64<E2: de::Error>(self, _: i64) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_u64<E2: de::Error>(self, _: u64) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_f64<E2: de::Error>(self, _: f64) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_unit<E2: de::Error>(self) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_none<E2: de::Error>(self) -> Result<Self::Value, E2> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
     }
 }
 

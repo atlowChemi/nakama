@@ -254,7 +254,7 @@ fn fixture_day_ends_in_the_expected_states() {
     assert_eq!(beta.status(), Status::NeedsYou, "end-of-turn question");
     assert!(
         beta.attention()
-            .is_some_and(crate::reducer::Attention::is_end_of_turn)
+            .is_some_and(|attention| attention.is_end_of_turn())
     );
     assert_eq!(beta.facts().running_subagents().count(), 0);
     assert_eq!(
@@ -530,6 +530,11 @@ fn long_fields_are_stored_whole() {
                 summary: Some(long.clone()),
                 message: None,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
     );
 
@@ -835,6 +840,7 @@ fn starting_call(
                 host_session_id: child_host.to_owned(),
                 title: Some(title.to_owned()),
             }),
+            ..Default::default()
         }),
     )
 }
@@ -1337,4 +1343,122 @@ fn links_do_not_depend_on_arrival_order() {
     );
     assert!(expected[1].1.parent.is_none());
     assert!(expected[2].1.nested);
+}
+
+/// A main-agent permission tied to its call by digest, a reminder, and a background sub-agent's
+/// permission that outlives the main turn (HKH-3), in the order the hooks fire.
+fn waits_day() -> Vec<SessionEvent> {
+    use nakama_schema::{
+        AttentionRequest, AttentionRequested, SessionUpdated, ToolFinished, ToolStarted,
+    };
+    let started = |id: &str, micros, call: &str, agent: Option<&str>| {
+        event(
+            id,
+            micros,
+            EventBody::ToolStarted(ToolStarted {
+                tool_use_id: Some(call.to_owned()),
+                tool_name: "Bash".to_owned(),
+                prompt_id: Some("p1".to_owned()),
+                agent_id: agent.map(str::to_owned),
+                input_digest: Some(format!("digest-{call}")),
+                ..ToolStarted::default()
+            }),
+        )
+    };
+    let asked = |id: &str, micros, call: &str, agent: Option<&str>| {
+        event(
+            id,
+            micros,
+            EventBody::AttentionRequested(AttentionRequested {
+                prompt_id: Some("p1".to_owned()),
+                agent_id: agent.map(str::to_owned),
+                input_digest: Some(format!("digest-{call}")),
+                ..AttentionRequested::new(AttentionRequest::Permission {
+                    tool_name: Some("Bash".to_owned()),
+                    summary: Some("touch file".to_owned()),
+                    message: None,
+                })
+            }),
+        )
+    };
+    let done = |id: &str, micros, call: &str| {
+        event(
+            id,
+            micros,
+            EventBody::ToolFinished(ToolFinished {
+                tool_use_id: Some(call.to_owned()),
+                tool_name: "Bash".to_owned(),
+                ..ToolFinished::default()
+            }),
+        )
+    };
+    let reminder = event(
+        "e5",
+        6_040,
+        EventBody::AttentionRequested(AttentionRequested {
+            prompt_id: Some("p1".to_owned()),
+            reminder: true,
+            ..AttentionRequested::new(AttentionRequest::Permission {
+                tool_name: None,
+                summary: None,
+                message: Some("Claude needs your permission".to_owned()),
+            })
+        }),
+    );
+    vec![
+        prompt("e1", 10),
+        started("e2", 30, "main", None),
+        asked("e3", 40, "main", None),
+        reminder,
+        done("e6", 7_000, "main"),
+        finished("e7", 8_000),
+        started("e8", 9_000, "sub", Some("agent-1")),
+        asked("e9", 9_100, "sub", Some("agent-1")),
+        prompt("e10", 10_000),
+        finished("e11", 11_000),
+        event(
+            "e12",
+            12_000,
+            EventBody::SessionUpdated(SessionUpdated {
+                title: Some("Waits".to_owned()),
+                ..SessionUpdated::default()
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn waits_rebuild_to_the_stored_state_in_any_arrival_order() {
+    let events = waits_day();
+    let mut first_state = None;
+    for order in 0..24 {
+        // A different arrival order each time: rotate, then reverse every other one.
+        let mut arrival = events.clone();
+        let len = arrival.len();
+        arrival.rotate_left(order % len);
+        if order % 2 == 1 {
+            arrival.reverse();
+        }
+        let mut store = Store::open_in_memory().expect("open");
+        for event in &arrival {
+            store.append(event).expect("append");
+        }
+        let state = stored_state(&store, "s1");
+        assert_eq!(state.status(), crate::reducer::Status::NeedsYou, "{order}");
+        let attention = state.attention().expect("needs you");
+        assert_eq!(attention.tool_use_id.as_deref(), Some("sub"));
+        assert_eq!(attention.agent_id.as_deref(), Some("agent-1"));
+        assert_eq!(attention.since(), Timestamp::from_micros(9_100));
+
+        // A rebuild replays the stored events in their stored order.
+        let rebuilt = store.replay().expect("replay");
+        assert_eq!(rebuilt, vec![state.clone()], "{order}: rebuild");
+        // `status_since` follows the arrival order; nothing else does.
+        let mut stored = serde_json::to_value(&state).expect("serializes");
+        stored["status_since"] = serde_json::Value::Null;
+        match &first_state {
+            None => first_state = Some(stored),
+            Some(first) => assert_eq!(&stored, first, "{order}: arrival order"),
+        }
+    }
 }

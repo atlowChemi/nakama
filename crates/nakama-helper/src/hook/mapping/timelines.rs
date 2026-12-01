@@ -1,0 +1,401 @@
+//! Golden tests from the probes' sanitized timelines (HKH-P1, HKH-P1b, HKH-P2): every hook run of
+//! a scenario goes through the mapping, and the events through the backend's reducer
+//! (`nakama_core::reducer`), as Nakama would see them. At chosen moments the session must have
+//! the status and attention the scenario shows, and must have the same state whatever order the
+//! events up to then arrived in.
+//!
+//! The timelines are `docs/probes/fixtures/<probe>/<scenario>.jsonl`; their format is in
+//! `docs/probes/fixtures/README.md`. A hook run's time (`t_ms`) becomes its event's timestamp.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use nakama_core::reducer::{SessionState, Status, replay};
+use nakama_schema::{AttentionRequest, QuestionOrigin, ReportingTool, SessionEvent, Timestamp};
+use serde_json::Value;
+
+use super::{Envelope, to_event};
+use crate::hook::guards::Origin;
+use crate::hook::parse_payload;
+
+/// What a session shows at one moment of a scenario.
+#[derive(Debug, Clone, Copy)]
+enum Want {
+    Idle,
+    /// Idle, with the failed turn's error.
+    Failed,
+    Working,
+    /// Needs you for a permission, asked at `since` (ms), tied to its call; `agent` when a
+    /// sub-agent asked.
+    Permission {
+        since: u64,
+        agent: bool,
+    },
+    /// Needs you for a question from `origin`, asked at `since` (ms).
+    Question {
+        origin: QuestionOrigin,
+        since: u64,
+    },
+}
+
+use Want::{Failed, Idle, Permission, Question, Working};
+
+const fn main(since: u64) -> Want {
+    Permission {
+        since,
+        agent: false,
+    }
+}
+
+const fn sub(since: u64) -> Want {
+    Permission { since, agent: true }
+}
+
+const fn asks(since: u64) -> Want {
+    Question {
+        origin: QuestionOrigin::AskUserQuestion,
+        since,
+    }
+}
+
+const fn form(since: u64) -> Want {
+    Question {
+        origin: QuestionOrigin::McpElicitation,
+        since,
+    }
+}
+
+/// Each scenario, with what its session shows after the hook run at each time (ms).
+const SCENARIOS: &[(&str, &[(u64, Want)])] = &[
+    // HKH-P1: permission prompts in a terminal and in Claude Desktop.
+    (
+        "hkh-p1/cli-allow",
+        &[(1155, main(1155)), (4117, Working), (5883, Idle)],
+    ),
+    (
+        "hkh-p1/cli-allow-after-wait",
+        &[
+            (1279, main(1279)),
+            (7306, main(1279)),
+            (21925, Working),
+            (23489, Idle),
+        ],
+    ),
+    (
+        "hkh-p1/cli-background-esc",
+        &[(4019, main(4019)), (5643, Working), (7101, Idle)],
+    ),
+    // Deny and Esc fire nothing: the wait stays open until the next prompt.
+    ("hkh-p1/cli-deny", &[(1229, main(1229)), (6505, Working)]),
+    ("hkh-p1/cli-esc", &[(11837, main(11837)), (86552, Working)]),
+    (
+        "hkh-p1/cli-login-failure",
+        &[(12841, Failed), (48989, Failed), (63562, Idle)],
+    ),
+    (
+        "hkh-p1/desktop-allow",
+        &[(2041, main(2041)), (3751, Working), (8395, Idle)],
+    ),
+    (
+        "hkh-p1/desktop-allow-after-wait",
+        &[
+            (1840, main(1840)),
+            (7846, main(1840)),
+            (33344, Working),
+            (36925, Idle),
+        ],
+    ),
+    (
+        "hkh-p1/desktop-background-stop",
+        &[
+            (4868, main(4868)),
+            (10873, main(4868)),
+            (14497, Working),
+            (223_804, Working),
+        ],
+    ),
+    (
+        "hkh-p1/desktop-deny",
+        &[(2213, main(2213)), (15273, Working)],
+    ),
+    (
+        "hkh-p1/desktop-esc",
+        &[(4349, main(4349)), (24393, Working)],
+    ),
+    // HKH-P1b: `AskUserQuestion` is one question, never a permission too.
+    (
+        "hkh-p1b/cli-ask-user-question",
+        &[
+            (3632, asks(3632)),
+            (3634, asks(3632)),
+            (7675, Working),
+            (9053, Idle),
+            (15376, asks(15371)),
+            (21214, Working),
+        ],
+    ),
+    (
+        "hkh-p1b/desktop-ask-user-question",
+        &[
+            (1826, asks(1821)),
+            (7832, asks(1821)),
+            (11197, Working),
+            (12339, Idle),
+            (21414, asks(21412)),
+            (38918, Working),
+        ],
+    ),
+    // A background sub-agent asks after the main turn's `Stop`.
+    (
+        "hkh-p1b/cli-subagent",
+        &[
+            (5799, Idle),
+            (6743, sub(6743)),
+            (12385, Working),
+            (17330, Idle),
+            (19540, main(19540)),
+        ],
+    ),
+    (
+        "hkh-p1b/desktop-subagent",
+        &[
+            (3252, Idle),
+            (3519, sub(3519)),
+            (9536, sub(3519)),
+            (10339, Working),
+            (13124, Idle),
+        ],
+    ),
+    // Calls in one message ask one at a time; a denial ends the batch with no hook.
+    (
+        "hkh-p1b/cli-batch",
+        &[
+            (2676, main(2676)),
+            (4161, Working),
+            (4485, main(4485)),
+            (9414, Working),
+            (9734, main(9734)),
+            (16049, Idle),
+            (21410, main(21410)),
+            (22636, main(22636)),
+            (27882, Working),
+        ],
+    ),
+    (
+        "hkh-p1b/desktop-batch",
+        &[
+            (1703, main(1703)),
+            (7709, main(1703)),
+            (12384, Working),
+            (18772, main(12765)),
+            (25467, main(19459)),
+            (33446, Idle),
+            (44558, main(44558)),
+            (62171, Working),
+        ],
+    ),
+    // The terminal shows MCP forms; Claude Desktop declines them itself, so they never wait.
+    (
+        "hkh-p1b/cli-elicitation",
+        &[
+            (3542, main(3542)),
+            (9558, main(3542)),
+            (10017, form(10017)),
+            (16927, Working),
+            (18360, Idle),
+            (29695, main(29695)),
+            (34307, form(34307)),
+            (37917, Working),
+            (39208, Idle),
+        ],
+    ),
+    (
+        "hkh-p1b/desktop-elicitation",
+        &[
+            (2483, main(2483)),
+            (12307, main(2483)),
+            (12330, main(2483)),
+            (12350, Working),
+            (13518, Idle),
+            (26175, main(24525)),
+            (28256, Idle),
+            (96644, main(96644)),
+        ],
+    ),
+    // A call a rule refuses never asks.
+    ("hkh-p1b/cli-deny-rule", &[(4827, Working), (10520, Idle)]),
+    (
+        "hkh-p1b/desktop-deny-rule",
+        &[(1584, Working), (5312, Idle)],
+    ),
+    // HKH-P2.
+    ("hkh-p2/cli-idle-prompt", &[(1641, Idle), (61825, Idle)]),
+    (
+        "hkh-p2/desktop-plain-question",
+        &[(1662, Idle), (77400, Idle)],
+    ),
+];
+
+/// When the scenarios start, in microseconds since the epoch.
+const START_US: u64 = 1_764_400_000_000_000;
+
+fn timelines_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/probes/fixtures")
+}
+
+/// The scenario's hook runs mapped to events, each with its time in ms, in the order they ran.
+fn events(scenario: &str) -> Vec<(u64, SessionEvent)> {
+    let path = timelines_dir().join(format!("{scenario}.jsonl"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{scenario}: {error}"));
+    let mut events = Vec::new();
+    for (line, record) in text.lines().enumerate() {
+        let record: Value = serde_json::from_str(record).unwrap();
+        let Some(hook) = record["hook"].as_str() else {
+            continue;
+        };
+        let t_ms = record["t_ms"].as_u64().unwrap();
+        let mut payload = serde_json::to_vec(&record["payload"]).unwrap();
+        let envelope = Envelope {
+            id: format!("{scenario}-{line}"),
+            timestamp: Timestamp::from_micros(START_US + t_ms * 1000),
+            origin: Origin {
+                tool: ReportingTool::ClaudeCode,
+                pid: 4242,
+                project_dir: None,
+                host_session_id: record["host_session_id"].as_str().map(str::to_owned),
+                host_title: None,
+                parent_session: None,
+                inbox_socket: None,
+            },
+            entrypoint: record["entrypoint"].as_str().map(str::to_owned),
+        };
+        if let Some(event) = to_event(hook, parse_payload(&mut payload).unwrap(), envelope) {
+            events.push((t_ms, event));
+        }
+    }
+    events
+}
+
+/// Everything about a session that must not depend on the order its events arrive in.
+fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
+    (
+        state.status(),
+        state.attentions(),
+        state.error().cloned(),
+        state.running_tool().cloned(),
+        state.facts(),
+        state.last_event_key(),
+    )
+}
+
+/// What is wrong with `state` for `want`, if anything.
+fn mismatch(state: &SessionState, want: Want) -> Option<String> {
+    let since = |ms: u64| Timestamp::from_micros(START_US + ms * 1000);
+    let attentions = state.attentions();
+    let ok = match want {
+        Idle => state.status() == Status::Idle && state.error().is_none(),
+        Failed => state.status() == Status::Idle && state.error().is_some(),
+        Working => state.status() == Status::Working,
+        Permission { since: ms, agent } => {
+            state.status() == Status::NeedsYou
+                && attentions.len() == 1
+                && attentions[0].since() == since(ms)
+                && attentions[0].tool_use_id.is_some()
+                && attentions[0].agent_id.is_some() == agent
+                && matches!(
+                    &attentions[0].request,
+                    AttentionRequest::Permission {
+                        tool_name: Some(_),
+                        ..
+                    }
+                )
+        }
+        Question { origin, since: ms } => {
+            state.status() == Status::NeedsYou
+                && attentions.len() == 1
+                && attentions[0].since() == since(ms)
+                && matches!(
+                    &attentions[0].request,
+                    AttentionRequest::Question { origin: asked, options, .. }
+                        if *asked == origin && !options.is_empty()
+                )
+        }
+    };
+    (!ok).then(|| format!("want {want:?}, got {:?} {attentions:#?}", state.status()))
+}
+
+/// A small deterministic generator for shuffles.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+}
+
+#[test]
+fn probe_timelines_show_their_waits_in_any_arrival_order() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut failures = Vec::new();
+    for (scenario, checks) in SCENARIOS {
+        let events = events(scenario);
+        for &(at_ms, want) in *checks {
+            let prefix: Vec<SessionEvent> = events
+                .iter()
+                .filter(|(t_ms, _)| *t_ms <= at_ms)
+                .map(|(_, event)| event.clone())
+                .collect();
+            let Some(in_order) = replay(&prefix) else {
+                failures.push(format!("{scenario} @{at_ms}: no events"));
+                continue;
+            };
+            if let Some(problem) = mismatch(&in_order, want) {
+                failures.push(format!("{scenario} @{at_ms}: {problem}"));
+            }
+            for _ in 0..50 {
+                let mut shuffled = prefix.clone();
+                for i in (1..shuffled.len()).rev() {
+                    shuffled.swap(i, rng.below(i + 1));
+                }
+                let state = replay(&shuffled).unwrap();
+                if observable(&state) != observable(&in_order) {
+                    failures.push(format!(
+                        "{scenario} @{at_ms}: arrival order changed the state: {:#?} vs {:#?}",
+                        observable(&state),
+                        observable(&in_order)
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn every_scenario_is_checked() {
+    let mut missing = Vec::new();
+    for probe in ["hkh-p1", "hkh-p1b", "hkh-p2"] {
+        for entry in fs::read_dir(timelines_dir().join(probe)).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            let scenario = format!("{probe}/{}", name.trim_end_matches(".jsonl"));
+            if !SCENARIOS.iter().any(|(checked, _)| *checked == scenario) {
+                missing.push(scenario);
+            }
+        }
+    }
+    missing.sort();
+    // Compaction belongs to HKH-6, Desktop's `wrap_up` question to HKH-4.
+    assert_eq!(
+        missing,
+        [
+            "hkh-p1b/cli-auto-compact",
+            "hkh-p1b/cli-compact-manual",
+            "hkh-p1b/desktop-compact-manual",
+            "hkh-p2/desktop-wrap-up-question",
+        ]
+    );
+}

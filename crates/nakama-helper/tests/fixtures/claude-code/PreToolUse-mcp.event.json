@@ -1,5 +1,6 @@
 {
   "body": {
+    "input_digest": "6b39d256006d70a0440c09226f045b56",
     "kind": "tool.started",
     "tool_name": "mcp__tracker__create_issue",
     "tool_use_id": "toolu_0003"

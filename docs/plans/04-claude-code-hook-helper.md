@@ -160,6 +160,24 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
     next prompt and `Stop` until its call finishes or its `SubagentStop`.
   - An `ElicitationResult` closes its question.
 - **Done when:** A permission prompt or question in a real session shows the session as Needs you.
+- **As built:** The helper (`hook/attention.rs`, `hook/mapping.rs`) sends the first 16 bytes of
+  the SHA-256 of `tool_input`'s exact text, as hex, on `tool.started` and the permission
+  `attention.requested` (`input_digest`), with `prompt_id` and `agent_id`; `tool.finished`
+  carries `agent_id`. `AskUserQuestion`'s `PreToolUse` sends the question (its first question,
+  with options) as `attention.requested` with the call id instead of `tool.started`; its
+  `PermissionRequest` sends the same question without the id. `Notification`
+  (`permission_prompt`) is an `attention.requested` with `reminder: true`. `Elicitation` and
+  `ElicitationResult` send nothing when `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` (Q47);
+  elsewhere the form's message is the question and its fields' `enum` values the options, and the
+  result names the server and prompt. `SubagentStop` (not a compaction's) is mapped to
+  `session.updated`, since it closes a sub-agent's waits; `SubagentStart` stays with HKH-6. The
+  reducer (`reducer/state/attention.rs`) keeps every request until a turn start or the
+  sub-agent's stop settles it, and works the open waits out from what it keeps, so the result
+  is the same in any arrival order: requests are grouped into one wait per call; an agent asks
+  one thing at a time, so a newer wait of the same agent closes an older one (an MCP form shows
+  its call's permission was given). The session is Needs you while any wait is open, at most one
+  per agent, and `SessionSummary` carries the oldest (`attention`) and all of them
+  (`attentions`), each with `agent_id` and `mcp_server`. `STATE_FORMAT` 7.
 
 ### HKH-4 · Desktop enrichment
 

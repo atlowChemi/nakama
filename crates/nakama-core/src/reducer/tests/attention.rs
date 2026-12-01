@@ -1,0 +1,546 @@
+//! Attention tests (HKH-3): one wait per call whatever order its hooks arrive in (Q4), the
+//! closing rules (Q7, Q48), `AskUserQuestion`, MCP dialogs and the bounds on what is kept.
+
+use nakama_schema::{
+    AttentionRequest, AttentionRequested, AttentionResolved, EventBody, QuestionOrigin,
+    SessionUpdated, SubagentActivity, SubagentState, ToolFinished, ToolStarted,
+};
+
+use super::{at, every_order, prompt, question, run, session_started, turn_finished};
+use crate::reducer::{ASK_USER_QUESTION, SessionState, Status, replay};
+
+const PROMPT: &str = "prompt-1";
+const DIGEST: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_DIGEST: &str = "fedcba9876543210fedcba9876543210";
+const AGENT: &str = "agent-1";
+
+/// `PreToolUse` of call `id` of `agent` (`None`: the main agent), with the digest of its input.
+fn started(id: &str, agent: Option<&str>, digest: &str) -> EventBody {
+    EventBody::ToolStarted(ToolStarted {
+        tool_use_id: Some(id.to_owned()),
+        tool_name: "Bash".to_owned(),
+        summary: Some("touch file".to_owned()),
+        prompt_id: Some(PROMPT.to_owned()),
+        agent_id: agent.map(str::to_owned),
+        input_digest: Some(digest.to_owned()),
+    })
+}
+
+/// `PostToolUse` of call `id` of `agent`.
+fn finished(id: &str, agent: Option<&str>) -> EventBody {
+    EventBody::ToolFinished(ToolFinished {
+        tool_use_id: Some(id.to_owned()),
+        tool_name: "Bash".to_owned(),
+        agent_id: agent.map(str::to_owned),
+        ..ToolFinished::default()
+    })
+}
+
+/// `PermissionRequest`: no call id, the call's prompt, agent and input digest.
+fn asks(agent: Option<&str>, digest: &str) -> EventBody {
+    EventBody::AttentionRequested(AttentionRequested {
+        prompt_id: Some(PROMPT.to_owned()),
+        agent_id: agent.map(str::to_owned),
+        input_digest: Some(digest.to_owned()),
+        ..AttentionRequested::new(AttentionRequest::Permission {
+            tool_name: Some("Bash".to_owned()),
+            summary: Some("touch file".to_owned()),
+            message: None,
+        })
+    })
+}
+
+/// `Notification` (`permission_prompt`): the prompt only.
+fn reminder() -> EventBody {
+    EventBody::AttentionRequested(AttentionRequested {
+        prompt_id: Some(PROMPT.to_owned()),
+        reminder: true,
+        ..AttentionRequested::new(AttentionRequest::Permission {
+            tool_name: None,
+            summary: None,
+            message: Some("Claude needs your permission".to_owned()),
+        })
+    })
+}
+
+/// `AskUserQuestion`'s question, from `PreToolUse` (with the call id) or `PermissionRequest`
+/// (without).
+fn ask_user_question(id: Option<&str>) -> EventBody {
+    let EventBody::AttentionRequested(mut body) = question(QuestionOrigin::AskUserQuestion, id)
+    else {
+        unreachable!();
+    };
+    body.prompt_id = Some(PROMPT.to_owned());
+    body.input_digest = Some(DIGEST.to_owned());
+    EventBody::AttentionRequested(body)
+}
+
+/// An MCP server's form.
+fn form(server: &str) -> EventBody {
+    EventBody::AttentionRequested(AttentionRequested {
+        prompt_id: Some(PROMPT.to_owned()),
+        mcp_server: Some(server.to_owned()),
+        ..AttentionRequested::new(AttentionRequest::Question {
+            origin: QuestionOrigin::McpElicitation,
+            question: "Pick a color".to_owned(),
+            options: Vec::new(),
+            multi_select: false,
+        })
+    })
+}
+
+/// An MCP server's form answered (`ElicitationResult`).
+fn answered(server: &str) -> EventBody {
+    EventBody::AttentionResolved(AttentionResolved {
+        prompt_id: Some(PROMPT.to_owned()),
+        mcp_server: Some(server.to_owned()),
+        ..AttentionResolved::default()
+    })
+}
+
+fn subagent_stopped(agent: &str) -> EventBody {
+    EventBody::SessionUpdated(SessionUpdated {
+        subagent: Some(SubagentActivity {
+            agent_id: agent.to_owned(),
+            agent_type: Some("general-purpose".to_owned()),
+            state: SubagentState::Stopped,
+        }),
+        ..SessionUpdated::default()
+    })
+}
+
+/// The open waits as (call id, agent, since).
+fn waits(state: &SessionState) -> Vec<(Option<String>, Option<String>, u64)> {
+    state
+        .attentions()
+        .into_iter()
+        .map(|attention| {
+            (
+                attention.tool_use_id.clone(),
+                attention.agent_id.clone(),
+                attention.since().as_micros(),
+            )
+        })
+        .collect()
+}
+
+fn wait(
+    id: Option<&str>,
+    agent: Option<&str>,
+    since: u64,
+) -> (Option<String>, Option<String>, u64) {
+    (id.map(str::to_owned), agent.map(str::to_owned), since)
+}
+
+/// Checks that every order of `events` gives `status` and `expected` waits.
+fn in_every_order(
+    name: &str,
+    events: &[nakama_schema::SessionEvent],
+    status: Status,
+    expected: &[(Option<String>, Option<String>, u64)],
+) {
+    for order in every_order(events) {
+        let state = run(&order);
+        assert_eq!(state.status(), status, "{name}: {order:#?}");
+        assert_eq!(waits(&state), expected, "{name}: {order:#?}");
+    }
+}
+
+#[test]
+fn a_permission_is_tied_to_its_call_in_every_arrival_order() {
+    let events = [
+        at(10, session_started()),
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(40, asks(None, DIGEST)),
+    ];
+    in_every_order(
+        "asked",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("a"), None, 40)],
+    );
+
+    // Its own call finishing closes it, however late it arrives.
+    let mut done = events.to_vec();
+    done.push(at(50, finished("a", None)));
+    in_every_order("allowed", &done, Status::Working, &[]);
+}
+
+#[test]
+fn a_late_tool_started_re_keys_the_attention_to_its_call() {
+    // Parallel calls: `b` starts after `a` asked. Tied to `a`, the wait outlives `b`'s events;
+    // a wait tied to no call would close on them.
+    let events = [
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(40, asks(None, DIGEST)),
+        at(50, started("b", None, OTHER_DIGEST)),
+        at(60, finished("b", None)),
+    ];
+    in_every_order(
+        "parallel",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("a"), None, 40)],
+    );
+
+    // Without its `tool.started`, the same request closes on `b`'s events.
+    let lost: Vec<_> = events
+        .iter()
+        .filter(|event| event.timestamp.as_micros() != 30)
+        .cloned()
+        .collect();
+    in_every_order("lost", &lost, Status::Working, &[]);
+}
+
+#[test]
+fn both_hooks_for_one_prompt_give_one_attention() {
+    let events = [
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(40, asks(None, DIGEST)),
+        at(6_040, reminder()),
+    ];
+    in_every_order(
+        "reminded",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("a"), None, 40)],
+    );
+}
+
+#[test]
+fn a_reminder_opens_a_wait_only_when_its_request_was_lost() {
+    let events = [
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(6_040, reminder()),
+    ];
+    in_every_order(
+        "reminder alone",
+        &events,
+        Status::NeedsYou,
+        &[wait(None, None, 6_040)],
+    );
+    let state = run(&events);
+    assert!(matches!(
+        state.attention().map(|attention| attention.request),
+        Some(AttentionRequest::Permission {
+            tool_name: None,
+            message: Some(_),
+            ..
+        })
+    ));
+
+    // The next tool event of the main agent closes it.
+    let mut done = events.to_vec();
+    done.push(at(7_000, finished("a", None)));
+    in_every_order("allowed", &done, Status::Working, &[]);
+}
+
+#[test]
+fn a_permission_whose_tool_started_was_lost_still_opens_one() {
+    let events = [at(20, prompt()), at(40, asks(None, DIGEST))];
+    in_every_order("lost", &events, Status::NeedsYou, &[wait(None, None, 40)]);
+
+    // A call that finished before the request is not its call.
+    let events = [
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(35, finished("a", None)),
+        at(40, asks(None, DIGEST)),
+    ];
+    in_every_order(
+        "an earlier, finished call",
+        &events,
+        Status::NeedsYou,
+        &[wait(None, None, 40)],
+    );
+}
+
+#[test]
+fn the_newest_open_call_with_the_same_input_is_the_one() {
+    // The same command twice in one prompt: the request belongs to the second.
+    let events = [
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(35, finished("a", None)),
+        at(40, started("b", None, DIGEST)),
+        at(50, asks(None, DIGEST)),
+    ];
+    in_every_order(
+        "repeated",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("b"), None, 50)],
+    );
+}
+
+#[test]
+fn a_denied_prompt_stays_open_until_the_next_prompt_or_turn_end() {
+    // Deny and Esc fire no hook (HKH-P1).
+    let asked = [
+        at(20, prompt()),
+        at(30, started("a", None, DIGEST)),
+        at(40, asks(None, DIGEST)),
+    ];
+    for (name, closing, status) in [
+        ("next prompt", prompt(), Status::Working),
+        ("turn end", turn_finished(), Status::Idle),
+        ("session start", session_started(), Status::Idle),
+    ] {
+        let mut events = asked.to_vec();
+        events.push(at(10_000, closing));
+        in_every_order(name, &events, status, &[]);
+    }
+}
+
+#[test]
+fn ask_user_question_is_one_question_and_never_a_permission() {
+    let events = [
+        at(20, prompt()),
+        at(30, ask_user_question(Some("q"))),
+        at(33, ask_user_question(None)),
+        at(6_033, reminder()),
+    ];
+    in_every_order(
+        "asked",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("q"), None, 30)],
+    );
+    let state = run(&events);
+    assert!(matches!(
+        state.attention().map(|attention| attention.request),
+        Some(AttentionRequest::Question {
+            origin: QuestionOrigin::AskUserQuestion,
+            ..
+        })
+    ));
+
+    // Answered: its call finishes. Dismissed with Esc: nothing until the next prompt.
+    let mut answered = events.to_vec();
+    answered.push(at(9_000, finished("q", None)));
+    in_every_order("answered", &answered, Status::Working, &[]);
+    let mut dismissed = events.to_vec();
+    dismissed.push(at(9_000, prompt()));
+    in_every_order("dismissed", &dismissed, Status::Working, &[]);
+
+    // The tool name the reducer matches by is the helper's.
+    assert_eq!(ASK_USER_QUESTION, "AskUserQuestion");
+}
+
+#[test]
+fn a_sub_agents_permission_outlives_the_main_turn() {
+    // A background sub-agent asks after the main turn's `Stop` (HKH-P1b, Q48).
+    let asked = [
+        at(10, prompt()),
+        at(20, turn_finished()),
+        at(30, started("s", Some(AGENT), DIGEST)),
+        at(40, asks(Some(AGENT), DIGEST)),
+    ];
+    in_every_order(
+        "after Stop",
+        &asked,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 40)],
+    );
+
+    // The main agent's next prompt and turn end do not close it.
+    let mut main_turn = asked.to_vec();
+    main_turn.extend([at(50, prompt()), at(60, turn_finished())]);
+    in_every_order(
+        "main turn",
+        &main_turn,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 40)],
+    );
+
+    // Its call finishing, or the sub-agent stopping, does.
+    for (name, closing) in [
+        ("finished", finished("s", Some(AGENT))),
+        ("stopped", subagent_stopped(AGENT)),
+    ] {
+        let mut events = main_turn.clone();
+        events.push(at(70, closing));
+        let expected = if name == "finished" {
+            Status::Working
+        } else {
+            Status::Idle
+        };
+        in_every_order(name, &events, expected, &[]);
+    }
+}
+
+#[test]
+fn a_sub_agents_wait_without_its_call_closes_only_on_its_own_events() {
+    let asked = [
+        at(10, prompt()),
+        at(20, turn_finished()),
+        at(40, asks(Some(AGENT), DIGEST)),
+    ];
+    let mut main = asked.to_vec();
+    main.extend([
+        at(50, started("m", None, OTHER_DIGEST)),
+        at(55, finished("m", None)),
+    ]);
+    in_every_order(
+        "main agent's calls",
+        &main,
+        Status::NeedsYou,
+        &[wait(None, Some(AGENT), 40)],
+    );
+    let mut own = asked.to_vec();
+    own.push(at(50, finished("s", Some(AGENT))));
+    in_every_order("its own call", &own, Status::Working, &[]);
+}
+
+#[test]
+fn the_main_agent_and_a_sub_agent_can_wait_at_once() {
+    let events = [
+        at(10, prompt()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(40, started("m", None, OTHER_DIGEST)),
+        at(50, asks(None, OTHER_DIGEST)),
+    ];
+    in_every_order(
+        "both",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 30), wait(Some("m"), None, 50)],
+    );
+}
+
+#[test]
+fn a_newer_wait_of_the_same_agent_replaces_an_older_one() {
+    // An agent asks one thing at a time (HKH-P1b): an MCP form proves its call's permission was
+    // given, though no hook said so.
+    let events = [
+        at(10, prompt()),
+        at(20, started("mcp", None, DIGEST)),
+        at(30, asks(None, DIGEST)),
+        at(6_030, reminder()),
+        at(9_000, form("server")),
+    ];
+    in_every_order(
+        "form",
+        &events,
+        Status::NeedsYou,
+        &[wait(None, None, 9_000)],
+    );
+    let state = run(&events);
+    let attention = state.attention().unwrap();
+    assert_eq!(attention.mcp_server.as_deref(), Some("server"));
+    assert!(matches!(
+        attention.request,
+        AttentionRequest::Question {
+            origin: QuestionOrigin::McpElicitation,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_mcp_form_closes_on_its_own_result() {
+    let events = [at(10, prompt()), at(20, form("server"))];
+    in_every_order("open", &events, Status::NeedsYou, &[wait(None, None, 20)]);
+
+    let mut other = events.to_vec();
+    other.push(at(30, answered("other")));
+    in_every_order(
+        "another server's",
+        &other,
+        Status::NeedsYou,
+        &[wait(None, None, 20)],
+    );
+
+    let mut own = events.to_vec();
+    own.push(at(30, answered("server")));
+    in_every_order("answered", &own, Status::Working, &[]);
+}
+
+/// How many requests the stored state keeps.
+fn kept(state: &SessionState) -> usize {
+    serde_json::to_value(state).unwrap()["marks"]["asked"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+#[test]
+fn settled_requests_are_dropped_and_the_rest_bounded() {
+    // A new prompt settles every main-agent request for good.
+    let state = run(&[
+        at(10, prompt()),
+        at(20, asks(None, DIGEST)),
+        at(30, reminder()),
+        at(40, prompt()),
+    ]);
+    assert_eq!(kept(&state), 0);
+
+    // A sub-agent's are kept across main turns until it stops.
+    let state = run(&[
+        at(10, asks(Some(AGENT), DIGEST)),
+        at(20, prompt()),
+        at(30, turn_finished()),
+    ]);
+    assert_eq!(kept(&state), 1);
+    let state = run(&[
+        at(10, asks(Some(AGENT), DIGEST)),
+        at(20, subagent_stopped(AGENT)),
+    ]);
+    assert_eq!(kept(&state), 0);
+
+    // A session that never settles anything keeps the newest few.
+    let events: Vec<_> = (0..100)
+        .map(|n| {
+            let mut body = asks(Some(&format!("agent-{n}")), DIGEST);
+            if let EventBody::AttentionRequested(request) = &mut body {
+                request.prompt_id = Some(format!("prompt-{n}"));
+            }
+            at(10 + n, body)
+        })
+        .collect();
+    let state = replay(&events).unwrap();
+    assert!(kept(&state) <= 32, "{}", kept(&state));
+    let json = serde_json::to_value(&state).unwrap();
+    assert!(
+        json["marks"]["agents"]
+            .as_object()
+            .map_or(0, serde_json::Map::len)
+            <= 16
+    );
+}
+
+#[test]
+fn a_request_is_tied_to_a_call_of_its_own_agent_that_started_before_it() {
+    // The main agent runs the same command as the sub-agent, started later: the sub-agent's
+    // request is still its own call's.
+    let events = [
+        at(10, prompt()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, started("m", None, DIGEST)),
+        at(40, asks(Some(AGENT), DIGEST)),
+    ];
+    in_every_order(
+        "agents",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 40)],
+    );
+
+    // A call with the same input that starts after the request is not its call.
+    let events = [
+        at(10, prompt()),
+        at(20, started("a", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(40, started("b", Some(AGENT), DIGEST)),
+    ];
+    in_every_order(
+        "later call",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("a"), Some(AGENT), 30)],
+    );
+}

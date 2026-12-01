@@ -3,14 +3,19 @@
 use std::collections::BTreeMap;
 
 use nakama_schema::{
-    AttentionRequest, EventBody, EventKind, Plan, ReportingTool, SessionEvent, SessionKey,
-    SubagentState, Timestamp,
+    EventBody, EventKind, Plan, ReportingTool, SessionEvent, SessionKey, SubagentState, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
+use super::is_end_of_turn;
+use super::is_soft_end;
 use super::order::{Fact, OrderKey, Seen, StartFact};
-use super::{is_end_of_turn, is_soft_end};
 use crate::launcher::Launcher;
+
+mod attention;
+
+pub use attention::{ASK_USER_QUESTION, Attention};
+use attention::{AgentMarks, Asked, Dialog, Signature};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,30 +29,6 @@ pub enum Status {
     NeedsYou,
     /// Closed, or its process is gone.
     Ended,
-}
-
-/// Why a session needs the user, and since when (FR-13).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attention {
-    /// The permission (tool and summary) or question (with options) the session waits on.
-    pub request: AttentionRequest,
-    /// The tool call the attention belongs to, when known.
-    pub tool_use_id: Option<String>,
-    key: OrderKey,
-}
-
-impl Attention {
-    /// When the session started waiting.
-    #[must_use]
-    pub const fn since(&self) -> Timestamp {
-        self.key.timestamp()
-    }
-
-    /// Whether this is a question that ended the turn (PRD 04 FR-8).
-    #[must_use]
-    pub fn is_end_of_turn(&self) -> bool {
-        is_end_of_turn(&self.request)
-    }
 }
 
 /// The error marker a failed turn leaves on an Idle session (FR-11).
@@ -292,21 +273,71 @@ fn bump(slot: &mut Option<OrderKey>, at: OrderKey) {
     *slot = (*slot).max(Some(at));
 }
 
-/// The newest keys of one tool call's events.
+/// The newest keys of one tool call's events, the sub-agent that made it, and what ties a request
+/// that cannot name the call to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Call {
     started: Option<OrderKey>,
     finished: Option<OrderKey>,
     resolved: Option<OrderKey>,
+    /// The sub-agent that made the call; `None` for the main agent.
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    signature: Option<Signature>,
 }
 
 impl Call {
     /// Forgets keys older than `boundary`; whether the call is now empty.
-    fn forget_before(&mut self, boundary: OrderKey) -> bool {
+    fn forget_before(&mut self, boundary: Option<OrderKey>) -> bool {
+        let Some(boundary) = boundary else {
+            return false;
+        };
         for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
             slot.take_if(|key| *key < boundary);
         }
-        self.started.is_none() && self.finished.is_none() && self.resolved.is_none()
+        self.signature.take_if(|signature| signature.at < boundary);
+        self.started.is_none()
+            && self.finished.is_none()
+            && self.resolved.is_none()
+            && self.signature.is_none()
+    }
+
+    /// The newest of its events.
+    fn newest(&self) -> Option<OrderKey> {
+        self.started
+            .max(self.finished)
+            .max(self.resolved)
+            .max(self.signature.as_ref().map(|signature| signature.at))
+    }
+
+    /// Records the agent that made the call and what ties requests to it, when an event says.
+    fn describe(
+        &mut self,
+        agent: Option<&String>,
+        prompt_id: Option<&String>,
+        tool_name: Option<&str>,
+        digest: Option<&String>,
+        at: OrderKey,
+    ) {
+        if agent.is_some() {
+            self.agent = agent.cloned();
+        }
+        let (Some(tool_name), Some(digest)) = (tool_name, digest) else {
+            return;
+        };
+        if self
+            .signature
+            .as_ref()
+            .is_none_or(|signature| at < signature.at)
+        {
+            self.signature = Some(Signature {
+                prompt_id: prompt_id.cloned(),
+                tool_name: tool_name.to_owned(),
+                digest: digest.clone(),
+                at,
+            });
+        }
     }
 }
 
@@ -325,24 +356,35 @@ struct Marks {
     /// Newest event that means a turn is running: `turn.started`, `tool.*`, and
     /// `attention.requested` other than an end-of-turn question.
     activity: Option<OrderKey>,
-    /// Newest `tool.started` or `tool.finished`, of any call.
-    tool_any: Option<OrderKey>,
     /// Newest `tool.finished`, of any call.
     tool_finished_any: Option<OrderKey>,
-    /// Newest `tool.*` without a `tool_use_id`.
-    tool_unknown: Option<OrderKey>,
-    /// Newest `tool.started` without a `tool_use_id`.
-    tool_started_unknown: Option<OrderKey>,
     /// Newest `tool.finished` without a `tool_use_id`.
     tool_finished_unknown: Option<OrderKey>,
-    /// Newest `attention.resolved`, of any call.
-    resolved_any: Option<OrderKey>,
-    /// Newest `attention.resolved` without a `tool_use_id`.
+    /// Newest `tool.*` of the main agent.
+    #[serde(default)]
+    main_tool: Option<OrderKey>,
+    /// Newest `tool.*` of the main agent without a `tool_use_id`.
+    #[serde(default)]
+    main_tool_unknown: Option<OrderKey>,
+    /// Newest `tool.started` of the main agent without a `tool_use_id`.
+    #[serde(default)]
+    main_tool_started_unknown: Option<OrderKey>,
+    /// Newest `attention.resolved` that names no call and no dialog: it settles every wait of the
+    /// main agent.
     resolved_unknown: Option<OrderKey>,
-    /// Tool calls with an event since the newest turn start ([`Marks::turn_start`]).
+    /// Tool calls with an event that is not settled yet: the main agent's since the newest turn
+    /// start ([`Marks::turn_start`]), a sub-agent's until it stops.
     calls: BTreeMap<String, Call>,
-    /// The newest `attention.requested`, open or not.
-    attention: Option<Attention>,
+    /// The `attention.requested` events nothing settled for good yet, by key
+    /// ([`attention`]).
+    #[serde(default)]
+    asked: Vec<Asked>,
+    /// Sub-agents' newest events, by agent id.
+    #[serde(default)]
+    agents: BTreeMap<String, AgentMarks>,
+    /// MCP dialogs' newest `attention.resolved`, by prompt and server.
+    #[serde(default)]
+    dialogs: Vec<Dialog>,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -387,39 +429,6 @@ impl Marks {
         id.and_then(|id| self.calls.get(id))
     }
 
-    /// The newest attention, unless an event newer than it closed it (module docs, "Status").
-    fn open_attention(&self) -> Option<&Attention> {
-        let attention = self.attention.as_ref()?;
-        let newer = |mark: Option<OrderKey>| mark > Some(attention.key);
-        let id = attention.tool_use_id.as_deref();
-        let call = self.call(id);
-        let resolved = match id {
-            None => newer(self.resolved_any),
-            Some(_) => newer(self.resolved_unknown) || newer(call.and_then(|call| call.resolved)),
-        };
-        let closed = newer(self.turn_start())
-            || resolved
-            || if attention.is_end_of_turn() {
-                // A new tool call other than the question's own: the agent went on working.
-                newer(self.tool_started_unknown)
-                    || self
-                        .calls
-                        .iter()
-                        .any(|(other, call)| Some(other.as_str()) != id && newer(call.started))
-            } else {
-                newer(self.turn_finished)
-                    || match id {
-                        None => newer(self.tool_any),
-                        Some(_) => {
-                            newer(self.tool_unknown)
-                                || call
-                                    .is_some_and(|call| newer(call.started) || newer(call.finished))
-                        }
-                    }
-            };
-        (!closed).then_some(attention)
-    }
-
     /// The newest tool call, unless it finished or its turn ended.
     fn running_tool(&self) -> Option<&RunningTool> {
         let tool = self.tool.as_ref()?;
@@ -447,7 +456,7 @@ impl Marks {
     fn status(&self) -> Status {
         if self.ended() {
             Status::Ended
-        } else if self.open_attention().is_some() {
+        } else if !self.open_attentions().is_empty() {
             Status::NeedsYou
         } else if self.running() {
             Status::Working
@@ -488,13 +497,20 @@ impl Marks {
             }
             EventBody::ToolStarted(body) => {
                 bump(&mut self.activity, at);
-                bump(&mut self.tool_any, at);
-                match body.tool_use_id.as_deref() {
-                    None => {
-                        bump(&mut self.tool_unknown, at);
-                        bump(&mut self.tool_started_unknown, at);
-                    }
-                    Some(id) => bump(&mut self.call_mut(id).started, at),
+                self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
+                if body.agent_id.is_none() && body.tool_use_id.is_none() {
+                    bump(&mut self.main_tool_started_unknown, at);
+                }
+                if let Some(id) = body.tool_use_id.as_deref() {
+                    let call = self.call_mut(id);
+                    bump(&mut call.started, at);
+                    call.describe(
+                        body.agent_id.as_ref(),
+                        body.prompt_id.as_ref(),
+                        Some(&body.tool_name),
+                        body.input_digest.as_ref(),
+                        at,
+                    );
                 }
                 if self.tool.as_ref().is_none_or(|tool| at >= tool.key) {
                     self.tool = Some(RunningTool {
@@ -507,42 +523,65 @@ impl Marks {
             }
             EventBody::ToolFinished(body) => {
                 bump(&mut self.activity, at);
-                bump(&mut self.tool_any, at);
                 bump(&mut self.tool_finished_any, at);
+                self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
                 match body.tool_use_id.as_deref() {
-                    None => {
-                        bump(&mut self.tool_unknown, at);
-                        bump(&mut self.tool_finished_unknown, at);
+                    None => bump(&mut self.tool_finished_unknown, at),
+                    Some(id) => {
+                        let call = self.call_mut(id);
+                        bump(&mut call.finished, at);
+                        call.describe(body.agent_id.as_ref(), None, None, None, at);
                     }
-                    Some(id) => bump(&mut self.call_mut(id).finished, at),
                 }
             }
             EventBody::AttentionRequested(body) => {
                 if !is_end_of_turn(&body.request) {
                     bump(&mut self.activity, at);
                 }
-                if self.attention.as_ref().is_none_or(|open| at >= open.key) {
-                    self.attention = Some(Attention {
-                        request: body.request.clone(),
-                        tool_use_id: body.tool_use_id.clone(),
-                        key: at,
-                    });
+                if let Some(id) = body.tool_use_id.as_deref() {
+                    self.call_mut(id).describe(
+                        body.agent_id.as_ref(),
+                        body.prompt_id.as_ref(),
+                        attention::tool_name(&body.request),
+                        body.input_digest.as_ref(),
+                        at,
+                    );
                 }
+                self.ask(body, at);
             }
             EventBody::AttentionResolved(body) => {
-                bump(&mut self.resolved_any, at);
-                match body.tool_use_id.as_deref() {
-                    None => bump(&mut self.resolved_unknown, at),
-                    Some(id) => bump(&mut self.call_mut(id).resolved, at),
+                match (body.tool_use_id.as_deref(), body.mcp_server.as_deref()) {
+                    (Some(id), _) => bump(&mut self.call_mut(id).resolved, at),
+                    (None, Some(server)) => {
+                        self.resolve_dialog(body.prompt_id.as_ref(), server, at);
+                    }
+                    (None, None) => bump(&mut self.resolved_unknown, at),
                 }
             }
-            EventBody::SessionUpdated(_) => {}
+            EventBody::SessionUpdated(body) => {
+                if let Some(activity) = &body.subagent
+                    && activity.state == SubagentState::Stopped
+                {
+                    bump(&mut self.agent_mut(&activity.agent_id).stopped, at);
+                }
+            }
         }
 
-        // Anything older than the newest turn start is settled by it, so tool calls only need
-        // keys from the current turn.
-        if let Some(boundary) = self.turn_start() {
-            self.calls.retain(|_, call| !call.forget_before(boundary));
+        // Anything a turn start or a sub-agent stopping settled is dropped, so tool calls and
+        // requests only need what is still open.
+        self.forget_settled();
+    }
+
+    /// Raises the marks a tool event of `agent` (`None` for the main agent) raises.
+    fn tool_event(&mut self, agent: Option<&str>, unknown_call: bool, at: OrderKey) {
+        match agent {
+            None => {
+                bump(&mut self.main_tool, at);
+                if unknown_call {
+                    bump(&mut self.main_tool_unknown, at);
+                }
+            }
+            Some(agent) => bump(&mut self.agent_mut(agent).tool, at),
         }
     }
 }
@@ -691,13 +730,21 @@ impl SessionState {
         self.status_since
     }
 
-    /// Why the session needs the user. `Some` exactly while it is [`Status::NeedsYou`].
+    /// Why the session needs the user: the wait it has waited on longest. `Some` exactly while it
+    /// is [`Status::NeedsYou`].
     #[must_use]
-    pub fn attention(&self) -> Option<&Attention> {
+    pub fn attention(&self) -> Option<Attention> {
+        self.attentions().into_iter().next()
+    }
+
+    /// Every wait the session needs the user for, oldest first: at most one per agent (the main
+    /// agent and each sub-agent). Empty unless it is [`Status::NeedsYou`].
+    #[must_use]
+    pub fn attentions(&self) -> Vec<Attention> {
         if self.status == Status::NeedsYou {
-            self.marks.open_attention()
+            self.marks.open_attentions()
         } else {
-            None
+            Vec::new()
         }
     }
 

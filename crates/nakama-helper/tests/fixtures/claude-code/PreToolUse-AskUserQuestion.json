@@ -1,0 +1,37 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "scratchpad_dir": "/tmp/PRIVATE-scratchpad",
+  "prompt_id": "00000000-0000-4000-9000-000000000003",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Question 1?",
+        "header": "Color",
+        "options": [
+          {
+            "label": "Option A",
+            "description": "<description>"
+          },
+          {
+            "label": "Option B",
+            "description": "<description>"
+          },
+          {
+            "label": "Option C",
+            "description": "<description>"
+          }
+        ],
+        "multiSelect": false
+      }
+    ]
+  },
+  "tool_use_id": "toolu_0002"
+}

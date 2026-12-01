@@ -120,6 +120,11 @@ fn permission(session: &str, id: &str, at: u64) -> SessionEvent {
                 "tool_name": "Bash",
             }))
             .unwrap(),
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
     )
 }
@@ -397,6 +402,7 @@ fn a_child_keeps_its_parent_after_both_were_trimmed() {
                 host_session_id: "host-child".to_owned(),
                 title: Some("Child task".to_owned()),
             }),
+            ..Default::default()
         }),
     );
     starting_call.host_session_id = Some("host-parent".to_owned());
@@ -935,6 +941,7 @@ fn deleting_ended_sessions_uses_the_index_and_drops_their_children_rows() {
                 host_session_id: "host-child".to_owned(),
                 title: None,
             }),
+            ..Default::default()
         }),
     );
     call.host_session_id = Some("host-parent".to_owned());

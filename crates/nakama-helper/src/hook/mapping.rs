@@ -12,6 +12,26 @@
 //! | `StopFailure`              | `turn.failed`     | error type                                                |
 //! | `SessionEnd`               | `session.ended`   | reason                                                    |
 //!
+//! Waits on the user ([`attention`], HKH-3):
+//!
+//! | Hook                                     | Event                 | Body fields                                  |
+//! | ---------------------------------------- | --------------------- | -------------------------------------------- |
+//! | `PreToolUse` for `AskUserQuestion`       | `attention.requested` | question with options, tool call id          |
+//! | `PermissionRequest`                      | `attention.requested` | permission: tool name, one-line summary      |
+//! | `PermissionRequest` for `AskUserQuestion`| `attention.requested` | the same question, without the call id       |
+//! | `Notification` (`permission_prompt`)    | `attention.requested` | a reminder: Claude Code's message            |
+//! | `Elicitation` (not in Claude Desktop)    | `attention.requested` | question: the MCP server's message, choices  |
+//! | `ElicitationResult` (not in Desktop)     | `attention.resolved`  | the MCP server                               |
+//! | `SubagentStop` (not for a compaction)    | `session.updated`     | the sub-agent that stopped                   |
+//!
+//! Tool events and requests also carry the prompt id, the sub-agent id (inside a sub-agent) and,
+//! for `PreToolUse` and `PermissionRequest`, a digest of the call's input ([`HookPayload`]).
+//! `PermissionRequest` cannot name its call, so the backend ties it to the `tool.started` with the
+//! same prompt, sub-agent, tool and digest (spec question Q4). Claude Desktop answers MCP forms
+//! itself, declining each about 20 ms after it opens with nobody asked (spec question Q47), so
+//! its `Elicitation` and `ElicitationResult` send nothing. Other `Notification` types, and
+//! `PostToolBatch`, `PreCompact`, `PostCompact` and `SubagentStart`, send nothing.
+//!
 //! `SessionStart` also fires when Claude Code compacts the conversation (`source: "compact"`),
 //! which can happen in the middle of a turn. The backend treats `session.started` as ending any
 //! turn, so a compaction sends only the session's facts, as `session.updated`. HKH-P1 confirms
@@ -25,16 +45,17 @@
 //! Every event also carries the session id, working directory, agent PID, and what
 //! [`super::guards`] decided from the environment: the tool that ran the hook, the project
 //! folder, host session id and title (Desktop's, [`desktop`]), the session that started it and
-//! the inbox socket. Other hooks send nothing until a later task maps them (attention in
-//! HKH-3, Desktop enrichment in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read
-//! at all is decided in [`HookPayload`].
+//! the inbox socket. Other hooks send nothing until a later task maps them (Desktop enrichment
+//! in HKH-4, lifecycle hooks in HKH-6). Which payload fields are read at all is decided in
+//! [`HookPayload`].
 
 use nakama_schema::{
-    ChildSession, EventBody, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
+    ChildSession, EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
     SessionStarted, SessionUpdated, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted,
     TurnFailed, TurnFinished, TurnStarted,
 };
 
+use super::attention;
 use super::desktop::{self, SessionIds};
 use super::guards::Origin;
 use super::lenient;
@@ -54,16 +75,46 @@ pub struct Envelope {
     /// session that started it, and the inbox socket when it is the agent's (FR-6, FR-14).
     /// Decided in [`super::guards`] (spec question Q28).
     pub origin: Origin,
+    /// How the agent was started (`CLAUDE_CODE_ENTRYPOINT`): `claude-desktop` for Claude
+    /// Desktop's own Claude Code ([`desktop::DESKTOP_ENTRYPOINT`]).
+    pub entrypoint: Option<String>,
+}
+
+impl Envelope {
+    /// Whether Claude Desktop's own Claude Code ran the hook.
+    fn in_desktop(&self) -> bool {
+        self.origin.tool == ReportingTool::ClaudeCode
+            && self.entrypoint.as_deref() == Some(desktop::DESKTOP_ENTRYPOINT)
+    }
 }
 
 /// Maps one hook payload to the event to send, or `None` to send nothing.
 ///
 /// Nothing is sent for a hook this table does not map, a payload without a `session_id` (the
 /// event could not be tied to a session), or a tool hook without a `tool_name`.
-pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Option<SessionEvent> {
+pub fn to_event(
+    hook_name: &str,
+    mut payload: HookPayload,
+    envelope: Envelope,
+) -> Option<SessionEvent> {
+    let session_id = payload.session_id.take()?;
+    let cwd = payload.cwd.take();
+    let body = match hook_name {
+        "PermissionRequest" | "Notification" | "Elicitation" | "ElicitationResult"
+        | "SubagentStop" => attention::body(hook_name, payload, envelope.in_desktop())?,
+        // The question is the wait; the call is named, so a `PermissionRequest` for it joins
+        // this attention instead of adding one (HKH-P1b).
+        "PreToolUse" if attention::asks_user(&payload) => {
+            attention::body(hook_name, payload, envelope.in_desktop())?
+        }
+        _ => body(hook_name, payload)?,
+    };
+    Some(event(envelope, session_id, cwd, body))
+}
+
+/// The body of a lifecycle or tool hook's event ([`attention::body`] maps the waits).
+fn body(hook_name: &str, payload: HookPayload) -> Option<EventBody> {
     let HookPayload {
-        session_id,
-        cwd,
         transcript_path,
         permission_mode,
         effort,
@@ -75,16 +126,25 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         tool_use_id,
         tool_input,
         tool_response,
+        agent_id,
         last_message_preview,
         error,
         reason,
+        // Taken by [`to_event`].
+        session_id: _,
+        cwd: _,
+        // Read for the waits only ([`attention::body`]).
+        agent_type: _,
+        notification_type: _,
+        message: _,
+        mcp_server_name: _,
+        requested_schema: _,
         // Already moved into the `snake_case` fields ([`HookPayload::with_camel_case`]).
         camel_session_id: _,
         camel_tool_name: _,
         camel_tool_input: _,
     } = payload;
-    let session_id = session_id?;
-    let body = match hook_name {
+    Some(match hook_name {
         "SessionStart" if source.as_deref() == Some("compact") => {
             EventBody::SessionUpdated(SessionUpdated {
                 title: session_title,
@@ -110,10 +170,14 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         }),
         "PreToolUse" => {
             let tool_name = tool_name?;
+            let input_digest = tool_input.as_ref().and_then(|input| input.digest.clone());
             EventBody::ToolStarted(ToolStarted {
                 summary: summary(&tool_name, tool_input),
                 tool_use_id,
                 tool_name,
+                prompt_id,
+                agent_id,
+                input_digest,
             })
         }
         "PostToolUse" | "PostToolUseFailure" => {
@@ -136,6 +200,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
                     ToolOutcome::Failed
                 },
                 child_session,
+                agent_id,
             })
         }
         "Stop" => EventBody::TurnFinished(TurnFinished {
@@ -144,8 +209,7 @@ pub fn to_event(hook_name: &str, payload: HookPayload, envelope: Envelope) -> Op
         "StopFailure" => EventBody::TurnFailed(TurnFailed { error }),
         "SessionEnd" => EventBody::SessionEnded(SessionEnded { reason }),
         _ => return None,
-    };
-    Some(event(envelope, session_id, cwd, body))
+    })
 }
 
 /// The event to send: `body` in an envelope with the helper's own fields and the payload's
@@ -159,6 +223,7 @@ fn event(
     let Envelope {
         id,
         timestamp,
+        entrypoint: _,
         origin:
             Origin {
                 tool,
@@ -202,3 +267,6 @@ fn child_session(title: Option<&str>, response: &SessionIds) -> Option<ChildSess
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod timelines;

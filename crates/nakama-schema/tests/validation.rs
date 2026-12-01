@@ -322,6 +322,11 @@ fn long_fields_validate() {
                     .collect(),
                 multi_select: false,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
     );
     let plan = common::event(

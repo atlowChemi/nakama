@@ -460,8 +460,9 @@ fn an_unmapped_hook_exits_silently_without_sending() {
     let socket = dir.socket();
     let listener = UnixListener::bind(&socket).unwrap();
     for hook in [
-        "Elicitation",
+        // No `mcp_server_name`, `agent_id` or `notification_type` in the payload.
         "ElicitationResult",
+        "Notification",
         "PostToolBatch",
         "PreCompact",
         "PostCompact",
@@ -631,7 +632,54 @@ fn permission_request_prints_no_decision_on_every_path() {
         assert!(output.stderr.is_empty());
         assert!(elapsed < STUCK_SOCKET_BUDGET, "took {elapsed:?}");
     }
-    // Not mapped yet (HKH-3): nothing is sent.
+    // Only the readable payload sent to the listening socket was sent (HKH-3): a permission
+    // tied to its call by digest. The socket never reads, so the event is not checked here.
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_ok(), "the valid payload connects");
+    assert_no_connection(&listener);
+}
+
+#[test]
+fn a_permission_request_sends_its_attention_and_still_prints_no_decision() {
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    let payload = std::fs::read(fixtures.join("PermissionRequest-Bash.json")).unwrap();
+    let received = reading_listener(&socket);
+    let (output, _) = run(
+        delivering(helper(
+            &["hook", "PermissionRequest"],
+            &dir.0,
+            Some(&socket),
+        )),
+        &payload,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"{}");
+    assert!(output.stderr.is_empty());
+    let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+    let event = single_event(&bytes);
+    let nakama_schema::EventBody::AttentionRequested(body) = event.body else {
+        panic!("{event:?}");
+    };
+    assert!(body.input_digest.is_some());
+}
+
+#[test]
+fn claude_desktops_mcp_forms_send_nothing() {
+    // Claude Desktop declines every MCP form itself (spec question Q47).
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    for hook in ["Elicitation", "ElicitationResult"] {
+        let payload = std::fs::read(fixtures.join(format!("{hook}.json"))).unwrap();
+        let mut command = helper(&["hook", hook], &dir.0, Some(&socket));
+        command.env("CLAUDE_CODE_ENTRYPOINT", "claude-desktop");
+        let (output, _) = run(command, &payload);
+        assert_silent_success(&output);
+    }
     assert_no_connection(&listener);
 }
 
@@ -649,6 +697,23 @@ fn every_mapped_hook_is_silent_and_sends_its_event() {
         ("Stop", "Stop", "turn.finished"),
         ("StopFailure", "StopFailure", "turn.failed"),
         ("SessionEnd", "SessionEnd", "session.ended"),
+        (
+            "PreToolUse-AskUserQuestion",
+            "PreToolUse",
+            "attention.requested",
+        ),
+        (
+            "Notification-permission_prompt",
+            "Notification",
+            "attention.requested",
+        ),
+        ("Elicitation", "Elicitation", "attention.requested"),
+        (
+            "ElicitationResult",
+            "ElicitationResult",
+            "attention.resolved",
+        ),
+        ("SubagentStop", "SubagentStop", "session.updated"),
     ] {
         let payload = std::fs::read(fixtures.join(format!("{fixture}.json"))).unwrap();
         let received = reading_listener(&socket);

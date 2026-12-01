@@ -16,7 +16,10 @@ nakama-schema = { path = "../nakama-schema" }
 # Names an agent the environment does not (PRD 04 FR-13): one system call, no `ps`.
 nakama-proc = { path = "../nakama-proc" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# `raw_value`: the tool input's exact text, to digest it without keeping it (spec question Q4).
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+# The tool input digest that ties a permission prompt to its call (spec question Q4).
+sha2 = "0.11.2"
 
 [dev-dependencies]
 # The guard script the installer writes, run in front of the real helper (INS-2).

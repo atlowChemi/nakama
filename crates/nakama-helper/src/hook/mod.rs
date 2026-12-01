@@ -10,6 +10,7 @@
 //! The time budgets depend on the hook ([`Budgets::for_hook`], spec question Q33): short for the
 //! hooks Claude Code waits for, long for the ones it runs `async`.
 
+mod attention;
 mod desktop;
 mod guards;
 mod lenient;
@@ -64,6 +65,7 @@ pub fn run(hook_name: &str) {
         id: event_id(),
         timestamp: Timestamp::now(),
         origin,
+        entrypoint: non_empty_env(desktop::ENTRYPOINT_ENV),
     };
     let Some(event) = mapping::to_event(hook_name, payload, envelope) else {
         return;
