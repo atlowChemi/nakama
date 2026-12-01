@@ -769,6 +769,23 @@ describe('ended sessions leave Home after an hour (HOM-7)', () => {
     expect(card?.rows[0]?.hiddenEnded).toBe(1);
   });
 
+  /** A stale end (ING-6), stamped when it is found after a day without events. */
+  const stale = (minutes: number) =>
+    endedAgo('quiet', minutes, { end_reason: 'stale', last_event_kind: 'session.ended' });
+
+  it('treats a stale end (ING-6) like any other end, and shows a revived session again', () => {
+    expect(shown([stale(59)])).toEqual(['quiet']);
+    expect(groupProjects([stale(59)], { nowUs: NOW_US })[0]?.summary).toBe('1 ended');
+    expect(shown([stale(61)])).toEqual([]);
+    // Any newer event revives it: it is live again and on Home whatever its old end.
+    const revived = summary('quiet', {
+      status: 'idle',
+      status_since: NOW_US - 5 * MINUTE_US,
+      end_reason: null,
+    });
+    expect(shown([revived])).toEqual(['quiet']);
+  });
+
   it('leaves nothing out without a clock', () => {
     expect(shown([endedAgo('old', 6000)], Number.NEGATIVE_INFINITY)).toEqual(['old']);
     expect(ids(groupProjects([endedAgo('old', 6000)])[0]?.sessions ?? [])).toEqual(['old']);
