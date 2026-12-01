@@ -804,3 +804,52 @@ fn of_the_calls_after_a_request_the_first_is_its_call() {
         &[wait(Some("b"), None, 30)],
     );
 }
+
+#[test]
+fn turns_trimmed_on_arrival_never_close_a_background_wait() {
+    // A background sub-agent asks after the main `Stop` (Q48). Seventeen later turns arrive
+    // first, so its own turns are older than every kept one and are trimmed on arrival: the
+    // request is judged without them, and stays open, as it does in order.
+    let later: Vec<_> = (1..=17u64)
+        .flat_map(|turn| {
+            [
+                at(1_000 + 100 * turn, prompt()),
+                at(1_050 + 100 * turn, turn_finished()),
+            ]
+        })
+        .collect();
+    let own = [
+        at(10, prompt()),
+        at(15, turn_finished()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+    ];
+    let mut in_order = own.to_vec();
+    in_order.extend(later.iter().cloned());
+    let expected = [wait(Some("s"), Some(AGENT), 30)];
+    assert_eq!(waits(&run(&in_order)), expected);
+
+    let mut late = later.clone();
+    late.extend([
+        own[1].clone(),
+        own[2].clone(),
+        own[3].clone(),
+        own[0].clone(),
+    ]);
+    assert_eq!(run(&late).status(), Status::NeedsYou);
+    assert_eq!(waits(&run(&late)), expected);
+}
+
+#[test]
+fn a_sub_agents_wait_is_judged_by_its_newest_request() {
+    // Two requests of one wait, the newer asked inside a turn that the next prompt interrupted.
+    let events = [
+        at(10, prompt()),
+        at(25, turn_finished()),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(35, prompt()),
+        at(40, asks(Some(AGENT), DIGEST)),
+        at(50, prompt()),
+    ];
+    in_every_order("newest interrupted", &events, Status::Working, &[]);
+}

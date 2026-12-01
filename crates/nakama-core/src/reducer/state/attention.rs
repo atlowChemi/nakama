@@ -474,13 +474,20 @@ impl Marks {
 
     /// Records a main-agent turn start (`starts`) or end, keeping the newest [`MAX_TURNS`].
     pub(super) fn turn_edge(&mut self, starts: bool, at: OrderKey) {
+        let edge = (at, starts);
+        // An edge older than every kept one, with the list full, is trimmed at once: requests are
+        // judged without the trimmed turns, whichever order they arrived in ([`MAX_TURNS`]).
+        if self.turns.len() >= MAX_TURNS && self.turns.first().is_some_and(|oldest| edge < *oldest)
+        {
+            return;
+        }
         for asked in &mut self.asked {
             if asked.body.agent_id.is_some() && !asked.body.reminder {
-                asked.see_turn((at, starts));
+                asked.see_turn(edge);
             }
         }
-        if let Err(index) = self.turns.binary_search(&(at, starts)) {
-            self.turns.insert(index, (at, starts));
+        if let Err(index) = self.turns.binary_search(&edge) {
+            self.turns.insert(index, edge);
         }
         let excess = self.turns.len().saturating_sub(MAX_TURNS);
         self.turns.drain(..excess);
