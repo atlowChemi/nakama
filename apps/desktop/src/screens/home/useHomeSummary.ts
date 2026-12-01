@@ -1,6 +1,6 @@
+import { useNow } from '@nakama/ui/time/useNow';
 import { computed, type ComputedRef } from 'vue';
 
-import { useNow } from '../../components/time/useNow';
 import type { Sessions } from '../../sessions/useSessions';
 import { dayStartUs, type HomeSummary, homeSummary } from './summary';
 

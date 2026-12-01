@@ -1,12 +1,12 @@
 import '@nakama/ui/styles/index.css';
 import './preview.css';
 import { applyTheme, type Theme } from '@nakama/ui/styles/theme';
+import { hitAreaProblems, settled } from '@nakama/ui/test-utils/layout';
 import { type Decorator, type Preview, setup } from '@storybook/vue3-vite';
 import { defineComponent, h } from 'vue';
 import { createMemoryHistory } from 'vue-router';
 
 import { createAppRouter } from '../src/shell/router';
-import { hitAreaProblems, settled } from '../src/test-utils/layout';
 
 // The app's routes, in memory: the sidebar and the session rows link through them.
 setup((app) => {

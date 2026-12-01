@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { SessionStatus } from '../../bindings';
-import StatusDot from '../../components/status/StatusDot.vue';
+import type { SessionStatus } from '../status/status';
+import StatusDot from '../status/StatusDot.vue';
 
 defineProps<{
   /** The status counted; sets the dot. */

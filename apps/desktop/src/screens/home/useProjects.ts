@@ -1,8 +1,8 @@
+import { useNow } from '@nakama/ui/time/useNow';
 import { homeDir } from '@tauri-apps/api/path';
 import { computed, type ComputedRef, type MaybeRefOrGetter, type Ref, ref, toValue } from 'vue';
 
 import type { SessionsError } from '../../bindings';
-import { useNow } from '../../components/time/useNow';
 import {
   type ConnectionState,
   emptyState,

@@ -1,4 +1,14 @@
 import { setTheme } from '@nakama/ui/styles/theme';
+import { AXE_TIMEOUT_MS, axeViolations } from '@nakama/ui/test-utils/axe';
+import {
+  fakeTooltipTimers,
+  hover,
+  openTooltip,
+  openTooltipText,
+  setTruncated,
+  unhover,
+} from '@nakama/ui/test-utils/tooltip';
+import { resetTooltips } from '@nakama/ui/tooltip/controller';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { computeAccessibleName } from 'dom-accessibility-api';
@@ -10,19 +20,9 @@ import {
   events,
   type SessionSummary,
 } from '../bindings';
-import { resetTooltips } from '../components/tooltip/controller';
 import { connectReview, status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
 import { mountApp } from '../test-utils/app';
-import { AXE_TIMEOUT_MS, axeViolations } from '../test-utils/axe';
-import {
-  fakeTooltipTimers,
-  hover,
-  openTooltip,
-  openTooltipText,
-  setTruncated,
-  unhover,
-} from '../test-utils/tooltip';
 import { sessionPath } from './router';
 import { startShell } from './startup';
 import { STORAGE_KEYS } from './storage';

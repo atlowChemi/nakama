@@ -1,10 +1,10 @@
+import { resetTooltips } from '@nakama/ui/tooltip/controller';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 
 import { events, type SessionSummary } from '../../bindings';
-import { resetTooltips } from '../../components/tooltip/controller';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import HomeScreen from './HomeScreen.vue';
 import type { ConnectionState } from './projects';
@@ -281,7 +281,7 @@ function shown(view: VueWrapper) {
   return {
     line: view.find('[data-test="home-line"]').exists() ? line(view) : null,
     counts: view.find('[data-test="summary-counts"]').exists(),
-    empty: empty.exists() ? empty.find('.projects-empty-title').text() : null,
+    empty: empty.exists() ? empty.find('.empty-state-title').text() : null,
     connect: view.find('[data-test="connect-claude-code"]').exists(),
     projects: view.findAll('[data-test="project-name"]').map((name) => name.text()),
   };
@@ -333,7 +333,7 @@ describe('HomeScreen empty states (HOM-4)', () => {
       connect: false,
       projects: [],
     });
-    expect(view.find('[data-test="projects-empty-note"]').exists()).toBe(false);
+    expect(view.find('[data-test="empty-state-note"]').exists()).toBe(false);
   });
 
   it('no sessions yet, connection unknown: does not promise sessions', async () => {
@@ -341,7 +341,7 @@ describe('HomeScreen empty states (HOM-4)', () => {
     mockBackend();
     const view = await render('unknown');
     expect(shown(view).empty).toBe('No sessions yet');
-    expect(view.find('[data-test="projects-empty-note"]').text()).toBe(
+    expect(view.find('[data-test="empty-state-note"]').text()).toBe(
       'They appear once Claude Code is connected to Nakama.',
     );
   });

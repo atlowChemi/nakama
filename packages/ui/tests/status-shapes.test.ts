@@ -7,12 +7,9 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { STATUS_APPEARANCE } from '../src/components/status/status';
+import { STATUS_APPEARANCE } from '../src/status/status';
 
-const source = readFileSync(
-  new URL('../src/components/status/StatusDot.vue', import.meta.url),
-  'utf8',
-);
+const source = readFileSync(new URL('../src/status/StatusDot.vue', import.meta.url), 'utf8');
 const css = /<style scoped>([\s\S]*?)<\/style>/.exec(source)?.[1] ?? '';
 
 interface Rule {
@@ -102,10 +99,7 @@ describe('status dot shapes', () => {
   });
 });
 
-const pillSource = readFileSync(
-  new URL('../src/components/status/StatusPill.vue', import.meta.url),
-  'utf8',
-);
+const pillSource = readFileSync(new URL('../src/status/StatusPill.vue', import.meta.url), 'utf8');
 const pillRules = parseRules(/<style scoped>([\s\S]*?)<\/style>/.exec(pillSource)?.[1] ?? '');
 
 /** The classes that rules setting a color select on. */

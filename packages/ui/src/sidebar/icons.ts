@@ -1,6 +1,5 @@
-import type { Section } from './router';
-
-export type IconName = Section | 'sidebar';
+/** The icons there are: the app's sections (Home, Summary, …) and the sidebar toggle. */
+export type IconName = 'home' | 'summary' | 'agents' | 'usage' | 'stats' | 'settings' | 'sidebar';
 
 /**
  * Outline icons on a 24 px grid, drawn with a 1.75 px round stroke in the current text color.

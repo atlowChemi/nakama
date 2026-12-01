@@ -1,19 +1,19 @@
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import axe from 'axe-core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { events, type SessionSummary } from '../../bindings';
-import { resetTooltips } from '../../components/tooltip/controller';
-import { SHOW_DELAY_MS } from '../../components/tooltip/useTooltip';
-import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '../../test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '@nakama/ui/test-utils/axe';
 import {
   fakeTooltipTimers,
   hover,
   openTooltipText,
   setTruncated,
   unhover,
-} from '../../test-utils/tooltip';
+} from '@nakama/ui/test-utils/tooltip';
+import { resetTooltips } from '@nakama/ui/tooltip/controller';
+import { SHOW_DELAY_MS } from '@nakama/ui/tooltip/useTooltip';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import axe from 'axe-core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { events, type SessionSummary } from '../../bindings';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import { ATTENTION, type ConnectionState, NOT_REPORTING } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
@@ -330,8 +330,8 @@ describe('ProjectsSection', () => {
     const view = await render({ connection: 'none' });
 
     const empty = view.find('[data-test="projects-empty"]');
-    expect(empty.find('.projects-empty-title').text()).toBe('Nothing connected');
-    expect(empty.find('[data-test="projects-empty-note"]').exists()).toBe(false);
+    expect(empty.find('.empty-state-title').text()).toBe('Nothing connected');
+    expect(empty.find('[data-test="empty-state-note"]').exists()).toBe(false);
   });
 
   it('asks for a review when the connection needs attention, above the projects too', async () => {
@@ -376,8 +376,8 @@ describe('ProjectsSection', () => {
     mockBackend();
     const view = await render({ connection: 'connected' });
 
-    expect(view.find('.projects-empty-title').text()).toBe('No sessions yet');
-    expect(view.find('[data-test="projects-empty-note"]').exists()).toBe(false);
+    expect(view.find('.empty-state-title').text()).toBe('No sessions yet');
+    expect(view.find('[data-test="empty-state-note"]').exists()).toBe(false);
   });
 
   it('counts the Ended rows a card leaves out', async () => {

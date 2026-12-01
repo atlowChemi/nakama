@@ -7,7 +7,8 @@ import type { StorybookConfig } from '@storybook/vue3-vite';
  * exactly as in the app.
  */
 const config: StorybookConfig = {
-  stories: ['../src/**/*.stories.ts'],
+  // The app's screens, and the design system's components (`@nakama/ui`, ADR 0002).
+  stories: ['../src/**/*.stories.ts', '../../../packages/ui/src/**/*.stories.ts'],
   addons: ['@storybook/addon-a11y', '@storybook/addon-vitest'],
   framework: {
     name: '@storybook/vue3-vite',
