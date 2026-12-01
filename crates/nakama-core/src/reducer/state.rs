@@ -664,6 +664,11 @@ pub struct Launch {
     pub pid: u32,
     /// The launching app; `None` when the process was gone or nothing in its ancestry is known.
     pub launcher: Option<Launcher>,
+    /// When the process started, so liveness can tell after a restart whether the PID still
+    /// belongs to it (PRD 03 FR-15, `crate::liveness`). `None` when the process was gone, or was
+    /// stored before Nakama recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Timestamp>,
 }
 
 impl SessionState {

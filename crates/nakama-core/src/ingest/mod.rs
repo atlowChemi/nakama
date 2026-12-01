@@ -72,6 +72,15 @@
 //! deleted sessions are reported to the callback set with [`IngestServer::on_removed`]. Shutdown
 //! stops the thread after the batch it is on, before the store thread finishes.
 //!
+//! # Liveness
+//!
+//! When [`IngestConfig::liveness`] is set, the store thread follows each session's agent process
+//! as it commits batches, and [`IngestServer::run`] starts the liveness thread, which checks the
+//! open sessions' processes at startup and reports each exit to the store thread, which ends the
+//! sessions still open on that process ([`crate::liveness`]). Those ends are Nakama's own events,
+//! like retention's, and reach `on_change` like any batch. Shutdown stops the thread before the
+//! store thread finishes.
+//!
 //! # Shutdown
 //!
 //! When the shutdown future completes, the server removes the socket file so no new producer
@@ -105,6 +114,7 @@ use tokio::task::JoinSet;
 use nakama_schema::{SessionKey, Timestamp};
 
 use crate::ignore::Ignore;
+use crate::liveness::{self, LivenessConfig};
 use crate::reducer::SessionState;
 use crate::retention::{self, RetentionConfig};
 use crate::store::{self, Intake, NoIntake, Store, StoreError};
@@ -143,12 +153,16 @@ pub struct IngestConfig {
     pub line_progress_timeout: Duration,
     /// Retention and staleness ([`crate::retention`]), or `None` to keep everything.
     pub retention: Option<RetentionConfig>,
+    /// Liveness ([`crate::liveness`]): sessions end when their process exits. `None` to watch
+    /// nothing.
+    pub liveness: Option<LivenessConfig>,
 }
 
 impl IngestConfig {
     /// A configuration with the given paths and the defaults: [`DEFAULT_SHUTDOWN_GRACE`],
-    /// [`DEFAULT_MAX_CONNECTIONS`] and [`DEFAULT_LINE_PROGRESS_TIMEOUT`], with no retention
-    /// (set [`IngestConfig::retention`] to turn it on; [`IngestConfig::default_paths`] does).
+    /// [`DEFAULT_MAX_CONNECTIONS`] and [`DEFAULT_LINE_PROGRESS_TIMEOUT`], with no retention and no
+    /// liveness (set [`IngestConfig::retention`] and [`IngestConfig::liveness`] to turn them on;
+    /// [`IngestConfig::default_paths`] does).
     #[must_use]
     pub fn new(socket_path: PathBuf, database_path: PathBuf) -> Self {
         Self {
@@ -158,16 +172,18 @@ impl IngestConfig {
             max_connections: DEFAULT_MAX_CONNECTIONS,
             line_progress_timeout: DEFAULT_LINE_PROGRESS_TIMEOUT,
             retention: None,
+            liveness: None,
         }
     }
 
     /// The real paths (spec question Q6): the socket at `~/.nakama/nakama.sock` and the database
-    /// in `~/Library/Application Support/dev.atlow.nakama/`, with the default retention. `None`
-    /// when the home directory is unknown.
+    /// in `~/Library/Application Support/dev.atlow.nakama/`, with the default retention and
+    /// liveness. `None` when the home directory is unknown.
     #[must_use]
     pub fn default_paths() -> Option<Self> {
         let mut config = Self::new(default_socket_path()?, store::default_path()?);
         config.retention = Some(RetentionConfig::default());
+        config.liveness = Some(LivenessConfig::default());
         Some(config)
     }
 }
@@ -214,6 +230,7 @@ impl IngestServer {
                 clock: Arc::new(Timestamp::now),
                 on_removed: None,
                 ignore: None,
+                liveness: config.liveness.clone(),
             }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
@@ -291,7 +308,7 @@ impl IngestServer {
         } = self;
         let counters = Arc::new(Counters::default());
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let (writer, retention) =
+        let (writer, retention, liveness) =
             (*retention).start(store, intake, Box::new(on_change), &counters)?;
         let mut connections = Connections {
             tasks: JoinSet::new(),
@@ -356,9 +373,15 @@ impl IngestServer {
         }
         drop(listener);
         connections.finish(shutdown_grace).await;
-        // Retention holds a handle to the store thread too; it stops after its current batch.
+        // Retention and liveness hold handles to the store thread too; each stops after its
+        // current batch.
         if let Some(retention) = retention {
             tokio::task::spawn_blocking(move || retention.stop())
+                .await
+                .map_err(io::Error::other)?;
+        }
+        if let Some(liveness) = liveness {
+            tokio::task::spawn_blocking(move || liveness.stop())
                 .await
                 .map_err(io::Error::other)?;
         }
@@ -373,8 +396,8 @@ impl IngestServer {
     }
 }
 
-/// What the server needs to run retention: where the database is, the rules (`None` keeps
-/// everything), the clock, and the removal callback.
+/// What the server needs to run retention and liveness: where the database is, the rules (`None`
+/// keeps everything, or watches nothing), the clock, and the removal callback.
 struct Retention {
     database_path: PathBuf,
     config: Option<RetentionConfig>,
@@ -382,30 +405,56 @@ struct Retention {
     on_removed: Option<writer::OnRemoved>,
     /// The ignore list retention ends hidden sessions for ([`IngestServer::with_ignore`]).
     ignore: Option<Arc<Ignore>>,
+    /// Liveness ([`IngestConfig::liveness`]).
+    liveness: Option<LivenessConfig>,
 }
 
 impl Retention {
     /// Starts the store thread, which owns `store` and asks `intake` about each producer's event,
-    /// and the retention thread when retention is on, which writes through the store thread.
+    /// the liveness thread when liveness is on, and the retention thread when retention is on,
+    /// which both write through the store thread.
     fn start(
         self,
         store: Store,
         intake: Box<dyn Intake + Send>,
         on_change: writer::OnChange,
         counters: &Arc<Counters>,
-    ) -> io::Result<(writer::Writer, Option<retention::RetentionThread>)> {
+    ) -> io::Result<(
+        writer::Writer,
+        Option<retention::RetentionThread>,
+        Option<liveness::LivenessThread>,
+    )> {
         let Self {
             database_path,
             config,
             clock,
             on_removed,
             ignore,
+            liveness,
         } = self;
         let callbacks = writer::Callbacks {
             on_change,
             on_removed,
         };
-        let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters))?;
+        // Without a kqueue the server still runs: sessions then end by their hooks alone.
+        let (tracker, waiter, unwatched) = match liveness
+            .map(|liveness| liveness::new(&liveness, Box::new(liveness::LiveTable)))
+            .transpose()
+        {
+            Ok(Some((tracker, waiter, unwatched))) => {
+                (Some(tracker), Some(waiter), Some(unwatched))
+            }
+            Ok(None) => (None, None, None),
+            Err(error) => {
+                tracing::error!(%error, "liveness could not start: sessions end by their hooks alone");
+                (None, None, None)
+            }
+        };
+        let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters), tracker)?;
+        let liveness = match waiter {
+            Some(waiter) => Some(liveness::spawn(waiter, writer.handle())?),
+            None => None,
+        };
         let retention = match config {
             Some(config) => Some(retention::spawn(
                 database_path,
@@ -413,10 +462,11 @@ impl Retention {
                 config,
                 clock,
                 ignore,
+                unwatched,
             )?),
             None => None,
         };
-        Ok((writer, retention))
+        Ok((writer, retention, liveness))
     }
 }
 
@@ -427,6 +477,7 @@ impl fmt::Debug for Retention {
             .field("config", &self.config)
             .field("on_removed", &self.on_removed.is_some())
             .field("ignore", &self.ignore)
+            .field("liveness", &self.liveness)
             .finish_non_exhaustive()
     }
 }

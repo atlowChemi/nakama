@@ -20,8 +20,14 @@ serde_json = "1.0.154"
 # `attributes` feature, so no proc-macro crate is added.
 tokio = { version = "1.54.1", features = ["io-util", "net", "rt", "sync", "time"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
-# The effective user id and `O_NOFOLLOW`, without `unsafe`. Already in the lock through tempfile.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
+# The effective user id and `O_NOFOLLOW`, without `unsafe`, and the kqueue liveness waits on
+# (`event`). Already in the lock through tempfile.
+rustix = { version = "1.1.6", default-features = false, features = [
+  "std",
+  "event",
+  "fs",
+  "process",
+] }
 # Claude Code's managed preferences plist (INS-5), XML or binary. Already in the lock through Tauri.
 plist = "1.10.5"
 

@@ -17,11 +17,15 @@ use tempfile::TempDir;
 
 use super::{PassReport, RetentionConfig, STALE_REASON, Writer, is_stale, run_pass, synthetic_end};
 use crate::ingest::{IngestConfig, IngestServer};
+use crate::liveness::watchable;
 use crate::reducer::{OrderKey, SessionState, Status, reduce};
 use crate::store::Store;
 
 const DAY_US: u64 = 24 * 60 * 60 * 1_000_000;
 const HOUR_US: u64 = 60 * 60 * 1_000_000;
+/// A PID an agent process could have: liveness watches sessions with it, so staleness leaves
+/// them alone.
+const PID: u32 = 4242;
 /// The fake clock's reading: day 100.
 const NOW: u64 = 100 * DAY_US;
 
@@ -165,7 +169,15 @@ impl Db {
         self.writer
             .set_clock(Arc::new(move || Timestamp::from_micros(at)));
         let now = Timestamp::from_micros(at);
-        run_pass(&mut self.pass, &mut self.writer, config, now, &|| false).unwrap()
+        run_pass(
+            &mut self.pass,
+            &mut self.writer,
+            config,
+            now,
+            &watchable,
+            &|| false,
+        )
+        .unwrap()
     }
 
     fn session(&self, id: &str) -> Option<SessionState> {
@@ -214,9 +226,9 @@ fn events_are_kept_seven_days_by_age() {
     let mut db = Db::new();
     let window = NOW - 7 * DAY_US;
     db.append(&[
-        started("s1", "old", window - 1, Some(1)),
-        prompt("s1", "edge", window, Some(1)),
-        finished("s1", "new", NOW - HOUR_US, Some(1)),
+        started("s1", "old", window - 1, Some(PID)),
+        prompt("s1", "edge", window, Some(PID)),
+        finished("s1", "new", NOW - HOUR_US, Some(PID)),
     ]);
 
     let report = db.run(&config());
@@ -235,8 +247,8 @@ fn events_are_kept_seven_days_by_age() {
 fn the_event_window_is_configurable() {
     let mut db = Db::new();
     db.append(&[
-        started("s1", "a", NOW - 3 * DAY_US, Some(1)),
-        prompt("s1", "b", NOW - DAY_US, Some(1)),
+        started("s1", "a", NOW - 3 * DAY_US, Some(PID)),
+        prompt("s1", "b", NOW - DAY_US, Some(PID)),
     ]);
     let config = RetentionConfig {
         events: Duration::from_hours(48),
@@ -250,7 +262,7 @@ fn the_event_window_is_configurable() {
 fn events_are_deleted_in_batches() {
     let mut db = Db::new();
     let events: Vec<_> = (0..25)
-        .map(|n| prompt("s1", &format!("e{n}"), DAY_US + n, Some(1)))
+        .map(|n| prompt("s1", &format!("e{n}"), DAY_US + n, Some(PID)))
         .collect();
     db.append(&events);
     assert_eq!(db.pass.delete_events_before(now(), 10).unwrap(), 10);
@@ -376,7 +388,7 @@ fn a_child_keeps_its_parent_after_both_were_trimmed() {
         "parent",
         "p2",
         NOW - 9 * DAY_US,
-        Some(1),
+        Some(PID),
         EventBody::ToolFinished(ToolFinished {
             tool_use_id: Some("call-1".to_owned()),
             tool_name: "start_session".to_owned(),
@@ -393,7 +405,7 @@ fn a_child_keeps_its_parent_after_both_were_trimmed() {
     let mut child_prompt = prompt("child", "c2", NOW - HOUR_US, Some(2));
     child_prompt.host_session_id = Some("host-child".to_owned());
     db.append(&[
-        started("parent", "p1", NOW - 10 * DAY_US, Some(1)),
+        started("parent", "p1", NOW - 10 * DAY_US, Some(PID)),
         starting_call,
         child_start,
         child_prompt,
@@ -413,7 +425,7 @@ fn a_child_keeps_its_parent_after_both_were_trimmed() {
 fn ended_sessions_are_deleted_seven_days_after_ending() {
     let mut db = Db::new();
     let window = NOW - 7 * DAY_US;
-    let mut gone = started("gone", "g1", window - 3 * DAY_US, Some(1));
+    let mut gone = started("gone", "g1", window - 3 * DAY_US, Some(PID));
     gone.host_session_id = Some("host-gone".to_owned());
     db.append(&[
         gone,
@@ -449,8 +461,9 @@ fn ended_sessions_go_with_all_their_events_in_batches() {
         batch: 3,
         ..config()
     };
-    let mut events = vec![started("gone", "g0", NOW - 9 * DAY_US, Some(1))];
-    events.extend((1..10).map(|n| prompt("gone", &format!("g{n}"), NOW - 9 * DAY_US + n, Some(1))));
+    let mut events = vec![started("gone", "g0", NOW - 9 * DAY_US, Some(PID))];
+    events
+        .extend((1..10).map(|n| prompt("gone", &format!("g{n}"), NOW - 9 * DAY_US + n, Some(PID))));
     events.push(ended("gone", "end", NOW - 8 * DAY_US));
     for n in 0..4 {
         let id = format!("other-{n}");
@@ -471,7 +484,7 @@ fn ended_sessions_go_with_all_their_events_in_batches() {
 fn a_session_resumed_after_it_was_picked_is_not_deleted() {
     let mut db = Db::new();
     db.append(&[
-        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        started("s1", "a", NOW - 10 * DAY_US, Some(PID)),
         ended("s1", "b", NOW - 9 * DAY_US),
     ]);
     let cutoff = Timestamp::from_micros(NOW - 7 * DAY_US);
@@ -481,6 +494,27 @@ fn a_session_resumed_after_it_was_picked_is_not_deleted() {
     db.append(&[started("s1", "c", NOW, Some(2))]);
     assert!(db.writer.delete_ended(picked, cutoff).unwrap().is_empty());
     assert_eq!(db.session("s1").unwrap().status(), Status::Idle);
+}
+
+#[test]
+fn staleness_covers_a_session_liveness_could_not_watch() {
+    let mut db = Db::new();
+    db.append(&[prompt("s1", "a", NOW - 2 * DAY_US, Some(PID))]);
+    let pass = |db: &mut Db, watched: &dyn Fn(&SessionState) -> bool| {
+        run_pass(
+            &mut db.pass,
+            &mut db.writer,
+            &config(),
+            now(),
+            watched,
+            &|| false,
+        )
+        .unwrap()
+    };
+    // Watched: liveness ends it when its process exits.
+    assert_eq!(pass(&mut db, &watchable).ended_stale, 0);
+    // Not watched (past the cap, or the watch failed): stale, as if it had no PID.
+    assert_eq!(pass(&mut db, &|_| false).ended_stale, 1);
 }
 
 #[test]
@@ -504,7 +538,7 @@ fn staleness_ends_sessions_with_no_pid_after_the_period() {
     assert!(is_stale(&idle, now(), after));
 
     // Liveness watches a session with a PID; an Ended session is done.
-    let with_pid = reduce(None, &prompt("s3", "c", NOW - 2 * DAY_US, Some(1)));
+    let with_pid = reduce(None, &prompt("s3", "c", NOW - 2 * DAY_US, Some(PID)));
     assert!(!is_stale(&with_pid, now(), after));
     let done = reduce(None, &ended("s4", "d", NOW - 2 * DAY_US));
     assert!(!is_stale(&done, now(), after));
@@ -567,7 +601,7 @@ fn vacuum_runs_in_bounded_steps() {
     let filler = "x".repeat(4000);
     let events: Vec<_> = (0..400)
         .map(|n| {
-            let mut event = prompt("s1", &format!("e{n}"), DAY_US + n, Some(1));
+            let mut event = prompt("s1", &format!("e{n}"), DAY_US + n, Some(PID));
             event.cwd = Some(filler.clone());
             event
         })
@@ -605,7 +639,7 @@ fn vacuum_runs_in_bounded_steps() {
 fn a_pass_stops_between_batches_when_asked() {
     let mut db = Db::new();
     let events: Vec<_> = (0..30)
-        .map(|n| prompt("s1", &format!("e{n}"), DAY_US + n, Some(1)))
+        .map(|n| prompt("s1", &format!("e{n}"), DAY_US + n, Some(PID)))
         .collect();
     db.append(&events);
     let calls = Mutex::new(0);
@@ -618,7 +652,15 @@ fn a_pass_stops_between_batches_when_asked() {
         batch: 10,
         ..config()
     };
-    let report = run_pass(&mut db.pass, &mut db.writer, &config, now(), &stop).unwrap();
+    let report = run_pass(
+        &mut db.pass,
+        &mut db.writer,
+        &config,
+        now(),
+        &watchable,
+        &stop,
+    )
+    .unwrap();
     assert!(report.interrupted);
     assert_eq!(report.deleted_events, 20);
 }
@@ -636,7 +678,7 @@ fn a_pass_never_blocks_ingest_for_long() {
                 .map(|n| {
                     let at = DAY_US + chunk * 1000 + n;
                     let session = format!("old-{}", n % 50);
-                    prompt(&session, &format!("old-{chunk}-{n}"), at, Some(1))
+                    prompt(&session, &format!("old-{chunk}-{n}"), at, Some(PID))
                 })
                 .collect();
             store.append_all(&events).unwrap();
@@ -652,7 +694,10 @@ fn a_pass_never_blocks_ingest_for_long() {
             ..RetentionConfig::default()
         };
         let started = Instant::now();
-        let report = run_pass(&mut store, &mut writer, &config, now(), &|| false).unwrap();
+        let report = run_pass(&mut store, &mut writer, &config, now(), &watchable, &|| {
+            false
+        })
+        .unwrap();
         (report, started.elapsed())
     });
 
@@ -699,7 +744,7 @@ fn the_server_runs_a_pass_at_startup_and_reports_deleted_sessions() {
         store.set_clock(Arc::new(|| Timestamp::from_micros(NOW - 9 * DAY_US)));
         store
             .append_all(&[
-                started("gone", "g1", NOW - 10 * DAY_US, Some(1)),
+                started("gone", "g1", NOW - 10 * DAY_US, Some(PID)),
                 ended("gone", "g2", NOW - 9 * DAY_US),
                 prompt("stale", "s1", NOW - 2 * DAY_US, None),
             ])
@@ -752,9 +797,9 @@ fn the_server_runs_a_pass_at_startup_and_reports_deleted_sessions() {
 fn a_session_resumed_during_the_pass_keeps_its_events() {
     let mut db = Db::new();
     db.append(&[
-        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
-        prompt("s1", "b", NOW - 10 * DAY_US + 1, Some(1)),
-        prompt("s1", "c", NOW - 10 * DAY_US + 2, Some(1)),
+        started("s1", "a", NOW - 10 * DAY_US, Some(PID)),
+        prompt("s1", "b", NOW - 10 * DAY_US + 1, Some(PID)),
+        prompt("s1", "c", NOW - 10 * DAY_US + 2, Some(PID)),
         ended("s1", "d", NOW - 9 * DAY_US),
     ]);
     let cutoff = Timestamp::from_micros(NOW - 7 * DAY_US);
@@ -777,7 +822,7 @@ fn a_session_resumed_during_the_pass_keeps_its_events() {
     // A redelivered event is still a duplicate.
     assert_eq!(
         db.writer
-            .append(&prompt("s1", "c", NOW - 10 * DAY_US + 2, Some(1)))
+            .append(&prompt("s1", "c", NOW - 10 * DAY_US + 2, Some(PID)))
             .unwrap(),
         None
     );
@@ -787,8 +832,8 @@ fn a_session_resumed_during_the_pass_keeps_its_events() {
 fn a_session_whose_events_were_partly_deleted_rebuilds_from_its_facts() {
     let mut db = Db::new();
     db.append(&[
-        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
-        prompt("s1", "b", NOW - 10 * DAY_US + 1, Some(1)),
+        started("s1", "a", NOW - 10 * DAY_US, Some(PID)),
+        prompt("s1", "b", NOW - 10 * DAY_US + 1, Some(PID)),
         ended("s1", "c", NOW - 9 * DAY_US),
     ]);
     let cutoff = Timestamp::from_micros(NOW - 7 * DAY_US);
@@ -811,7 +856,7 @@ fn a_session_whose_events_were_partly_deleted_rebuilds_from_its_facts() {
 
 /// Events of the Claude Desktop session `id` in host session `host`, started with `source`.
 fn in_host(id: &str, event_id: &str, at: u64, host: &str, source: &str) -> SessionEvent {
-    let mut event = started(id, event_id, at, Some(1));
+    let mut event = started(id, event_id, at, Some(PID));
     event.host_session_id = Some(host.to_owned());
     event.host_title = Some("Desktop title".to_owned());
     if let EventBody::SessionStarted(body) = &mut event.body {
@@ -841,7 +886,7 @@ fn a_nested_session_stays_nested_once_its_owner_is_deleted() {
     db.writer.rebuild().unwrap();
     assert_eq!(db.session("nested").as_ref(), Some(&nested));
     // And a new event of it does not promote it.
-    let mut next = prompt("nested", "n2", NOW, Some(1));
+    let mut next = prompt("nested", "n2", NOW, Some(PID));
     next.host_session_id = Some("host-a".to_owned());
     db.append(&[next]);
     assert!(db.session("nested").unwrap().facts().host_link.nested);
@@ -881,7 +926,7 @@ fn deleting_ended_sessions_uses_the_index_and_drops_their_children_rows() {
         "parent",
         "p2",
         NOW - 9 * DAY_US,
-        Some(1),
+        Some(PID),
         EventBody::ToolFinished(ToolFinished {
             tool_use_id: Some("call-1".to_owned()),
             tool_name: "start_session".to_owned(),
@@ -926,7 +971,7 @@ fn deleting_ended_sessions_uses_the_index_and_drops_their_children_rows() {
 fn an_ended_session_keeps_its_end_once_the_end_event_is_deleted() {
     let mut db = Db::new();
     db.append(&[
-        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        started("s1", "a", NOW - 10 * DAY_US, Some(PID)),
         ended("s1", "b", NOW - 5 * DAY_US),
     ]);
     let config = RetentionConfig {
@@ -949,12 +994,12 @@ fn an_ended_session_keeps_its_end_once_the_end_event_is_deleted() {
 fn retention_counts_from_when_events_and_ends_were_stored() {
     let mut db = Db::new();
     // Dated a month ahead by a producer's clock, stored at NOW.
-    db.append_at(NOW, &[prompt("ahead", "f1", NOW + 30 * DAY_US, Some(1))]);
+    db.append_at(NOW, &[prompt("ahead", "f1", NOW + 30 * DAY_US, Some(PID))]);
     // Dated a month back, stored at NOW.
     db.append_at(
         NOW,
         &[
-            started("behind", "b1", NOW - 31 * DAY_US, Some(1)),
+            started("behind", "b1", NOW - 31 * DAY_US, Some(PID)),
             ended("behind", "b2", NOW - 30 * DAY_US),
         ],
     );
@@ -980,7 +1025,7 @@ fn retention_counts_from_when_events_and_ends_were_stored() {
 fn rows_of_unknown_sources_never_fill_a_batch() {
     let mut db = Db::new();
     db.append(&[
-        started("s1", "a", NOW - 10 * DAY_US, Some(1)),
+        started("s1", "a", NOW - 10 * DAY_US, Some(PID)),
         ended("s1", "b", NOW - 9 * DAY_US),
     ]);
     let conn = Connection::open(&db.path).unwrap();
@@ -1056,7 +1101,7 @@ fn only_a_stale_end_is_soft() {
     }
     // A hook's end stays hard: only a `session.started` reopens it.
     let logged_out = reduce(None, &ended("s1", "e", NOW));
-    let after = reduce(Some(logged_out), &prompt("s1", "p", NOW + 1, Some(1)));
+    let after = reduce(Some(logged_out), &prompt("s1", "p", NOW + 1, Some(PID)));
     assert_eq!(after.status(), Status::Ended);
     // A hard end after a stale one is hard again.
     let hard = reduce(Some(stale), &ended("s1", "e", NOW + 2));
