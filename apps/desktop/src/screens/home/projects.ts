@@ -524,7 +524,7 @@ export interface EmptyState {
  * Code's wherever they run (terminal, IDE, Claude Desktop), so the copy names no launcher.
  */
 export function emptyState(hasSessions: boolean, connection: ConnectionState): EmptyState {
-  // ProjectsSection adds a Connect button here (INS-3); HOM-4 points it at onboarding instead.
+  // ProjectsSection adds a button to Connect here; onboarding (INS-6) takes it over.
   if (connection === 'none') {
     return {
       title: 'Nothing connected',
