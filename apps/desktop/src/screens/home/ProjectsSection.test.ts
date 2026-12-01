@@ -17,6 +17,7 @@ import {
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import { ATTENTION, type ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
+import { HOLD_MAX_MS } from './useExpiryHold';
 
 let listed: SessionSummary[] = [];
 
@@ -74,6 +75,31 @@ const inFolder = (dir: string) =>
   fixture().filter((session) => (session.project_dir ?? session.start_cwd) === dir);
 /** A session in a new project, `/srv/delta`. */
 const delta = () => summary('new', { ...folder('/srv/delta'), title: 'Fix login bug' });
+
+/** Ended `minutes` ago in `/srv/<dir>`. */
+const endedAgo = (id: string, minutes: number, dir: string) =>
+  summary(id, {
+    ...folder(`/srv/${dir}`),
+    status: 'ended',
+    status_since: agoUs(minutes * 60),
+    title: `Ended ${id}`,
+  });
+const rowTitles = (view: VueWrapper) =>
+  view.findAll('[data-test="session-title"]').map((title) => title.text());
+const tick = async (minutes: number) => {
+  vi.advanceTimersByTime(minutes * 60_000);
+  await flushPromises();
+};
+
+/** Advances the clock by `seconds`, moving the pointer over Projects every 10 seconds. */
+const moveFor = async (view: VueWrapper, seconds: number) => {
+  for (let elapsed = 0; elapsed < seconds; elapsed += 10) {
+    vi.advanceTimersByTime(10_000);
+    // oxlint-disable-next-line no-await-in-loop -- one step of the clock at a time
+    await view.trigger('pointermove');
+  }
+  await flushPromises();
+};
 
 /** Opens the tooltip of `element`, cut off or not, and returns its text (or null). */
 function tooltipOf(element: Element, truncated: boolean): string | null {
@@ -901,5 +927,155 @@ describe('ProjectsSection', () => {
     vi.useRealTimers();
 
     expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
+  describe('ended sessions leaving Home after an hour (HOM-7)', () => {
+    beforeEach(() => {
+      listed = [
+        summary('live', { ...folder('/srv/kept'), title: 'Live one' }),
+        endedAgo('kept', 58.5, 'kept'),
+        endedAgo('alone', 59.5, 'gone'),
+        endedAgo('expired', 61, 'kept'),
+      ];
+    });
+
+    it('shows sessions that ended within the hour and drops them live as it passes', async () => {
+      mockBackend();
+      const view = await render();
+      expect(rowTitles(view)).toEqual(['Ended alone', 'Live one', 'Ended kept']);
+
+      // An hour after it ended, `alone` leaves, and its project with it.
+      await tick(0.5);
+      expect(rowTitles(view)).toEqual(['Live one', 'Ended kept']);
+      expect(view.findAll('[data-test="project-name"]').map((name) => name.text())).toEqual([
+        'kept',
+      ]);
+      expect(view.find('[data-test="project-summary"]').text()).toBe('1 idle · 1 ended');
+
+      // The live session keeps its card once the last ended row has left.
+      await tick(1);
+      expect(rowTitles(view)).toEqual(['Live one']);
+      expect(view.find('[data-test="project-summary"]').text()).toBe('1 idle');
+      expect(listCalls).toBe(1);
+    });
+
+    it('holds rows in place while the pointer is over Projects, then drops them', async () => {
+      mockBackend();
+      const view = await render();
+      await view.trigger('pointerenter');
+
+      // `alone` left Home 10 seconds ago.
+      await tick(40 / 60);
+      expect(rowTitles(view)).toEqual(['Ended alone', 'Live one', 'Ended kept']);
+      // Other changes still show at once.
+      await events.sessionsChanged.emit({ sessions: [delta()] });
+      await flushPromises();
+      expect(rowTitles(view)).toContain('Fix login bug');
+
+      await view.trigger('pointerleave');
+      await flushPromises();
+      expect(rowTitles(view)).toEqual(['Fix login bug', 'Live one', 'Ended kept']);
+    });
+
+    it(`lets go of a pointer that has not moved for ${HOLD_MAX_MS / 1000} seconds`, async () => {
+      mockBackend();
+      const view = await render();
+      await view.trigger('pointerenter');
+      await tick(HOLD_MAX_MS / 60_000);
+      expect(rowTitles(view)).toContain('Ended alone');
+      await tick(1 / 60);
+      expect(rowTitles(view)).not.toContain('Ended alone');
+    });
+
+    it(`never holds a session more than ${HOLD_MAX_MS / 1000} seconds past its hour`, async () => {
+      mockBackend();
+      const view = await render();
+      await view.trigger('pointerenter');
+
+      // `alone` left at 30 s: a moving pointer keeps it until 30 s + the cap, and no longer.
+      await moveFor(view, 70);
+      expect(rowTitles(view)).toContain('Ended alone');
+      await moveFor(view, 10);
+      expect(rowTitles(view)).not.toContain('Ended alone');
+
+      // Three hours on, nothing that ended over an hour and the cap ago is left.
+      await moveFor(view, 3 * 60 * 60);
+      expect(rowTitles(view)).toEqual(['Live one']);
+    });
+
+    it('lets go when the window loses focus or is hidden', async () => {
+      mockBackend();
+      const view = await render();
+      await view.trigger('pointerenter');
+      await tick(40 / 60);
+      expect(rowTitles(view)).toContain('Ended alone');
+
+      const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      window.dispatchEvent(new Event('blur'));
+      await flushPromises();
+      expect(rowTitles(view)).not.toContain('Ended alone');
+      hasFocus.mockRestore();
+
+      // Back in front, the pointer holds again, until the window is hidden.
+      await view.trigger('pointermove');
+      // `kept` left at 90 s; the moving pointer holds it until 90 s + the cap.
+      await moveFor(view, 70);
+      expect(rowTitles(view)).toContain('Ended kept');
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushPromises();
+      expect(rowTitles(view)).not.toContain('Ended kept');
+      hidden.mockRestore();
+    });
+
+    it('holds rows in place while focus is in Projects', async () => {
+      mockBackend();
+      const view = await render();
+      const rows = view.findAll('[data-test="session-row"]');
+      const [first, second] = [rows[0]?.element, rows[1]?.element];
+      if (!(first instanceof HTMLElement && second instanceof HTMLElement)) throw new Error('rows');
+      first.focus();
+      await view.trigger('focusin');
+      await tick(40 / 60);
+      expect(rowTitles(view)).toContain('Ended alone');
+
+      // Moving between rows keeps the hold.
+      await rows[0]?.trigger('focusout', { relatedTarget: second });
+      second.focus();
+      await rows[1]?.trigger('focusin');
+      await flushPromises();
+      expect(rowTitles(view)).toContain('Ended alone');
+
+      // Focus leaving Projects lets them go.
+      second.blur();
+      await rows[1]?.trigger('focusout', { relatedTarget: document.body });
+      await flushPromises();
+      expect(rowTitles(view)).toEqual(['Live one', 'Ended kept']);
+    });
+
+    it('lets go when the focused element is removed, which fires no focusout', async () => {
+      mockBackend();
+      const view = await render({ connection: 'attention' });
+      const button = view.find('[data-test="attention"] button').element;
+      if (!(button instanceof HTMLElement)) throw new Error('no button');
+      button.focus();
+      await view.trigger('focusin');
+      await tick(20 / 60);
+      expect(rowTitles(view)).toContain('Ended alone');
+
+      // The connection is repaired elsewhere: the box and its focused button go.
+      await view.setProps({ connection: 'connected' });
+      await tick(15 / 60);
+      expect(rowTitles(view)).not.toContain('Ended alone');
+    });
+
+    it('never shows a session that had left before the pointer came in', async () => {
+      mockBackend(() => []);
+      const view = await render();
+      await view.trigger('pointerenter');
+      await events.sessionsChanged.emit({ sessions: listed });
+      await flushPromises();
+      expect(rowTitles(view)).not.toContain('Ended expired');
+    });
   });
 });

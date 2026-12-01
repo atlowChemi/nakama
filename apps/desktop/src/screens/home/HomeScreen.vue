@@ -1,6 +1,11 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+
 import type { ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
+import SummaryCounts from './SummaryCounts.vue';
+import { provideHomeSessions } from './useHomeSessions';
+import { useHomeSummary } from './useHomeSummary';
 
 withDefaults(
   defineProps<{
@@ -13,13 +18,25 @@ withDefaults(
 );
 
 const emit = defineEmits<{ connect: []; dismissNotice: [] }>();
+
+const sessions = provideHomeSessions();
+const summary = useHomeSummary(sessions);
+const { sessions: list, loading, error } = sessions;
+/**
+ * The line and the counts show once there are sessions to count (PRD 07 FR-7): before the first
+ * one, a row of zeros says nothing, and Projects' empty state says what to do. When the sessions
+ * cannot be read, Projects says why.
+ */
+const counted = computed(() => !loading.value && error.value === null && list.value.length > 0);
 </script>
 
 <template>
   <div class="home">
-    <!-- HOM-2 adds the summary line and search field to this header. -->
+    <!-- PRD 07 FR-1. The search field that opens the ⌘K palette joins with SHL-6; until then it
+         is absent rather than a disabled field (AC-4). -->
     <header class="home-header">
       <h1>Home</h1>
+      <p v-if="counted" class="home-line" data-test="home-line">{{ summary.line }}</p>
     </header>
     <!-- Always present, so screen readers hear the notice when it appears. -->
     <div role="status" class="home-live">
@@ -28,6 +45,7 @@ const emit = defineEmits<{ connect: []; dismissNotice: [] }>();
         <button type="button" class="btn" @click="emit('dismissNotice')">Dismiss</button>
       </div>
     </div>
+    <SummaryCounts v-if="counted" :summary />
     <ProjectsSection :connection @connect="emit('connect')" />
   </div>
 </template>
@@ -39,6 +57,16 @@ const emit = defineEmits<{ connect: []; dismissNotice: [] }>();
   gap: 28px;
   min-width: 0;
   padding: 28px 32px 48px;
+}
+
+.home-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.home-line {
+  color: var(--color-muted);
 }
 
 .home-live:empty {

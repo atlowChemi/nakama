@@ -22,12 +22,26 @@ const emit = defineEmits<{
   connect: [];
 }>();
 
-const { projects, empty, loading, error } = useProjects(() => props.connection);
+const { projects, empty, loading, error, hold } = useProjects(
+  () => props.connection,
+  useTemplateRef<HTMLElement>('section'),
+);
 const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
 </script>
 
 <template>
-  <section class="projects" aria-labelledby="projects-heading" :aria-busy="loading">
+  <section
+    ref="section"
+    class="projects"
+    aria-labelledby="projects-heading"
+    :aria-busy="loading"
+    @pointerenter="hold.onPointer"
+    @pointermove="hold.onPointer"
+    @pointerleave="hold.onPointer"
+    @focusin="hold.onFocus"
+    @focusout="hold.onFocus"
+  >
+    <!-- Sessions that end leave an hour later; while the pointer or focus is here, they wait. -->
     <h2 id="projects-heading">Projects</h2>
     <p v-if="error" class="projects-error" role="alert">{{ sessionsErrorText(error) }}</p>
     <!-- Temporary until Settings' Integrations section (INS-7a) shows the connection's health. -->
@@ -54,7 +68,8 @@ const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
       <p v-if="empty.note" class="projects-empty-note" data-test="projects-empty-note">
         {{ empty.note }}
       </p>
-      <!-- Temporary M1 entry point to the review screen, until onboarding (HOM-4, INS-6). -->
+      <!-- Points to Connect, the review of what Nakama adds to Claude Code's settings. Onboarding
+           (INS-6) takes over this button when it lands. -->
       <button
         v-if="connection === 'none'"
         type="button"

@@ -56,8 +56,33 @@ const UNTITLED = 'Untitled session';
 /** How many Ended rows a project card shows, most recent first; the rest are counted. */
 export const MAX_ENDED_ROWS = 3;
 
-/** A project whose sessions have all ended leaves Home this long after the last one ended. */
-export const ENDED_PROJECT_TTL_US = 24 * 60 * 60 * 1_000_000;
+/**
+ * How long an ended session stays on Home after it ended: its row leaves then, nested or not, and a
+ * project card leaves with its last session. Home is for what is happening now; the store and the
+ * Agents list keep every session.
+ */
+export const ENDED_ON_HOME_US = 60 * 60 * 1_000_000;
+
+/** Whether `session` has left Home at `nowUs` (epoch microseconds): it ended an hour ago or more. */
+export function hasLeftHome(session: SessionSummary, nowUs: number): boolean {
+  return session.status === 'ended' && nowUs - session.status_since >= ENDED_ON_HOME_US;
+}
+
+/**
+ * The latest instant, at or before `nowUs`, at which one of `sessions` left Home; minus infinity
+ * when none has. Grouping with it as the time leaves out exactly the sessions that have left by
+ * `nowUs`, and it changes only when another one leaves, so Home regroups then and not on every
+ * tick of the clock.
+ */
+export function leftHomeHorizon(sessions: readonly SessionSummary[], nowUs: number): number {
+  let horizon = Number.NEGATIVE_INFINITY;
+  for (const session of sessions) {
+    if (session.status !== 'ended') continue;
+    const leaves = session.status_since + ENDED_ON_HOME_US;
+    if (leaves <= nowUs && leaves > horizon) horizon = leaves;
+  }
+  return horizon;
+}
 
 /** "2 more ended", for the Ended rows a card leaves out. */
 export function hiddenEndedText(count: number): string {
@@ -105,7 +130,7 @@ export interface Project {
    * ({@link SessionNode.hiddenEnded}).
    */
   readonly hiddenEnded: number;
-  /** Counts of every session, shown or not. */
+  /** Counts of its sessions on Home, shown or counted in "N more ended". */
   readonly counts: StatusCounts;
   /** The counts as one line, most urgent first, such as "1 needs you · 2 working". */
   readonly summary: string;
@@ -243,7 +268,10 @@ export function compareProjects(a: Project, b: Project): number {
 export interface GroupOptions {
   /** The home directory, written `~` in paths; null shows paths in full. */
   readonly home?: string | null;
-  /** The current time in epoch microseconds, to drop projects that ended long ago. */
+  /**
+   * The current time in epoch microseconds, to leave out sessions that ended an hour ago or more
+   * ({@link hasLeftHome}). Without it no session is left out.
+   */
   readonly nowUs?: number;
 }
 
@@ -353,18 +381,21 @@ function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden
  * project, sessions nest under the session that started them ({@link SessionNode}); rows are
  * ordered by {@link compareSessions}, projects by {@link compareProjects}.
  *
- * Ended sessions pile up (every `/clear` ends one), so a card shows only its
- * {@link MAX_ENDED_ROWS} most recent Ended rows and counts the rest, and a project whose sessions
- * have all ended is left out once the last one ended more than {@link ENDED_PROJECT_TTL_US} ago.
+ * Ended sessions pile up (every `/clear` ends one), so a session leaves Home
+ * {@link ENDED_ON_HOME_US} after it ended, top-level or nested, and a project leaves with its last
+ * session; of those still inside the hour, a card or row shows its {@link MAX_ENDED_ROWS} most
+ * recent Ended rows and counts the rest. A session whose parent has left Home names it ("Started
+ * from …").
  */
 export function groupProjects(
   sessions: readonly SessionSummary[],
-  { home = null, nowUs = Number.POSITIVE_INFINITY }: GroupOptions = {},
+  { home = null, nowUs = Number.NEGATIVE_INFINITY }: GroupOptions = {},
 ): Project[] {
   const groups = new Map<string, SessionSummary[]>();
   const all = new Map<string, SessionSummary>();
   for (const session of sessions) {
     all.set(keyId(session.key), session);
+    if (hasLeftHome(session, nowUs)) continue;
     const key = projectKey(session) ?? '';
     const group = groups.get(key);
     if (group) group.push(session);
@@ -374,10 +405,6 @@ export function groupProjects(
   const projects: Project[] = [];
   for (const [key, members] of groups) {
     const counts = countStatuses(members);
-    if (counts.ended === members.length) {
-      const lastEnded = Math.max(...members.map((member) => member.status_since));
-      if (Number.isFinite(nowUs) && nowUs - lastEnded > ENDED_PROJECT_TTL_US) continue;
-    }
     // A tree is ended when every session in it is; those beyond the most recent few are counted.
     const { shown: rows, hidden: hiddenEnded } = capEnded(nest(members, all));
     const path = key === '' ? null : cardPath(members, home);
@@ -497,7 +524,7 @@ export interface EmptyState {
  * Code's wherever they run (terminal, IDE, Claude Desktop), so the copy names no launcher.
  */
 export function emptyState(hasSessions: boolean, connection: ConnectionState): EmptyState {
-  // ProjectsSection adds a Connect button here (INS-3); HOM-4 points it at onboarding instead.
+  // ProjectsSection adds a button to Connect here; onboarding (INS-6) takes it over.
   if (connection === 'none') {
     return {
       title: 'Nothing connected',
@@ -508,7 +535,7 @@ export function emptyState(hasSessions: boolean, connection: ConnectionState): E
   if (hasSessions) {
     return {
       title: 'No recent sessions',
-      hint: 'Projects leave Home a day after their last session ended. New Claude Code sessions show up here as soon as they start.',
+      hint: 'Sessions leave Home an hour after they end. New Claude Code sessions show up here as soon as they start.',
       note: null,
     };
   }

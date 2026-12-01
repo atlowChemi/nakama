@@ -45,16 +45,22 @@ defineProps<{ project: Project }>();
   background: var(--color-surface);
 }
 
+/*
+ * The summary sits beside the name, or below it when the card is too narrow for both (a narrow
+ * window, a long name), so the name never breaks into fragments to make room.
+ */
 .project-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 12px;
   padding: 14px 16px 10px;
 }
 
 .project-names {
   display: flex;
+  flex: 1 1 14rem;
   flex-direction: column;
   min-width: 0;
 }
@@ -77,7 +83,6 @@ defineProps<{ project: Project }>();
 .project-summary {
   color: var(--color-muted);
   font-size: var(--text-xs);
-  white-space: nowrap;
 }
 
 .project-rows {
