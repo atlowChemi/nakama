@@ -63,8 +63,10 @@
 //!
 //! Whether a process exists is the kernel's answer to the watch itself (`ESRCH`), never a failed
 //! read: the start time of another user's process, root's included (an agent run with `sudo`),
-//! cannot be read, so such a process is watched without the start-time check. A session is never
-//! ended because its process could not be read.
+//! cannot be read, so such a process is watched without the start-time check, and a session with
+//! no recorded start time is never ended because its process could not be read. One with a
+//! recorded start time is: that process could be read, so it ran as this user, and a PID now held
+//! by another user's process has been reused.
 //!
 //! # Startup reconciliation
 //!
@@ -394,11 +396,15 @@ impl Tracker {
 }
 
 /// Whether a process that started at `started` can be the one a session recorded (`recorded`),
-/// or, with nothing recorded, one that sent its event at `seen_at`. A start time that could not
-/// be read (`None`) is never held against it.
+/// or, with nothing recorded, one that sent its event at `seen_at`.
+///
+/// A start time that could not be read (`None`, another user's process) is held against it only
+/// when one was recorded: a recorded start time proves the session's process could be read, so it
+/// ran as this user, and a process never changes user. With nothing recorded (an agent run with
+/// `sudo`, whose start time was never readable), it is trusted.
 fn is_same(started: Option<Timestamp>, recorded: Option<Timestamp>, seen_at: Timestamp) -> bool {
     let Some(started) = started else {
-        return true;
+        return recorded.is_none();
     };
     match recorded {
         Some(recorded) => started == recorded,

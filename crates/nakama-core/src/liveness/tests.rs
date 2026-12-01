@@ -543,11 +543,50 @@ fn a_process_that_cannot_be_read_is_watched_not_ended() {
     assert_eq!(on, vec![(key("root"), pid), (key("root2"), pid)]);
 }
 
-/// A process of another user, root's (a system daemon), whose start time this user cannot read:
-/// `None` when the tests run as root, or none is found.
+/// A session whose recorded start time proves its process ran as this user, on a PID another
+/// user's process now holds: the PID was reused, so the session is ended.
+#[test]
+fn a_recorded_session_on_a_pid_another_user_now_holds_is_ended() {
+    let Some(pid) = root_owned_process() else {
+        return;
+    };
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tracker = tracker();
+    let changed = store
+        .append_all_with(
+            &[started("a", "a1", Timestamp::now(), pid)],
+            &mut Recording(Some(Timestamp::from_micros(1))),
+        )
+        .unwrap();
+    assert_eq!(keys(&tracker.observe(&changed)), vec![key("a")]);
+    assert_eq!(tracker.watched(), 0);
+
+    // Joining it once it is watched for a session with nothing recorded: still ended.
+    apply(
+        &mut store,
+        &mut tracker,
+        &[started("b", "b1", Timestamp::now(), pid)],
+    );
+    assert_eq!(tracker.watched(), 1);
+    let changed = store
+        .append_all_with(
+            &[started("c", "c1", Timestamp::now(), pid)],
+            &mut Recording(Some(Timestamp::from_micros(1))),
+        )
+        .unwrap();
+    assert_eq!(keys(&tracker.observe(&changed)), vec![key("c")]);
+}
+
+/// A long-lived system daemon of another user, root's, whose start time this user cannot read:
+/// one `launchd` started at boot and keeps for the machine's uptime, never a short-lived root
+/// process that could exit during the test. `None` when the tests run as root, or none is found.
 fn root_owned_process() -> Option<u32> {
-    (2..5_000)
-        .find(|&pid| nakama_proc::short_info(pid).is_some() && nakama_proc::info(pid).is_none())
+    const DAEMONS: [&str; 5] = ["logd", "configd", "notifyd", "syslogd", "fseventsd"];
+    (2..5_000).find(|&pid| {
+        nakama_proc::short_info(pid)
+            .is_some_and(|info| info.parent == 1 && DAEMONS.contains(&info.name.as_str()))
+            && nakama_proc::info(pid).is_none()
+    })
 }
 
 #[test]

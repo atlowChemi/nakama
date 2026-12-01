@@ -588,6 +588,51 @@ fn startup_ends_sessions_whose_process_is_gone_or_reused() {
     );
 }
 
+/// At startup, a session whose recorded start time proves its process ran as this user, on a PID
+/// another user's process now holds, is ended; one with nothing recorded on the same process (an
+/// agent run with `sudo`) is not. Read-only: nothing is done to that process.
+#[test]
+fn startup_ends_a_recorded_session_on_a_pid_another_user_now_holds() {
+    let Some(pid) = root_owned_process() else {
+        // Running as root, or no such process found: nothing to test.
+        return;
+    };
+    let dir = TempDir::new().unwrap();
+    let config = liveness_config(dir.path());
+    {
+        let mut store = Store::open(&config.database_path).unwrap();
+        let now = Timestamp::now();
+        store
+            .append_all_with(
+                &[from("recorded", "r1", now, Some(pid), started_body())],
+                &mut Recording(Some(Timestamp::from_micros(1))),
+            )
+            .unwrap();
+        store
+            .append_all(&[from("sudo", "s1", now, Some(pid), started_body())])
+            .unwrap();
+    }
+    let server = Server::start(&config);
+    let state = server.wait_for("recorded", is_ended);
+    assert_eq!(end_reason(&state), Some(PROCESS_EXITED_REASON));
+    let more = server.drain(Duration::from_millis(300));
+    assert!(more.is_empty(), "{more:?}");
+    server.stop_within(PATIENCE);
+    assert!(!is_ended(&stored(&config.database_path, "sudo").unwrap()));
+}
+
+/// A long-lived system daemon of another user, root's, whose start time this user cannot read:
+/// one `launchd` started at boot and keeps for the machine's uptime, never a short-lived root
+/// process that could exit during the test. `None` when the tests run as root, or none is found.
+fn root_owned_process() -> Option<u32> {
+    const DAEMONS: [&str; 5] = ["logd", "configd", "notifyd", "syslogd", "fseventsd"];
+    (2..5_000).find(|&pid| {
+        nakama_proc::short_info(pid)
+            .is_some_and(|info| info.parent == 1 && DAEMONS.contains(&info.name.as_str()))
+            && nakama_proc::info(pid).is_none()
+    })
+}
+
 /// Shutdown with watched processes, and in the middle of a long startup check, is prompt.
 #[test]
 fn shutdown_is_bounded_while_watching_and_reconciling() {
