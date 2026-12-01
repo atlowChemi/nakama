@@ -1,6 +1,7 @@
 // @vitest-environment node
 // CI runs `pnpm verify` as two jobs: `verify:js` on Linux and `verify:rust` on macOS. This keeps the
 // halves equal to the whole, so nothing `pnpm verify` checks locally is missing from CI.
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,8 +40,17 @@ describe('the verify pipelines', () => {
     expect(ci).toMatch(/run: pnpm verify:rust$/mu);
   });
 
-  // The Linux job switches pnpm's Cargo support off with sed, so it installs no Rust toolchain.
+  // The Linux job switches pnpm's Cargo support off with sed, so it installs no Rust toolchain. That
+  // job has already rewritten its checkout by the time this runs, so read the committed file.
   it('leave the Cargo switch where the Linux job rewrites it', () => {
-    expect(workspace).toMatch(/^cargo:\n {2}enabled: true$/mu);
+    const committed = execFileSync('git', ['show', 'HEAD:pnpm-workspace.yaml'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+
+    expect(committed).toMatch(/^cargo:\n {2}enabled: true$/mu);
+    expect(ci).toContain(
+      "sed -i '/^cargo:$/{n;s/^  enabled: true$/  enabled: false/}' pnpm-workspace.yaml",
+    );
   });
 });
