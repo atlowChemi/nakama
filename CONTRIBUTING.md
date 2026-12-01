@@ -45,9 +45,11 @@ reasoning, in a pull request of its own.
 - **Keep it reviewable.** If a task grows past a few hundred lines of non-generated code, split it
   and update the plan.
 - **Every change goes through a pull request, and CI must pass.** `main` is protected for everyone,
-  admins included: it accepts only merges whose `Verify` check passed, and blocks force-pushes. CI
-  also runs a debug `Tauri build` of the app. Run `pnpm verify` before pushing; it is what `Verify`
-  runs.
+  admins included: it accepts only merges whose required checks passed (`Verify JS (Linux)`,
+  `Verify Rust (macOS)` and `Tauri build`), and blocks force-pushes. The two Verify jobs run
+  `pnpm verify:js` on Linux and `pnpm verify:rust` on macOS, which together are `pnpm verify`; the
+  macOS job also checks release builds and that generated files are current, and `Tauri build`
+  builds a debug `.dmg` of the app. Run `pnpm verify` before pushing.
 - **Every CI run has a debug `.dmg`** of the app as an artifact (`nakama-debug-<commit>`, kept 14
   days), so a bug can be reproduced with the exact build. It includes the webview's developer
   tools. It is signed ad hoc, not with a Developer ID yet, so open it with right-click › Open the
@@ -57,23 +59,24 @@ reasoning, in a pull request of its own.
 
 pnpm is the single entry point for both JavaScript and Rust.
 
-| Task           | Command               | Runs                                                       |
-| -------------- | --------------------- | ---------------------------------------------------------- |
-| Install        | `pnpm install`        | JS packages, the pinned Rust toolchain and crates          |
-| Verify         | `pnpm verify`         | Everything CI runs: lint, format, type check, tests        |
-| Lint           | `pnpm lint`           | oxlint, type-aware and type-checking `.ts`, and clippy     |
-| Fix lint       | `pnpm lint:fix`       | oxlint and clippy fixes                                    |
-| Format         | `pnpm format`         | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
-| Fix formatting | `pnpm format:fix`     | oxfmt and rustfmt, write                                   |
-| Type check     | `pnpm check`          | tsrs over the whole app, `.vue` and `.ts`                  |
-| Test           | `pnpm test`           | `cargo test`, `vitest run` and the story tests in WebKit   |
-| Story tests    | `pnpm test:stories`   | Every Storybook story as a test in WebKit, both themes     |
-| Storybook      | `pnpm storybook`      | The component workbench at http://localhost:6006           |
-| Install WebKit | `pnpm install:webkit` | Playwright's WebKit, once, for the story tests             |
-| Run the app    | `pnpm dev`            | The Tauri app with hot reload (`pnpm tauri dev`)           |
-| Build the app  | `pnpm build`          | A release `.app` and `.dmg` for Apple Silicon              |
-| Tauri CLI      | `pnpm tauri …`        | Any Tauri CLI command, run in `apps/desktop`               |
-| Generate types | `pnpm codegen`        | JSON Schema, TypeScript types and Tauri bindings from Rust |
+| Task           | Command                              | Runs                                                       |
+| -------------- | ------------------------------------ | ---------------------------------------------------------- |
+| Install        | `pnpm install`                       | JS packages, the pinned Rust toolchain and crates          |
+| Verify         | `pnpm verify`                        | Everything CI runs: lint, format, type check, tests        |
+| Verify halves  | `pnpm verify:js`, `pnpm verify:rust` | What CI's Linux and macOS jobs run                         |
+| Lint           | `pnpm lint`                          | oxlint, type-aware and type-checking `.ts`, and clippy     |
+| Fix lint       | `pnpm lint:fix`                      | oxlint and clippy fixes                                    |
+| Format         | `pnpm format`                        | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
+| Fix formatting | `pnpm format:fix`                    | oxfmt and rustfmt, write                                   |
+| Type check     | `pnpm check`                         | tsrs over the whole app, `.vue` and `.ts`                  |
+| Test           | `pnpm test`                          | `cargo test`, `vitest run` and the story tests in WebKit   |
+| Story tests    | `pnpm test:stories`                  | Every Storybook story as a test in WebKit, both themes     |
+| Storybook      | `pnpm storybook`                     | The component workbench at http://localhost:6006           |
+| Install WebKit | `pnpm install:webkit`                | Playwright's WebKit, once, for the story tests             |
+| Run the app    | `pnpm dev`                           | The Tauri app with hot reload (`pnpm tauri dev`)           |
+| Build the app  | `pnpm build`                         | A release `.app` and `.dmg` for Apple Silicon              |
+| Tauri CLI      | `pnpm tauri …`                       | Any Tauri CLI command, run in `apps/desktop`               |
+| Generate types | `pnpm codegen`                       | JSON Schema, TypeScript types and Tauri bindings from Rust |
 
 `verify`, `lint`, `format` and `test` are [pnpm pipelines](https://pnpm.io/cli/pipeline) defined in
 `pnpm-workspace.yaml`: their tasks (`lint:js`, `lint:rust`, …) run in parallel, Cargo tasks one at a

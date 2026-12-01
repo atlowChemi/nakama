@@ -65,6 +65,10 @@ pipelines:
   format: [format:js, format:rust]
   test: [test:js, test:stories, test:rust]
   verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:stories, test:rust]
+  # `verify` in two halves, for CI's two jobs: JavaScript on Linux, Rust on macOS. Together they are
+  # exactly `verify` (apps/desktop/tests/pipelines.test.ts).
+  verify:js: [lint:js, format:js, check, test:js, test:stories]
+  verify:rust: [lint:rust, format:rust, test:rust]
 
 # Storybook brings esbuild; its install script only checks the binary its platform package already
 # ships, so it stays off.

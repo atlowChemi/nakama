@@ -22,6 +22,8 @@
     "storybook": "pnpm --filter @nakama/desktop storybook",
     "install:webkit": "pnpm --filter @nakama/desktop exec playwright install webkit",
     "verify": "pnpm pipeline verify --full",
+    "verify:js": "pnpm pipeline verify:js --full",
+    "verify:rust": "pnpm pipeline verify:rust --full",
     "dev": "pnpm tauri dev",
     "build": "pnpm tauri build --target aarch64-apple-darwin",
     "tauri": "pnpm --filter @nakama/desktop tauri"

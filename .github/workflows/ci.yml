@@ -13,8 +13,59 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: Verify
+  # `pnpm verify` runs as two jobs side by side: `verify:js` here and `verify:rust` below, which
+  # together cover exactly what it does (apps/desktop/tests/pipelines.test.ts). JavaScript runs on
+  # Linux, where runners have more cores and need no Rust; Rust stays on the app's own platform.
+  js:
+    name: Verify JS (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # No JavaScript task needs Rust, so switch pnpm's Cargo support off for this job: the install
+      # then fetches no Rust toolchain or crates. pnpm has no command-line switch for it.
+      - name: Skip the Rust toolchain
+        run: |
+          sed -i '/^cargo:$/{n;s/^  enabled: true$/  enabled: false/}' pnpm-workspace.yaml
+          grep -A1 '^cargo:$' pnpm-workspace.yaml | grep -qx '  enabled: false'
+
+      # Installs pnpm (version from `packageManager`) and Node.js, then runs a frozen `pnpm install`.
+      # Only `main` saves the store's cache.
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          runtime: node@24
+          require-lockfile: true
+          cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-dependency-path: pnpm-lock.yaml
+
+      # Playwright's WebKit for the story tests (`test:stories`, SHL-8), cached by Playwright's
+      # version and the Ubuntu release (Playwright builds WebKit per release). Its system libraries
+      # come from apt on every run (`--with-deps`), which the cache cannot hold.
+      - name: Read the Playwright and Ubuntu versions
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @nakama/desktop exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          echo "ubuntu=$(. /etc/os-release && echo "$VERSION_ID")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright's WebKit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ steps.playwright.outputs.ubuntu }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright's WebKit and its system libraries
+        run: pnpm --filter @nakama/desktop exec playwright install --with-deps webkit
+
+      # One pnpm pipeline: oxlint (type-aware), oxfmt, the tsrs type check, the happy-dom tests and
+      # the story tests in WebKit, as a parallel task graph (the two Vitest runs one at a time). It
+      # keeps going after a failure, so a run reports every failing task.
+      - name: Verify
+        run: pnpm verify:js
+
+  rust:
+    name: Verify Rust (macOS)
     # macOS 15 on Apple Silicon: Nakama's minimum and only target (spec question Q20).
     runs-on: macos-15
     timeout-minutes: 30
@@ -44,29 +95,10 @@ jobs:
             cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             cargo-target-${{ runner.os }}-${{ runner.arch }}-
 
-      # Playwright's WebKit for the story tests (`test:stories`, SHL-8), cached by Playwright's
-      # version and the macOS version (Playwright builds WebKit per macOS release):
-      # `install:webkit` downloads it only when the cache has none for both.
-      - name: Read the Playwright and macOS versions
-        id: playwright
-        run: |
-          echo "version=$(pnpm --filter @nakama/desktop exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-          echo "macos=$(sw_vers -productVersion)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright's WebKit
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/ms-playwright
-          key: playwright-webkit-${{ runner.os }}-${{ steps.playwright.outputs.macos }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
-
-      - name: Install Playwright's WebKit
-        run: pnpm install:webkit
-
-      # One pnpm pipeline: lint, format, type check and tests (the story tests in WebKit among them)
-      # as a parallel task graph (Cargo tasks one at a time). It keeps going after a failure, so a
-      # run reports every failing task.
+      # One pnpm pipeline: rustfmt, clippy and the Rust tests (Cargo tasks one at a time). It keeps
+      # going after a failure, so a run reports every failing task.
       - name: Verify
-        run: pnpm verify
+        run: pnpm verify:rust
 
       # The helper's probe capture (HKH-P1, HKH-P2, ING-P1) must exist only in debug builds: build
       # the release helper and check none of the capture's strings is in it.
@@ -85,9 +117,10 @@ jobs:
 
       # The codegen drift check (PRD 02 FR-8): regenerate every generated file (JSON Schema, the
       # schema's TypeScript types, the app's Tauri bindings) and fail if any differs from the
-      # committed copy. Runs even when Verify failed, so a run reports both. The generators refuse
-      # to write while `CI` is set (so a stray variable cannot make Verify rewrite and pass); this
-      # step is the one place that writes on purpose, so it unsets `CI` for `pnpm codegen`.
+      # committed copy. Runs even when `verify:rust` failed, so a run reports both. The generators
+      # refuse to write while `CI` is set (so a stray variable cannot make a test rewrite and pass);
+      # this step is the one place that writes on purpose, so it unsets `CI` for `pnpm codegen`. It
+      # needs Rust, so it runs here and not in the Linux job.
       - name: Check generated files are up to date
         if: ${{ !cancelled() }}
         run: |
@@ -103,14 +136,14 @@ jobs:
     name: Tauri build
     # Builds the whole app (Vite frontend and Rust) in debug and packs it into a .dmg, so a change
     # that breaks the app build or the bundle fails here even when lint and tests pass. The .dmg is
-    # uploaded to the run, to reproduce bugs with the exact build. Runs alongside Verify.
+    # uploaded to the run, to reproduce bugs with the exact build. Runs alongside the Verify jobs.
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Same setup as Verify, but only restores the pnpm store; Verify saves it, so the two jobs
-      # never race on one cache key.
+      # Same setup as Verify Rust, but only restores the pnpm store; Verify Rust saves it, so the two
+      # jobs never race on one cache key.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
