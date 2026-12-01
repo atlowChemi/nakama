@@ -19,7 +19,8 @@ workstreams and agent panels.
 - **FR-1 Header.** Title, a one-line summary ("3 sessions need you · 3 working · 3 idle, across 4
   projects") and a search field that opens the ⌘K palette (PRD 06).
 - **FR-2 Summary counts.** Needs you (count and longest wait), Working (count and a short sub-line
-  derived from current tools, such as "2 running tests"), Idle (count and "7 ended today"), and a
+  derived from current tools, such as "2 running tests"), Idle (count and "7 ended today": every
+  session that ended since midnight, including those that have left Home under FR-5), and a
   usage card with the current windows per provider (PRD 10; hidden until then).
 - **FR-3 Needs you cards,** oldest first. Each shows the kind (Permission or Question) and wait time,
   project, launching app, session title, and:
@@ -74,6 +75,14 @@ workstreams and agent panels.
     A session started from another one shows "Started from …" when the two end up on different
     cards.
   - **Order.** Cards are ordered by name, then path, and status never moves them.
+  - **Ended sessions.** Home is for what is happening now: a session leaves Home one hour after it
+    ended (when it became Ended), whether its row is top-level or nested under a parent, and a
+    project card leaves with its last session. A session whose parent has left still names it
+    ("Started from …"). Sessions leave live as the hour passes, without a reload. So that rows do
+    not move under the user (FR-8), they wait while the pointer or keyboard focus is in Projects,
+    the window is in front, and the pointer moved or focus changed in the last 45 seconds; they
+    never wait more than 45 seconds past their hour. The store and the Agents list (PRD 08) keep
+    every session.
   - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
     event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the
@@ -87,7 +96,8 @@ workstreams and agent panels.
   card, the row shows a small "Started from <parent title>" line instead; a parent Nakama does not
   know is not named. Rows and nested rows are ordered by their most urgent session, so a child
   that needs you never sinks under an ended parent. A row shows its live nested rows and the
-  three most recent ended ones, and says how many more ended ("12 more ended"). Sessions forked from
+  three most recent ended ones, and says how many more ended ("12 more ended"), counting only
+  ended sessions still on Home (FR-5). Sessions forked from
   Claude Desktop's own interface are not linked (PRD 04 FR-9a) and show as unrelated rows.
 - **FR-5d Titles.** A row's title is the session's custom title, else Claude Desktop's title for
   it, else the title its starting session gave it, else its latest prompt, else "Untitled

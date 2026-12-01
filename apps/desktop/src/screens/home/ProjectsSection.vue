@@ -22,12 +22,26 @@ const emit = defineEmits<{
   connect: [];
 }>();
 
-const { projects, empty, loading, error } = useProjects(() => props.connection);
+const { projects, empty, loading, error, hold } = useProjects(
+  () => props.connection,
+  useTemplateRef<HTMLElement>('section'),
+);
 const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
 </script>
 
 <template>
-  <section class="projects" aria-labelledby="projects-heading" :aria-busy="loading">
+  <section
+    ref="section"
+    class="projects"
+    aria-labelledby="projects-heading"
+    :aria-busy="loading"
+    @pointerenter="hold.onPointer"
+    @pointermove="hold.onPointer"
+    @pointerleave="hold.onPointer"
+    @focusin="hold.onFocus"
+    @focusout="hold.onFocus"
+  >
+    <!-- Sessions that end leave an hour later; while the pointer or focus is here, they wait. -->
     <h2 id="projects-heading">Projects</h2>
     <p v-if="error" class="projects-error" role="alert">{{ sessionsErrorText(error) }}</p>
     <!-- Temporary until Settings' Integrations section (INS-7a) shows the connection's health. -->

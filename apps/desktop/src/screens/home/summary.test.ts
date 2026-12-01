@@ -121,14 +121,14 @@ describe('homeSummary', () => {
     expect(homeSummary(fixture(), sinceThreeHours)).toEqual({
       needsYou: { count: 2, longestSinceUs: agoUs(720) },
       working: { count: 3, activities: ['1 session running tests', '1 session editing'] },
-      // b-ended ended 2 hours ago, after midnight.
+      // b-ended ended 30 minutes ago, after midnight.
       idle: { count: 3, endedToday: 1 },
       // alpha, beta, gamma and the sessions without a project folder.
       projects: 4,
       line: '2 sessions need you · 3 working · 3 idle, across 4 projects',
     });
-    // With midnight an hour ago, b-ended ended yesterday.
-    expect(homeSummary(fixture(), { dayStartUs: agoUs(3600) }).idle.endedToday).toBe(0);
+    // With midnight 15 minutes ago, b-ended ended yesterday.
+    expect(homeSummary(fixture(), { dayStartUs: agoUs(900) }).idle.endedToday).toBe(0);
   });
 
   it('measures the longest wait from the request, else from entering Needs you', () => {

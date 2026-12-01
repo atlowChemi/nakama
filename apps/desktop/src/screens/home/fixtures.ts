@@ -53,7 +53,7 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
  * Three projects and a session without a directory, in every status:
  * - alpha: a permission wait (4m), a question wait (12m), two working sessions (one ran `cd` into
  *   a subfolder) and an idle one;
- * - beta (written with a trailing slash once): one working, one ended;
+ * - beta (written with a trailing slash once): one working, one that ended 30 minutes ago;
  * - /srv/gamma, outside home: one idle, from an older helper (no project folder, then `cd docs`);
  * - no directory: one idle.
  */
@@ -111,7 +111,7 @@ export function fixture(): SessionSummary[] {
     summary('b-ended', {
       ...folder(`${beta}/`),
       status: 'ended',
-      status_since: agoUs(7200),
+      status_since: agoUs(1800),
       title: null,
       last_prompt_preview: 'Fix the flaky test',
       end_reason: 'logout',

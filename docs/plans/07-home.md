@@ -88,10 +88,27 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Build:** Pin and unpin a project card on Home. Pinned projects come first, in the order they were
   pinned; the rest follow alphabetically (name, then path, as `compareProjects` sorts them today).
   A pin is keyed by the project folder, persists in the session database, and keeps an ended-only
-  project on Home past the ended-project TTL. Status never moves a card (PRD 07 FR-8).
+  project's card on Home after its sessions have left it (HOM-7). Status never moves a card (PRD 07 FR-8).
 - **Touches:** `apps/desktop/src/screens/home/**`, `apps/desktop/src-tauri/src/**`,
   `crates/nakama-core/src/store/**`
 - **Tests:** Pinned first in pin order, the rest alphabetical; unpinning returns a card to its
-  alphabetical place; pins survive a store reopen; a pinned ended-only project stays past the TTL;
+  alphabetical place; pins survive a store reopen; a pinned project stays after its sessions left;
   the pin control is keyboard-reachable and labelled.
 - **Done when:** PRD 07 FR-5b is met.
+
+### HOM-7 · Ended sessions leave Home after 1 hour
+
+- **Issue:** [#176](https://github.com/atlowChemi/nakama/issues/176)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HOM-1
+- **Build:** A session leaves Home one hour after it ended (`ENDED_ON_HOME_US`), top-level or nested,
+  and a project card leaves with its last session, replacing the 24-hour project TTL. "N more ended"
+  counts only ended sessions still on Home. Removal is live on the clock and waits, at most 45
+  seconds, while the pointer or focus is in Projects (PRD 07 FR-8). The Idle card's "ended today"
+  still counts the whole day.
+- **Touches:** `apps/desktop/src/screens/home/**`, `docs/prd/07-home.md`, `docs/plans/07-home.md`
+- **Tests:** Ended 59 minutes ago is shown and 61 minutes ago is not; the boundary passes live as the
+  clock ticks; a project with only expired sessions is gone and a live session keeps its card; nested
+  ended children follow the rule; "N more ended" excludes expired sessions.
+- **Done when:** Home never shows a session that ended more than an hour and 45 seconds ago.

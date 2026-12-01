@@ -5,9 +5,11 @@ import { fixture, folder, HOME, summary } from './fixtures';
 import {
   displayPath,
   emptyState,
-  ENDED_PROJECT_TTL_US,
+  ENDED_ON_HOME_US,
   groupProjects,
+  hasLeftHome,
   hiddenEndedText,
+  leftHomeHorizon,
   MAX_ENDED_ROWS,
   NO_DIRECTORY_NAME,
   projectFolder,
@@ -275,36 +277,6 @@ describe('groupProjects', () => {
     expect(exact?.hiddenEnded).toBe(0);
   });
 
-  it('leaves out projects whose sessions all ended over a day ago', () => {
-    const nowUs = 10 * ENDED_PROJECT_TTL_US;
-    const sessions = [
-      summary('stale', {
-        ...folder('/w/stale'),
-        status: 'ended',
-        status_since: nowUs - ENDED_PROJECT_TTL_US - 1,
-      }),
-      summary('stale-older', { ...folder('/w/stale'), status: 'ended', status_since: 1 }),
-      summary('recent', {
-        ...folder('/w/recent'),
-        status: 'ended',
-        status_since: nowUs - ENDED_PROJECT_TTL_US,
-      }),
-      summary('stale-ended', { ...folder('/w/mixed'), status: 'ended', status_since: 1 }),
-      summary('old-idle', { ...folder('/w/mixed'), status: 'idle', status_since: 2 }),
-    ];
-
-    expect(groupProjects(sessions, { nowUs }).map((project) => project.name)).toEqual([
-      'mixed',
-      'recent',
-    ]);
-    // Without a clock nothing is left out.
-    expect(groupProjects(sessions).map((project) => project.name)).toEqual([
-      'mixed',
-      'recent',
-      'stale',
-    ]);
-  });
-
   it('shows full paths until the home directory is known', () => {
     const projects = groupProjects(fixture());
     expect(projects.map((project) => project.path)).toEqual([
@@ -488,7 +460,7 @@ describe('emptyState', () => {
   it('says when every project has aged out', () => {
     expect(emptyState(true, 'unknown')).toEqual({
       title: 'No recent sessions',
-      hint: 'Projects leave Home a day after their last session ended. New Claude Code sessions show up here as soon as they start.',
+      hint: 'Sessions leave Home an hour after they end. New Claude Code sessions show up here as soon as they start.',
       note: null,
     });
   });
@@ -698,5 +670,152 @@ describe('groupProjects nesting', () => {
     const [card] = groupProjects(sessions);
     expect(ids(card?.sessions ?? []).toSorted()).toEqual(['self', 'x', 'y']);
     expect(card?.rows.map(shape)).toEqual(['self', ['x', ['y']]]);
+  });
+});
+
+describe('ended sessions leave Home after an hour (HOM-7)', () => {
+  const MINUTE_US = 60 * 1_000_000;
+  const NOW_US = 100 * ENDED_ON_HOME_US;
+  const endedAgo = (id: string, minutes: number, overrides: Partial<SessionSummary> = {}) =>
+    summary(id, { status: 'ended', status_since: NOW_US - minutes * MINUTE_US, ...overrides });
+  const shown = (sessions: readonly SessionSummary[], nowUs = NOW_US): string[] =>
+    groupProjects(sessions, { nowUs }).flatMap((project) => ids(project.sessions));
+
+  it('is one hour, as one constant', () => {
+    expect(ENDED_ON_HOME_US).toBe(60 * 60 * 1_000_000);
+  });
+
+  it('shows a session that ended 59 minutes ago, not one that ended 61 minutes ago', () => {
+    expect(shown([endedAgo('recent', 59), endedAgo('old', 61)])).toEqual(['recent']);
+  });
+
+  it('leaves at the hour exactly', () => {
+    const session = endedAgo('edge', 60);
+    expect(hasLeftHome(session, NOW_US - 1)).toBe(false);
+    expect(hasLeftHome(session, NOW_US)).toBe(true);
+    // Only ended sessions leave, however old their status.
+    expect(hasLeftHome(summary('idle', { status_since: 0 }), NOW_US)).toBe(false);
+  });
+
+  it('drops a project whose sessions have all left; a live session keeps its card', () => {
+    const projects = groupProjects(
+      [
+        endedAgo('gone', 61, folder('/w/gone')),
+        endedAgo('gone-too', 300, folder('/w/gone')),
+        endedAgo('old', 120, folder('/w/kept')),
+        summary('live', { ...folder('/w/kept'), status: 'idle', status_since: 0 }),
+      ],
+      { nowUs: NOW_US },
+    );
+    expect(projects.map((project) => [project.name, ids(project.sessions)])).toEqual([
+      ['kept', ['live']],
+    ]);
+    // A session that left is not counted in the card's summary either.
+    expect(projects[0]?.summary).toBe('1 idle');
+  });
+
+  it('applies to ended sessions nested under a live parent', () => {
+    const parent = { source: 'claude-code' as const, id: 'lead' };
+    const [card] = groupProjects(
+      [
+        summary('lead', { status: 'working', status_since: NOW_US - MINUTE_US }),
+        endedAgo('child-recent', 10, { parent }),
+        endedAgo('child-old', 90, { parent }),
+      ],
+      { nowUs: NOW_US },
+    );
+    expect(
+      card?.rows.map((row) => [row.session.key.id, ids(row.children.map((c) => c.session))]),
+    ).toEqual([['lead', ['child-recent']]]);
+  });
+
+  it('names a parent that has left Home on its live child', () => {
+    const [card] = groupProjects(
+      [
+        endedAgo('lead', 90, { title: 'Plan the release' }),
+        summary('child', { status: 'idle', parent: { source: 'claude-code', id: 'lead' } }),
+      ],
+      { nowUs: NOW_US },
+    );
+    expect(card?.rows.map((row) => [row.session.key.id, row.startedFrom])).toEqual([
+      ['child', 'Plan the release'],
+    ]);
+  });
+
+  it('counts only sessions still inside the hour in "N more ended"', () => {
+    const recent = Array.from({ length: MAX_ENDED_ROWS + 2 }, (_, index) =>
+      endedAgo(`recent-${index}`, 10 + index),
+    );
+    const old = Array.from({ length: 7 }, (_, index) => endedAgo(`old-${index}`, 61 + index));
+    const [card] = groupProjects([summary('live', { status: 'working' }), ...recent, ...old], {
+      nowUs: NOW_US,
+    });
+    expect(card?.hiddenEnded).toBe(2);
+    expect(card?.counts.ended).toBe(MAX_ENDED_ROWS + 2);
+  });
+
+  it('counts only nested sessions still inside the hour on their row', () => {
+    const parent = { source: 'claude-code' as const, id: 'lead' };
+    const [card] = groupProjects(
+      [
+        summary('lead', { status: 'idle' }),
+        ...Array.from({ length: MAX_ENDED_ROWS + 1 }, (_, index) =>
+          endedAgo(`c${index}`, 5 + index, { parent }),
+        ),
+        ...Array.from({ length: 4 }, (_, index) => endedAgo(`o${index}`, 70 + index, { parent })),
+      ],
+      { nowUs: NOW_US },
+    );
+    expect(card?.rows[0]?.hiddenEnded).toBe(1);
+  });
+
+  /** A stale end (ING-6), stamped when it is found after a day without events. */
+  const stale = (minutes: number) =>
+    endedAgo('quiet', minutes, { end_reason: 'stale', last_event_kind: 'session.ended' });
+
+  it('treats a stale end (ING-6) like any other end, and shows a revived session again', () => {
+    expect(shown([stale(59)])).toEqual(['quiet']);
+    expect(groupProjects([stale(59)], { nowUs: NOW_US })[0]?.summary).toBe('1 ended');
+    expect(shown([stale(61)])).toEqual([]);
+    // Any newer event revives it: it is live again and on Home whatever its old end.
+    const revived = summary('quiet', {
+      status: 'idle',
+      status_since: NOW_US - 5 * MINUTE_US,
+      end_reason: null,
+    });
+    expect(shown([revived])).toEqual(['quiet']);
+  });
+
+  it('leaves nothing out without a clock', () => {
+    expect(shown([endedAgo('old', 6000)], Number.NEGATIVE_INFINITY)).toEqual(['old']);
+    expect(ids(groupProjects([endedAgo('old', 6000)])[0]?.sessions ?? [])).toEqual(['old']);
+  });
+
+  describe('leftHomeHorizon', () => {
+    it('is the last instant a session left, at or before now', () => {
+      const sessions = [endedAgo('a', 61), endedAgo('b', 90), endedAgo('c', 59)];
+      expect(leftHomeHorizon(sessions, NOW_US)).toBe(NOW_US - MINUTE_US);
+      // Grouping at the horizon leaves out the same sessions as grouping at now.
+      expect(shown(sessions, leftHomeHorizon(sessions, NOW_US))).toEqual(shown(sessions));
+    });
+
+    it('changes only when another session leaves', () => {
+      const sessions = [endedAgo('a', 61), endedAgo('c', 59)];
+      const at = (minutes: number) => leftHomeHorizon(sessions, NOW_US + minutes * MINUTE_US);
+      expect(at(0)).toBe(at(0.5));
+      expect(at(1)).toBe(NOW_US + MINUTE_US);
+    });
+
+    it('is moved by ended sessions only, however long a live one has been idle', () => {
+      const idle = summary('idle', { status: 'idle', status_since: 0 });
+      expect(leftHomeHorizon([idle], NOW_US)).toBe(Number.NEGATIVE_INFINITY);
+      expect(leftHomeHorizon([idle, endedAgo('a', 61)], NOW_US)).toBe(NOW_US - MINUTE_US);
+    });
+
+    it('is minus infinity when no session has left', () => {
+      expect(leftHomeHorizon([endedAgo('a', 30), summary('idle')], NOW_US)).toBe(
+        Number.NEGATIVE_INFINITY,
+      );
+    });
   });
 });
