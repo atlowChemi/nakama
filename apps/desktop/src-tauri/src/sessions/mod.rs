@@ -1028,7 +1028,7 @@ impl SessionReader {
     /// Every session, most recently active first. Summaries are built after the store's lock is
     /// released, and each worktree's branch is queued for a re-read: a branch switched in an idle
     /// worktree shows in a later `sessions_changed`.
-    async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
+    pub(crate) async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
         let states = self.states().await?;
         // Reported before any folder is queued, so the change events index these sessions before
         // a folder's answer can arrive, and send them again when it does.

@@ -5,7 +5,12 @@ mod commands;
 mod ignore;
 mod ingest;
 mod installer;
+mod login_item;
+#[cfg(target_os = "macos")]
+mod macos;
 mod sessions;
+mod tray;
+mod window;
 
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
@@ -26,6 +31,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             installer::installer_preview,
             installer::installer_confirm::<tauri::Wry>,
             installer::installer_cancel,
+            login_item::login_item_status,
+            login_item::login_item_register,
+            login_item::login_item_unregister,
+            login_item::login_item_open_settings,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
@@ -76,6 +85,13 @@ pub fn run() {
             // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
             let installer = installer::Installer::from_env().map(std::sync::Arc::new);
+            // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
+            if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected)
+            {
+                tracing::warn!(%error, "could not add the menu bar item");
+            }
+            // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
+            app.manage(login_item::LoginItem::for_this_app());
             // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
             // Disconnect item. It shows Connect until the launch check reports the state.
             if let Err(error) =
@@ -121,41 +137,67 @@ pub fn run() {
                 let (on_change, on_removed) = sessions::changes(
                     &reader,
                     move |changed: sessions::SessionsChanged| {
+                        tray::sessions_changed(&handle, &changed);
                         if let Err(error) = changed.emit(&handle) {
                             tracing::warn!(%error, "could not send sessions_changed to the webview");
                         }
                     },
                     move |removed: sessions::SessionsRemoved| {
+                        tray::sessions_removed(&removed_handle, &removed.sessions);
                         if let Err(error) = removed.emit(&removed_handle) {
                             tracing::warn!(%error, "could not send sessions_removed to the webview");
                         }
                     },
                 );
+                tray::count_from(app.handle(), reader.clone());
                 app.manage(reader);
                 app.manage(ingest::start(server, on_change, on_removed));
             } else {
                 app.manage(sessions::SessionReader::unavailable());
             }
+            // The window is created hidden; a login launch leaves it so (Q42).
+            window::at_launch(app.handle());
             Ok(())
         })
+        // Closing the window hides it.
+        .on_window_event(window::on_window_event)
         .build(tauri::generate_context!())
         .expect("error while building the Nakama app");
-    app.run(|app, event| {
-        if let tauri::RunEvent::Exit = event {
-            // Commit every batch already received before the process ends.
-            if let Some(ingest) = app.try_state::<ingest::Running>() {
-                ingest.stop();
-            }
-            // Then let the change events emit what is left, and save the placements queued by
-            // then, waiting a bounded time: a disk that does not answer never holds the exit up
-            // for long. (Folder answers are saved as they are found; see `finish`.)
-            if let Some(reader) = app.try_state::<sessions::SessionReader>()
-                && !reader.finish(sessions::SAVE_WAIT_AT_EXIT)
-            {
-                tracing::warn!("some placements were not saved before exit");
-            }
+    // No Dock icon until the window opens (window.rs). Set here, on the built app, so tao applies
+    // it as the app finishes launching; set in `setup()`, the Dock icon would flash first.
+    #[cfg(target_os = "macos")]
+    let mut app = app;
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    app.run(on_run_event);
+}
+
+/// What the app does on its run loop's events.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands the run loop's handler an owned event"
+)]
+fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    // A Dock click, or launching Nakama again while it runs (Q42).
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen { .. } = event {
+        window::open(app);
+    }
+    // ⌘Q, the Dock's Quit, logout and the menu bar's Quit all end here (Q41).
+    if let tauri::RunEvent::Exit = event {
+        // Commit every batch already received before the process ends.
+        if let Some(ingest) = app.try_state::<ingest::Running>() {
+            ingest.stop();
         }
-    });
+        // Then let the change events emit what is left, and save the placements queued by
+        // then, waiting a bounded time: a disk that does not answer never holds the exit up
+        // for long. (Folder answers are saved as they are found; see `finish`.)
+        if let Some(reader) = app.try_state::<sessions::SessionReader>()
+            && !reader.finish(sessions::SAVE_WAIT_AT_EXIT)
+        {
+            tracing::warn!("some placements were not saved before exit");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -44,6 +44,24 @@ export const commands = {
 	 *  holds the preview while it writes.
 	 */
 	installerCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("installer_cancel", { id }, options),
+	/**  Whether Nakama opens at login, as macOS reports it. */
+	loginItemStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LoginItemStatus>("login_item_status", undefined, options),
+	/**
+	 *  Turns start at login on, and returns the state after. Rejects with a `LoginItemError` outside
+	 *  the app bundle or when macOS refuses. The state may be `requires_approval`: the user then
+	 *  allows Nakama in System Settings (`login_item_open_settings`).
+	 */
+	loginItemRegister: (options?: InvokeOptions) => __TAURI_INVOKE<LoginItemStatus>("login_item_register", undefined, options),
+	/**
+	 *  Turns start at login off, and returns the state after. Does nothing when it is already off.
+	 *  Rejects with a `LoginItemError` outside the app bundle or when macOS refuses.
+	 */
+	loginItemUnregister: (options?: InvokeOptions) => __TAURI_INVOKE<LoginItemStatus>("login_item_unregister", undefined, options),
+	/**
+	 *  Opens System Settings › General › Login Items & Extensions. Rejects with a `LoginItemError`
+	 *  outside the app bundle.
+	 */
+	loginItemOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("login_item_open_settings", undefined, options),
 };
 
 /** Events */
@@ -333,6 +351,42 @@ export type LaunchingAppKind =
 
 /**  Whether a diff line is unchanged, added or removed. */
 export type LineChange = "unchanged" | "added" | "removed";
+
+/**  Why changing the login item failed. */
+export type LoginItemError = 
+/**  This build cannot be a login item (see [`LoginItemState::Unavailable`]). */
+{ kind: "unavailable"; 
+/**  Why. */
+message: string } | 
+/**  macOS refused the change. */
+{ kind: "failed"; 
+/**  macOS's reason. */
+message: string };
+
+/**  Whether Nakama opens at login, for Settings' toggle. */
+export type LoginItemState = 
+/**  On: macOS opens Nakama at login. */
+"enabled" | 
+/**
+ *  On, but the user has to allow it in System Settings › General › Login Items & Extensions
+ *  first ([`login_item_open_settings`]). The toggle shows on, with that note.
+ */
+"requires_approval" | 
+/**  Off. */
+"disabled" | 
+/**
+ *  This build cannot be a login item: it does not run from an `.app` bundle. The toggle is
+ *  disabled, with the note.
+ */
+"unavailable";
+
+/**  The login item's state, with a sentence to show next to the toggle when there is one. */
+export type LoginItemStatus = {
+	/**  The state. */
+	state: LoginItemState,
+	/**  What the user should know: why it is unavailable, or that it needs their approval. */
+	note: string | null,
+};
 
 /**
  *  Shown on a Connect review from a development build started with [`PROBE_EXTRA_HOOKS_ENV`]:

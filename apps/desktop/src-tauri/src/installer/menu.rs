@@ -8,6 +8,9 @@
 //! Connection…": a Connect review shows the fix. Picking one sends
 //! [`ConnectionMenuPicked`] to the webview, which opens the review (Connect) or the confirmation
 //! (Disconnect); nothing is written from the menu itself.
+//!
+//! The menu bar item's menu (SHL-3, `crate::tray`) shows the same items with the same ids, so the
+//! handler here answers both; they go with this module.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -19,6 +22,15 @@ use super::{ConnectionMenuPicked, ConnectionState, ReviewAction};
 
 const CONNECT_ID: &str = "connect-claude-code";
 const DISCONNECT_ID: &str = "disconnect-claude-code";
+
+/// The menu item id for `action`, in the app menu and the menu bar item's menu alike.
+#[must_use]
+pub fn id_for(action: ReviewAction) -> &'static str {
+    match action {
+        ReviewAction::Connect => CONNECT_ID,
+        ReviewAction::Disconnect => DISCONNECT_ID,
+    }
+}
 
 /// Where the item goes in the app menu: after "About Nakama" and its separator.
 const POSITION: usize = 2;
@@ -43,6 +55,17 @@ pub fn connect_text(state: ConnectionState) -> &'static str {
         "Connect Claude Code…"
     }
 }
+
+/// The text of `action`'s item for `state`.
+#[must_use]
+pub fn text_for(action: ReviewAction, state: ConnectionState) -> &'static str {
+    match action {
+        ReviewAction::Connect => connect_text(state),
+        ReviewAction::Disconnect => DISCONNECT_TEXT,
+    }
+}
+
+const DISCONNECT_TEXT: &str = "Disconnect Claude Code…";
 
 /// The app menu and the two items, kept in Tauri's state to swap them.
 struct ConnectionMenu<R: Runtime> {
@@ -89,13 +112,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
         return Ok(());
     };
     let connect = MenuItem::with_id(app, CONNECT_ID, "Connect Claude Code…", true, None::<&str>)?;
-    let disconnect = MenuItem::with_id(
-        app,
-        DISCONNECT_ID,
-        "Disconnect Claude Code…",
-        true,
-        None::<&str>,
-    )?;
+    let disconnect = MenuItem::with_id(app, DISCONNECT_ID, DISCONNECT_TEXT, true, None::<&str>)?;
     app_menu.insert(&PredefinedMenuItem::separator(app)?, POSITION)?;
     let connection_menu = ConnectionMenu {
         app_menu,
@@ -110,8 +127,10 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
     Ok(())
 }
 
-/// Shows the item for `state`. Does nothing if the menu was never installed.
+/// Shows the item for `state`, in the app menu and the menu bar item's menu. Does nothing for a
+/// menu that was never installed.
 pub fn update<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) {
+    crate::tray::connection_changed(app, state);
     if let Some(menu) = app.try_state::<ConnectionMenu<R>>()
         && let Err(error) = menu.show(state)
     {
@@ -129,10 +148,7 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         DISCONNECT_ID => ReviewAction::Disconnect,
         _ => return,
     };
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    crate::window::open(app);
     if let Err(error) = (ConnectionMenuPicked { action }).emit(app) {
         tracing::warn!(%error, "could not send connection_menu_picked to the webview");
     }

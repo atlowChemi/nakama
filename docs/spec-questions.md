@@ -306,6 +306,8 @@ All answered.
 - **Probe (SHL-P1):** Both options work in Tauri 2.12, with no Dock icon at launch either way
   (`LSUIElement` plus the accessory policy set before the app runs). Showing the icon switches the
   activation policy when the window opens and closes; see `docs/probes/SHL-P1-menu-bar.md`.
+- **Built (SHL-3, 2026-12-01):** the proposal, pending an answer. `src-tauri/src/window.rs` holds
+  the rule in one place, so the other option means changing one step there.
 - **Blocks:** SHL-3.
 
 ### Q41 · ⌘Q while Nakama should keep running
@@ -319,6 +321,8 @@ All answered.
   1. ⌘Q quits Nakama, as in any Mac app (what Tauri does by default).
   2. ⌘Q closes the window and Nakama keeps running; only the menu bar menu's Quit quits.
 - **Proposal:** Option 1. It is the macOS convention, and Nakama starts again at the next login.
+- **Built (SHL-3, 2026-12-01):** option 1, pending an answer: the default app menu's Quit stays.
+  Every quit path ends in `RunEvent::Exit`, which flushes state.
 - **Blocks:** SHL-3.
 
 ### Q42 · The window when Nakama starts at login
@@ -332,6 +336,11 @@ All answered.
 - **Proposal:** A login launch shows only the menu bar item. A manual launch, or launching Nakama
   again while it runs, opens the window. If a login launch cannot be recognised, the window opens
   on launch only until onboarding is done.
+- **Built (SHL-3, 2026-12-01):** the proposal, pending an answer. The window is created hidden; at
+  launch, an `oapp` Apple event with `prdt` `lgit` keeps it hidden, and any other launch opens it.
+  Debug builds append each launch's event to `$TMPDIR/nakama-launch.log`, for the logout and login
+  check in the SHL-3 pull request. If that check shows a login launch carries no `lgit`, the
+  fallback (open until onboarding is done) waits for onboarding (M5).
 - **Blocks:** SHL-3.
 
 ### Q43 · When to ask for notification permission
