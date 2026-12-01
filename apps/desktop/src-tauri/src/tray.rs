@@ -6,13 +6,18 @@
 //! - **Count.** The item's title, in the menu bar font (SHL-P1): the number of sessions that need
 //!   the user, capped at 99+ like the sidebar's badge, and no title at zero. Idle, Working and
 //!   Ended never count. It comes from the same summaries the webview gets, so ignored sessions
-//!   never count either: [`NeedsYou`] keeps each session's newest status from the change events,
-//!   seeded by one listing at startup.
+//!   never count either: [`NeedsYou`] keeps the sessions waiting from the change events, seeded by
+//!   one read-only listing at startup.
+//! - **Never waits for the main thread.** The count changes on the change task, which the exit
+//!   path waits for (`SessionReader::finish`) while it blocks the main thread. So the title is set
+//!   in a task queued on the main thread, never awaited, and [`stop`] turns updates off as the app
+//!   exits.
 //! - **Clicks.** A left click opens the window; the popover replaces that in SHL-5. A right click
 //!   shows the menu: Open Nakama, the app menu's Connect or Disconnect items (until INS-7a removes
-//!   them), and Quit.
+//!   them), and Quit. The menu answers its own items.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use nakama_schema::SessionKey;
@@ -26,16 +31,20 @@ use crate::sessions::{SessionReader, SessionStatus, SessionSummary, SessionsChan
 /// The tray icon's id.
 const TRAY_ID: &str = "main";
 const OPEN_ID: &str = "tray-open";
+const CONNECT_ID: &str = "tray-connect-claude-code";
+const DISCONNECT_ID: &str = "tray-disconnect-claude-code";
 const QUIT_ID: &str = "tray-quit";
 
 /// The largest count shown in full; more shows as `99+`, as the sidebar's badge does.
 pub const COUNT_MAX: usize = 99;
 
-/// Each session's newest status, as far as the menu bar cares: whether it needs the user.
+/// The sessions that need the user. Holds only those, once the startup listing is in; before it,
+/// also the sessions a change event reported not waiting (`false`), so the listing, which may be
+/// older, does not count them.
 #[derive(Debug, Default)]
 pub struct NeedsYou {
-    /// `false` for a session that is not Needs you, or that was hidden or deleted.
     sessions: HashMap<SessionKey, bool>,
+    seeded: bool,
 }
 
 fn needs_you(session: &SessionSummary) -> bool {
@@ -49,32 +58,42 @@ impl NeedsYou {
         self.sessions.values().filter(|&&needs| needs).count()
     }
 
+    fn set(&mut self, key: &SessionKey, needs_you: bool) {
+        if needs_you || !self.seeded {
+            self.sessions.insert(key.clone(), needs_you);
+        } else {
+            self.sessions.remove(key);
+        }
+    }
+
     /// Takes the newest summaries from a change event, and drops the sessions it hides.
     pub fn changed(&mut self, changed: &SessionsChanged) {
         for session in &changed.sessions {
-            self.sessions
-                .insert(session.key.clone(), needs_you(session));
+            self.set(&session.key, needs_you(session));
         }
         for key in &changed.hidden {
-            self.sessions.insert(key.clone(), false);
+            self.set(key, false);
         }
     }
 
     /// Drops sessions retention deleted.
     pub fn removed(&mut self, keys: &[SessionKey]) {
         for key in keys {
-            self.sessions.insert(key.clone(), false);
+            self.set(key, false);
         }
     }
 
     /// Takes the startup listing. A session a change event already reported keeps that state: the
     /// listing may have been read before that change, and every later change sends an event.
+    /// Afterwards only waiting sessions are kept.
     pub fn seed(&mut self, sessions: &[SessionSummary]) {
         for session in sessions {
             self.sessions
                 .entry(session.key.clone())
                 .or_insert_with(|| needs_you(session));
         }
+        self.sessions.retain(|_, &mut needs| needs);
+        self.seeded = true;
     }
 }
 
@@ -125,32 +144,42 @@ pub fn entries(state: ConnectionState) -> Vec<Entry> {
     entries
 }
 
+/// The menu item id of `entry`; `None` for a separator.
+#[must_use]
+pub fn id_for(entry: Entry) -> Option<&'static str> {
+    match entry {
+        Entry::Open => Some(OPEN_ID),
+        Entry::Connection(ReviewAction::Connect) => Some(CONNECT_ID),
+        Entry::Connection(ReviewAction::Disconnect) => Some(DISCONNECT_ID),
+        Entry::Separator => None,
+        Entry::Quit => Some(QUIT_ID),
+    }
+}
+
+/// The menu entry a clicked item `id` stands for; `None` for another menu's item.
+#[must_use]
+pub fn entry_for(id: &str) -> Option<Entry> {
+    match id {
+        OPEN_ID => Some(Entry::Open),
+        CONNECT_ID => Some(Entry::Connection(ReviewAction::Connect)),
+        DISCONNECT_ID => Some(Entry::Connection(ReviewAction::Disconnect)),
+        QUIT_ID => Some(Entry::Quit),
+        _ => None,
+    }
+}
+
 fn build_menu<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
     for entry in entries(state) {
-        let item: Box<dyn IsMenuItem<R>> = match entry {
-            Entry::Open => Box::new(MenuItem::with_id(
-                app,
-                OPEN_ID,
-                "Open Nakama",
-                true,
-                None::<&str>,
-            )?),
-            Entry::Connection(action) => Box::new(MenuItem::with_id(
-                app,
-                connection_menu::id_for(action),
-                connection_menu::text_for(action, state),
-                true,
-                None::<&str>,
-            )?),
-            Entry::Separator => Box::new(PredefinedMenuItem::separator(app)?),
-            Entry::Quit => Box::new(MenuItem::with_id(
-                app,
-                QUIT_ID,
-                "Quit Nakama",
-                true,
-                None::<&str>,
-            )?),
+        let text = match entry {
+            Entry::Open => "Open Nakama",
+            Entry::Connection(action) => connection_menu::text_for(action, state),
+            Entry::Quit => "Quit Nakama",
+            Entry::Separator => "",
+        };
+        let item: Box<dyn IsMenuItem<R>> = match id_for(entry) {
+            Some(id) => Box::new(MenuItem::with_id(app, id, text, true, None::<&str>)?),
+            None => Box::new(PredefinedMenuItem::separator(app)?),
         };
         menu.append(item.as_ref())?;
     }
@@ -161,10 +190,48 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri::
 #[derive(Debug, Default)]
 struct Tray {
     needs_you: Mutex<NeedsYou>,
-    /// The count the item shows, so an unchanged count is not set again.
+    /// The count last sent to the item, so an unchanged count is not sent again.
     shown: Mutex<Option<usize>>,
-    /// The connection state the menu was built for.
+    /// The connection state the menu was last built for.
     connection: Mutex<Option<ConnectionState>>,
+    /// Set as the app exits: nothing is sent to the item any more.
+    stopped: AtomicBool,
+}
+
+impl Tray {
+    /// Applies `change`, and returns the count to show when it differs from the one last sent.
+    fn next_count(&self, change: impl FnOnce(&mut NeedsYou)) -> Option<usize> {
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        let count = {
+            let mut needs_you = self
+                .needs_you
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            change(&mut needs_you);
+            needs_you.count()
+        };
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        (*shown != Some(count)).then(|| {
+            *shown = Some(count);
+            count
+        })
+    }
+
+    /// Whether the menu needs rebuilding for `state`; records it as built.
+    fn next_connection(&self, state: ConnectionState) -> bool {
+        if self.stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (*connection != Some(state))
+            .then(|| *connection = Some(state))
+            .is_some()
+    }
 }
 
 /// Adds the menu bar item, with no count and the menu for `state`.
@@ -212,12 +279,33 @@ fn on_tray_icon_event<R: Runtime>(tray: &TrayIcon<R>, event: TrayIconEvent) {
     reason = "Tauri hands menu handlers an owned event"
 )]
 fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
-    // The Connect and Disconnect items carry the app menu's ids, so its handler answers them.
-    match event.id().as_ref() {
-        OPEN_ID => crate::window::open(app),
+    match entry_for(event.id().as_ref()) {
+        Some(Entry::Open) => crate::window::open(app),
+        Some(Entry::Connection(action)) => connection_menu::pick(app, action),
         // Through `ExitRequested` and `Exit`, which flush state.
-        QUIT_ID => app.exit(0),
-        _ => {}
+        Some(Entry::Quit) => app.exit(0),
+        Some(Entry::Separator) | None => {}
+    }
+}
+
+/// Whether [`stop`] has run.
+#[cfg(test)]
+#[must_use]
+pub fn is_stopped<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<Tray>()
+        .is_some_and(|tray| tray.stopped.load(Ordering::Acquire))
+}
+
+/// Keeps the item's state without a tray icon, which the mock runtime cannot make.
+#[cfg(test)]
+pub fn manage_for_test<R: Runtime>(app: &AppHandle<R>) {
+    app.manage(Tray::default());
+}
+
+/// Stops updating the item: the app is exiting. Call it first thing in `RunEvent::Exit`.
+pub fn stop<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(tray) = app.try_state::<Tray>() {
+        tray.stopped.store(true, Ordering::Release);
     }
 }
 
@@ -236,7 +324,7 @@ pub fn sessions_removed<R: Runtime>(app: &AppHandle<R>, keys: &[SessionKey]) {
 pub fn count_from<R: Runtime>(app: &AppHandle<R>, reader: SessionReader) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        match reader.list().await {
+        match reader.visible_summaries().await {
             Ok(sessions) => update(&app, |needs_you| needs_you.seed(&sessions)),
             Err(error) => tracing::warn!(?error, "could not list sessions for the menu bar count"),
         }
@@ -244,51 +332,46 @@ pub fn count_from<R: Runtime>(app: &AppHandle<R>, reader: SessionReader) {
 }
 
 fn update<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&mut NeedsYou)) {
-    let Some(tray) = app.try_state::<Tray>() else {
+    let Some(count) = app
+        .try_state::<Tray>()
+        .and_then(|tray| tray.next_count(change))
+    else {
         return;
     };
-    let count = {
-        let mut needs_you = tray
-            .needs_you
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        change(&mut needs_you);
-        needs_you.count()
-    };
-    let mut shown = tray.shown.lock().unwrap_or_else(PoisonError::into_inner);
-    if *shown == Some(count) {
-        return;
-    }
     let Some(icon) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let result = icon
-        .set_title(title(count))
-        .and_then(|()| icon.set_tooltip(Some(tooltip(count))));
-    match result {
-        Ok(()) => *shown = Some(count),
-        Err(error) => tracing::warn!(%error, "could not update the menu bar count"),
+    // Queued, never awaited: see the module documentation.
+    let queued = app.run_on_main_thread(move || {
+        let result = icon
+            .set_title(title(count))
+            .and_then(|()| icon.set_tooltip(Some(tooltip(count))));
+        if let Err(error) = result {
+            tracing::warn!(%error, "could not update the menu bar count");
+        }
+    });
+    if let Err(error) = queued {
+        tracing::warn!(%error, "could not queue the menu bar count");
     }
 }
 
-/// Rebuilds the menu for a new connection state. Does nothing before the item exists.
+/// Rebuilds the menu for a new connection state. Does nothing before the item exists, or once the
+/// app is exiting. Queued on the main thread, never awaited.
 pub fn connection_changed<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) {
-    let Some(tray) = app.try_state::<Tray>() else {
+    let rebuild = app
+        .try_state::<Tray>()
+        .is_some_and(|tray| tray.next_connection(state));
+    let Some(icon) = app.tray_by_id(TRAY_ID).filter(|_| rebuild) else {
         return;
     };
-    let mut connection = tray
-        .connection
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if *connection == Some(state) {
-        return;
-    }
-    let Some(icon) = app.tray_by_id(TRAY_ID) else {
-        return;
-    };
-    match build_menu(app, state).and_then(|menu| icon.set_menu(Some(menu))) {
-        Ok(()) => *connection = Some(state),
-        Err(error) => tracing::warn!(%error, "could not update the menu bar menu"),
+    let handle = app.clone();
+    let queued = app.run_on_main_thread(move || {
+        if let Err(error) = build_menu(&handle, state).and_then(|menu| icon.set_menu(Some(menu))) {
+            tracing::warn!(%error, "could not update the menu bar menu");
+        }
+    });
+    if let Err(error) = queued {
+        tracing::warn!(%error, "could not queue the menu bar menu");
     }
 }
 
@@ -392,6 +475,89 @@ mod tests {
             session("b", SessionStatus::NeedsYou),
         ]);
         assert_eq!(needs_you.count(), 1);
+    }
+
+    #[test]
+    fn once_listed_only_waiting_sessions_are_kept() {
+        let mut needs_you = NeedsYou::default();
+        needs_you.changed(&changed(vec![session("a", SessionStatus::Idle)]));
+        needs_you.seed(&[
+            session("b", SessionStatus::NeedsYou),
+            session("c", SessionStatus::Ended),
+        ]);
+        assert_eq!(needs_you.sessions.len(), 1);
+        // A thousand sessions that come and go leave nothing behind.
+        for n in 0..1000 {
+            let id = format!("s{n}");
+            needs_you.changed(&changed(vec![session(&id, SessionStatus::NeedsYou)]));
+            needs_you.changed(&changed(vec![session(&id, SessionStatus::Idle)]));
+        }
+        needs_you.removed(&[key("b")]);
+        assert_eq!(needs_you.count(), 0);
+        assert!(needs_you.sessions.is_empty());
+    }
+
+    #[test]
+    fn an_unchanged_count_is_not_sent_again() {
+        let tray = Tray::default();
+        let wait = |id: &'static str| {
+            move |needs_you: &mut NeedsYou| {
+                needs_you.changed(&changed(vec![session(id, SessionStatus::NeedsYou)]));
+            }
+        };
+
+        assert_eq!(tray.next_count(wait("a")), Some(1));
+        // The same session again, or one that does not count: nothing to send.
+        assert_eq!(tray.next_count(wait("a")), None);
+        assert_eq!(
+            tray.next_count(
+                |needs_you| needs_you.changed(&changed(vec![session("b", SessionStatus::Idle)]))
+            ),
+            None
+        );
+        assert_eq!(tray.next_count(wait("b")), Some(2));
+    }
+
+    #[test]
+    fn nothing_is_sent_once_the_app_exits() {
+        let tray = Tray::default();
+        assert!(tray.next_connection(ConnectionState::NotConnected));
+        assert!(!tray.next_connection(ConnectionState::NotConnected));
+        tray.stopped.store(true, Ordering::Release);
+
+        assert_eq!(
+            tray.next_count(|needs_you| needs_you
+                .changed(&changed(vec![session("a", SessionStatus::NeedsYou)]))),
+            None
+        );
+        assert!(!tray.next_connection(ConnectionState::Connected));
+    }
+
+    #[test]
+    fn each_menu_item_id_reads_back_as_its_entry() {
+        let mut seen: Vec<(&str, Entry)> = Vec::new();
+        for state in [
+            ConnectionState::NotConnected,
+            ConnectionState::Connected,
+            ConnectionState::NeedsRepair,
+            ConnectionState::Error,
+        ] {
+            for entry in entries(state) {
+                let Some(id) = id_for(entry) else {
+                    assert_eq!(entry, Entry::Separator);
+                    continue;
+                };
+                assert_eq!(entry_for(id), Some(entry), "{id}");
+                // One id per entry.
+                match seen.iter().find(|(seen_id, _)| *seen_id == id) {
+                    Some(&(_, seen_entry)) => assert_eq!(seen_entry, entry, "{id}"),
+                    None => seen.push((id, entry)),
+                }
+            }
+        }
+        assert_eq!(seen.len(), 4);
+        // Another menu's items are not this menu's.
+        assert_eq!(entry_for("connect-claude-code"), None);
     }
 
     #[test]

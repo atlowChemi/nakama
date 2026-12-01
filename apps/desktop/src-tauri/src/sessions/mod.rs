@@ -1028,12 +1028,25 @@ impl SessionReader {
     /// Every session, most recently active first. Summaries are built after the store's lock is
     /// released, and each worktree's branch is queued for a re-read: a branch switched in an idle
     /// worktree shows in a later `sessions_changed`.
-    pub(crate) async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
+    async fn list(&self) -> Result<Vec<SessionSummary>, SessionsError> {
         let states = self.states().await?;
         // Reported before any folder is queued, so the change events index these sessions before
         // a folder's answer can arrive, and send them again when it does.
         self.report_seen(states.clone());
         refresh_worktrees(&states, &self.places);
+        let ignore = self.ignore.matcher();
+        Ok(states
+            .iter()
+            .filter_map(|state| SessionSummary::visible(state, &self.places, &ignore))
+            .collect())
+    }
+
+    /// Every visible session, most recently active first, as far as the folders have resolved, for
+    /// readers inside the app (the menu bar count). Unlike [`Self::list`], it does not hand the
+    /// sessions to the change events or queue their worktrees for a re-read; like any summary, it
+    /// asks once about a folder never looked at.
+    pub async fn visible_summaries(&self) -> Result<Vec<SessionSummary>, SessionsError> {
+        let states = self.states().await?;
         let ignore = self.ignore.matcher();
         Ok(states
             .iter()

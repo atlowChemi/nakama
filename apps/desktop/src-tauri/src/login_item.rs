@@ -111,6 +111,15 @@ pub const UNAVAILABLE_NOTE: &str = "Start at login works only in the app bundle.
 pub const APPROVAL_NOTE: &str =
     "Allow Nakama in System Settings › General › Login Items & Extensions.";
 
+/// Whether `bundle_path` (the main bundle's path) is an `.app` bundle. A bare executable's bundle
+/// is the folder it runs from, such as `target/debug`.
+#[must_use]
+pub fn is_app_bundle(bundle_path: &std::path::Path) -> bool {
+    bundle_path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+}
+
 /// The login item, kept in Tauri's state. Holds no service outside an `.app` bundle.
 #[derive(Clone)]
 pub struct LoginItem(Option<Arc<dyn Service>>);
@@ -364,6 +373,22 @@ mod tests {
 
     fn state(status: ServiceStatus) -> LoginItemState {
         LoginItem::with(Fake::new(status)).status().state
+    }
+
+    #[test]
+    fn only_an_app_bundle_can_be_a_login_item() {
+        use std::path::Path;
+
+        assert!(is_app_bundle(Path::new("/Applications/Nakama.app")));
+        assert!(is_app_bundle(Path::new(
+            "/Users/someone/Applications/Nakama.APP"
+        )));
+        assert!(!is_app_bundle(Path::new("/work/nakama/target/debug")));
+        assert!(!is_app_bundle(Path::new(
+            "/work/nakama/target/debug/nakama-desktop"
+        )));
+        assert!(!is_app_bundle(Path::new("/work/app")));
+        assert!(!is_app_bundle(Path::new("")));
     }
 
     #[test]

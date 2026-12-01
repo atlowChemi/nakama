@@ -1,6 +1,8 @@
 //! The main window and the Dock icon (PRD 06 FR-1, FR-2), as SHL-P1 found them to work.
 //!
-//! - **Close hides.** Closing the window hides it; Nakama keeps running in the menu bar.
+//! - **Close hides.** Closing the window hides it; Nakama keeps running in the menu bar. A full
+//!   screen window leaves full screen first and hides once the animation ends: hidden while full
+//!   screen, it would leave its empty Space behind.
 //! - **The Dock icon follows the window** (Q27's proposal, which follows the design's Icon board):
 //!   the app is a regular app, with a Dock icon and a place in ⌘Tab, while the window is shown,
 //!   and an accessory app, with neither, while it is hidden. It switches with
@@ -15,6 +17,8 @@
 //! - **The window at launch** (Q42's proposal): a login launch shows only the menu bar item; any
 //!   other launch opens the window. A login launch is told apart by its Apple event (`oapp` with
 //!   `prdt` `lgit`); see [`Launch`].
+
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 
@@ -156,22 +160,131 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// What closing a window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Close {
+    /// Let it close: not the main window.
+    Allow,
+    /// Hide it instead.
+    Hide,
+    /// Leave full screen, then hide it once the animation has ended.
+    LeaveFullScreenThenHide,
+}
+
+/// What closing the window `label` does, full screen or not.
+#[must_use]
+pub fn on_close(label: &str, full_screen: bool) -> Close {
+    match (label == MAIN, full_screen) {
+        (false, _) => Close::Allow,
+        (true, false) => Close::Hide,
+        (true, true) => Close::LeaveFullScreenThenHide,
+    }
+}
+
+/// How long to wait for the end of a full screen exit before hiding the window anyway. The
+/// animation takes under a second.
+pub const FULL_SCREEN_EXIT_WAIT: Duration = Duration::from_secs(3);
+
 /// Hides the main window instead of closing it: Nakama keeps running in the menu bar (PRD 06
 /// FR-1). Tauri's window event handler.
 pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
-    if let tauri::WindowEvent::CloseRequested { api, .. } = event
-        && window.label() == MAIN
-    {
-        api.prevent_close();
-        hide(window.app_handle());
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        close_requested(window, || api.prevent_close());
     }
+}
+
+/// A window being closed, as [`close_requested`] needs it: the Tauri window, a fake in tests.
+trait Closing {
+    fn label(&self) -> &str;
+    fn is_full_screen(&self) -> bool;
+    fn hide(&self);
+    fn leave_full_screen_then_hide(&self);
+}
+
+impl<R: Runtime> Closing for tauri::Window<R> {
+    fn label(&self) -> &str {
+        tauri::Window::label(self)
+    }
+
+    fn is_full_screen(&self) -> bool {
+        self.is_fullscreen().unwrap_or(false)
+    }
+
+    fn hide(&self) {
+        hide(self.app_handle());
+    }
+
+    fn leave_full_screen_then_hide(&self) {
+        leave_full_screen_then_hide(self);
+    }
+}
+
+/// Answers a close request: `prevent` keeps the window, which then hides.
+fn close_requested(window: &impl Closing, prevent: impl FnOnce()) {
+    match on_close(window.label(), window.is_full_screen()) {
+        Close::Allow => {}
+        Close::Hide => {
+            prevent();
+            window.hide();
+        }
+        Close::LeaveFullScreenThenHide => {
+            prevent();
+            window.leave_full_screen_then_hide();
+        }
+    }
+}
+
+/// Takes the window out of full screen and hides it when macOS reports the exit has ended, or
+/// after [`FULL_SCREEN_EXIT_WAIT`] if it never does.
+fn leave_full_screen_then_hide<R: Runtime>(window: &tauri::Window<R>) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Hides once: on whichever of the notification and the wait comes first.
+    let hide_once = {
+        let hidden = Arc::new(AtomicBool::new(false));
+        let app = window.app_handle().clone();
+        move || {
+            if !hidden.swap(true, Ordering::AcqRel) {
+                hide(&app);
+            }
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let watched = match (objc2::MainThreadMarker::new(), window.ns_window()) {
+        (Some(main_thread), Ok(ns_window)) => {
+            crate::macos::after_leaving_full_screen(main_thread, ns_window, hide_once.clone());
+            true
+        }
+        _ => false,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let watched = false;
+    if !watched {
+        hide_once();
+        return;
+    }
+    if let Err(error) = window.set_fullscreen(false) {
+        tracing::warn!(%error, "could not leave full screen; hiding the window as it is");
+        hide_once();
+        return;
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FULL_SCREEN_EXIT_WAIT).await;
+        // Does nothing when the notification already hid it.
+        if let Err(error) = app.run_on_main_thread(hide_once) {
+            tracing::warn!(%error, "could not hide the window");
+        }
+    });
 }
 
 /// Opens the window at launch unless this is a login launch (Q42). The window is created hidden
 /// (`tauri.conf.json`), so a login launch never shows it.
 pub fn at_launch<R: Runtime>(app: &AppHandle<R>) {
+    // `setup()` runs on the main thread, the one that handles Apple events.
     #[cfg(target_os = "macos")]
-    let event = crate::macos::launch_event();
+    let event = objc2::MainThreadMarker::new().and_then(crate::macos::launch_event);
     #[cfg(not(target_os = "macos"))]
     let event = None;
     let launch = Launch::from_event(event);
@@ -223,6 +336,55 @@ fn record_launch(event: &str, launch: Launch, shows: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_main_window_hides_it_and_leaves_full_screen_first() {
+        assert_eq!(on_close(MAIN, false), Close::Hide);
+        assert_eq!(on_close(MAIN, true), Close::LeaveFullScreenThenHide);
+        assert_eq!(on_close("popover", false), Close::Allow);
+        assert_eq!(on_close("popover", true), Close::Allow);
+    }
+
+    struct FakeWindow {
+        label: &'static str,
+        full_screen: bool,
+        calls: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl Closing for FakeWindow {
+        fn label(&self) -> &str {
+            self.label
+        }
+        fn is_full_screen(&self) -> bool {
+            self.full_screen
+        }
+        fn hide(&self) {
+            self.calls.borrow_mut().push("hide");
+        }
+        fn leave_full_screen_then_hide(&self) {
+            self.calls.borrow_mut().push("leave full screen, then hide");
+        }
+    }
+
+    fn close(label: &'static str, full_screen: bool) -> Vec<&'static str> {
+        let window = FakeWindow {
+            label,
+            full_screen,
+            calls: std::cell::RefCell::default(),
+        };
+        close_requested(&window, || window.calls.borrow_mut().push("prevent"));
+        window.calls.into_inner()
+    }
+
+    #[test]
+    fn a_close_request_is_prevented_and_the_window_hides() {
+        assert_eq!(close(MAIN, false), ["prevent", "hide"]);
+        assert_eq!(
+            close(MAIN, true),
+            ["prevent", "leave full screen, then hide"]
+        );
+        assert!(close("popover", false).is_empty());
+    }
 
     fn event(id: [u8; 4], reason: Option<[u8; 4]>) -> LaunchEvent {
         LaunchEvent {

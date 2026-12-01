@@ -9,8 +9,8 @@
 //! [`ConnectionMenuPicked`] to the webview, which opens the review (Connect) or the confirmation
 //! (Disconnect); nothing is written from the menu itself.
 //!
-//! The menu bar item's menu (SHL-3, `crate::tray`) shows the same items with the same ids, so the
-//! handler here answers both; they go with this module.
+//! The menu bar item's menu (SHL-3, `crate::tray`) shows the same items under its own ids and
+//! answers them with [`pick`]; they go with this module.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -23,12 +23,22 @@ use super::{ConnectionMenuPicked, ConnectionState, ReviewAction};
 const CONNECT_ID: &str = "connect-claude-code";
 const DISCONNECT_ID: &str = "disconnect-claude-code";
 
-/// The menu item id for `action`, in the app menu and the menu bar item's menu alike.
+/// The app menu's item id for `action`.
 #[must_use]
 pub fn id_for(action: ReviewAction) -> &'static str {
     match action {
         ReviewAction::Connect => CONNECT_ID,
         ReviewAction::Disconnect => DISCONNECT_ID,
+    }
+}
+
+/// The action a clicked app menu item `id` stands for; `None` for another item.
+#[must_use]
+pub fn action_for(id: &str) -> Option<ReviewAction> {
+    match id {
+        CONNECT_ID => Some(ReviewAction::Connect),
+        DISCONNECT_ID => Some(ReviewAction::Disconnect),
+        _ => None,
     }
 }
 
@@ -111,8 +121,20 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
     let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() else {
         return Ok(());
     };
-    let connect = MenuItem::with_id(app, CONNECT_ID, "Connect Claude Code…", true, None::<&str>)?;
-    let disconnect = MenuItem::with_id(app, DISCONNECT_ID, DISCONNECT_TEXT, true, None::<&str>)?;
+    let connect = MenuItem::with_id(
+        app,
+        id_for(ReviewAction::Connect),
+        "Connect Claude Code…",
+        true,
+        None::<&str>,
+    )?;
+    let disconnect = MenuItem::with_id(
+        app,
+        id_for(ReviewAction::Disconnect),
+        DISCONNECT_TEXT,
+        true,
+        None::<&str>,
+    )?;
     app_menu.insert(&PredefinedMenuItem::separator(app)?, POSITION)?;
     let connection_menu = ConnectionMenu {
         app_menu,
@@ -143,11 +165,13 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) {
     reason = "Tauri hands menu handlers an owned event"
 )]
 fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
-    let action = match event.id().as_ref() {
-        CONNECT_ID => ReviewAction::Connect,
-        DISCONNECT_ID => ReviewAction::Disconnect,
-        _ => return,
-    };
+    if let Some(action) = action_for(event.id().as_ref()) {
+        pick(app, action);
+    }
+}
+
+/// Answers a Connect or Disconnect item, from either menu: opens the window and tells the webview.
+pub fn pick<R: Runtime>(app: &AppHandle<R>, action: ReviewAction) {
     crate::window::open(app);
     if let Err(error) = (ConnectionMenuPicked { action }).emit(app) {
         tracing::warn!(%error, "could not send connection_menu_picked to the webview");
@@ -157,6 +181,26 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_item_id_reads_back_as_its_action() {
+        for action in [ReviewAction::Connect, ReviewAction::Disconnect] {
+            assert_eq!(action_for(id_for(action)), Some(action));
+        }
+        assert_ne!(
+            id_for(ReviewAction::Connect),
+            id_for(ReviewAction::Disconnect)
+        );
+        assert_eq!(action_for("tray-open"), None);
+        assert_eq!(
+            text_for(ReviewAction::Disconnect, ConnectionState::Connected),
+            "Disconnect Claude Code…"
+        );
+        assert_eq!(
+            text_for(ReviewAction::Connect, ConnectionState::NeedsRepair),
+            "Review Claude Code Connection…"
+        );
+    }
 
     #[test]
     fn shows_connect_until_something_is_installed_and_both_when_it_needs_attention() {

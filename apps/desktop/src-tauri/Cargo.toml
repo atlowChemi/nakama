@@ -39,8 +39,10 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 
 # The AppKit, Foundation and ServiceManagement calls Tauri does not wrap (src/macos.rs): the login
-# item (`SMAppService`) and the launch Apple event (`objc2-core-services` for its four-character codes).
+# item (`SMAppService`), the launch Apple event (`objc2-core-services` for its four-character
+# codes), and the end of a full screen exit (a notification observer, a `block2` block).
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", features = ["objc2-core-services"] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = [

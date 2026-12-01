@@ -137,16 +137,16 @@ pub fn run() {
                 let (on_change, on_removed) = sessions::changes(
                     &reader,
                     move |changed: sessions::SessionsChanged| {
-                        tray::sessions_changed(&handle, &changed);
                         if let Err(error) = changed.emit(&handle) {
                             tracing::warn!(%error, "could not send sessions_changed to the webview");
                         }
+                        tray::sessions_changed(&handle, &changed);
                     },
                     move |removed: sessions::SessionsRemoved| {
-                        tray::sessions_removed(&removed_handle, &removed.sessions);
                         if let Err(error) = removed.emit(&removed_handle) {
                             tracing::warn!(%error, "could not send sessions_removed to the webview");
                         }
+                        tray::sessions_removed(&removed_handle, &removed.sessions);
                     },
                 );
                 tray::count_from(app.handle(), reader.clone());
@@ -177,7 +177,7 @@ pub fn run() {
     clippy::needless_pass_by_value,
     reason = "Tauri hands the run loop's handler an owned event"
 )]
-fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunEvent) {
     // A Dock click, or launching Nakama again while it runs (Q42).
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen { .. } = event {
@@ -185,6 +185,9 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     }
     // ⌘Q, the Dock's Quit, logout and the menu bar's Quit all end here (Q41).
     if let tauri::RunEvent::Exit = event {
+        // First: the main thread now waits for the change task below, so nothing may queue work
+        // for it from there (`tray.rs`).
+        tray::stop(app);
         // Commit every batch already received before the process ends.
         if let Some(ingest) = app.try_state::<ingest::Running>() {
             ingest.stop();
@@ -207,6 +210,19 @@ mod tests {
     use specta_typescript::Typescript;
 
     use super::*;
+
+    /// `Exit` stops the menu bar updates before it waits for the change task; other events do
+    /// not. (`Reopen` cannot be built outside Tauri: it is `non_exhaustive`.)
+    #[test]
+    fn exit_stops_the_menu_bar_updates_first() {
+        let app = tauri::test::mock_app();
+        tray::manage_for_test(app.handle());
+
+        on_run_event(app.handle(), tauri::RunEvent::Ready);
+        assert!(!tray::is_stopped(app.handle()));
+        on_run_event(app.handle(), tauri::RunEvent::Exit);
+        assert!(tray::is_stopped(app.handle()));
+    }
 
     /// Where the generated TypeScript bindings live, relative to this crate's manifest.
     const BINDINGS_PATH: &str = "../src/bindings.ts";
