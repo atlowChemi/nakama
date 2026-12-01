@@ -66,7 +66,9 @@ pub(super) const MAX_AGENTS: usize = 256;
 pub(super) const MAX_AGENT_CALLS: usize = 256;
 
 /// How many main-agent turn starts and ends are kept, newest first: to tell whether a
-/// sub-agent's wait was asked inside a turn.
+/// sub-agent's wait was asked inside a turn. Each kept sub-agent request records its own nearest
+/// ones as they arrive ([`Asked::turn_before`]), so trimming never changes it; only a request
+/// that arrives after this many newer turn starts and ends is judged without the trimmed ones.
 pub(super) const MAX_TURNS: usize = 32;
 
 /// How many settled MCP dialogs are kept, newest first.
@@ -80,6 +82,27 @@ pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 pub(super) struct Asked {
     pub(super) key: OrderKey,
     pub(super) body: AttentionRequested,
+    /// For a sub-agent's request: the nearest main-agent turn start (`true`) or end before it,
+    /// and after it, of every one seen while it was kept. Recorded here, not looked up in
+    /// [`Marks`]'s turns, which keep only the newest few: a request can stay kept for many turns,
+    /// and its turns must not change once trimmed there ([`Marks::interrupted_in_turn`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_before: Option<(OrderKey, bool)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_after: Option<(OrderKey, bool)>,
+}
+
+impl Asked {
+    /// Records a main-agent turn start or end, if it is nearer to this request than the ones
+    /// recorded.
+    fn see_turn(&mut self, edge: (OrderKey, bool)) {
+        if edge.0 < self.key && self.turn_before.is_none_or(|before| edge > before) {
+            self.turn_before = Some(edge);
+        }
+        if edge.0 > self.key && self.turn_after.is_none_or(|after| edge < after) {
+            self.turn_after = Some(edge);
+        }
+    }
 }
 
 /// What ties a tool call to a request that cannot name it: the values the `tool.started` (or an
@@ -419,7 +442,11 @@ impl Marks {
             Some(agent) => {
                 let marks = self.agents.get(agent);
                 newer(marks.and_then(|marks| marks.stopped))
-                    || self.interrupted_in_turn(group.newest)
+                    || group
+                        .members
+                        .iter()
+                        .max_by_key(|member| member.key)
+                        .is_some_and(|newest| Self::interrupted_in_turn(newest))
                     || match group.wait {
                         // A sub-agent asks one call at a time: another of its calls starting
                         // means this one was answered.
@@ -437,18 +464,21 @@ impl Marks {
         }
     }
 
-    /// Whether a sub-agent's wait asked at `at` was asked inside a main-agent turn that the next
+    /// Whether a sub-agent's request was asked inside a main-agent turn that the next
     /// prompt interrupted, with no turn end between: a foreground sub-agent blocks its turn, so
     /// Esc at its prompt ends it with no hook. A wait asked after the turn ended (a background
     /// sub-agent, Q48), or followed by a turn end, stays open.
-    fn interrupted_in_turn(&self, at: OrderKey) -> bool {
-        let before = self.turns.iter().rev().find(|(key, _)| *key < at);
-        let after = self.turns.iter().find(|(key, _)| *key > at);
-        matches!(before, Some((_, true))) && matches!(after, Some((_, true)))
+    fn interrupted_in_turn(asked: &Asked) -> bool {
+        matches!(asked.turn_before, Some((_, true))) && matches!(asked.turn_after, Some((_, true)))
     }
 
     /// Records a main-agent turn start (`starts`) or end, keeping the newest [`MAX_TURNS`].
     pub(super) fn turn_edge(&mut self, starts: bool, at: OrderKey) {
+        for asked in &mut self.asked {
+            if asked.body.agent_id.is_some() && !asked.body.reminder {
+                asked.see_turn((at, starts));
+            }
+        }
         if let Err(index) = self.turns.binary_search(&(at, starts)) {
             self.turns.insert(index, (at, starts));
         }
@@ -465,10 +495,17 @@ impl Marks {
 
     /// Records a request, unless the same one is already kept.
     pub(super) fn ask(&mut self, body: &AttentionRequested, at: OrderKey) {
-        let asked = Asked {
+        let mut asked = Asked {
             key: at,
             body: body.clone(),
+            turn_before: None,
+            turn_after: None,
         };
+        if body.agent_id.is_some() && !body.reminder {
+            for edge in &self.turns {
+                asked.see_turn(*edge);
+            }
+        }
         // Ordered by key, then by what tells two requests in the same microsecond apart, so the
         // order does not depend on the order they arrived in.
         if let Err(index) = self

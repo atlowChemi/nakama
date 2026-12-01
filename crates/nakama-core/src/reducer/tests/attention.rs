@@ -742,3 +742,65 @@ fn agents_that_still_ask_are_kept_in_any_arrival_order() {
     rotated.rotate_left(13);
     assert_eq!(stored(&rotated), in_order);
 }
+
+#[test]
+fn an_interrupted_foreground_wait_stays_closed_however_many_turns_follow() {
+    // Esc at a foreground sub-agent's prompt, then many more turns: the main agent keeps only
+    // its newest turns, but the closed wait never reopens. No `SubagentStop` settles it.
+    let mut events = vec![
+        at(10, prompt()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(50, prompt()),
+        at(60, turn_finished()),
+    ];
+    for turn in 1..=40u64 {
+        events.push(at(100 * turn, prompt()));
+        events.push(at(100 * turn + 50, turn_finished()));
+    }
+    let in_order = run(&events);
+    assert_eq!(in_order.status(), Status::Idle);
+    assert!(in_order.attentions().is_empty());
+
+    // The same in other arrival orders, since the request records its own turns: the first few
+    // turns shuffled with the request, and the later ones shuffled after them. (A request that
+    // arrives after more than `MAX_TURNS` newer turn starts and ends is judged without them.)
+    let stored = |state: &SessionState| {
+        let mut value = serde_json::to_value(state).unwrap();
+        value["status_since"] = serde_json::Value::Null;
+        value
+    };
+    let mut seed = 0x9E37_79B9_u64;
+    for _ in 0..50 {
+        let mut shuffled = events.clone();
+        for range in [0..12, 12..shuffled.len()] {
+            let part = &mut shuffled[range];
+            for i in (1..part.len()).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                part.swap(i, usize::try_from(seed % (i as u64 + 1)).unwrap());
+            }
+        }
+        let state = run(&shuffled);
+        assert_eq!(state.status(), Status::Idle);
+        assert_eq!(stored(&state), stored(&in_order));
+    }
+}
+
+#[test]
+fn of_the_calls_after_a_request_the_first_is_its_call() {
+    // Stamped before its own `PreToolUse`; an identical call starts later still.
+    let events = [
+        at(10, prompt()),
+        at(30, asks(None, DIGEST)),
+        at(40, started("b", None, DIGEST)),
+        at(50, started("c", None, DIGEST)),
+    ];
+    in_every_order(
+        "first later",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("b"), None, 30)],
+    );
+}
