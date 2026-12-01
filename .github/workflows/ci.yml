@@ -44,8 +44,24 @@ jobs:
             cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             cargo-target-${{ runner.os }}-${{ runner.arch }}-
 
-      # One pnpm pipeline: lint, format, type check and tests as a parallel task graph (Cargo tasks
-      # one at a time). It keeps going after a failure, so a run reports every failing task.
+      # Playwright's WebKit for the story tests (`test:stories`, SHL-8), cached by Playwright's
+      # version: `install:webkit` downloads it only when the cache has none for that version.
+      - name: Read the Playwright version
+        id: playwright
+        run: echo "version=$(pnpm --filter @nakama/desktop exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright's WebKit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright's WebKit
+        run: pnpm install:webkit
+
+      # One pnpm pipeline: lint, format, type check and tests (the story tests in WebKit among them)
+      # as a parallel task graph (Cargo tasks one at a time). It keeps going after a failure, so a
+      # run reports every failing task.
       - name: Verify
         run: pnpm verify
 

@@ -11,5 +11,5 @@
       "options": { "dataAttributes": ["data-*"] }
     }
   ],
-  "include": ["src/**/*.ts", "src/**/*.vue"]
+  "include": ["src/**/*.ts", "src/**/*.vue", ".storybook/preview.ts"]
 }

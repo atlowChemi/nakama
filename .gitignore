@@ -22,3 +22,7 @@ playwright-report/
 
 # pnpm writes a managed Cargo config into nested Cargo projects
 docs/probes/scripts/*/.cargo/
+
+# Storybook
+storybook-static/
+*storybook.log

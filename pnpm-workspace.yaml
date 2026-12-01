@@ -43,6 +43,8 @@ tasks:
   test:rust:
     outputs: []
     concurrencyGroup: cargo
+  test:stories:
+    outputs: []
 
 # Cargo tasks share `target/`, so running two at once only makes them wait on Cargo's lock.
 concurrencyGroups:
@@ -51,5 +53,10 @@ concurrencyGroups:
 pipelines:
   lint: [lint:js, lint:rust]
   format: [format:js, format:rust]
-  test: [test:js, test:rust]
-  verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:rust]
+  test: [test:js, test:stories, test:rust]
+  verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:stories, test:rust]
+
+# Storybook brings esbuild; its install script only checks the binary its platform package already
+# ships, so it stays off.
+allowBuilds:
+  esbuild: false

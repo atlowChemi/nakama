@@ -1,7 +1,8 @@
 // @vitest-environment node
 // PRD 06 AC-8: each status has its own dot shape, distinct with color taken away (grayscale).
-// The shapes live in StatusDot.vue's scoped styles; this reads them from source, because Vitest
-// stubs component CSS and happy-dom lays nothing out.
+// StatusDot.webkit.test.ts compares the shapes' screenshots in real WebKit; this reads the dot's
+// scoped styles from source for the rules around them (currentColor only, reduced motion, tones),
+// because Vitest stubs component CSS and happy-dom lays nothing out.
 import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
@@ -67,11 +68,6 @@ function shapeDeclarations(shape: string): string[] {
     );
 }
 
-/** Takes color away: every color a shape could use becomes one gray. */
-function grayscale(declaration: string): string {
-  return declaration.replaceAll(/var\(--color-[\w-]+\)|#[0-9a-f]{3,8}\b|rgba?\([^)]*\)/gi, 'gray');
-}
-
 const shapes = Object.values(STATUS_APPEARANCE).map((appearance) => appearance.shape);
 
 describe('status dot shapes', () => {
@@ -85,48 +81,6 @@ describe('status dot shapes', () => {
         expect(`${shape}: ${declaration}`).not.toMatch(/--color-|#[0-9a-f]{3,8}\b|rgba?\(/i);
       }
     }
-  });
-
-  it('differ from each other in grayscale', () => {
-    const signatures = Object.fromEntries(
-      Object.entries(STATUS_APPEARANCE).map(([status, { shape }]) => [
-        status,
-        shapeDeclarations(shape).map(grayscale),
-      ]),
-    );
-    const unstyled = Object.keys(signatures).filter((status) => signatures[status]!.length === 0);
-    expect(unstyled).toEqual([]);
-    const distinct = new Set(Object.values(signatures).map((signature) => signature.join('; ')));
-    expect(distinct.size).toBe(shapes.length);
-
-    expect(signatures).toMatchInlineSnapshot(`
-      {
-        "ended": [
-          "& height: 2px",
-          "& border-radius: 1px",
-          "& background: currentColor",
-        ],
-        "idle": [
-          "& border: 1.5px solid currentColor",
-        ],
-        "needs_you": [
-          "& background: currentColor",
-        ],
-        "unread": [
-          "& border: 1.5px solid currentColor",
-          "::after position: absolute",
-          "::after inset: 1px",
-          "::after border-radius: inherit",
-          "::after background: currentColor",
-          "::after content: ''",
-        ],
-        "working": [
-          "& border: 2px solid currentColor",
-          "& border-right-color: transparent",
-          "& animation: dot-spin 0.9s linear infinite",
-        ],
-      }
-    `);
   });
 
   it('stop the Working spinner when the Mac asks for reduced motion', () => {

@@ -57,20 +57,23 @@ reasoning, in a pull request of its own.
 
 pnpm is the single entry point for both JavaScript and Rust.
 
-| Task           | Command           | Runs                                                       |
-| -------------- | ----------------- | ---------------------------------------------------------- |
-| Install        | `pnpm install`    | JS packages, the pinned Rust toolchain and crates          |
-| Verify         | `pnpm verify`     | Everything CI runs: lint, format, type check, tests        |
-| Lint           | `pnpm lint`       | oxlint, type-aware and type-checking `.ts`, and clippy     |
-| Fix lint       | `pnpm lint:fix`   | oxlint and clippy fixes                                    |
-| Format         | `pnpm format`     | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
-| Fix formatting | `pnpm format:fix` | oxfmt and rustfmt, write                                   |
-| Type check     | `pnpm check`      | tsrs over the whole app, `.vue` and `.ts`                  |
-| Test           | `pnpm test`       | `cargo test`, and one `vitest run` over every package      |
-| Run the app    | `pnpm dev`        | The Tauri app with hot reload (`pnpm tauri dev`)           |
-| Build the app  | `pnpm build`      | A release `.app` and `.dmg` for Apple Silicon              |
-| Tauri CLI      | `pnpm tauri …`    | Any Tauri CLI command, run in `apps/desktop`               |
-| Generate types | `pnpm codegen`    | JSON Schema, TypeScript types and Tauri bindings from Rust |
+| Task           | Command               | Runs                                                       |
+| -------------- | --------------------- | ---------------------------------------------------------- |
+| Install        | `pnpm install`        | JS packages, the pinned Rust toolchain and crates          |
+| Verify         | `pnpm verify`         | Everything CI runs: lint, format, type check, tests        |
+| Lint           | `pnpm lint`           | oxlint, type-aware and type-checking `.ts`, and clippy     |
+| Fix lint       | `pnpm lint:fix`       | oxlint and clippy fixes                                    |
+| Format         | `pnpm format`         | oxfmt (code, Markdown, JSON, YAML) and rustfmt, check only |
+| Fix formatting | `pnpm format:fix`     | oxfmt and rustfmt, write                                   |
+| Type check     | `pnpm check`          | tsrs over the whole app, `.vue` and `.ts`                  |
+| Test           | `pnpm test`           | `cargo test`, `vitest run` and the story tests in WebKit   |
+| Story tests    | `pnpm test:stories`   | Every Storybook story as a test in WebKit, both themes     |
+| Storybook      | `pnpm storybook`      | The component workbench at http://localhost:6006           |
+| Install WebKit | `pnpm install:webkit` | Playwright's WebKit, once, for the story tests             |
+| Run the app    | `pnpm dev`            | The Tauri app with hot reload (`pnpm tauri dev`)           |
+| Build the app  | `pnpm build`          | A release `.app` and `.dmg` for Apple Silicon              |
+| Tauri CLI      | `pnpm tauri …`        | Any Tauri CLI command, run in `apps/desktop`               |
+| Generate types | `pnpm codegen`        | JSON Schema, TypeScript types and Tauri bindings from Rust |
 
 `verify`, `lint`, `format` and `test` are [pnpm pipelines](https://pnpm.io/cli/pipeline) defined in
 `pnpm-workspace.yaml`: their tasks (`lint:js`, `lint:rust`, …) run in parallel, Cargo tasks one at a
@@ -108,6 +111,30 @@ gets `TSRS_LINT_RUN_EXTERNAL_CODE=1` and runs the type-aware rules, such as `no-
 Without it, every file shows only a `tsconfig-error` about `--runExternalCode`. The language server
 reports lint rules, not type errors; run `pnpm check` or `pnpm lint` for those. Other editors can run
 `scripts/oxlint --lsp` the same way.
+
+### Components and stories
+
+Every component ships with a story: a `*.stories.ts` file next to it, in Storybook's CSF format,
+written in TypeScript with Vue's `h()` (no template strings), so `pnpm lint` and `pnpm check`
+type-check it. Cover each state the component can be in, using made-up fixtures only. `pnpm storybook`
+serves the workbench at http://localhost:6006, with a toolbar switch between the light and dark
+themes (the app's own `data-theme`).
+
+`pnpm test:stories` runs every story as a test in Playwright's WebKit, the engine behind the app's
+WKWebView, once per theme ([Vitest browser mode](https://vitest.dev/guide/browser/) through
+`@storybook/addon-vitest`, configured in `apps/desktop/vitest.stories.config.ts`). It is part of
+`pnpm test` and `pnpm verify`. A story fails when:
+
+- it throws while rendering, or its `play` function fails;
+- axe finds a violation (`@storybook/addon-a11y` with `a11y.test: 'error'`, `region` on: every
+  story renders inside a `<main>`, as screens do, unless it brings its own landmarks);
+- a layout check in its `play` function fails. `apps/desktop/src/test-utils/layout.ts` has the ones
+  happy-dom cannot do: overlapping boxes checked in every frame of a change, rows that must not
+  move, and hit areas of at least 44 px measured with `elementFromPoint` (Q31).
+
+Checks that need a real browser but are not stories (screenshots, for example) go in
+`*.webkit.test.ts` files, which `pnpm test:stories` runs and `pnpm test:js` skips. Install WebKit
+once with `pnpm install:webkit`; CI caches it.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see
