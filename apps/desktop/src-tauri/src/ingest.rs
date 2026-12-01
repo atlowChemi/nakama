@@ -10,7 +10,6 @@ use std::sync::Mutex;
 
 use nakama_core::ingest::{IngestConfig, IngestError, IngestServer, IngestStats};
 use nakama_core::reducer::SessionState;
-use nakama_core::retention::RetentionConfig;
 use nakama_schema::SessionKey;
 use tauri::async_runtime::{self, JoinHandle};
 use tokio::sync::oneshot;
@@ -57,7 +56,7 @@ fn config_from(env: impl Fn(&str) -> Option<OsString>) -> Option<IngestConfig> {
                 socket_path.or_else(nakama_core::ingest::default_socket_path)?,
                 database_path.or_else(nakama_core::store::default_path)?,
             );
-            config.retention = Some(RetentionConfig::default());
+            config.retention = Some(nakama_core::retention::RetentionConfig::default());
             return Some(config);
         }
     }
@@ -157,6 +156,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::Path;
 
+    use nakama_core::retention::RetentionConfig;
     use nakama_core::store::Store;
     use nakama_schema::framing::encode_batch;
     use nakama_schema::{
