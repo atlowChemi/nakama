@@ -6,6 +6,7 @@ import { createMemoryHistory } from 'vue-router';
 
 import { createAppRouter } from '../src/shell/router';
 import { applyTheme, type Theme } from '../src/styles/theme';
+import { hitAreaProblems, settled } from '../src/test-utils/layout';
 
 // The app's routes, in memory: the sidebar and the session rows link through them.
 setup((app) => {
@@ -32,8 +33,38 @@ const withFrame: Decorator = (story, { globals, parameters }) => {
   });
 };
 
+/**
+ * What a story says about hit areas (`parameters.hitAreas`): `false` skips the check (a story with
+ * nothing to click, or one that cannot settle, such as a screen that never stops loading), and
+ * `{ exempt: [...] }` names controls known to miss 44 px, each with the issue tracking its fix.
+ */
+function exemptions(value: unknown): readonly string[] | null {
+  if (value === false) return null;
+  if (typeof value === 'object' && value !== null && 'exempt' in value) {
+    const { exempt } = value;
+    if (Array.isArray(exempt) && exempt.every((item) => typeof item === 'string')) return exempt;
+    throw new TypeError('parameters.hitAreas.exempt must be a list of selectors');
+  }
+  return [];
+}
+
+/**
+ * After every story and its play function: Q31's hit areas (see `hitAreaProblems`), on whatever
+ * the story ends up showing. Part of `pnpm test:stories`, and of the Interactions panel.
+ */
+const checkHitAreas: NonNullable<Preview['afterEach']> = async ({ canvasElement, parameters }) => {
+  const exempt = exemptions(parameters['hitAreas']);
+  if (exempt === null) return;
+  await settled();
+  const problems = hitAreaProblems(canvasElement, exempt);
+  if (problems.length > 0) {
+    throw new Error(`Hit areas (Q31):\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
+  }
+};
+
 const preview: Preview = {
   decorators: [withFrame],
+  afterEach: [checkHitAreas],
   globalTypes: {
     theme: {
       description: 'The app theme',

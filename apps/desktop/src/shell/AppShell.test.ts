@@ -14,7 +14,7 @@ import { connectReview, status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
 import { setTheme } from '../styles/theme';
 import { mountApp } from '../test-utils/app';
-import { axeViolations } from '../test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations } from '../test-utils/axe';
 import {
   fakeTooltipTimers,
   hover,
@@ -168,6 +168,7 @@ describe('the window shell', () => {
       vi.useRealTimers();
       expect(await axeViolations(document.body)).toEqual([]);
     },
+    AXE_TIMEOUT_MS,
   );
 
   it('moves between screens after Home showed tooltips, and every screen renders', async () => {
@@ -341,7 +342,6 @@ describe('the window shell', () => {
     expect(computeAccessibleName(toggle().element)).toBe('Expand sidebar');
     // Icons only: each link's name is its tooltip, once.
     expect(computeAccessibleName(view.find('[data-test="nav-usage"]').element)).toBe('Usage');
-    expect(await axeViolations(document.body)).toEqual([]);
 
     const restarted = (await restart()).wrapper;
     expect(restarted.find('.sidebar--rail').exists()).toBe(true);
@@ -535,31 +535,8 @@ describe('the window shell', () => {
       vi.useRealTimers();
       expect(await axeViolations(document.body)).toEqual([]);
     },
+    AXE_TIMEOUT_MS,
   );
-
-  it('has no axe violations in each connection state, expanded and as a rail, in both themes', async () => {
-    for (const state of [
-      'connected',
-      'not_connected',
-      'needs_repair',
-      'error',
-      blockedStatus(),
-    ] as const) {
-      mockBackend(state);
-      // oxlint-disable-next-line no-await-in-loop -- one state after the other
-      const { wrapper: view } = await render();
-      // oxlint-disable-next-line no-await-in-loop -- one state after the other
-      expect(await axeViolations(document.body)).toEqual([]);
-      // oxlint-disable-next-line no-await-in-loop -- one state after the other
-      await view.find('[data-test="sidebar-toggle"]').trigger('click');
-      // oxlint-disable-next-line no-await-in-loop -- one state after the other
-      expect(await axeViolations(document.body)).toEqual([]);
-      view.unmount();
-      wrapper = null;
-      clearMocks();
-      localStorage.clear();
-    }
-  });
 
   it('keeps the review open while a confirm runs, even from the sidebar', async () => {
     const pending = Promise.withResolvers<ConfirmOutcome>();

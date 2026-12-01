@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { STORAGE_KEYS } from '../../shell/storage';
 import { setTheme } from '../../styles/theme';
-import { axeViolations, rootElement } from '../../test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '../../test-utils/axe';
 import { chooseAppearance, savedAppearance, systemText } from './appearance';
 import AppearanceSetting from './AppearanceSetting.vue';
 
@@ -34,23 +34,27 @@ describe('appearance', () => {
     expect(systemText('light')).toBe('System follows your Mac, which is in Light mode now.');
   });
 
-  it('offers Light, System and Dark as one radio group', async () => {
-    const wrapper = mount(AppearanceSetting, { attachTo: document.body });
-    const radios = wrapper.findAll('input[type="radio"]');
-    expect(radios.map((radio) => radio.element.parentElement?.textContent.trim())).toEqual([
-      'Light',
-      'System',
-      'Dark',
-    ]);
-    expect(new Set(radios.map((radio) => radio.attributes('name')))).toEqual(
-      new Set(['appearance']),
-    );
-    expect(wrapper.find('[data-test="appearance-follows"]').text()).toMatch(/^System follows/);
+  it(
+    'offers Light, System and Dark as one radio group',
+    async () => {
+      const wrapper = mount(AppearanceSetting, { attachTo: document.body });
+      const radios = wrapper.findAll('input[type="radio"]');
+      expect(radios.map((radio) => radio.element.parentElement?.textContent.trim())).toEqual([
+        'Light',
+        'System',
+        'Dark',
+      ]);
+      expect(new Set(radios.map((radio) => radio.attributes('name')))).toEqual(
+        new Set(['appearance']),
+      );
+      expect(wrapper.find('[data-test="appearance-follows"]').text()).toMatch(/^System follows/);
 
-    await wrapper.find('[data-test="appearance-light"]').setValue(true);
-    expect(document.documentElement.dataset['theme']).toBe('light');
-    expect(localStorage.getItem(STORAGE_KEYS.appearance)).toBe('light');
-    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
-    wrapper.unmount();
-  });
+      await wrapper.find('[data-test="appearance-light"]').setValue(true);
+      expect(document.documentElement.dataset['theme']).toBe('light');
+      expect(localStorage.getItem(STORAGE_KEYS.appearance)).toBe('light');
+      expect(await axeViolations(rootElement(wrapper))).toEqual([]);
+      wrapper.unmount();
+    },
+    AXE_TIMEOUT_MS,
+  );
 });

@@ -1,8 +1,6 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
-import { h } from 'vue';
 
-import { axeViolations, rootElement } from '../../test-utils/axe';
 import { type SessionStatus } from './status';
 import StatusDot from './StatusDot.vue';
 import StatusPill from './StatusPill.vue';
@@ -42,21 +40,6 @@ describe('StatusPill', () => {
     expect(wrapper.text()).toBe('Needs you');
     expect(wrapper.find('.dot').attributes('data-shape')).toBe('solid');
   });
-
-  it('has no axe violations in either theme', async () => {
-    const wrapper = mount(
-      {
-        render: () =>
-          h(
-            'div',
-            CASES.map((props) => h(StatusPill, props)),
-          ),
-      },
-      { attachTo: document.body },
-    );
-
-    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
-  });
 });
 
 describe('StatusDot', () => {
@@ -86,22 +69,5 @@ describe('StatusDot', () => {
     expect(wrapper.attributes('aria-hidden')).toBe('true');
     expect(wrapper.attributes('role')).toBeUndefined();
     expect(wrapper.attributes('aria-label')).toBeUndefined();
-  });
-
-  it('has no axe violations in either theme, labelled or decorative', async () => {
-    const wrapper = mount(
-      {
-        render: () =>
-          h('p', [
-            h(StatusDot, { status: 'working' }),
-            h(StatusDot, { status: 'ended', label: 'Ended an hour ago' }),
-            h(StatusDot, { status: 'idle', decorative: true }),
-            ' Idle',
-          ]),
-      },
-      { attachTo: document.body },
-    );
-
-    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
   });
 });

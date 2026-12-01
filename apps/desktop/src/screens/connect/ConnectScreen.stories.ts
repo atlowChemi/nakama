@@ -3,14 +3,12 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 
 import type { Review } from '../../bindings';
 import { fakeBackend } from '../../test-utils/backend';
-import { smallHitAreas } from '../../test-utils/layout';
 import ConnectScreen from './ConnectScreen.vue';
 import { connectReview, DEV_WARNING, status } from './fixtures';
 
-/** Waits for the review to load, then checks every control's hit area (Q31). */
-async function expectLoadedWithHitAreas(canvas: HTMLElement): Promise<void> {
+/** Waits for the review to load. */
+async function loaded(canvas: HTMLElement): Promise<void> {
   await waitFor(() => expect(canvas.querySelector('[data-test="connect"]')).toBeEnabled());
-  await expect(smallHitAreas(canvas)).toEqual([]);
 }
 
 function review(changes: Partial<Review>): () => Review {
@@ -37,22 +35,40 @@ type Story = StoryObj<typeof meta>;
 /** Two files change: settings.json gains Nakama's hooks, and its guard script is created. */
 export const Default: Story = {
   play: async ({ canvasElement }) => {
-    await expectLoadedWithHitAreas(canvasElement);
+    await loaded(canvasElement);
   },
 };
 
+/** Selects settings.json and waits for its diff, with its unchanged runs folded. */
+async function showSettings(canvas: HTMLElement): Promise<void> {
+  await loaded(canvas);
+  const files = canvas.querySelectorAll<HTMLElement>('[data-test="file"]');
+  const settings = [...files].find((file) => file.textContent?.includes('settings.json'));
+  if (!settings) throw new Error('no settings.json in the review');
+  await userEvent.click(settings);
+  await waitFor(() => expect(canvas.querySelector('[data-test="diff-fold"]')).not.toBeNull());
+}
+
+/** The diff's fold buttons are under 44 px tall (Q31), tracked in #203. */
+const FOLDS_TOO_SMALL = { hitAreas: { exempt: ['.diff-fold'] } };
+
 /** settings.json selected: Nakama's lines among the user's own, unchanged runs folded. */
 export const SettingsFile: Story = {
+  parameters: FOLDS_TOO_SMALL,
   play: async ({ canvasElement }) => {
-    await expectLoadedWithHitAreas(canvasElement);
-    const files = canvasElement.querySelectorAll<HTMLElement>('[data-test="file"]');
-    const settings = [...files].find((file) => file.textContent?.includes('settings.json'));
-    if (!settings) throw new Error('no settings.json in the review');
-    await userEvent.click(settings);
-    await waitFor(() =>
-      expect(canvasElement.querySelector('[data-test="diff-fold"]')).not.toBeNull(),
-    );
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
+    await showSettings(canvasElement);
+  },
+};
+
+/** An unchanged run unfolded. */
+export const SettingsFileUnfolded: Story = {
+  parameters: FOLDS_TOO_SMALL,
+  play: async ({ canvasElement }) => {
+    await showSettings(canvasElement);
+    const fold = canvasElement.querySelector<HTMLElement>('[data-test="diff-fold"] button');
+    if (!fold) throw new Error('no folded run');
+    await userEvent.click(fold);
+    await expect(fold).toHaveAttribute('aria-expanded', 'true');
   },
 };
 
@@ -60,7 +76,7 @@ export const SettingsFile: Story = {
 export const DevelopmentBuild: Story = {
   beforeEach: () => fakeBackend({ review: review({ dev_warning: DEV_WARNING }) }),
   play: async ({ canvasElement }) => {
-    await expectLoadedWithHitAreas(canvasElement);
+    await loaded(canvasElement);
   },
 };
 

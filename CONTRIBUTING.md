@@ -120,21 +120,40 @@ type-check it. Cover each state the component can be in, using made-up fixtures 
 serves the workbench at http://localhost:6006, with a toolbar switch between the light and dark
 themes (the app's own `data-theme`).
 
-`pnpm test:stories` runs every story as a test in Playwright's WebKit, the engine behind the app's
-WKWebView, once per theme ([Vitest browser mode](https://vitest.dev/guide/browser/) through
-`@storybook/addon-vitest`, configured in `apps/desktop/vitest.stories.config.ts`). It is part of
-`pnpm test` and `pnpm verify`. A story fails when:
+`pnpm test:stories` runs every story as a test in Playwright's WebKit, once per theme
+([Vitest browser mode](https://vitest.dev/guide/browser/) through `@storybook/addon-vitest`,
+configured in `apps/desktop/vitest.stories.config.ts`). Playwright's WebKit is the same engine as
+the app's WKWebView but not the same build: Playwright 1.65 ships WebKit 27.2, newer than macOS 15's
+Safari 18 WKWebView, so a feature that only newer WebKit has can pass here and still fail in the
+app. Check `build.target` (`safari18`) and the platform's release notes for anything recent. The
+story tests are part of `pnpm test` and `pnpm verify`, one Vitest run at a time (the `vitest`
+concurrency group in `pnpm-workspace.yaml`). A story fails when:
 
 - it throws while rendering, or its `play` function fails;
 - axe finds a violation (`@storybook/addon-a11y` with `a11y.test: 'error'`, `region` on: every
   story renders inside a `<main>`, as screens do, unless it brings its own landmarks);
+- a control misses Q31 once the story and its `play` function are done (checked after every
+  story in `.storybook/preview.ts`): a hit area under 44 px either way, measured with
+  `elementFromPoint` so padding and `::before` extensions count; a hit area overlapping another's;
+  or a control drawn over another. A control known to be too small is exempted in its story with
+  `parameters: { hitAreas: { exempt: ['<selector>'] } }` and a comment naming its issue; an
+  exemption that no longer matches a too-small control fails, so it is removed with the fix.
+  `hitAreas: false` turns the check off for a story with nothing to settle on;
 - a layout check in its `play` function fails. `apps/desktop/src/test-utils/layout.ts` has the ones
-  happy-dom cannot do: overlapping boxes checked in every frame of a change, rows that must not
-  move, and hit areas of at least 44 px measured with `elementFromPoint` (Q31).
+  happy-dom cannot do, such as overlapping boxes checked in every frame of a change, and rows that
+  must not move.
+
+Stories talk to a faked backend (`src/test-utils/backend.ts`), which throws on any command a
+story did not set up. Components with stories need no happy-dom axe test; keep happy-dom axe
+checks for states no story shows, with `AXE_TIMEOUT_MS`.
 
 Checks that need a real browser but are not stories (screenshots, for example) go in
 `*.webkit.test.ts` files, which `pnpm test:stories` runs and `pnpm test:js` skips. Install WebKit
 once with `pnpm install:webkit`; CI caches it.
+
+Dependencies must have been published at least two weeks before they are added: pnpm enforces it
+(`minimumReleaseAge` in `pnpm-workspace.yaml`). The exclusions there are exact versions that
+predate the setting; drop each once it has aged.
 
 You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
 the Rust version pinned in `rust-toolchain.toml` (see

@@ -4,7 +4,7 @@ import { h } from 'vue';
 
 import { events, type SessionStatus, type SessionSummary } from '../../bindings';
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
-import { eachFrame, outside, overlaps, smallHitAreas } from '../../test-utils/layout';
+import { eachFrame, outside, overlaps } from '../../test-utils/layout';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import HomeScreen from './HomeScreen.vue';
 
@@ -102,7 +102,6 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   play: async ({ canvasElement }) => {
     await expectMasonrySettled(canvasElement, 'first layout');
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
   },
 };
 
@@ -143,7 +142,6 @@ export const Masonry: Story = {
       expect(cards(canvasElement)[0]?.getBoundingClientRect().height).toBeGreaterThan(before),
     );
     await expectMasonrySettled(canvasElement, 'after a card grew');
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
   },
 };
 
@@ -168,7 +166,6 @@ export const WithNotice: Story = {
     await waitFor(() =>
       expect(canvasElement.querySelector('[data-test="home-notice"]')).not.toBeNull(),
     );
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
   },
 };
 
@@ -183,7 +180,6 @@ export const NothingConnected: Story = {
     await waitFor(() =>
       expect(canvasElement.querySelector('[data-test="connect-claude-code"]')).not.toBeNull(),
     );
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
   },
 };
 

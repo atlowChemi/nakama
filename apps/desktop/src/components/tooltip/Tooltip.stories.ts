@@ -54,7 +54,15 @@ function triggerOf(canvas: HTMLElement): HTMLElement {
 function iconButton(tip: TooltipSlotProps) {
   return h(
     'button',
-    { ref: tip.trigger, ...tip.attrs, type: 'button', class: 'btn', 'data-test': 'trigger' },
+    {
+      ref: tip.trigger,
+      ...tip.attrs,
+      type: 'button',
+      class: 'btn',
+      // Square, at least 44 px wide (Q31), like the sidebar's rail icons.
+      style: { minWidth: '44px', padding: '0' },
+      'data-test': 'trigger',
+    },
     [h('span', { 'aria-hidden': 'true' }, '⚙')],
   );
 }
@@ -133,6 +141,38 @@ export const Right: Story = {
     await expect(tip?.getBoundingClientRect().left).toBeGreaterThanOrEqual(
       button.getBoundingClientRect().right,
     );
+  },
+};
+
+/** A text button the tooltip describes (`mode: 'description'`): it adds to the button's name. */
+export const Description: Story = {
+  args: { text: 'Saves a copy first', mode: 'description' },
+  render: (args) => ({
+    setup: () => () =>
+      h('div', { style: { padding: '48px' } }, [
+        h(Tooltip, args, {
+          default: (tip: TooltipSlotProps) =>
+            h(
+              'button',
+              {
+                ref: tip.trigger,
+                ...tip.attrs,
+                type: 'button',
+                class: 'btn',
+                'data-test': 'trigger',
+              },
+              'Save',
+            ),
+        }),
+      ]),
+  }),
+  play: async ({ canvasElement }) => {
+    const button = triggerOf(canvasElement);
+    await userEvent.hover(button);
+    await expectOpenBeside(button, 'Saves a copy first');
+    // Left open, so axe checks the page with it: named "Save", described by the tooltip.
+    await expect(button).toHaveAccessibleName('Save');
+    await expect(button).toHaveAccessibleDescription('Saves a copy first');
   },
 };
 

@@ -2,7 +2,7 @@ import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 
-import { axeViolations, rootElement } from '../../test-utils/axe';
+import { rootElement } from '../../test-utils/axe';
 import RelativeTime from './RelativeTime.vue';
 import { TICK_MS } from './useNow';
 import { useRelativeTime } from './useRelativeTime';
@@ -129,19 +129,5 @@ describe('RelativeTime', () => {
     expect(wrapper.find('span').text()).toBe('2m');
     expect(timeRenders).toBe(2);
     expect(screenRenders).toBe(1);
-  });
-
-  it('has no axe violations in either theme', async () => {
-    // axe schedules its own work on timers.
-    vi.useRealTimers();
-    const wrapper = mount(
-      {
-        render: () =>
-          h('p', ['Updated ', h(RelativeTime, { sinceUs: before(120_000), ago: true })]),
-      },
-      { attachTo: document.body },
-    );
-
-    expect(await axeViolations(rootElement(wrapper))).toEqual([]);
   });
 });

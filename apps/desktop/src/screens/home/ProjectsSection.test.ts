@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { events, type SessionSummary } from '../../bindings';
 import { resetTooltips } from '../../components/tooltip/controller';
 import { SHOW_DELAY_MS } from '../../components/tooltip/useTooltip';
-import { axeViolations, rootElement } from '../../test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '../../test-utils/axe';
 import {
   fakeTooltipTimers,
   hover,
@@ -239,42 +239,46 @@ describe('ProjectsSection', () => {
     expect(cards().map((card) => card.name)).not.toContain('desktop');
   });
 
-  it("labels rows in a repository's worktrees, in the repository's card", async () => {
-    const app = `${HOME}/repos/app`;
-    listed = [
-      summary('main', {
-        ...folder(app),
-        title: 'Main',
-        project: { key: app, path: app, worktree: null },
-      }),
-      summary('wt', {
-        ...folder(`${HOME}/repos/app-feature`),
-        title: 'Feature',
-        project: {
-          key: app,
-          path: app,
-          worktree: { name: 'app-feature', branch: 'feature/login' },
-        },
-      }),
-    ];
-    mockBackend();
-    const view = await render();
+  it(
+    "labels rows in a repository's worktrees, in the repository's card",
+    async () => {
+      const app = `${HOME}/repos/app`;
+      listed = [
+        summary('main', {
+          ...folder(app),
+          title: 'Main',
+          project: { key: app, path: app, worktree: null },
+        }),
+        summary('wt', {
+          ...folder(`${HOME}/repos/app-feature`),
+          title: 'Feature',
+          project: {
+            key: app,
+            path: app,
+            worktree: { name: 'app-feature', branch: 'feature/login' },
+          },
+        }),
+      ];
+      mockBackend();
+      const view = await render();
 
-    const cards = view.findAll('[data-test="project"]');
-    expect(cards.map((card) => card.find('[data-test="project-name"]').text())).toEqual(['app']);
-    const rows = view.findAll('[data-test="session-row"]');
-    const label = (title: string) =>
-      rows
-        .find((row) => row.find('[data-test="session-title"]').text() === title)
-        ?.find('[data-test="session-worktree"]');
-    expect(label('Main')?.exists()).toBe(false);
-    expect(label('Feature')?.find('[aria-hidden="true"]').text()).toBe('feature/login');
-    expect(label('Feature')?.find('.visually-hidden').text()).toBe(
-      'Worktree app-feature, branch feature/login',
-    );
-    vi.useRealTimers();
-    expect(await axeViolations(rootElement(view))).toEqual([]);
-  });
+      const cards = view.findAll('[data-test="project"]');
+      expect(cards.map((card) => card.find('[data-test="project-name"]').text())).toEqual(['app']);
+      const rows = view.findAll('[data-test="session-row"]');
+      const label = (title: string) =>
+        rows
+          .find((row) => row.find('[data-test="session-title"]').text() === title)
+          ?.find('[data-test="session-worktree"]');
+      expect(label('Main')?.exists()).toBe(false);
+      expect(label('Feature')?.find('[aria-hidden="true"]').text()).toBe('feature/login');
+      expect(label('Feature')?.find('.visually-hidden').text()).toBe(
+        'Worktree app-feature, branch feature/login',
+      );
+      vi.useRealTimers();
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    },
+    AXE_TIMEOUT_MS,
+  );
 
   it('adds a new session, and its project, as it arrives', async () => {
     listed = [];
@@ -340,7 +344,6 @@ describe('ProjectsSection', () => {
     expect(view.find('[data-test="projects-grid"]').exists()).toBe(true);
     await attention.find('button').trigger('click');
     expect(view.emitted('connect')).toHaveLength(1);
-    expect(await axeViolations(rootElement(view))).toEqual([]);
 
     await view.setProps({ connection: 'connected' });
     expect(view.find('[data-test="attention"]').exists()).toBe(false);
@@ -455,15 +458,6 @@ describe('ProjectsSection', () => {
     }
   });
 
-  it('has no accessibility violations in either theme', async () => {
-    mockBackend();
-    const view = await render();
-    // axe schedules its work with timers.
-    vi.useRealTimers();
-
-    expect(await axeViolations(rootElement(view))).toEqual([]);
-  });
-
   describe('sessions started from another one', () => {
     const alpha = `${HOME}/work/alpha`;
 
@@ -521,35 +515,43 @@ describe('ProjectsSection', () => {
       expect(titles).toContain('Untitled session');
     });
 
-    it('says how many ended sessions a row leaves out', async () => {
-      listed = [
-        ...linked(),
-        ...Array.from({ length: 5 }, (_, index) =>
-          summary(`ended-${index}`, {
-            ...folder(alpha),
-            status: 'ended',
-            status_since: agoUs(1000 + index),
-            parent: key('lead'),
-          }),
-        ),
-      ];
-      mockBackend();
-      const view = await render();
-      const [alphaCard] = view.findAll('[data-test="project"]');
-      expect(alphaCard?.find('[data-test="session-more"]').text()).toBe('2 more ended');
-      expect(alphaCard?.find('[data-test="session-children"]').findAll('li')).toHaveLength(4);
-      vi.useRealTimers();
-      expect(await axeViolations(rootElement(view))).toEqual([]);
-    });
+    it(
+      'says how many ended sessions a row leaves out',
+      async () => {
+        listed = [
+          ...linked(),
+          ...Array.from({ length: 5 }, (_, index) =>
+            summary(`ended-${index}`, {
+              ...folder(alpha),
+              status: 'ended',
+              status_since: agoUs(1000 + index),
+              parent: key('lead'),
+            }),
+          ),
+        ];
+        mockBackend();
+        const view = await render();
+        const [alphaCard] = view.findAll('[data-test="project"]');
+        expect(alphaCard?.find('[data-test="session-more"]').text()).toBe('2 more ended');
+        expect(alphaCard?.find('[data-test="session-children"]').findAll('li')).toHaveLength(4);
+        vi.useRealTimers();
+        expect(await axeViolations(rootElement(view))).toEqual([]);
+      },
+      AXE_TIMEOUT_MS,
+    );
 
-    it('has no accessibility violations in either theme', async () => {
-      listed = linked();
-      mockBackend();
-      const view = await render();
-      vi.useRealTimers();
+    it(
+      'has no accessibility violations in either theme',
+      async () => {
+        listed = linked();
+        mockBackend();
+        const view = await render();
+        vi.useRealTimers();
 
-      expect(await axeViolations(rootElement(view))).toEqual([]);
-    });
+        expect(await axeViolations(rootElement(view))).toEqual([]);
+      },
+      AXE_TIMEOUT_MS,
+    );
   });
 
   describe('masonry layout', () => {
@@ -776,15 +778,6 @@ describe('ProjectsSection', () => {
       );
       expect([...new Set(projectOfRow)]).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
     });
-
-    it('has no accessibility violations in either theme once laid out', async () => {
-      mockBackend();
-      const view = await render();
-      runFrames();
-      vi.useRealTimers();
-
-      expect(await axeViolations(rootElement(view))).toEqual([]);
-    });
   });
 
   describe('text cut off with an ellipsis', () => {
@@ -894,39 +887,34 @@ describe('ProjectsSection', () => {
       expect(openTooltipText()).toBe(renamed);
     });
 
-    it('names the row once: the tooltips add nothing to its accessible name', async () => {
-      const view = await longRow();
-      const row = rowOf(view);
-      fakeTooltipTimers(NOW_MS);
-      const title = row.find('[data-test="session-title"]').element;
-      setTruncated(title, true);
-      hover(title);
-      expect(openTooltipText()).toBe(longTitle);
+    it(
+      'names the row once: the tooltips add nothing to its accessible name',
+      async () => {
+        const view = await longRow();
+        const row = rowOf(view);
+        fakeTooltipTimers(NOW_MS);
+        const title = row.find('[data-test="session-title"]').element;
+        setTruncated(title, true);
+        hover(title);
+        expect(openTooltipText()).toBe(longTitle);
 
-      axe.setup(document.body);
-      let name: string;
-      try {
-        name = axe.commons.text.accessibleText(row.element);
-      } finally {
-        axe.teardown();
-      }
-      const count = (text: string) => name.split(text).length - 1;
-      expect(count(longTitle)).toBe(1);
-      expect(count(longCommand)).toBe(1);
-      expect(count(`Started from ${parentTitle}`)).toBe(1);
-      vi.useRealTimers();
+        axe.setup(document.body);
+        let name: string;
+        try {
+          name = axe.commons.text.accessibleText(row.element);
+        } finally {
+          axe.teardown();
+        }
+        const count = (text: string) => name.split(text).length - 1;
+        expect(count(longTitle)).toBe(1);
+        expect(count(longCommand)).toBe(1);
+        expect(count(`Started from ${parentTitle}`)).toBe(1);
+        vi.useRealTimers();
 
-      expect(await axeViolations(rootElement(view))).toEqual([]);
-    });
-  });
-
-  it('has no accessibility violations in the empty state', async () => {
-    listed = [];
-    mockBackend();
-    const view = await render();
-    vi.useRealTimers();
-
-    expect(await axeViolations(rootElement(view))).toEqual([]);
+        expect(await axeViolations(rootElement(view))).toEqual([]);
+      },
+      AXE_TIMEOUT_MS,
+    );
   });
 
   describe('ended sessions leaving Home after an hour (HOM-7)', () => {

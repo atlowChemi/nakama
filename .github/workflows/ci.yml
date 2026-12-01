@@ -45,16 +45,19 @@ jobs:
             cargo-target-${{ runner.os }}-${{ runner.arch }}-
 
       # Playwright's WebKit for the story tests (`test:stories`, SHL-8), cached by Playwright's
-      # version: `install:webkit` downloads it only when the cache has none for that version.
-      - name: Read the Playwright version
+      # version and the macOS version (Playwright builds WebKit per macOS release):
+      # `install:webkit` downloads it only when the cache has none for both.
+      - name: Read the Playwright and macOS versions
         id: playwright
-        run: echo "version=$(pnpm --filter @nakama/desktop exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(pnpm --filter @nakama/desktop exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          echo "macos=$(sw_vers -productVersion)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright's WebKit
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/ms-playwright
-          key: playwright-webkit-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+          key: playwright-webkit-${{ runner.os }}-${{ steps.playwright.outputs.macos }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright's WebKit
         run: pnpm install:webkit

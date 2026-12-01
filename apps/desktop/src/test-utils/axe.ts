@@ -3,6 +3,13 @@ import axe from 'axe-core';
 export type Theme = 'light' | 'dark';
 
 /**
+ * A timeout for a test that runs axe: two full runs (both themes) under happy-dom take seconds on a
+ * busy CI runner, past Vitest's 5 s default. Components and screens with stories get axe in real
+ * WebKit from `pnpm test:stories` instead; this is for the states no story shows.
+ */
+export const AXE_TIMEOUT_MS = 30_000;
+
+/**
  * A mounted wrapper's root element. Vue Test Utils types `wrapper.element` as `any` (it is the
  * component's `$el`), so this checks that it is an element before tests use it as one.
  */

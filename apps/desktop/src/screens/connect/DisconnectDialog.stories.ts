@@ -3,7 +3,6 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import type { Review } from '../../bindings';
 import { fakeBackend } from '../../test-utils/backend';
-import { smallHitAreas } from '../../test-utils/layout';
 import DisconnectDialog from './DisconnectDialog.vue';
 import { DEV_WARNING, disconnectReview, status } from './fixtures';
 
@@ -34,28 +33,35 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Its "Show changes" toggles are under 44 px tall (Q31), tracked in #203. */
+const TOGGLES_TOO_SMALL = { hitAreas: { exempt: ['.dialog-toggle'] } };
+
 /** Cancel has focus, so Return never disconnects by accident. */
 export const Default: Story = {
+  parameters: TOGGLES_TOO_SMALL,
   play: async ({ canvasElement }) => {
     await loaded(canvasElement);
     await expect(within(canvasElement).getByRole('button', { name: 'Cancel' })).toHaveFocus();
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
   },
 };
 
-/** A file's changes, shown. */
+/** Every file's changes, shown. The diffs' fold buttons are under 44 px too (#203). */
 export const ChangesShown: Story = {
+  parameters: { hitAreas: { exempt: ['.dialog-toggle', '.diff-fold'] } },
   play: async ({ canvasElement }) => {
     await loaded(canvasElement);
-    const [toggle] = within(canvasElement).getAllByRole('button', { name: /^Show changes/ });
-    if (!toggle) throw new Error('no file to show');
-    await userEvent.click(toggle);
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(smallHitAreas(canvasElement)).toEqual([]);
+    const toggles = within(canvasElement).getAllByRole('button', { name: /^Show changes/ });
+    for (const toggle of toggles) {
+      // oxlint-disable-next-line no-await-in-loop -- one file at a time
+      await userEvent.click(toggle);
+      // oxlint-disable-next-line no-await-in-loop -- one file at a time
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    }
   },
 };
 
 export const DevelopmentBuild: Story = {
+  parameters: TOGGLES_TOO_SMALL,
   beforeEach: () => fakeBackend({ review: review({ dev_warning: DEV_WARNING }) }),
 };
 

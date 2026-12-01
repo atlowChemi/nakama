@@ -72,67 +72,166 @@ export function overlaps(elements: readonly Element[]): string[] {
   return found;
 }
 
-/** Whether a point hits `control` (or something inside it, or its ::before and ::after). */
-function hits(control: Element, x: number, y: number): boolean {
-  const hit = control.ownerDocument.elementFromPoint(x, y);
-  return hit !== null && control.contains(hit);
-}
+/** What counts as a control: what the user clicks or types in. */
+const CONTROL = 'a[href], button, input, select, textarea, [role="button"], [role="link"]';
 
 /**
- * How far the pointer can move from `control`'s center, along one axis, and still hit it: what
- * the user can click, padding and transparent `::before` hit areas included, minus anything that
- * covers it. Scans one pixel at a time, up to `MIN_HIT_PX` each way.
+ * How far a hit-area scan goes from a control's center, each way, in CSS pixels: past half of
+ * MIN_HIT_PX with room to spare, so a hit area that reaches into a neighbour's still shows.
  */
-function hitSpan(control: Element, axis: 'x' | 'y'): number {
-  const rect = control.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  const at = (offset: number) =>
-    axis === 'x' ? hits(control, cx + offset, cy) : hits(control, cx, cy + offset);
-  if (!at(0)) return 0;
-  let before = 0;
-  while (before < MIN_HIT_PX && at(-(before + 1))) before += 1;
-  let after = 0;
-  while (after < MIN_HIT_PX && at(after + 1)) after += 1;
-  return before + after + 1;
-}
+const MAX_SCAN_PX = 96;
 
-/** A control's hit area through its center, in CSS pixels (capped near 2 × MIN_HIT_PX). */
-export function hitArea(control: Element): { width: number; height: number } {
-  control.scrollIntoView({ block: 'center', inline: 'center' });
-  return { width: hitSpan(control, 'x'), height: hitSpan(control, 'y') };
-}
+/** The most points sampled along each side of a control's drawn box, and the closest together. */
+const MAX_SAMPLES = 24;
+const MIN_SAMPLE_STEP_PX = 6;
 
 /** The controls in `root` the user clicks: links, buttons and form fields that are shown. */
 export function controls(root: ParentNode): HTMLElement[] {
-  return [
-    ...root.querySelectorAll<HTMLElement>(
-      'a[href], button, input, select, textarea, [role="button"], [role="link"]',
-    ),
-  ].filter((element) => element.getClientRects().length > 0);
+  return [...root.querySelectorAll<HTMLElement>(CONTROL)].filter(
+    (element) => element.getClientRects().length > 0,
+  );
+}
+
+/** The control a point hits (the innermost), or null. */
+function controlAt(document: Document, x: number, y: number): Element | null {
+  return document.elementFromPoint(x, y)?.closest(CONTROL) ?? null;
+}
+
+/** How far the page and every scroll container around `element` are scrolled, added up. */
+function scrolled(element: Element): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    x += node.scrollLeft;
+    y += node.scrollTop;
+  }
+  return { x, y };
+}
+
+/** A control's hit area: where the pointer hits it, measured through its center (up to MAX_SCAN_PX each way). */
+export interface HitBox {
+  readonly control: HTMLElement;
+  /** In content coordinates (scrolling added back), so boxes measured apart compare. */
+  readonly box: DOMRectReadOnly;
+  /** Other controls drawn over part of this one's own box, which take its clicks there. */
+  readonly coveredBy: readonly Element[];
 }
 
 /**
- * Controls known to miss Q31's 44 px, found by these checks when they landed (SHL-8) and left to a
- * fix of their own: the Disconnect dialog's "Show changes" toggles (30 px tall, 38 px hit area) and
- * the diff's "N unchanged lines" buttons (about 28 px). Delete an entry once its control is fixed.
+ * Measures `control`'s hit area: from its center, how far the pointer can move left, right, up and
+ * down and still hit it (padding and transparent `::before` extensions included, anything drawn
+ * over it excluded), one pixel at a time, with `elementFromPoint`. Also samples its drawn box on a
+ * grid for other controls that cover part of it. Scrolls it into the window first if it is near an
+ * edge or outside.
  */
-export const KNOWN_SMALL_HIT_AREAS: readonly string[] = ['.dialog-toggle', '.diff-fold'];
+export function hitBox(control: HTMLElement): HitBox {
+  const { ownerDocument: document } = control;
+  const view = document.documentElement;
+  const first = control.getBoundingClientRect();
+  const margin = MIN_HIT_PX;
+  if (
+    first.top < margin ||
+    first.left < margin ||
+    first.bottom > view.clientHeight - margin ||
+    first.right > view.clientWidth - margin
+  ) {
+    control.scrollIntoView({ block: 'center', inline: 'center' });
+  }
+  const rect = control.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const own = (x: number, y: number) => {
+    const hit = controlAt(document, x, y);
+    return hit !== null && control.contains(hit);
+  };
+  const reach = (dx: number, dy: number) => {
+    let distance = 0;
+    while (distance < MAX_SCAN_PX && own(cx + dx * (distance + 1), cy + dy * (distance + 1))) {
+      distance += 1;
+    }
+    return distance;
+  };
+  const offset = scrolled(control);
+  const box = own(cx, cy)
+    ? new DOMRectReadOnly(
+        cx - reach(-1, 0) + offset.x,
+        cy - reach(0, -1) + offset.y,
+        reach(-1, 0) + reach(1, 0) + 1,
+        reach(0, -1) + reach(0, 1) + 1,
+      )
+    : new DOMRectReadOnly(cx + offset.x, cy + offset.y, 0, 0);
 
-/** Every control in `root` whose hit area is under MIN_HIT_PX either way (Q31). */
-export function smallHitAreas(
-  root: ParentNode,
-  { except = KNOWN_SMALL_HIT_AREAS }: { except?: readonly string[] } = {},
-): string[] {
-  const found: string[] = [];
-  for (const control of controls(root)) {
-    if (except.some((selector) => control.matches(selector))) continue;
-    const { width, height } = hitArea(control);
-    if (width < MIN_HIT_PX || height < MIN_HIT_PX) {
-      found.push(`${describe(control)} hit area ${width} x ${height} px`);
+  const coveredBy = new Set<Element>();
+  const left = Math.max(rect.left, 0);
+  const right = Math.min(rect.right, window.innerWidth);
+  const top = Math.max(rect.top, 0);
+  const bottom = Math.min(rect.bottom, window.innerHeight);
+  const stepX = Math.max(MIN_SAMPLE_STEP_PX, (right - left) / MAX_SAMPLES);
+  const stepY = Math.max(MIN_SAMPLE_STEP_PX, (bottom - top) / MAX_SAMPLES);
+  for (let y = top + 1; y < bottom - 1; y += stepY) {
+    for (let x = left + 1; x < right - 1; x += stepX) {
+      const hit = controlAt(document, x, y);
+      if (hit && hit !== control && !control.contains(hit) && !hit.contains(control)) {
+        coveredBy.add(hit);
+      }
     }
   }
+  return { control, box, coveredBy: [...coveredBy] };
+}
+
+/** Whether a hit area is under MIN_HIT_PX either way (Q31). */
+function small({ box }: HitBox): boolean {
+  return box.width < MIN_HIT_PX - EPSILON_PX || box.height < MIN_HIT_PX - EPSILON_PX;
+}
+
+function sizeOf({ box }: HitBox): string {
+  return `${Math.round(box.width)} x ${Math.round(box.height)} px`;
+}
+
+/**
+ * Q31's hit-area rules for every control in `root`: at least MIN_HIT_PX both ways, never
+ * overlapping a neighbour's hit area, and never drawn over another control.
+ *
+ * `exempt` lists selectors of controls known to be too small, each waiting on its own fix. Every
+ * one must still match a control and that control must still be too small, so an exemption fails
+ * once it is no longer needed and has to be removed.
+ */
+export function hitAreaProblems(root: ParentNode, exempt: readonly string[] = []): string[] {
+  const measured = controls(root).map(hitBox);
+  const found: string[] = [];
+  for (const selector of exempt) {
+    const matching = measured.filter(({ control }) => control.matches(selector));
+    if (matching.length === 0) found.push(`exempt "${selector}" matches no control: remove it`);
+    for (const hit of matching.filter((one) => !small(one))) {
+      found.push(
+        `${describe(hit.control)} is exempt as "${selector}" but its hit area is ${sizeOf(hit)}: remove the exemption`,
+      );
+    }
+  }
+  for (const hit of measured) {
+    if (small(hit) && !exempt.some((selector) => hit.control.matches(selector))) {
+      found.push(`${describe(hit.control)} hit area ${sizeOf(hit)}`);
+    }
+    for (const other of hit.coveredBy) {
+      found.push(`${describe(other)} is drawn over ${describe(hit.control)}`);
+    }
+  }
+  measured.forEach((one, index) => {
+    for (const other of measured.slice(index + 1)) {
+      if (one.control.contains(other.control) || other.control.contains(one.control)) continue;
+      if (intersects(one.box, other.box)) {
+        found.push(`hit areas of ${describe(one.control)} and ${describe(other.control)} overlap`);
+      }
+    }
+  });
   return found;
+}
+
+/** Waits until a story has settled enough to measure: fonts loaded and two frames painted. */
+export async function settled(): Promise<void> {
+  await document.fonts.ready;
+  await nextFrame();
+  await nextFrame();
 }
 
 /** Each element's box, by index, to compare before and after a change. */

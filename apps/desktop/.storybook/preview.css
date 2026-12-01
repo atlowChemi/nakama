@@ -23,15 +23,3 @@
   padding: 0;
   list-style: none;
 }
-
-/* The window shell's layout (AppShell.vue) for stories of the sidebar. */
-.sb-shell {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  height: 100vh;
-  background: var(--color-bg);
-}
-
-.sb-shell-main {
-  padding: 28px 32px;
-}

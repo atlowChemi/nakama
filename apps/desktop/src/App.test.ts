@@ -6,7 +6,7 @@ import { type ConfirmOutcome, type ConnectionStatus, events } from './bindings';
 import { CONNECTED_NOTICE } from './navigation';
 import { connectReview, disconnectReview, status } from './screens/connect/fixtures';
 import { mountApp } from './test-utils/app';
-import { axeViolations } from './test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations } from './test-utils/axe';
 
 let wrapper: VueWrapper | null = null;
 let cancelled: unknown[] = [];
@@ -63,16 +63,20 @@ describe('App', () => {
     expect(view.find('[data-test="connect-claude-code"]').exists()).toBe(false);
   });
 
-  it('offers Connect on Home when nothing is connected, and opens the review', async () => {
-    mockBackend(() => status('not_connected'));
-    const view = await render();
+  it(
+    'offers Connect on Home when nothing is connected, and opens the review',
+    async () => {
+      mockBackend(() => status('not_connected'));
+      const view = await render();
 
-    expect(view.find('[data-test="projects-empty"]').text()).toContain('Nothing connected');
-    expect(await axeViolations(document.body)).toEqual([]);
-    await view.find('[data-test="connect-claude-code"]').trigger('click');
-    await flushPromises();
-    expect(view.find('main h1').text()).toBe('Connect Claude Code');
-  });
+      expect(view.find('[data-test="projects-empty"]').text()).toContain('Nothing connected');
+      expect(await axeViolations(document.body)).toEqual([]);
+      await view.find('[data-test="connect-claude-code"]').trigger('click');
+      await flushPromises();
+      expect(view.find('main h1').text()).toBe('Connect Claude Code');
+    },
+    AXE_TIMEOUT_MS,
+  );
 
   it('returns Home connected after Connect', async () => {
     mockBackend(() => status('not_connected'));

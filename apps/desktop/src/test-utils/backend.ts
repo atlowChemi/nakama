@@ -1,6 +1,12 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 
-import type { ConfirmOutcome, InstallerError, Review, SessionSummary } from '../bindings';
+import type {
+  ConfirmOutcome,
+  ConnectionStatus,
+  InstallerError,
+  Review,
+  SessionSummary,
+} from '../bindings';
 
 /** A made-up home folder: paths under it show as `~/…`. */
 export const STORY_HOME = '/Users/dev';
@@ -10,6 +16,10 @@ export interface FakeBackend {
   readonly sessions?: readonly SessionSummary[];
   /** `list_sessions` rejects with this instead. */
   readonly sessionsError?: { kind: 'unavailable' | 'storage'; message: string };
+  /** What `installer_status` returns. */
+  readonly status?: ConnectionStatus;
+  /** `installer_status` rejects with this instead. */
+  readonly statusError?: InstallerError;
   /** What `installer_preview` returns. */
   readonly review?: () => Review;
   /** `installer_preview` rejects with this instead. */
@@ -22,8 +32,9 @@ export interface FakeBackend {
 
 /**
  * Stands in for the Tauri backend in a story (its `beforeEach`): the commands the screens call
- * answer with fixtures, and events are mocked, so nothing reaches a real app. Returns the cleanup
- * Storybook runs after the story.
+ * answer with fixtures, and events are mocked, so nothing reaches a real app. Any other command
+ * throws, so a screen that starts calling a new one fails its stories until they set it up.
+ * Returns the cleanup Storybook runs after the story.
  */
 export function fakeBackend(backend: FakeBackend = {}): () => void {
   mockIPC(
@@ -38,16 +49,30 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           return backend.sessions ?? [];
         case 'plugin:path|resolve_directory':
           return STORY_HOME;
+        case 'installer_status':
+          if (backend.statusError) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw backend.statusError;
+          }
+          if (!backend.status) throw new Error('fakeBackend: no status given for installer_status');
+          return backend.status;
         case 'installer_preview':
           if (backend.previewError) {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
             throw backend.previewError;
           }
-          return backend.review?.() ?? null;
+          if (!backend.review)
+            throw new Error('fakeBackend: no review given for installer_preview');
+          return backend.review();
         case 'installer_confirm':
-          return backend.confirm?.() ?? null;
-        default:
+          if (!backend.confirm)
+            throw new Error('fakeBackend: no outcome given for installer_confirm');
+          return backend.confirm();
+        case 'installer_cancel':
           return null;
+        default:
+          // A command no story set up: fail loudly rather than answer with a made-up value.
+          throw new Error(`fakeBackend: unexpected command ${cmd}`);
       }
     },
     { shouldMockEvents: true },
