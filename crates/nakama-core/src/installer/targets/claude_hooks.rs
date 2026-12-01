@@ -24,7 +24,7 @@
 //! Desktop's bundled one (Q45, [`ClaudeCodeVersions`]). For a known version it installs each event
 //! of [`EVENTS`] and [`ADDITIONAL_EVENTS`] that version has ([`FIRST_VERSIONS`]), in exec form from
 //! [`EXEC_FORM_SINCE`]. A Connect installs exactly that set. When the version changes, the repair
-//! (the launch check) follows spec question Q51's proposal:
+//! (the launch check) follows spec question Q51's answer:
 //!
 //! - **On its own**, for safety: it retires the hooks an older reader lacks, and turns exec form
 //!   into a shell command line for a reader without `args`. The retired hooks are recorded

@@ -392,55 +392,6 @@ All answered.
   transcripts anyway.
 - **Affects:** HKH-4, the spec's Claude Code section and decision "Hook data only", PRD 04.
 
-### Q45 · Desktop and the terminal run different Claude Code versions
-
-- **Spec:** The installer reads "the installed Claude Code version" and installs only the hooks it
-  supports (PRD 05 FR-11a).
-- **Issue:** Claude Desktop runs its own bundled Claude Code (2.1.331 in HKH-P1's capture), apart
-  from the terminal's (2.1.332 the same day). Both read `~/.claude/settings.json`, so one hook plan
-  serves two versions that update on their own schedules. Hook payloads carry no version, and
-  `CLAUDE_CODE_EXECPATH` was in no record. Desktop's version shows only in its running agents'
-  executable path, under Desktop's private folder.
-- **Options:**
-  1. Plan for the terminal's version only. Desktop is rarely far behind.
-  2. Plan for the lower of the two. Learn Desktop's from a running Desktop agent's executable path
-     (from the process table, without reading Desktop's files), and from the helper's own parent
-     when a Desktop hook runs.
-  3. Install only hooks supported by every version still supported, with no version gate.
-- **Proposal:** Option 2. When Desktop's version is unknown, fall back to option 1.
-- **Affects:** INS-8.
-
-### Q51 · What the launch check changes when Claude Code's version changes
-
-- **Spec:** The plan installs the hooks the installed Claude Code supports, "retiring entries for
-  hooks an older version rejects" (PRD 05 FR-11a). On launch, Nakama repairs its own entries
-  silently and records it (FR-6, INS-4).
-- **Issue:** INS-8's first draft repaired version changes silently. On every existing install's
-  first launch, that added hooks the user never reviewed (the four of HKH-P1b) and rewrote every
-  entry into exec form. That goes past FR-6's "Nakama's entries brought up to date", and Q45 (which
-  version decides) has no answer yet. Two related choices need the same sign-off:
-  - Claude Code before 2.1.101 ignores the whole `settings.json` when it finds an event name it does
-    not know, so a single hook too new for it voids every setting in the file.
-  - The version may be unknown (no launcher found, no agent running).
-- **Options:**
-  1. Repair every version change silently, as in the first draft.
-  2. **Additions wait for review; safety removals happen on their own.** A hook every reader now
-     has, a hook Nakama took out that is back, or exec form now available makes the status "needs
-     attention" ("Review and reconnect"). The reviewed Connect adds it. A hook an older reader lacks,
-     and exec form a reader cannot run, are taken out at launch, with a backup, recorded and named in
-     the status. The integration stays connected, and the marker keeps the retired hooks so the
-     Connect can put them back.
-  3. Change nothing at launch; report every version change and leave all of it to Connect.
-- **Proposal:** Option 2, with three more rules:
-  - **Oldest supported version: 2.1.101.** With an older reader the version counts as unknown:
-    nothing installed changes, and the status names that Claude Code and asks for an update.
-  - **Unknown version.** A fresh Connect plans for 2.1.101, the conservative set: no
-    `PostToolUseFailure`, and shell form. Entries already installed keep their form (FR-11a).
-  - **Q45.** The plan holds for the older of the terminal's and Desktop's versions. The terminal's
-    is the `claude` the user runs (`~/.local/bin/claude`, then `PATH` order) or an older running
-    agent, not every install found. The review and status name the version and where it was read.
-- **Affects:** INS-8, Q45.
-
 ### Q46 · Desktop's `/clear` starts its successor with `startup`
 
 - **Spec:** A session counts as its host session's own only when it reported the host session id
@@ -918,3 +869,63 @@ All answered.
   without an event (configurable); the synthetic `session.ended` has reason `stale`, and any event
   newer than a stale end revives the session. An end from a hook stays final. PRD 03 FR-8 and
   FR-16 say so.
+
+### Q45 · Desktop and the terminal run different Claude Code versions
+
+- **Spec:** The installer reads "the installed Claude Code version" and installs only the hooks it
+  supports (PRD 05 FR-11a).
+- **Issue:** Claude Desktop runs its own bundled Claude Code (2.1.331 in HKH-P1's capture), apart
+  from the terminal's (2.1.332 the same day). Both read `~/.claude/settings.json`, so one hook plan
+  serves two versions that update on their own schedules. Hook payloads carry no version, and
+  `CLAUDE_CODE_EXECPATH` was in no record. Desktop's version shows only in its running agents'
+  executable path, under Desktop's private folder.
+- **Options:**
+  1. Plan for the terminal's version only. Desktop is rarely far behind.
+  2. Plan for the lower of the two. Learn Desktop's from a running Desktop agent's executable path
+     (from the process table, without reading Desktop's files), and from the helper's own parent
+     when a Desktop hook runs.
+  3. Install only hooks supported by every version still supported, with no version gate.
+- **Proposal:** Option 2. When Desktop's version is unknown, fall back to option 1.
+- **Affects:** INS-8.
+- **Answer (2026-12-01):** As proposed, together with Q51. The plan holds for the older of the
+  two versions. The terminal's is the `claude` the user runs (`~/.local/bin/claude`, then `PATH`
+  order), or an older terminal agent still running; Desktop's comes from its running agents'
+  executable paths. When Desktop runs no agent, the terminal's version decides alone. The review
+  and the status name the version and where it was read.
+
+### Q51 · What the launch check changes when Claude Code's version changes
+
+- **Spec:** The plan installs the hooks the installed Claude Code supports, "retiring entries for
+  hooks an older version rejects" (PRD 05 FR-11a). On launch, Nakama repairs its own entries
+  silently and records it (FR-6, INS-4).
+- **Issue:** INS-8's first draft repaired version changes silently. On every existing install's
+  first launch, that added hooks the user never reviewed (the four of HKH-P1b) and rewrote every
+  entry into exec form. That goes past FR-6's "Nakama's entries brought up to date", and Q45 (which
+  version decides) has no answer yet. Two related choices need the same sign-off:
+  - Claude Code before 2.1.101 ignores the whole `settings.json` when it finds an event name it does
+    not know, so a single hook too new for it voids every setting in the file.
+  - The version may be unknown (no launcher found, no agent running).
+- **Options:**
+  1. Repair every version change silently, as in the first draft.
+  2. **Additions wait for review; safety removals happen on their own.** A hook every reader now
+     has, a hook Nakama took out that is back, or exec form now available makes the status "needs
+     attention" ("Review and reconnect"). The reviewed Connect adds it. A hook an older reader lacks,
+     and exec form a reader cannot run, are taken out at launch, with a backup, recorded and named in
+     the status. The integration stays connected, and the marker keeps the retired hooks so the
+     Connect can put them back.
+  3. Change nothing at launch; report every version change and leave all of it to Connect.
+- **Proposal:** Option 2, with three more rules:
+  - **Oldest supported version: 2.1.101.** With an older reader the version counts as unknown:
+    nothing installed changes, and the status names that Claude Code and asks for an update.
+  - **Unknown version.** A fresh Connect plans for 2.1.101, the conservative set: no
+    `PostToolUseFailure`, and shell form. Entries already installed keep their form (FR-11a).
+  - **Q45.** The plan holds for the older of the terminal's and Desktop's versions. The terminal's
+    is the `claude` the user runs (`~/.local/bin/claude`, then `PATH` order) or an older running
+    agent, not every install found. The review and status name the version and where it was read.
+- **Affects:** INS-8, Q45.
+- **Answer (2026-12-01):** As proposed. New hooks and exec form wait for a reviewed Connect (the
+  status needs attention); hooks an older reader lacks, and exec form it cannot run, are taken out
+  at launch on their own and reported, and come back through a Connect. 2.1.101 is the oldest
+  supported version: an older reader counts as an unknown version and is named in the status. An
+  unknown version gets the conservative set (that of 2.1.101). The version that decides follows
+  Q45's answer.
