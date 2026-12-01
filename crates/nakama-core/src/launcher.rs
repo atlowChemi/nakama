@@ -3,7 +3,7 @@
 //!
 //! The backend walks the agent process's ancestry when it first sees the session's PID
 //! ([`of_process`]) and keeps the answer with the session ([`crate::store`]). Nothing is read but
-//! the process table: each ancestor's name and executable path, through `libproc`. Never another
+//! the process table: each ancestor's name and executable path, through [`nakama_proc`]. Never another
 //! app's files, and never a process's arguments or environment.
 //!
 //! [`resolve`] decides from the chain alone, so fixtures test it:
@@ -25,7 +25,7 @@
 //! now holding the PID started no later than the event that reported it.
 //!
 //! Ancestors owned by another user are still read: `login`, between a terminal app and its shell,
-//! runs as root (see [`libproc`]).
+//! runs as root. Only the agent's start time needs the full process info ([`nakama_proc`]).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -306,179 +306,23 @@ trait ProcessTable {
     fn path(&self, pid: u32) -> Option<String>;
 }
 
-/// The live process table, through [`libproc`].
+/// The live process table, through [`nakama_proc`].
 #[derive(Debug)]
 struct LiveTable;
 
 impl ProcessTable for LiveTable {
     fn started(&self, pid: u32) -> Option<Timestamp> {
-        libproc::started(pid)
+        nakama_proc::info(pid).map(|info| Timestamp::from_micros(info.started_micros))
     }
 
     fn entry(&self, pid: u32) -> Option<Entry> {
-        libproc::entry(pid)
-    }
-
-    fn path(&self, pid: u32) -> Option<String> {
-        libproc::path(pid)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod libproc {
-    //! `libproc`, part of libSystem, which every macOS program links: no extra crate, and no `ps`.
-    //!
-    //! The full BSD info (`PROC_PIDTBSDINFO`) is refused for another user's process, such as
-    //! `login`, which runs as root between a terminal app and its shell. The short one
-    //! (`PROC_PIDT_SHORTBSDINFO`) and the executable's path are not. So the ancestry is walked with
-    //! the short info, and the full info is read only for the agent's start time.
-
-    use std::ffi::c_void;
-
-    use nakama_schema::Timestamp;
-
-    use super::Entry;
-
-    /// `PROC_PIDTBSDINFO`: a process's `proc_bsdinfo`.
-    const PROC_PIDTBSDINFO: i32 = 3;
-    /// `PROC_PIDT_SHORTBSDINFO`: a process's `proc_bsdshortinfo`.
-    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
-    /// `PROC_PIDPATHINFO_MAXSIZE`: room for the longest executable path.
-    const PATH_MAX_SIZE: usize = 4 * 1024;
-
-    /// `struct proc_bsdinfo` from `<sys/proc_info.h>`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct BsdInfo {
-        flags: u32,
-        status: u32,
-        xstatus: u32,
-        pid: u32,
-        ppid: u32,
-        uid: u32,
-        gid: u32,
-        ruid: u32,
-        rgid: u32,
-        svuid: u32,
-        svgid: u32,
-        reserved: u32,
-        comm: [u8; 16],
-        name: [u8; 32],
-        nfiles: u32,
-        pgid: u32,
-        pjobc: u32,
-        tdev: u32,
-        tpgid: u32,
-        nice: i32,
-        start_sec: u64,
-        start_usec: u64,
-    }
-
-    /// `struct proc_bsdshortinfo` from `<sys/proc_info.h>`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct BsdShortInfo {
-        pid: u32,
-        ppid: u32,
-        pgid: u32,
-        status: u32,
-        comm: [u8; 16],
-        flags: u32,
-        uid: u32,
-        gid: u32,
-        ruid: u32,
-        rgid: u32,
-        svuid: u32,
-        svgid: u32,
-        reserved: u32,
-    }
-
-    // The sizes the kernel checks the buffer against.
-    const _: () = assert!(size_of::<BsdInfo>() == 136);
-    const _: () = assert!(size_of::<BsdShortInfo>() == 64);
-
-    #[expect(
-        unsafe_code,
-        reason = "libSystem's libproc: the process table with no extra crate and no `ps`"
-    )]
-    unsafe extern "C" {
-        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
-        fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
-    }
-
-    /// Fills `info` with `flavor`'s record of `pid`. Whether the whole record was written.
-    fn read<T>(pid: u32, flavor: i32, info: &mut T) -> Option<()> {
-        let pid = i32::try_from(pid).ok()?;
-        let size = i32::try_from(size_of::<T>()).ok()?;
-        // SAFETY: `info` is a live, writable `T` of `size` bytes, and `proc_pidinfo` writes at
-        // most `size` bytes into it. Every `T` passed is a plain `repr(C)` record of integers and
-        // byte arrays, valid for any bytes. It returns how many it wrote, or 0 or less.
-        #[expect(unsafe_code, reason = "the call itself; see the SAFETY note")]
-        let written =
-            unsafe { proc_pidinfo(pid, flavor, 0, std::ptr::from_mut(info).cast(), size) };
-        (written == size).then_some(())
-    }
-
-    pub(super) fn started(pid: u32) -> Option<Timestamp> {
-        let mut info = BsdInfo::default();
-        read(pid, PROC_PIDTBSDINFO, &mut info)?;
-        let micros = info
-            .start_sec
-            .saturating_mul(1_000_000)
-            .saturating_add(info.start_usec);
-        Some(Timestamp::from_micros(micros))
-    }
-
-    pub(super) fn entry(pid: u32) -> Option<Entry> {
-        let mut info = BsdShortInfo::default();
-        read(pid, PROC_PIDT_SHORTBSDINFO, &mut info)?;
-        Some(Entry {
-            name: text(&info.comm)?,
-            parent: info.ppid,
+        nakama_proc::short_info(pid).map(|info| Entry {
+            name: info.name,
+            parent: info.parent,
         })
     }
 
-    pub(super) fn path(pid: u32) -> Option<String> {
-        let pid = i32::try_from(pid).ok()?;
-        let mut buffer = vec![0_u8; PATH_MAX_SIZE];
-        let size = u32::try_from(buffer.len()).ok()?;
-        // SAFETY: `buffer` is a live, writable allocation of `size` bytes, and `proc_pidpath`
-        // writes at most `size` bytes into it. It returns the path's length, or 0 or less.
-        #[expect(unsafe_code, reason = "the call itself; see the SAFETY note")]
-        let written = unsafe { proc_pidpath(pid, buffer.as_mut_ptr().cast::<c_void>(), size) };
-        let written = usize::try_from(written).ok().filter(|&len| len > 0)?;
-        buffer.truncate(written);
-        String::from_utf8(buffer).ok()
-    }
-
-    /// A NUL-padded C string, unless empty or not UTF-8.
-    fn text(bytes: &[u8]) -> Option<String> {
-        let end = bytes
-            .iter()
-            .position(|&byte| byte == 0)
-            .unwrap_or(bytes.len());
-        let text = std::str::from_utf8(bytes.get(..end)?).ok()?;
-        (!text.is_empty()).then(|| text.to_owned())
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod libproc {
-    //! Nakama runs on macOS; elsewhere no ancestry is read.
-
-    use nakama_schema::Timestamp;
-
-    use super::Entry;
-
-    pub(super) fn started(_pid: u32) -> Option<Timestamp> {
-        None
-    }
-
-    pub(super) fn entry(_pid: u32) -> Option<Entry> {
-        None
-    }
-
-    pub(super) fn path(_pid: u32) -> Option<String> {
-        None
+    fn path(&self, pid: u32) -> Option<String> {
+        nakama_proc::path(pid)
     }
 }

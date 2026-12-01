@@ -480,10 +480,10 @@ fn reads_this_process_ancestry() {
 #[test]
 fn reads_a_process_of_another_user() {
     // launchd runs as root: the short info and the path are readable, as for `login`.
-    let entry = libproc::entry(1).expect("launchd's entry");
+    let entry = LiveTable.entry(1).expect("launchd's entry");
     assert_eq!(entry.name, "launchd");
     assert_eq!(entry.parent, 0);
-    assert_eq!(libproc::path(1).as_deref(), Some("/sbin/launchd"));
+    assert_eq!(LiveTable.path(1).as_deref(), Some("/sbin/launchd"));
 }
 
 #[cfg(target_os = "macos")]

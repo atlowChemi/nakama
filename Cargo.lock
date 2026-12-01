@@ -2152,6 +2152,7 @@ dependencies = [
 name = "nakama-core"
 version = "0.0.0"
 dependencies = [
+ "nakama-proc",
  "nakama-schema",
  "plist",
  "rusqlite",

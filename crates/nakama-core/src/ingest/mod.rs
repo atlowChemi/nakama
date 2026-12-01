@@ -291,28 +291,8 @@ impl IngestServer {
         } = self;
         let counters = Arc::new(Counters::default());
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let Retention {
-            database_path,
-            config: retention,
-            clock,
-            on_removed,
-            ignore,
-        } = *retention;
-        let callbacks = writer::Callbacks {
-            on_change: Box::new(on_change),
-            on_removed,
-        };
-        let writer = writer::spawn(store, intake, callbacks, Arc::clone(&counters))?;
-        let retention = match retention {
-            Some(config) => Some(retention::spawn(
-                database_path,
-                writer.handle(),
-                config,
-                clock,
-                ignore,
-            )?),
-            None => None,
-        };
+        let (writer, retention) =
+            (*retention).start(store, intake, Box::new(on_change), &counters)?;
         let mut connections = Connections {
             tasks: JoinSet::new(),
             next_id: 0,
@@ -402,6 +382,42 @@ struct Retention {
     on_removed: Option<writer::OnRemoved>,
     /// The ignore list retention ends hidden sessions for ([`IngestServer::with_ignore`]).
     ignore: Option<Arc<Ignore>>,
+}
+
+impl Retention {
+    /// Starts the store thread, which owns `store` and asks `intake` about each producer's event,
+    /// and the retention thread when retention is on, which writes through the store thread.
+    fn start(
+        self,
+        store: Store,
+        intake: Box<dyn Intake + Send>,
+        on_change: writer::OnChange,
+        counters: &Arc<Counters>,
+    ) -> io::Result<(writer::Writer, Option<retention::RetentionThread>)> {
+        let Self {
+            database_path,
+            config,
+            clock,
+            on_removed,
+            ignore,
+        } = self;
+        let callbacks = writer::Callbacks {
+            on_change,
+            on_removed,
+        };
+        let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters))?;
+        let retention = match config {
+            Some(config) => Some(retention::spawn(
+                database_path,
+                writer.handle(),
+                config,
+                clock,
+                ignore,
+            )?),
+            None => None,
+        };
+        Ok((writer, retention))
+    }
 }
 
 impl fmt::Debug for Retention {
