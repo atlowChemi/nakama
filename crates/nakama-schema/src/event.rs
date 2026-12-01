@@ -306,6 +306,10 @@ pub struct SessionUpdated {
     /// The agent's current plan, replacing any earlier one (PRD 04 FR-9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
+    /// A change to the current plan's progress, applied to the newest `plan` before it (Claude
+    /// Desktop's `update_plan` with `advance`, `done` or `start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_change: Option<PlanChange>,
     /// A sub-agent started or stopped (`SubagentStart`, `SubagentStop`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentActivity>,
@@ -329,6 +333,68 @@ impl Plan {
             .filter(|step| step.status == PlanStepStatus::Completed)
             .count();
         (completed, self.steps.len())
+    }
+}
+
+/// A change to a [`Plan`]'s progress that names steps by position, applied in this order: the
+/// `done` steps are completed, then `advance`, then `start`. A position past the plan's end is
+/// ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct PlanChange {
+    /// Completes the first step in progress and starts the next pending one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub advance: bool,
+    /// Steps to complete, by 1-based position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<u32>,
+    /// A step to start, by 1-based position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u32>,
+}
+
+impl PlanChange {
+    /// `plan` with this change applied.
+    #[must_use]
+    pub fn apply(&self, mut plan: Plan) -> Plan {
+        for &position in &self.done {
+            if let Some(step) = usize::try_from(position)
+                .ok()
+                .and_then(|position| position.checked_sub(1))
+                .and_then(|index| plan.steps.get_mut(index))
+            {
+                step.status = PlanStepStatus::Completed;
+            }
+        }
+        if self.advance {
+            let steps = &mut plan.steps;
+            let current = steps
+                .iter()
+                .position(|step| step.status == PlanStepStatus::InProgress);
+            if let Some(current) = current {
+                steps[current].status = PlanStepStatus::Completed;
+            }
+            let from = current.map_or(0, |current| current + 1);
+            if let Some(next) = steps
+                .iter()
+                .enumerate()
+                .skip(from)
+                .chain(steps.iter().enumerate().take(from))
+                .find(|(_, step)| step.status == PlanStepStatus::Pending)
+                .map(|(index, _)| index)
+            {
+                steps[next].status = PlanStepStatus::InProgress;
+            }
+        }
+        if let Some(start) = self.start
+            && let Some(step) = usize::try_from(start)
+                .ok()
+                .and_then(|position| position.checked_sub(1))
+                .and_then(|index| plan.steps.get_mut(index))
+        {
+            step.status = PlanStepStatus::InProgress;
+        }
+        plan
     }
 }
 
@@ -408,6 +474,11 @@ pub struct TurnStarted {
     /// The agent's reasoning effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The prompt is the agent's own report that background work finished (Claude Code's
+    /// `<task-notification>`), not the user's: it starts a turn, but answers no question that
+    /// ended the previous one (spec question Q48).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub task_notification: bool,
 }
 
 /// Body of `tool.started`.
@@ -642,4 +713,54 @@ pub struct TurnFailed {
     /// The error, as the agent reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(statuses: &[PlanStepStatus]) -> Plan {
+        Plan {
+            steps: statuses
+                .iter()
+                .enumerate()
+                .map(|(index, status)| PlanStep {
+                    content: format!("step {index}"),
+                    status: *status,
+                })
+                .collect(),
+        }
+    }
+
+    fn statuses(plan: &Plan) -> Vec<PlanStepStatus> {
+        plan.steps.iter().map(|step| step.status).collect()
+    }
+
+    #[test]
+    fn plan_changes_move_progress_by_position() {
+        use PlanStepStatus::{Completed as C, InProgress as I, Pending as P};
+        let advance = PlanChange {
+            advance: true,
+            ..PlanChange::default()
+        };
+        assert_eq!(statuses(&advance.apply(plan(&[I, P, P]))), [C, I, P]);
+        assert_eq!(statuses(&advance.apply(plan(&[C, C, I]))), [C, C, C]);
+        assert_eq!(statuses(&advance.apply(plan(&[P, P]))), [I, P]);
+        // Out of order: the next pending step after the current one, else the first.
+        assert_eq!(statuses(&advance.apply(plan(&[P, I, C]))), [I, C, C]);
+
+        let out_of_order = PlanChange {
+            done: vec![2, 9, 0],
+            start: Some(4),
+            ..PlanChange::default()
+        };
+        assert_eq!(
+            statuses(&out_of_order.apply(plan(&[I, P, P, P]))),
+            [I, C, P, I]
+        );
+        assert_eq!(
+            statuses(&PlanChange::default().apply(plan(&[I, P]))),
+            [I, P]
+        );
+    }
 }

@@ -397,6 +397,9 @@ All answered.
      to read transcripts, and the backend reads only that line.
 - **Proposal:** Option 1 now; revisit option 2 with the conversation view (plan 08), which reads
   transcripts anyway.
+- **HKH-4 (2026-12-01):** the "New session" part of option 1 is built: from Desktop's own Claude
+  Code, `session_title` "New session" reads as no title. The spec and PRD 04 FR-5b and FR-7 are
+  not corrected yet.
 - **Affects:** HKH-4, the spec's Claude Code section and decision "Hook data only", PRD 04.
 
 ### Q46 · Desktop's `/clear` starts its successor with `startup`
@@ -475,6 +478,9 @@ All answered.
   turn end since (a foreground sub-agent, whose Esc fires no hook). A session can wait on the
   main agent and a sub-agent at once. Rule 4 holds: a sub-agent's tool events after the main `Stop` read as
   Working until the next turn ends.
+- **HKH-4 (2026-12-01):** proposal 3 is built for questions: `turn.started` carries
+  `task_notification` for a prompt that begins with `<task-notification>`, which then has no
+  preview; such a turn, and its calls, leave a question that ended the previous turn open.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ### Q50 · Are an ignored session's events stored?

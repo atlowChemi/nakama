@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use nakama_schema::{
-    EventBody, EventKind, Plan, ReportingTool, SessionEvent, SessionKey, SubagentState, Timestamp,
+    EventBody, EventKind, Plan, PlanChange, ReportingTool, SessionEvent, SessionKey, SubagentState,
+    Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +16,7 @@ use crate::launcher::Launcher;
 mod attention;
 
 pub use attention::{ASK_USER_QUESTION, Attention};
-use attention::{AgentMarks, Asked, Dialog, Signature};
+use attention::{AgentMarks, Asked, Dialog, Signature, TurnEdge};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,8 +153,12 @@ pub struct SessionFacts {
     pub permission_mode: Fact<String>,
     /// The agent's reasoning effort.
     pub effort: Fact<String>,
-    /// The agent's current plan.
+    /// The agent's newest full plan; [`SessionFacts::current_plan`] applies the changes since.
     pub plan: Fact<Plan>,
+    /// Changes to the plan's progress (Claude Desktop's `update_plan` with `advance`, `done` or
+    /// `start`) not older than the newest full plan, by key.
+    #[serde(default)]
+    pub plan_changes: Vec<(OrderKey, PlanChange)>,
     /// The start of the last prompt.
     pub last_prompt_preview: Fact<String>,
     /// The start of the agent's last message.
@@ -164,7 +169,47 @@ pub struct SessionFacts {
     pub subagents: BTreeMap<String, Fact<Subagent>>,
 }
 
+/// How many plan changes are kept: those since the newest full plan.
+const MAX_PLAN_CHANGES: usize = 64;
+
 impl SessionFacts {
+    /// The agent's current plan: its newest full plan with every change since applied in order
+    /// (PRD 04 FR-9). The same whatever order the events arrived in.
+    #[must_use]
+    pub fn current_plan(&self) -> Option<Plan> {
+        let base = self.plan.key();
+        let plan = self.plan.get()?.clone();
+        Some(
+            self.plan_changes
+                .iter()
+                .filter(|(at, _)| Some(*at) > base)
+                .fold(plan, |plan, (_, change)| change.apply(plan)),
+        )
+    }
+
+    /// Records a change to the plan's progress, unless the newest full plan is newer.
+    fn change_plan(&mut self, change: &PlanChange, at: OrderKey) {
+        let order = |(key, change): &(OrderKey, PlanChange)| {
+            (*key, change.advance, change.done.clone(), change.start)
+        };
+        let entry = (at, change.clone());
+        if let Err(index) = self
+            .plan_changes
+            .binary_search_by(|other| order(other).cmp(&order(&entry)))
+        {
+            self.plan_changes.insert(index, entry);
+        }
+    }
+
+    /// Drops the plan changes a newer full plan replaced, and the oldest beyond the cap.
+    fn forget_old_plan_changes(&mut self) {
+        if let Some(base) = self.plan.key() {
+            self.plan_changes.retain(|(at, _)| *at > base);
+        }
+        let excess = self.plan_changes.len().saturating_sub(MAX_PLAN_CHANGES);
+        self.plan_changes.drain(..excess);
+    }
+
     /// Ids of the sub-agents that are running.
     pub fn running_subagents(&self) -> impl Iterator<Item = &str> {
         self.subagents
@@ -218,6 +263,10 @@ impl SessionFacts {
                     .set_some(body.permission_mode.as_ref(), at);
                 self.effort.set_some(body.effort.as_ref(), at);
                 self.plan.set_some(body.plan.as_ref(), at);
+                if let Some(change) = &body.plan_change {
+                    self.change_plan(change, at);
+                }
+                self.forget_old_plan_changes();
                 if let Some(activity) = &body.subagent {
                     let agent = Subagent {
                         agent_type: activity.agent_type.clone(),
@@ -285,6 +334,30 @@ struct Call {
     agent: Option<String>,
     #[serde(default)]
     signature: Option<Signature>,
+    /// The nearest main-agent turn start or end before the call started, of every one seen while
+    /// the call was kept: whether it ran in a `<task-notification>` turn. Recorded here, since
+    /// the kept turns are trimmed ([`attention::MAX_TURNS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_before: Option<(OrderKey, TurnEdge)>,
+    /// The call started when the turns before it may already have been trimmed: what it
+    /// recorded may miss its `<task-notification>` turn, so it never counts as the agent going
+    /// on past a question.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    blind: bool,
+}
+
+/// `seen` with `edge` if `edge` is before `at` and nearer to it.
+fn nearest_before(
+    seen: Option<(OrderKey, TurnEdge)>,
+    edge: (OrderKey, TurnEdge),
+    at: Option<OrderKey>,
+) -> Option<(OrderKey, TurnEdge)> {
+    let seen = seen.filter(|seen| Some(seen.0) < at);
+    if Some(edge.0) < at && seen.is_none_or(|seen| edge > seen) {
+        Some(edge)
+    } else {
+        seen
+    }
 }
 
 impl Call {
@@ -295,6 +368,9 @@ impl Call {
         };
         for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
             slot.take_if(|key| *key < boundary);
+        }
+        if self.started.is_none() {
+            self.turn_before = None;
         }
         self.signature.take_if(|signature| signature.at < boundary);
         self.started.is_none()
@@ -385,9 +461,19 @@ struct Marks {
     /// MCP dialogs' newest `attention.resolved`, by prompt and server.
     #[serde(default)]
     dialogs: Vec<Dialog>,
-    /// The newest main-agent turn starts (`true`) and ends, by key ([`attention::MAX_TURNS`]).
+    /// The newest main-agent turn starts and ends, by key ([`attention::MAX_TURNS`]).
     #[serde(default)]
-    turns: Vec<(OrderKey, bool)>,
+    turns: Vec<(OrderKey, TurnEdge)>,
+    /// Newest `turn.started` from the user, not Claude Code's own `<task-notification>` (Q48).
+    #[serde(default)]
+    user_turn_started: Option<OrderKey>,
+    /// The nearest main-agent turn start or end before [`Marks::main_tool_started_unknown`], as
+    /// [`Call::turn_before`] keeps it for a named call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_tool_started_unknown_turn: Option<(OrderKey, TurnEdge)>,
+    /// [`Call::blind`] for [`Marks::main_tool_started_unknown`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    main_tool_started_unknown_blind: bool,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -406,6 +492,16 @@ impl Marks {
         self.session_started
             .max(self.session_ended)
             .max(self.turn_started)
+            .max(self.turn_failed_key)
+    }
+
+    /// Newest start of a turn the user started: [`Marks::turn_start`] without the turns Claude
+    /// Code starts itself to report finished background work (Q48). Those answer no question
+    /// that ended the turn before.
+    fn user_turn_start(&self) -> Option<OrderKey> {
+        self.session_started
+            .max(self.session_ended)
+            .max(self.user_turn_started)
             .max(self.turn_failed_key)
     }
 
@@ -484,17 +580,22 @@ impl Marks {
                 }
                 bump(&mut self.session_ended, at);
             }
-            EventBody::TurnStarted(_) => {
-                self.turn_edge(true, at);
+            EventBody::TurnStarted(body) => {
+                if body.task_notification {
+                    self.turn_edge(TurnEdge::TaskNotification, at);
+                } else {
+                    self.turn_edge(TurnEdge::Prompt, at);
+                    bump(&mut self.user_turn_started, at);
+                }
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
             EventBody::TurnFinished(_) => {
-                self.turn_edge(false, at);
+                self.turn_edge(TurnEdge::End, at);
                 bump(&mut self.turn_finished, at);
             }
             EventBody::TurnFailed(body) => {
-                self.turn_edge(false, at);
+                self.turn_edge(TurnEdge::End, at);
                 if Some(at) >= self.turn_failed_key {
                     self.turn_failed_key = Some(at);
                     self.turn_failed = Some(TurnError {
@@ -559,12 +660,33 @@ impl Marks {
     fn tool_started(&mut self, body: &nakama_schema::ToolStarted, at: OrderKey) {
         bump(&mut self.activity, at);
         self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
+        let turns = self.turns.clone();
         if body.agent_id.is_none() && body.tool_use_id.is_none() {
+            if self
+                .main_tool_started_unknown
+                .is_none_or(|newest| at > newest)
+            {
+                self.main_tool_started_unknown_blind = self.turns_trimmed_before(at);
+            }
             bump(&mut self.main_tool_started_unknown, at);
+            for edge in &turns {
+                self.main_tool_started_unknown_turn = nearest_before(
+                    self.main_tool_started_unknown_turn,
+                    *edge,
+                    self.main_tool_started_unknown,
+                );
+            }
         }
         if let Some(id) = body.tool_use_id.as_deref() {
+            let blind = self.turns_trimmed_before(at);
             let call = self.call_mut(id);
+            if call.started.is_none_or(|started| at > started) {
+                call.blind = blind;
+            }
             bump(&mut call.started, at);
+            for edge in &turns {
+                call.turn_before = nearest_before(call.turn_before, *edge, call.started);
+            }
             call.describe(
                 body.agent_id.as_ref(),
                 body.prompt_id.as_ref(),

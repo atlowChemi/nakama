@@ -56,8 +56,8 @@ pub struct HookPayload {
     pub prompt_id: Option<String>,
     /// `UserPromptSubmit`: the prompt, already cut to the preview length while parsing. The full
     /// prompt is never kept.
-    #[serde(rename = "prompt", deserialize_with = "lenient::prompt_preview")]
-    pub prompt_preview: Option<String>,
+    #[serde(rename = "prompt", deserialize_with = "lenient::prompt")]
+    pub prompt: Option<lenient::Prompt>,
     /// Tool hooks: the tool's name.
     #[serde(deserialize_with = "lenient::text")]
     pub tool_name: Option<String>,
@@ -143,6 +143,26 @@ pub struct ToolInput {
     /// `AskUserQuestion`: the questions, each with its options.
     #[serde(deserialize_with = "lenient::list")]
     pub questions: Option<Vec<AskedQuestion>>,
+    /// Desktop's `wrap_up` ([`super::desktop::WRAP_UP`]): the question that ends the turn, in
+    /// full. Its `recap` is never read.
+    #[serde(deserialize_with = "lenient::text")]
+    pub ask: Option<String>,
+    /// Desktop's `wrap_up`: the answers offered as buttons, and the app's own actions
+    /// ([`Choice::action`]), which are not answers.
+    #[serde(deserialize_with = "lenient::list")]
+    pub actions: Option<Vec<Choice>>,
+    /// Desktop's `update_plan` ([`super::desktop::UPDATE_PLAN`]): the whole plan.
+    #[serde(deserialize_with = "lenient::list")]
+    pub items: Option<Vec<PlanItem>>,
+    /// Desktop's `update_plan`: complete the step in progress and start the next.
+    #[serde(deserialize_with = "lenient::flag")]
+    pub advance: Option<bool>,
+    /// Desktop's `update_plan`: steps completed, by 1-based position.
+    #[serde(deserialize_with = "lenient::position_list")]
+    pub done: Option<Vec<u32>>,
+    /// Desktop's `update_plan`: the step started, by 1-based position.
+    #[serde(deserialize_with = "lenient::position")]
+    pub start: Option<u32>,
     /// `Bash`.
     #[serde(deserialize_with = "lenient::first_line")]
     pub command: Option<String>,
@@ -192,6 +212,18 @@ pub struct AskedQuestion {
     pub options: Option<Vec<Choice>>,
 }
 
+/// One step of Desktop's `update_plan`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PlanItem {
+    /// What the step does, in full.
+    #[serde(deserialize_with = "lenient::text")]
+    pub content: Option<String>,
+    /// `pending`, `in_progress` or `completed`.
+    #[serde(deserialize_with = "lenient::text")]
+    pub status: Option<String>,
+}
+
 /// One option of a question: a label and an optional description, in full.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -199,6 +231,10 @@ pub struct Choice {
     /// The option's label.
     #[serde(deserialize_with = "lenient::text")]
     pub label: Option<String>,
+    /// Desktop's `wrap_up`: the app action a button runs (`commit`, `create_pr`, …). Such a
+    /// button is the app's, not a reply the agent offered.
+    #[serde(deserialize_with = "lenient::text")]
+    pub action: Option<String>,
     /// What the option means.
     #[serde(deserialize_with = "lenient::text")]
     pub description: Option<String>,

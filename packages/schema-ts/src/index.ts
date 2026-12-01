@@ -174,6 +174,20 @@ export type Plan = {
 	steps: PlanStep[],
 };
 
+/**
+ *  A change to a `Plan`'s progress that names steps by position, applied in this order: the
+ *  `done` steps are completed, then `advance`, then `start`. A position past the plan's end is
+ *  ignored.
+ */
+export type PlanChange = {
+	/**  Completes the first step in progress and starts the next pending one. */
+	advance?: boolean,
+	/**  Steps to complete, by 1-based position. */
+	done?: number[],
+	/**  A step to start, by 1-based position. */
+	start?: number | null,
+};
+
 /**  One step of a `Plan`. */
 export type PlanStep = {
 	/**  What the step does. */
@@ -324,6 +338,11 @@ export type SessionUpdated = {
 	effort?: string | null,
 	/**  The agent's current plan, replacing any earlier one (PRD 04 FR-9). */
 	plan?: Plan | null,
+	/**
+	 *  A change to the current plan's progress, applied to the newest `plan` before it (Claude
+	 *  Desktop's `update_plan` with `advance`, `done` or `start`).
+	 */
+	plan_change?: PlanChange | null,
 	/**  A sub-agent started or stopped (`SubagentStart`, `SubagentStop`). */
 	subagent?: SubagentActivity | null,
 };
@@ -438,4 +457,10 @@ export type TurnStarted = {
 	permission_mode?: string | null,
 	/**  The agent's reasoning effort. */
 	effort?: string | null,
+	/**
+	 *  The prompt is the agent's own report that background work finished (Claude Code's
+	 *  `<task-notification>`), not the user's: it starts a turn, but answers no question that
+	 *  ended the previous one (spec question Q48).
+	 */
+	task_notification?: boolean,
 };

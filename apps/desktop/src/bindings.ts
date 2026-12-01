@@ -406,6 +406,29 @@ export type LoginItemStatus = {
 	note: string | null,
 };
 
+/**  An agent's plan: its steps in order, each with a status. */
+export type Plan = {
+	/**  The steps, in order. */
+	steps: PlanStep[],
+};
+
+/**  One step of a [`Plan`]. */
+export type PlanStep = {
+	/**  What the step does. */
+	content: string,
+	/**  Where the step stands. */
+	status: PlanStepStatus,
+};
+
+/**  Where a [`PlanStep`] stands. */
+export type PlanStepStatus = 
+/**  Not started. */
+"pending" | 
+/**  Being worked on. */
+"in_progress" | 
+/**  Done. */
+"completed";
+
 /**  Which Claude Code a hook plan is for (INS-8, Q45): the oldest that reads the settings. */
 export type PlannedFor = {
 	/**  Its version, `2.1.331`. */
@@ -684,6 +707,11 @@ export type SessionSummary = {
 	 *  session.
 	 */
 	error: TurnError | null,
+	/**
+	 *  The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
+	 *  one.
+	 */
+	plan: Plan | null,
 	/**
 	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
 	 *  while the status is Ended, and only when the agent gave a reason.

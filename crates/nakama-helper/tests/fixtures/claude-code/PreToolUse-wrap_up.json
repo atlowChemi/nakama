@@ -1,0 +1,31 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/project",
+  "scratchpad_dir": "/tmp/PRIVATE-scratchpad",
+  "prompt_id": "00000000-0000-4000-9000-000000000017",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__ccd_turn__wrap_up",
+  "tool_input": {
+    "recap": "PRIVATE recap",
+    "ask": "Keep the file?",
+    "actions": [
+      {
+        "label": "Option A"
+      },
+      {
+        "label": "Option B"
+      }
+    ],
+    "blocked": true
+  },
+  "tool_use_id": "toolu_0019",
+  "mcp_server": {
+    "name": "ccd_turn",
+    "source": "sdk"
+  }
+}

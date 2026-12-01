@@ -22,7 +22,9 @@
 //!   a wait of its own;
 //! - anything else is a wait of its own prompt, agent, tool and digest.
 //!
-//! A wait is asked by its oldest request, and waits since then.
+//! A wait is asked by its oldest request, and waits since then. An end-of-turn question (Claude
+//! Desktop's `wrap_up`, PRD 04 FR-8) waits only once a newer `turn.finished` came: it is asked
+//! about 1.4 s before the turn ends, and a turn stopped without `Stop` never shows it.
 //!
 //! # Closing (Q7, Q48)
 //!
@@ -83,14 +85,14 @@ pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 pub(super) struct Asked {
     pub(super) key: OrderKey,
     pub(super) body: AttentionRequested,
-    /// For a sub-agent's request: the nearest main-agent turn start (`true`) or end before it,
+    /// For a sub-agent's request: the nearest main-agent turn start or end before it,
     /// and after it, of every one seen while it was kept. Recorded here, not looked up in
     /// [`Marks`]'s turns, which keep only the newest few: a request can stay kept for many turns,
     /// and its turns must not change once trimmed there ([`Marks::interrupted_in_turn`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) turn_before: Option<(OrderKey, bool)>,
+    pub(super) turn_before: Option<(OrderKey, TurnEdge)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) turn_after: Option<(OrderKey, bool)>,
+    pub(super) turn_after: Option<(OrderKey, TurnEdge)>,
     /// The request arrived after the turns around it were trimmed ([`MAX_TURNS`]): what it
     /// recorded may miss them, so it is never judged interrupted.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -109,7 +111,7 @@ const fn is_false(value: &bool) -> bool {
 impl Asked {
     /// Records a main-agent turn start or end, if it is nearer to this request than the ones
     /// recorded.
-    fn see_turn(&mut self, edge: (OrderKey, bool)) {
+    fn see_turn(&mut self, edge: (OrderKey, TurnEdge)) {
         if edge.0 < self.key && self.turn_before.is_none_or(|before| edge > before) {
             self.turn_before = Some(edge);
         }
@@ -142,6 +144,24 @@ pub(super) struct AgentMarks {
 impl AgentMarks {
     fn newest(&self) -> Option<OrderKey> {
         self.stopped.max(self.tool)
+    }
+}
+
+/// A main-agent turn starting or ending, as [`Marks`] keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TurnEdge {
+    /// `turn.finished` or `turn.failed`.
+    End,
+    /// A `turn.started` from the user.
+    Prompt,
+    /// A `turn.started` Claude Code starts itself to report finished background work.
+    TaskNotification,
+}
+
+impl TurnEdge {
+    const fn starts(self) -> bool {
+        matches!(self, Self::Prompt | Self::TaskNotification)
     }
 }
 
@@ -270,7 +290,7 @@ impl Marks {
         let groups = self.groups();
         groups
             .iter()
-            .filter(|group| !self.closed(group, &groups))
+            .filter(|group| !self.closed(group, &groups) && !self.pending(group))
             .map(|group| Attention {
                 request: group.first.body.request.clone(),
                 tool_use_id: match group.wait {
@@ -433,19 +453,38 @@ impl Marks {
         let call_done = call.is_some_and(|call| newer(call.finished));
         match group.agent {
             None => {
-                if newer(self.turn_start()) || newer(self.resolved_unknown) {
-                    return true;
-                }
                 if is_end_of_turn(&group.first.body.request) {
-                    // A new main-agent call other than the question's own: the agent went on.
+                    // Answered by the user's next prompt, not by Claude Code's own report of
+                    // finished background work (Q48); or the agent went on: a new main-agent
+                    // call other than the question's own, outside such a report's turn.
                     let own = match group.wait {
                         Wait::Call(id) => Some(id),
                         _ => None,
                     };
-                    return newer(self.main_tool_started_unknown)
+                    // A call that started when its turns may have been trimmed is not known to be
+                    // outside a `<task-notification>` turn, so it never counts.
+                    let went_on = |started: Option<OrderKey>,
+                                   turn: Option<(OrderKey, TurnEdge)>,
+                                   blind: bool| {
+                        newer(started)
+                            && !blind
+                            && turn.is_none_or(|(_, edge)| edge != TurnEdge::TaskNotification)
+                    };
+                    return newer(self.user_turn_start())
+                        || newer(self.resolved_unknown)
+                        || went_on(
+                            self.main_tool_started_unknown,
+                            self.main_tool_started_unknown_turn,
+                            self.main_tool_started_unknown_blind,
+                        )
                         || self.calls.iter().any(|(id, call)| {
-                            call.agent.is_none() && Some(id.as_str()) != own && newer(call.started)
+                            call.agent.is_none()
+                                && Some(id.as_str()) != own
+                                && went_on(call.started, call.turn_before, call.blind)
                         });
+                }
+                if newer(self.turn_start()) || newer(self.resolved_unknown) {
+                    return true;
                 }
                 newer(self.turn_finished)
                     || match group.wait {
@@ -484,19 +523,27 @@ impl Marks {
     /// sub-agent, Q48), or followed by a turn end, stays open.
     fn interrupted_in_turn(asked: &Asked) -> bool {
         !asked.blind
-            && matches!(asked.turn_before, Some((_, true)))
-            && matches!(asked.turn_after, Some((_, true)))
+            && asked.turn_before.is_some_and(|(_, edge)| edge.starts())
+            && asked.turn_after.is_some_and(|(_, edge)| edge.starts())
     }
 
-    /// Records a main-agent turn start (`starts`) or end, keeping the newest [`MAX_TURNS`].
-    pub(super) fn turn_edge(&mut self, starts: bool, at: OrderKey) {
-        let edge = (at, starts);
+    /// Records a main-agent turn start or end, keeping the newest [`MAX_TURNS`].
+    pub(super) fn turn_edge(&mut self, edge: TurnEdge, at: OrderKey) {
+        let edge = (at, edge);
         // Seeing a nearer edge is never wrong for a request already kept, even one trimmed here.
         for asked in &mut self.asked {
             if asked.body.agent_id.is_some() && !asked.body.reminder {
                 asked.see_turn(edge);
             }
         }
+        for call in self.calls.values_mut() {
+            call.turn_before = super::nearest_before(call.turn_before, edge, call.started);
+        }
+        self.main_tool_started_unknown_turn = super::nearest_before(
+            self.main_tool_started_unknown_turn,
+            edge,
+            self.main_tool_started_unknown,
+        );
         // An edge older than every kept one, with the list full, is trimmed at once: a request
         // that arrives later is judged without it ([`Asked::blind`]).
         if self.turns_trimmed_before(at) {
@@ -513,6 +560,15 @@ impl Marks {
     /// trimmed.
     pub(super) fn turns_trimmed_before(&self, at: OrderKey) -> bool {
         self.turns.len() >= MAX_TURNS && self.turns.first().is_some_and(|(oldest, _)| at < *oldest)
+    }
+
+    /// Whether `group` is an end-of-turn question whose turn has not ended yet: it waits on the
+    /// user only once the turn's `turn.finished` is in (PRD 04 FR-8). A turn stopped without one
+    /// (Claude Desktop's Stop button) leaves it pending until the next prompt closes it.
+    fn pending(&self, group: &Group<'_>) -> bool {
+        group.agent.is_none()
+            && is_end_of_turn(&group.first.body.request)
+            && self.turn_finished <= Some(group.newest)
     }
 
     /// Where `agent`'s state settles: a session start or end, or the sub-agent stopping.
@@ -579,7 +635,9 @@ impl Marks {
 
     /// Drops what is settled for good, and keeps every list within its cap.
     pub(super) fn forget_settled(&mut self) {
-        let main = self.turn_start();
+        // A `<task-notification>` turn does not settle a question that ended the turn before, so
+        // the main agent's state is kept until the user's next turn.
+        let main = self.user_turn_start();
         let session = self.session_started.max(self.session_ended);
         let boundaries: BTreeMap<String, Option<OrderKey>> = self
             .agents

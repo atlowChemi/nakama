@@ -58,6 +58,13 @@ const fn asks(since: u64) -> Want {
     }
 }
 
+const fn ends_with_question(since: u64) -> Want {
+    Question {
+        origin: QuestionOrigin::EndOfTurn,
+        since,
+    }
+}
+
 const fn form(since: u64) -> Want {
     Question {
         origin: QuestionOrigin::McpElicitation,
@@ -228,7 +235,19 @@ const SCENARIOS: &[(&str, &[(u64, Want)])] = &[
         "hkh-p1b/desktop-deny-rule",
         &[(1584, Working), (5312, Idle)],
     ),
-    // HKH-P2.
+    // HKH-P2: Claude Desktop's `wrap_up` question shows once the turn's `Stop` is in; the
+    // clicked button is the next prompt.
+    (
+        "hkh-p2/desktop-wrap-up-question",
+        &[
+            (3347, main(3347)),
+            (6987, Working),
+            (9638, Working),
+            (11029, ends_with_question(9631)),
+            (14480, Working),
+            (16600, Idle),
+        ],
+    ),
     ("hkh-p2/cli-idle-prompt", &[(1641, Idle), (61825, Idle)]),
     (
         "hkh-p2/desktop-plain-question",
@@ -413,14 +432,13 @@ fn every_scenario_is_checked() {
         }
     }
     missing.sort();
-    // Compaction belongs to HKH-6, Desktop's `wrap_up` question to HKH-4.
+    // Compaction belongs to HKH-6.
     assert_eq!(
         missing,
         [
             "hkh-p1b/cli-auto-compact",
             "hkh-p1b/cli-compact-manual",
             "hkh-p1b/desktop-compact-manual",
-            "hkh-p2/desktop-wrap-up-question",
         ]
     );
 }
@@ -467,4 +485,17 @@ fn a_permission_stamped_before_its_call_shows_the_same_waits() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn desktops_plan_is_stored() {
+    // HKH-P2 B1: `update_plan` with two steps, the first in progress (PRD 04 AC-6).
+    let events: Vec<_> = events("hkh-p2/desktop-wrap-up-question")
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    let state = replay(&events).unwrap();
+    let plan = state.facts().current_plan().expect("a plan");
+    assert_eq!(plan.steps.len(), 2);
+    assert_eq!(plan.progress(), (0, 2));
 }

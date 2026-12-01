@@ -1153,3 +1153,34 @@ fn an_orphaned_tool_started_from_a_session_never_gets_its_inbox() {
     assert_eq!(event.project_dir, None);
     assert_eq!(event.pid, Some(1));
 }
+
+#[test]
+fn a_hook_is_stamped_when_it_starts_not_when_its_payload_arrives() {
+    // An async hook's stdin can take seconds. The backend orders `PreToolUse` and the waited-for
+    // `PermissionRequest` by their stamps, so a late payload must not move its stamp, or a
+    // `wrap_up` question could be stamped after the turn's `Stop`.
+    let dir = TempDir::new();
+    let socket = dir.socket();
+    let received = reading_listener(&socket);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    let payload = std::fs::read(fixtures.join("PreToolUse-Bash.json")).unwrap();
+    // A first run of a new binary is slow to start on macOS.
+    warm_up();
+    let _guard = one_helper_at_a_time();
+    let mut child = delivering(helper(&["hook", "PreToolUse"], &dir.0, Some(&socket)))
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let written = nakama_schema::Timestamp::now();
+    let mut pipe = child.stdin.take().unwrap();
+    pipe.write_all(&payload).unwrap();
+    drop(pipe);
+    let output = child.wait_with_output().unwrap();
+    assert_silent_success(&output);
+    let event = single_event(&received.recv_timeout(Duration::from_secs(5)).unwrap());
+    let late = written.as_micros() - event.timestamp.as_micros().min(written.as_micros());
+    assert!(
+        late >= 300_000,
+        "stamped {late} µs before the payload arrived; want about 400 ms"
+    );
+}

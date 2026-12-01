@@ -40,6 +40,7 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     running_tool: null,
     attention: null,
     attentions: [],
+    plan: null,
     error: null,
     end_reason: null,
     last_prompt_preview: null,

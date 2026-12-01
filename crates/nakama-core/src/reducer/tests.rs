@@ -11,6 +11,7 @@ use nakama_schema::{
 use super::{SessionState, Status, reduce, replay};
 
 mod attention;
+mod desktop;
 
 fn key() -> SessionKey {
     SessionKey {
@@ -1177,6 +1178,28 @@ impl Trace<'_> {
                 ..SessionUpdated::default()
             }));
         }
+        // Desktop's plan, then changes to its progress (HKH-4).
+        match self.rng.below(4) {
+            0 => self.push(EventBody::SessionUpdated(SessionUpdated {
+                plan: Some(Plan {
+                    steps: (0..3)
+                        .map(|n| PlanStep {
+                            content: format!("step {n}"),
+                            status: PlanStepStatus::Pending,
+                        })
+                        .collect(),
+                }),
+                ..SessionUpdated::default()
+            })),
+            1 => self.push(EventBody::SessionUpdated(SessionUpdated {
+                plan_change: Some(nakama_schema::PlanChange {
+                    advance: true,
+                    ..nakama_schema::PlanChange::default()
+                }),
+                ..SessionUpdated::default()
+            })),
+            _ => {}
+        }
         match self.rng.below(10) {
             0..=4 => {
                 self.push(turn_finished());
@@ -1251,6 +1274,7 @@ fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
         state.error(),
         state.running_tool(),
         state.facts(),
+        state.facts().current_plan(),
         state.first_event_at(),
         state.last_event_at(),
     )

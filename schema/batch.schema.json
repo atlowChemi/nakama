@@ -374,6 +374,34 @@
       ],
       "type": "object"
     },
+    "PlanChange": {
+      "description": "A change to a `Plan`'s progress that names steps by position, applied in this order: the\n`done` steps are completed, then `advance`, then `start`. A position past the plan's end is\nignored.",
+      "properties": {
+        "advance": {
+          "description": "Completes the first step in progress and starts the next pending one.",
+          "type": "boolean"
+        },
+        "done": {
+          "description": "Steps to complete, by 1-based position.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "start": {
+          "description": "A step to start, by 1-based position.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PlanStep": {
       "description": "One step of a `Plan`.",
       "properties": {
@@ -696,6 +724,17 @@
           ],
           "description": "The agent's current plan, replacing any earlier one (PRD 04 FR-9)."
         },
+        "plan_change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A change to the current plan's progress, applied to the newest `plan` before it (Claude\nDesktop's `update_plan` with `advance`, `done` or `start`)."
+        },
         "subagent": {
           "anyOf": [
             {
@@ -947,6 +986,10 @@
             "string",
             "null"
           ]
+        },
+        "task_notification": {
+          "description": "The prompt is the agent's own report that background work finished (Claude Code's\n`<task-notification>`), not the user's: it starts a turn, but answers no question that\nended the previous one (spec question Q48).",
+          "type": "boolean"
         },
         "title": {
           "description": "The session's title (`session_title`), if set.",

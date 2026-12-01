@@ -69,6 +69,7 @@ pub fn bodies() -> Vec<EventBody> {
                 agent_type: Some("explore".to_owned()),
                 state: SubagentState::Started,
             }),
+            plan_change: None,
         }),
         EventBody::SessionEnded(SessionEnded {
             reason: Some("logout".to_owned()),
@@ -79,6 +80,7 @@ pub fn bodies() -> Vec<EventBody> {
             title: Some("Fix the parser".to_owned()),
             permission_mode: Some("default".to_owned()),
             effort: Some("medium".to_owned()),
+            task_notification: false,
         }),
         EventBody::ToolStarted(ToolStarted {
             tool_use_id: Some("tool-1".to_owned()),

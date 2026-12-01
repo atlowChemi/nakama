@@ -99,7 +99,8 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   with an `ask` and options, the helper sends the question and options so the following `Stop` maps
   to Needs you (question).
 - **FR-9 Desktop plans.** When `PreToolUse` reports `mcp__ccd_turn__update_plan`, the helper sends a
-  `session.updated` with plan steps and progress.
+  `session.updated` with plan steps and progress: the whole plan for `items`, or a change to its
+  progress for `advance`, `done` and `start`, which the backend applies to the newest plan.
 - **FR-9a Desktop child sessions.** When `PostToolUse` reports Desktop's
   `mcp__ccd_session__start_session` or `mcp__ccd_session__hand_off_to_session`, the helper adds to
   its `tool.finished` the session it started and the title from `tool_input.title`. The session is
