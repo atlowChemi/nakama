@@ -43,11 +43,14 @@ const VIEWS: Record<ConnectionStatus['state'], ConnectionState> = {
 
 /**
  * Home's view of the connection: `connected` once Nakama's entries are installed and current,
- * `attention` when they are out of date and the launch check did not repair them, `none` when
- * nothing is, and `unknown` until the backend has answered or when it could not check.
+ * `quiet` when they are but Claude Code's new sessions send nothing (Q40), `attention` when they
+ * are out of date and the launch check did not repair them, `none` when nothing is, and `unknown`
+ * until the backend has answered or when it could not check.
  */
 export function connectionFrom(status: ConnectionStatus | null): ConnectionState {
-  return status ? VIEWS[status.state] : 'unknown';
+  if (!status) return 'unknown';
+  if (status.state === 'connected' && status.reporting.state === 'not_reporting') return 'quiet';
+  return VIEWS[status.state];
 }
 
 /**

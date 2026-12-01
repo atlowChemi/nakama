@@ -82,6 +82,7 @@ export function status(state: ConnectionStatus['state']): ConnectionStatus {
     notices: [],
     launch: null,
     blocked: [],
+    reporting: { state: 'not_checked', message: null },
     planned_for: null,
   };
 }

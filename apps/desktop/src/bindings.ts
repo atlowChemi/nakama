@@ -182,6 +182,8 @@ export type ConnectionStatus = {
 	 *  user's own settings (PRD 05 FR-7). Empty when they run.
 	 */
 	blocked: HooksBlocked[],
+	/**  Whether a connected Claude Code's sessions report (Q40, INS-9). */
+	reporting: ReportingStatus,
 	/**
 	 *  Which Claude Code the hooks are planned for; `null` when its version is unknown or too
 	 *  old (INS-8).
@@ -446,6 +448,25 @@ export type QuestionOrigin =
 "end_of_turn" | 
 /**  An MCP server's dialog (`Elicitation`). */
 "mcp_elicitation";
+
+/**  Whether Claude Code's sessions reach Nakama. */
+export type ReportingState = 
+/**  Nothing to judge: not connected, no Claude Code running, or none started long enough ago. */
+"not_checked" | 
+/**  A new Claude Code session reported. */
+"reporting" | 
+/**
+ *  Claude Code sessions have run for minutes and sent nothing: Claude Code may be ignoring its
+ *  hooks. `message` says what to check.
+ */
+"not_reporting";
+
+/**  Whether a connected Claude Code reports, and what to do when it does not. */
+export type ReportingStatus = {
+	state: ReportingState,
+	/**  For `not_reporting`: what happened and the `/doctor` hint, in words. */
+	message: string | null,
+};
 
 /**
  *  The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).

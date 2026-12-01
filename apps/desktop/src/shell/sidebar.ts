@@ -119,6 +119,17 @@ const BLOCKED: SourceLine = {
   action: 'Review',
 };
 
+// Connected, but Claude Code's new sessions send nothing (Q40): the fix is in Claude Code's
+// settings (`/doctor`), which Home's attention block says, so the line has no link.
+const NOT_REPORTING: SourceLine = {
+  name: NAME,
+  detail: 'May not be reporting',
+  tone: 'attention',
+  shape: 'ring-dot',
+  summary: 'Claude Code may not be reporting',
+  action: null,
+};
+
 const CLAUDE_CODE: Readonly<Record<ConnectionStatus['state'], SourceLine>> = {
   connected: {
     name: NAME,
@@ -153,14 +164,19 @@ const CLAUDE_CODE: Readonly<Record<ConnectionStatus['state'], SourceLine>> = {
  * and the others add their lines as their plans connect them.
  *
  * Hooks blocked by a setting (INS-5) win over every state: connected or not, Claude Code would not
- * run them. The Connect review explains which file blocks them.
+ * run them. The Connect review explains which file blocks them. A connected Claude Code whose
+ * sessions send nothing (INS-9) needs attention too.
  */
 export function sourceLines(
   status: ConnectionStatus | null,
   error: InstallerError | null,
 ): readonly SourceLine[] {
-  if (status) return [status.blocked.length > 0 ? BLOCKED : CLAUDE_CODE[status.state]];
-  return [error ? COULD_NOT_CHECK : CHECKING];
+  if (!status) return [error ? COULD_NOT_CHECK : CHECKING];
+  if (status.blocked.length > 0) return [BLOCKED];
+  if (status.state === 'connected' && status.reporting.state === 'not_reporting') {
+    return [NOT_REPORTING];
+  }
+  return [CLAUDE_CODE[status.state]];
 }
 
 /** The rail's tooltip for a source: its state, and what its link does. */

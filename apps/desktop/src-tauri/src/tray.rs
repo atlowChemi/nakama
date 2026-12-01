@@ -14,7 +14,9 @@
 //!   exits.
 //! - **Clicks.** A left click opens the window; the popover replaces that in SHL-5. A right click
 //!   shows the menu: Open Nakama, the app menu's Connect or Disconnect items (until INS-7a removes
-//!   them), and Quit. The menu answers its own items.
+//!   them), and Quit. The menu answers its own items. While a connected Claude Code is not
+//!   reporting (Q40, INS-9), a first item says so and opens the window, where Home shows what to
+//!   check.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +36,25 @@ const OPEN_ID: &str = "tray-open";
 const CONNECT_ID: &str = "tray-connect-claude-code";
 const DISCONNECT_ID: &str = "tray-disconnect-claude-code";
 const QUIT_ID: &str = "tray-quit";
+const NOT_REPORTING_ID: &str = "tray-not-reporting";
+
+/// The connection as the menu shows it: its state, and whether its sessions are not reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuConnection {
+    pub state: ConnectionState,
+    /// A connected Claude Code's sessions send nothing (Q40).
+    pub not_reporting: bool,
+}
+
+impl MenuConnection {
+    #[must_use]
+    pub const fn new(state: ConnectionState) -> Self {
+        Self {
+            state,
+            not_reporting: false,
+        }
+    }
+}
 
 /// The largest count shown in full; more shows as `99+`, as the sidebar's badge does.
 pub const COUNT_MAX: usize = 99;
@@ -120,6 +141,8 @@ pub fn tooltip(count: usize) -> String {
 /// One row of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
+    /// "Claude Code may not be reporting": opens the window, where Home says what to check.
+    NotReporting,
     /// Opens the window.
     Open,
     /// The app menu's Connect or Disconnect item.
@@ -130,13 +153,17 @@ pub enum Entry {
     Quit,
 }
 
-/// The menu for a connection `state`: Open Nakama, the Connect or Disconnect items the app menu
-/// shows, and Quit.
+/// The menu for a `connection`: a line when it is not reporting, Open Nakama, the Connect or
+/// Disconnect items the app menu shows, and Quit.
 #[must_use]
-pub fn entries(state: ConnectionState) -> Vec<Entry> {
-    let mut entries = vec![Entry::Open, Entry::Separator];
+pub fn entries(connection: MenuConnection) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    if connection.not_reporting {
+        entries.extend([Entry::NotReporting, Entry::Separator]);
+    }
+    entries.extend([Entry::Open, Entry::Separator]);
     entries.extend(
-        connection_menu::items_for(state)
+        connection_menu::items_for(connection.state)
             .iter()
             .map(|&action| Entry::Connection(action)),
     );
@@ -148,6 +175,7 @@ pub fn entries(state: ConnectionState) -> Vec<Entry> {
 #[must_use]
 pub fn id_for(entry: Entry) -> Option<&'static str> {
     match entry {
+        Entry::NotReporting => Some(NOT_REPORTING_ID),
         Entry::Open => Some(OPEN_ID),
         Entry::Connection(ReviewAction::Connect) => Some(CONNECT_ID),
         Entry::Connection(ReviewAction::Disconnect) => Some(DISCONNECT_ID),
@@ -160,6 +188,7 @@ pub fn id_for(entry: Entry) -> Option<&'static str> {
 #[must_use]
 pub fn entry_for(id: &str) -> Option<Entry> {
     match id {
+        NOT_REPORTING_ID => Some(Entry::NotReporting),
         OPEN_ID => Some(Entry::Open),
         CONNECT_ID => Some(Entry::Connection(ReviewAction::Connect)),
         DISCONNECT_ID => Some(Entry::Connection(ReviewAction::Disconnect)),
@@ -168,12 +197,16 @@ pub fn entry_for(id: &str) -> Option<Entry> {
     }
 }
 
-fn build_menu<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri::Result<Menu<R>> {
+fn build_menu<R: Runtime>(
+    app: &AppHandle<R>,
+    connection: MenuConnection,
+) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
-    for entry in entries(state) {
+    for entry in entries(connection) {
         let text = match entry {
+            Entry::NotReporting => "Claude Code may not be reporting…",
             Entry::Open => "Open Nakama",
-            Entry::Connection(action) => connection_menu::text_for(action, state),
+            Entry::Connection(action) => connection_menu::text_for(action, connection.state),
             Entry::Quit => "Quit Nakama",
             Entry::Separator => "",
         };
@@ -192,8 +225,8 @@ struct Tray {
     needs_you: Mutex<NeedsYou>,
     /// The count last sent to the item, so an unchanged count is not sent again.
     shown: Mutex<Option<usize>>,
-    /// The connection state the menu was last built for.
-    connection: Mutex<Option<ConnectionState>>,
+    /// The connection the menu was last built for.
+    connection: Mutex<Option<MenuConnection>>,
     /// Set as the app exits: nothing is sent to the item any more.
     stopped: AtomicBool,
 }
@@ -219,18 +252,22 @@ impl Tray {
         })
     }
 
-    /// Whether the menu needs rebuilding for `state`; records it as built.
-    fn next_connection(&self, state: ConnectionState) -> bool {
+    /// Applies `change` to the connection the menu shows, and returns the new one when the menu
+    /// needs rebuilding for it; records it as built.
+    fn next_connection(&self, change: impl FnOnce(&mut MenuConnection)) -> Option<MenuConnection> {
         if self.stopped.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
         let mut connection = self
             .connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        (*connection != Some(state))
-            .then(|| *connection = Some(state))
-            .is_some()
+        let mut next = connection.unwrap_or(MenuConnection::new(ConnectionState::NotConnected));
+        change(&mut next);
+        (*connection != Some(next)).then(|| {
+            *connection = Some(next);
+            next
+        })
     }
 }
 
@@ -245,7 +282,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
         .icon(tauri::include_image!("icons/tray-template.png"))
         .icon_as_template(true)
         .tooltip(tooltip(0))
-        .menu(&build_menu(app, state)?)
+        .menu(&build_menu(app, MenuConnection::new(state))?)
         .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
         .on_tray_icon_event(on_tray_icon_event)
@@ -254,7 +291,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
     *tray
         .connection
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(state);
+        .unwrap_or_else(PoisonError::into_inner) = Some(MenuConnection::new(state));
     app.manage(tray);
     Ok(())
 }
@@ -280,7 +317,7 @@ fn on_tray_icon_event<R: Runtime>(tray: &TrayIcon<R>, event: TrayIconEvent) {
 )]
 fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match entry_for(event.id().as_ref()) {
-        Some(Entry::Open) => crate::window::open(app),
+        Some(Entry::Open | Entry::NotReporting) => crate::window::open(app),
         Some(Entry::Connection(action)) => connection_menu::pick(app, action),
         // Through `ExitRequested` and `Exit`, which flush state.
         Some(Entry::Quit) => app.exit(0),
@@ -358,15 +395,27 @@ fn update<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&mut NeedsYou)) {
 /// Rebuilds the menu for a new connection state. Does nothing before the item exists, or once the
 /// app is exiting. Queued on the main thread, never awaited.
 pub fn connection_changed<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) {
-    let rebuild = app
+    rebuild(app, |connection| connection.state = state);
+}
+
+/// Rebuilds the menu when whether Claude Code's sessions report changed (Q40, INS-9), as
+/// [`connection_changed`] does.
+pub fn reporting_changed<R: Runtime>(app: &AppHandle<R>, not_reporting: bool) {
+    rebuild(app, |connection| connection.not_reporting = not_reporting);
+}
+
+fn rebuild<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&mut MenuConnection)) {
+    let next = app
         .try_state::<Tray>()
-        .is_some_and(|tray| tray.next_connection(state));
-    let Some(icon) = app.tray_by_id(TRAY_ID).filter(|_| rebuild) else {
+        .and_then(|tray| tray.next_connection(change));
+    let (Some(connection), Some(icon)) = (next, app.tray_by_id(TRAY_ID)) else {
         return;
     };
     let handle = app.clone();
     let queued = app.run_on_main_thread(move || {
-        if let Err(error) = build_menu(&handle, state).and_then(|menu| icon.set_menu(Some(menu))) {
+        if let Err(error) =
+            build_menu(&handle, connection).and_then(|menu| icon.set_menu(Some(menu)))
+        {
             tracing::warn!(%error, "could not update the menu bar menu");
         }
     });
@@ -521,8 +570,24 @@ mod tests {
     #[test]
     fn nothing_is_sent_once_the_app_exits() {
         let tray = Tray::default();
-        assert!(tray.next_connection(ConnectionState::NotConnected));
-        assert!(!tray.next_connection(ConnectionState::NotConnected));
+        let set = |state| move |c: &mut MenuConnection| c.state = state;
+        assert!(
+            tray.next_connection(set(ConnectionState::Connected))
+                .is_some()
+        );
+        assert!(
+            tray.next_connection(set(ConnectionState::Connected))
+                .is_none()
+        );
+        // Not reporting rebuilds the menu once, keeping the state.
+        assert_eq!(
+            tray.next_connection(|c| c.not_reporting = true),
+            Some(MenuConnection {
+                state: ConnectionState::Connected,
+                not_reporting: true,
+            })
+        );
+        assert!(tray.next_connection(|c| c.not_reporting = true).is_none());
         tray.stopped.store(true, Ordering::Release);
 
         assert_eq!(
@@ -530,7 +595,10 @@ mod tests {
                 .changed(&changed(vec![session("a", SessionStatus::NeedsYou)]))),
             None
         );
-        assert!(!tray.next_connection(ConnectionState::Connected));
+        assert!(
+            tray.next_connection(set(ConnectionState::NotConnected))
+                .is_none()
+        );
     }
 
     #[test]
@@ -542,7 +610,10 @@ mod tests {
             ConnectionState::NeedsRepair,
             ConnectionState::Error,
         ] {
-            for entry in entries(state) {
+            for entry in entries(MenuConnection {
+                state,
+                not_reporting: true,
+            }) {
                 let Some(id) = id_for(entry) else {
                     assert_eq!(entry, Entry::Separator);
                     continue;
@@ -555,7 +626,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         // Another menu's items are not this menu's.
         assert_eq!(entry_for("connect-claude-code"), None);
     }
@@ -576,16 +647,32 @@ mod tests {
         use Entry::{Connection, Open, Quit, Separator};
         use ReviewAction::{Connect, Disconnect};
 
+        let menu = |state| entries(MenuConnection::new(state));
         assert_eq!(
-            entries(ConnectionState::NotConnected),
+            menu(ConnectionState::NotConnected),
             [Open, Separator, Connection(Connect), Separator, Quit]
         );
         assert_eq!(
-            entries(ConnectionState::Connected),
+            menu(ConnectionState::Connected),
             [Open, Separator, Connection(Disconnect), Separator, Quit]
         );
         assert_eq!(
-            entries(ConnectionState::NeedsRepair),
+            entries(MenuConnection {
+                state: ConnectionState::Connected,
+                not_reporting: true,
+            }),
+            [
+                Entry::NotReporting,
+                Separator,
+                Open,
+                Separator,
+                Connection(Disconnect),
+                Separator,
+                Quit
+            ]
+        );
+        assert_eq!(
+            menu(ConnectionState::NeedsRepair),
             [
                 Open,
                 Separator,

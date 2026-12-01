@@ -2,7 +2,7 @@
 import { useTemplateRef } from 'vue';
 
 import ProjectCard from './ProjectCard.vue';
-import { ATTENTION, type ConnectionState, sessionsErrorText } from './projects';
+import { ATTENTION, type ConnectionState, NOT_REPORTING, sessionsErrorText } from './projects';
 import { MASONRY_STYLE, useMasonry } from './useMasonry';
 import { useProjects } from './useProjects';
 
@@ -51,6 +51,16 @@ const { ready: masonry } = useMasonry(useTemplateRef<HTMLElement>('grid'));
       <button type="button" class="btn projects-empty-action" @click="emit('connect')">
         {{ ATTENTION.action }}
       </button>
+    </div>
+    <!-- Connected, but Claude Code's sessions send nothing (Q40): its /doctor names the fix. -->
+    <div
+      v-else-if="connection === 'quiet'"
+      class="projects-attention"
+      data-test="not-reporting"
+      role="status"
+    >
+      <p class="projects-empty-title">{{ NOT_REPORTING.title }}</p>
+      <p class="projects-empty-hint">{{ NOT_REPORTING.hint }}</p>
     </div>
     <div
       v-if="projects.length > 0"

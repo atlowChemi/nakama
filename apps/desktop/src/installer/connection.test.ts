@@ -20,6 +20,16 @@ describe('connection', () => {
     expect(connectionFrom({ ...status('error'), message: 'unreadable' })).toBe('unknown');
   });
 
+  it('calls a connected Claude Code whose sessions send nothing quiet (Q40)', () => {
+    const quiet = { state: 'not_reporting', message: 'Run /doctor.' } as const;
+    expect(connectionFrom({ ...status('connected'), reporting: quiet })).toBe('quiet');
+    // Out-of-date entries come first: their fix is Nakama's.
+    expect(connectionFrom({ ...status('needs_repair'), reporting: quiet })).toBe('attention');
+    expect(
+      connectionFrom({ ...status('connected'), reporting: { state: 'reporting', message: null } }),
+    ).toBe('connected');
+  });
+
   it('turns any rejection into an installer error', () => {
     expect(toInstallerError({ kind: 'io', message: 'nope', path: null })).toEqual({
       kind: 'io',

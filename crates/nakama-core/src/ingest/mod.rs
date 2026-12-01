@@ -186,6 +186,8 @@ pub struct IngestServer {
     line_progress_timeout: Duration,
     /// What the store asks about each event beyond the event ([`IngestServer::with_intake`]).
     intake: Box<dyn Intake + Send>,
+    /// When the last valid batch arrived ([`IngestServer::activity`]).
+    activity: Activity,
     // Last: removes the socket file, then releases the lock, after everything above is closed.
     socket: socket::SocketGuard,
 }
@@ -219,8 +221,16 @@ impl IngestServer {
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
             line_progress_timeout: config.line_progress_timeout,
             intake: Box::new(NoIntake),
+            activity: Activity::default(),
             socket,
         })
+    }
+
+    /// When this server last received a valid batch, shared with the caller: the installer's
+    /// check that a connected Claude Code is reporting (spec question Q40, INS-9) reads it.
+    #[must_use]
+    pub fn activity(&self) -> Activity {
+        self.activity.clone()
     }
 
     /// Has the store ask `intake` about each event: its session's launching app, and whether the
@@ -287,9 +297,13 @@ impl IngestServer {
             max_connections,
             line_progress_timeout,
             intake,
+            activity,
             mut socket,
         } = self;
-        let counters = Arc::new(Counters::default());
+        let counters = Arc::new(Counters {
+            activity,
+            ..Counters::default()
+        });
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let (writer, retention) =
             (*retention).start(store, intake, Box::new(on_change), &counters)?;
@@ -556,6 +570,34 @@ struct Counters {
     batches_lost: AtomicU64,
     on_change_panics: AtomicU64,
     stalled: AtomicU64,
+    activity: Activity,
+}
+
+/// When an [`IngestServer`] last received a valid batch, in microseconds since the Unix epoch
+/// (0 for never). Touched as the batch arrives, before the store sees it, so a batch of an ignored
+/// session's events counts too: it arrived, even though the store drops it. A cheap handle to
+/// clone and read from any thread.
+#[derive(Debug, Clone, Default)]
+pub struct Activity(Arc<AtomicU64>);
+
+impl Activity {
+    /// When the last valid batch arrived; `None` before the first.
+    #[must_use]
+    pub fn last_batch(&self) -> Option<Timestamp> {
+        let micros = self.0.load(Ordering::Relaxed);
+        (micros > 0).then(|| Timestamp::from_micros(micros))
+    }
+
+    /// Records a batch that arrived now.
+    fn touch(&self) {
+        self.record(Timestamp::now());
+    }
+
+    /// Records a batch that arrived `at`; an earlier time than the last one recorded is ignored.
+    /// The server records its own; tests record theirs.
+    pub fn record(&self, at: Timestamp) {
+        self.0.fetch_max(at.as_micros(), Ordering::Relaxed);
+    }
 }
 
 impl Counters {

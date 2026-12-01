@@ -102,6 +102,7 @@ pub(super) async fn handle(
                 line = buffer;
                 match decoded {
                     Ok(batch) => {
+                        counters.activity.touch();
                         if store(&writer, batch).await.is_err() {
                             // The store thread logged why it stopped, once, when it stopped.
                             Counters::bump(&counters.batches_lost);

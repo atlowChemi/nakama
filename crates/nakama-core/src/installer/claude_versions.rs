@@ -69,6 +69,20 @@ pub struct ClaudeProcess {
     /// Whether it runs in a terminal (has a controlling terminal). A session in a terminal does;
     /// so does a `claude` subcommand run there. One an app started (an MCP server) does not.
     pub terminal: bool,
+    /// Whether its parent is a shell ([`is_shell`]): a session the user started from a prompt.
+    /// One another tool started (`claude mcp serve` from an editor's helper) is not.
+    pub from_shell: bool,
+}
+
+/// Shells, by the process name the kernel keeps (a login shell's has a leading `-`).
+const SHELLS: [&str; 12] = [
+    "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh",
+];
+
+/// Whether a process named `name` is a shell.
+#[must_use]
+pub fn is_shell(name: &str) -> bool {
+    SHELLS.contains(&name.trim_start_matches('-'))
 }
 
 /// One Claude Code that reads `settings.json`, and where its version was read.
@@ -218,6 +232,10 @@ fn running_as(uid: u32) -> Vec<ClaudeProcess> {
             let (kind, version) = classify(&exe)?;
             let version = version.or_else(|| npm_version_above(Path::new(&exe)));
             let info = nakama_proc::info(pid);
+            let from_shell = info
+                .as_ref()
+                .and_then(|info| nakama_proc::short_info(info.parent))
+                .is_some_and(|parent| is_shell(&parent.name));
             Some(ClaudeProcess {
                 pid,
                 kind,
@@ -226,6 +244,7 @@ fn running_as(uid: u32) -> Vec<ClaudeProcess> {
                     .as_ref()
                     .map(|info| Timestamp::from_micros(info.started_micros)),
                 terminal: info.is_some_and(|info| info.terminal),
+                from_shell,
             })
         })
         .collect()
@@ -286,6 +305,7 @@ mod tests {
             version,
             started: None,
             terminal: false,
+            from_shell: false,
         }
     }
 
@@ -526,6 +546,24 @@ mod tests {
     }
 
     #[test]
+    fn shells_are_known_by_name() {
+        for name in ["zsh", "-zsh", "bash", "-bash", "fish", "sh", "nu"] {
+            assert!(is_shell(name), "{name}");
+        }
+        for name in [
+            "node",
+            "Code Helper",
+            "claude",
+            "tmux",
+            "launchd",
+            "zshell",
+            "",
+        ] {
+            assert!(!is_shell(name), "{name}");
+        }
+    }
+
+    #[test]
     fn executables_are_classified_by_layout() {
         let cases = [
             (
@@ -591,6 +629,8 @@ mod tests {
         assert_eq!(found.version, Some(v(2, 1, 300)));
         assert!(found.started.is_some());
         assert_eq!(found.terminal, std::fs::File::open("/dev/tty").is_ok());
+        // Started by this test, not by a shell.
+        assert!(!found.from_shell);
         assert!(other.iter().all(|p| p.pid != child.id()), "another user's");
     }
 }

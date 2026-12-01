@@ -10,6 +10,7 @@ mod managed;
 #[cfg(debug_assertions)]
 mod probe_hooks;
 mod repair;
+mod reporting;
 mod review;
 mod safety;
 mod versions;

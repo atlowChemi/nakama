@@ -1152,6 +1152,7 @@ fn desktop_at(version: (u32, u32, u32)) -> Vec<nakama_core::installer::ClaudePro
         version: Some(ClaudeCodeVersion::new(version.0, version.1, version.2)),
         started: None,
         terminal: false,
+        from_shell: false,
     }]
 }
 
@@ -1219,4 +1220,287 @@ fn a_reader_too_old_is_named_and_changes_nothing() {
             .contains("Claude Code 2.0.30 (~/.local/bin/claude) is older than Claude Code 2.1.101"),
         "{notices}"
     );
+}
+
+mod reporting {
+    //! INS-9 (Q40): a connected Claude Code whose new sessions send nothing is "not reporting",
+    //! with the `/doctor` hint; never right after launch or Connect, and never without Claude
+    //! Code running.
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use nakama_core::ingest::Activity;
+    use nakama_core::installer::{ClaudeKind, ClaudeProcess, QUIET_AFTER};
+    use nakama_schema::Timestamp;
+
+    use std::fs;
+
+    use super::{ConfirmOutcome, Home, Installer, ReviewAction};
+    use crate::installer::{ConnectionState, ReportingState};
+
+    const MINUTE: u64 = 60_000_000;
+
+    /// A fake clock and process table, and the ingest server's activity, for one installer.
+    struct World {
+        now: Arc<AtomicU64>,
+        agents: Arc<std::sync::Mutex<Vec<ClaudeProcess>>>,
+        activity: Activity,
+    }
+
+    impl World {
+        fn new() -> Self {
+            Self {
+                now: Arc::new(AtomicU64::new(1_000 * MINUTE)),
+                agents: Arc::default(),
+                activity: Activity::default(),
+            }
+        }
+
+        fn installer(&self, home: &Home) -> Installer {
+            let now = Arc::clone(&self.now);
+            let agents = Arc::clone(&self.agents);
+            home.installer_here()
+                .with_clock(move || Timestamp::from_micros(now.load(Ordering::Relaxed)))
+                .with_processes(move || agents.lock().unwrap().clone())
+                .with_activity(self.activity.clone())
+        }
+
+        fn now(&self) -> Timestamp {
+            Timestamp::from_micros(self.now.load(Ordering::Relaxed))
+        }
+
+        fn wait(&self, minutes: u64) {
+            self.now.fetch_add(minutes * MINUTE, Ordering::Relaxed);
+        }
+
+        /// A Claude Code session starts now, in a terminal or in Claude Desktop.
+        fn start(&self, kind: ClaudeKind) {
+            self.agents.lock().unwrap().push(ClaudeProcess {
+                pid: 4_242,
+                kind,
+                version: None,
+                started: Some(self.now()),
+                terminal: kind == ClaudeKind::Terminal,
+                from_shell: kind == ClaudeKind::Terminal,
+            });
+        }
+
+        /// Its `SessionStart` arrives now.
+        fn batch(&self) {
+            self.activity.record(self.now());
+        }
+    }
+
+    fn connected(world: &World, home: &Home) -> Installer {
+        let installer = world.installer(home);
+        let review = installer.preview(ReviewAction::Connect).unwrap();
+        assert!(matches!(
+            installer.confirm(&review.id).unwrap(),
+            ConfirmOutcome::Applied { .. }
+        ));
+        installer
+    }
+
+    #[test]
+    fn a_session_that_sends_nothing_is_not_reporting_with_the_doctor_hint() {
+        for kind in [ClaudeKind::Terminal, ClaudeKind::Desktop] {
+            let home = Home::new();
+            let world = World::new();
+            let installer = connected(&world, &home);
+            world.wait(1);
+            world.start(kind);
+            world.wait(QUIET_AFTER.as_secs() / 60 + 1);
+            let status = installer.status();
+            // The files are fine: the state stays connected; reporting says what is wrong.
+            assert_eq!(status.state, ConnectionState::Connected);
+            assert_eq!(
+                status.reporting.state,
+                ReportingState::NotReporting,
+                "{kind:?}"
+            );
+            let message = status.reporting.message.unwrap();
+            assert_eq!(
+                message,
+                "Claude Code is running, but Nakama has heard nothing from its new sessions for 3 \
+                 minutes. If they should be reporting, Claude Code may be ignoring its hooks: an \
+                 invalid value in its settings, or disableAllHooks in a project’s \
+                 .claude/settings.json or .claude/settings.local.json, turns them off. Run \
+                 /doctor in Claude Code to check."
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_that_reported_is_reporting() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = connected(&world, &home);
+        world.wait(1);
+        world.start(ClaudeKind::Terminal);
+        world.batch();
+        world.wait(30);
+        let status = installer.status();
+        assert_eq!(status.reporting.state, ReportingState::Reporting);
+        assert_eq!(status.reporting.message, None);
+    }
+
+    #[test]
+    fn no_claude_code_running_is_not_checked() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = connected(&world, &home);
+        world.wait(600);
+        assert_eq!(
+            installer.status().reporting.state,
+            ReportingState::NotChecked
+        );
+    }
+
+    /// Sessions that started before the app (or before Connect) sent their `SessionStart` to
+    /// nobody: their silence is not judged, so a launch never starts with a false alarm.
+    #[test]
+    fn no_false_alarm_right_after_launch_or_connect() {
+        let home = Home::new();
+        let world = World::new();
+        world.start(ClaudeKind::Terminal);
+        world.wait(60);
+        let installer = connected(&world, &home);
+        world.wait(60);
+        assert_eq!(
+            installer.status().reporting.state,
+            ReportingState::NotChecked
+        );
+
+        // The next launch: the old session is still silent, and a new one has not had time.
+        let relaunched = world.installer(&home);
+        assert_eq!(
+            relaunched.check_on_launch().reporting.state,
+            ReportingState::NotChecked
+        );
+        world.start(ClaudeKind::Desktop);
+        world.wait(1);
+        assert_eq!(
+            relaunched.status().reporting.state,
+            ReportingState::NotChecked
+        );
+    }
+
+    /// A session that started while Nakama was not connected sent its `SessionStart` to nobody:
+    /// after Connect it is not judged, however long it stays silent.
+    #[test]
+    fn no_false_alarm_for_a_session_started_before_connect() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = world.installer(&home);
+        world.wait(10);
+        world.start(ClaudeKind::Terminal);
+        world.wait(1);
+        let review = installer.preview(ReviewAction::Connect).unwrap();
+        assert!(matches!(
+            installer.confirm(&review.id).unwrap(),
+            ConfirmOutcome::Applied { .. }
+        ));
+        world.wait(3);
+        assert_eq!(
+            installer.status().reporting.state,
+            ReportingState::NotChecked
+        );
+        // A session that starts after Connect is judged.
+        world.start(ClaudeKind::Terminal);
+        world.wait(3);
+        assert_eq!(
+            installer.status().reporting.state,
+            ReportingState::NotReporting
+        );
+    }
+
+    /// The same after a launch repair rewrote the hooks.
+    #[test]
+    fn no_false_alarm_for_a_session_started_before_a_launch_repair() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = connected(&world, &home);
+        world.wait(5);
+        world.start(ClaudeKind::Terminal);
+        // The hooks need a repair (they point at another home's guard).
+        let settings = home.settings();
+        let guard = home.home.join(".nakama/bin/nakama-hook");
+        let text = fs::read_to_string(&settings).unwrap().replace(
+            &guard.to_string_lossy().into_owned(),
+            "/Users/old/.nakama/bin/nakama-hook",
+        );
+        fs::write(&settings, text).unwrap();
+        world.wait(1);
+        let status = installer.check_on_launch();
+        assert_eq!(status.launch.unwrap().repaired, ["~/.claude/settings.json"]);
+        world.wait(5);
+        assert_eq!(
+            installer.status().reporting.state,
+            ReportingState::NotChecked
+        );
+    }
+
+    /// Without the ingest server nothing can arrive: whether sessions report is not checked.
+    #[test]
+    fn without_the_ingest_server_it_is_not_checked() {
+        let home = Home::new();
+        let now = Arc::new(AtomicU64::new(1_000 * MINUTE));
+        let clock = Arc::clone(&now);
+        let installer = home
+            .installer_here()
+            .with_clock(move || Timestamp::from_micros(clock.load(Ordering::Relaxed)))
+            .with_processes(move || {
+                vec![ClaudeProcess {
+                    pid: 1,
+                    kind: ClaudeKind::Desktop,
+                    version: None,
+                    started: Some(Timestamp::from_micros(1_001 * MINUTE)),
+                    terminal: false,
+                    from_shell: false,
+                }]
+            });
+        let review = installer.preview(ReviewAction::Connect).unwrap();
+        installer.confirm(&review.id).unwrap();
+        now.fetch_add(30 * MINUTE, Ordering::Relaxed);
+        assert_eq!(
+            installer.status().reporting.state,
+            ReportingState::NotChecked
+        );
+    }
+
+    #[test]
+    fn not_connected_is_not_checked() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = world.installer(&home);
+        world.wait(1);
+        world.start(ClaudeKind::Terminal);
+        world.wait(30);
+        let status = installer.status();
+        assert_eq!(status.state, ConnectionState::NotConnected);
+        assert_eq!(status.reporting.state, ReportingState::NotChecked);
+    }
+
+    /// The watch announces a change of state once, not every tick, and not the growing minutes.
+    #[test]
+    fn the_watch_announces_changes_only() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = connected(&world, &home);
+        assert!(installer.reporting_changed().is_none());
+        world.wait(1);
+        world.start(ClaudeKind::Terminal);
+        world.wait(5);
+        let status = installer.reporting_changed().expect("now not reporting");
+        assert_eq!(status.reporting.state, ReportingState::NotReporting);
+        world.wait(5);
+        assert!(installer.reporting_changed().is_none());
+        // The user fixes the settings (Claude Code reads them live), and a new session reports.
+        world.start(ClaudeKind::Terminal);
+        world.batch();
+        world.wait(1);
+        let status = installer.reporting_changed().expect("reporting again");
+        assert_eq!(status.reporting.state, ReportingState::Reporting);
+    }
 }
