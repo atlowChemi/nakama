@@ -474,6 +474,11 @@ pub struct TurnStarted {
     /// The agent's reasoning effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The prompt is the agent's own report that background work finished (Claude Code's
+    /// `<task-notification>`), not the user's: it starts a turn, but answers no question that
+    /// ended the previous one (spec question Q48).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub task_notification: bool,
 }
 
 /// Body of `tool.started`.

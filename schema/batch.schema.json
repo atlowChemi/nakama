@@ -987,6 +987,10 @@
             "null"
           ]
         },
+        "task_notification": {
+          "description": "The prompt is the agent's own report that background work finished (Claude Code's\n`<task-notification>`), not the user's: it starts a turn, but answers no question that\nended the previous one (spec question Q48).",
+          "type": "boolean"
+        },
         "title": {
           "description": "The session's title (`session_title`), if set.",
           "type": [

@@ -145,6 +145,7 @@ describe('event bodies', () => {
       title?: string | null;
       permission_mode?: string | null;
       effort?: string | null;
+      task_notification?: boolean;
     }>();
   });
 

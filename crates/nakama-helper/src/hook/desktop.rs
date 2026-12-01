@@ -124,6 +124,8 @@ pub fn body(payload: HookPayload) -> Option<EventBody> {
                 .actions
                 .unwrap_or_default()
                 .into_iter()
+                // A button that runs an app action (`commit`, `create_pr`) is the app's own.
+                .filter(|action| action.action.is_none())
                 .filter_map(|action| {
                     Some(AttentionOption {
                         label: action.label?,

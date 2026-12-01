@@ -16,7 +16,7 @@ use crate::launcher::Launcher;
 mod attention;
 
 pub use attention::{ASK_USER_QUESTION, Attention};
-use attention::{AgentMarks, Asked, Dialog, Signature};
+use attention::{AgentMarks, Asked, Dialog, Signature, TurnEdge};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -434,9 +434,12 @@ struct Marks {
     /// MCP dialogs' newest `attention.resolved`, by prompt and server.
     #[serde(default)]
     dialogs: Vec<Dialog>,
-    /// The newest main-agent turn starts (`true`) and ends, by key ([`attention::MAX_TURNS`]).
+    /// The newest main-agent turn starts and ends, by key ([`attention::MAX_TURNS`]).
     #[serde(default)]
-    turns: Vec<(OrderKey, bool)>,
+    turns: Vec<(OrderKey, TurnEdge)>,
+    /// Newest `turn.started` from the user, not Claude Code's own `<task-notification>` (Q48).
+    #[serde(default)]
+    user_turn_started: Option<OrderKey>,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -455,6 +458,16 @@ impl Marks {
         self.session_started
             .max(self.session_ended)
             .max(self.turn_started)
+            .max(self.turn_failed_key)
+    }
+
+    /// Newest start of a turn the user started: [`Marks::turn_start`] without the turns Claude
+    /// Code starts itself to report finished background work (Q48). Those answer no question
+    /// that ended the turn before.
+    fn user_turn_start(&self) -> Option<OrderKey> {
+        self.session_started
+            .max(self.session_ended)
+            .max(self.user_turn_started)
             .max(self.turn_failed_key)
     }
 
@@ -533,17 +546,22 @@ impl Marks {
                 }
                 bump(&mut self.session_ended, at);
             }
-            EventBody::TurnStarted(_) => {
-                self.turn_edge(true, at);
+            EventBody::TurnStarted(body) => {
+                if body.task_notification {
+                    self.turn_edge(TurnEdge::TaskNotification, at);
+                } else {
+                    self.turn_edge(TurnEdge::Prompt, at);
+                    bump(&mut self.user_turn_started, at);
+                }
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
             EventBody::TurnFinished(_) => {
-                self.turn_edge(false, at);
+                self.turn_edge(TurnEdge::End, at);
                 bump(&mut self.turn_finished, at);
             }
             EventBody::TurnFailed(body) => {
-                self.turn_edge(false, at);
+                self.turn_edge(TurnEdge::End, at);
                 if Some(at) >= self.turn_failed_key {
                     self.turn_failed_key = Some(at);
                     self.turn_failed = Some(TurnError {

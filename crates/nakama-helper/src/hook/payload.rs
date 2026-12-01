@@ -56,8 +56,8 @@ pub struct HookPayload {
     pub prompt_id: Option<String>,
     /// `UserPromptSubmit`: the prompt, already cut to the preview length while parsing. The full
     /// prompt is never kept.
-    #[serde(rename = "prompt", deserialize_with = "lenient::prompt_preview")]
-    pub prompt_preview: Option<String>,
+    #[serde(rename = "prompt", deserialize_with = "lenient::prompt")]
+    pub prompt: Option<lenient::Prompt>,
     /// Tool hooks: the tool's name.
     #[serde(deserialize_with = "lenient::text")]
     pub tool_name: Option<String>,
@@ -147,7 +147,8 @@ pub struct ToolInput {
     /// full. Its `recap` is never read.
     #[serde(deserialize_with = "lenient::text")]
     pub ask: Option<String>,
-    /// Desktop's `wrap_up`: the answers offered as buttons.
+    /// Desktop's `wrap_up`: the answers offered as buttons, and the app's own actions
+    /// ([`Choice::action`]), which are not answers.
     #[serde(deserialize_with = "lenient::list")]
     pub actions: Option<Vec<Choice>>,
     /// Desktop's `update_plan` ([`super::desktop::UPDATE_PLAN`]): the whole plan.
@@ -230,6 +231,10 @@ pub struct Choice {
     /// The option's label.
     #[serde(deserialize_with = "lenient::text")]
     pub label: Option<String>,
+    /// Desktop's `wrap_up`: the app action a button runs (`commit`, `create_pr`, …). Such a
+    /// button is the app's, not a reply the agent offered.
+    #[serde(deserialize_with = "lenient::text")]
+    pub action: Option<String>,
     /// What the option means.
     #[serde(deserialize_with = "lenient::text")]
     pub description: Option<String>,

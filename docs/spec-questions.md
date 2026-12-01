@@ -478,6 +478,9 @@ All answered.
   turn end since (a foreground sub-agent, whose Esc fires no hook). A session can wait on the
   main agent and a sub-agent at once. Rule 4 holds: a sub-agent's tool events after the main `Stop` read as
   Working until the next turn ends.
+- **HKH-4 (2026-12-01):** proposal 3 is built for questions: `turn.started` carries
+  `task_notification` for a prompt that begins with `<task-notification>`, which then has no
+  preview; such a turn, and its calls, leave a question that ended the previous turn open.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ### Q50 · Are an ignored session's events stored?

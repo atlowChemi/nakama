@@ -457,4 +457,10 @@ export type TurnStarted = {
 	permission_mode?: string | null,
 	/**  The agent's reasoning effort. */
 	effort?: string | null,
+	/**
+	 *  The prompt is the agent's own report that background work finished (Claude Code's
+	 *  `<task-notification>`), not the user's: it starts a turn, but answers no question that
+	 *  ended the previous one (spec question Q48).
+	 */
+	task_notification?: boolean,
 };

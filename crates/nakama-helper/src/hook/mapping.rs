@@ -130,7 +130,7 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
         source,
         session_title,
         prompt_id,
-        prompt_preview,
+        prompt,
         tool_name,
         tool_use_id,
         tool_input,
@@ -171,13 +171,17 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
             permission_mode,
             effort,
         }),
-        "UserPromptSubmit" => EventBody::TurnStarted(TurnStarted {
-            prompt_id,
-            prompt_preview,
-            title: session_title,
-            permission_mode,
-            effort,
-        }),
+        "UserPromptSubmit" => {
+            let prompt = prompt.unwrap_or_default();
+            EventBody::TurnStarted(TurnStarted {
+                prompt_id,
+                prompt_preview: prompt.preview,
+                title: session_title,
+                permission_mode,
+                effort,
+                task_notification: prompt.task_notification,
+            })
+        }
         "PreToolUse" => {
             let tool_name = tool_name?;
             let input_digest = tool_input.as_ref().and_then(|input| input.digest.clone());

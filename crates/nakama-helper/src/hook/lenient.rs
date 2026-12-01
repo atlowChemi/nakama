@@ -29,13 +29,82 @@ pub fn first_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<S
     deserializer.deserialize_any(Text(Shape::FirstLine))
 }
 
-/// The prompt preview: the text after any leading app-injected blocks
-/// ([`strip_leading_blocks`]), cut to [`PROMPT_PREVIEW_CHARS`]. A prompt made only of such blocks
-/// has no preview, so Home falls back to its next title source.
-pub fn prompt_preview<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    deserializer.deserialize_any(Text(Shape::Prompt(PROMPT_PREVIEW_CHARS)))
+/// What the helper keeps of a prompt: its preview, and whether it is Claude Code's own report of
+/// finished background work.
+#[derive(Debug, Default)]
+pub struct Prompt {
+    /// The preview: the text after any leading app-injected blocks ([`strip_leading_blocks`]),
+    /// cut to [`PROMPT_PREVIEW_CHARS`]. A prompt made only of such blocks has no preview, so Home
+    /// falls back to its next title source.
+    pub preview: Option<String>,
+    /// The prompt begins with [`TASK_NOTIFICATION`].
+    pub task_notification: bool,
+}
+
+/// How Claude Code's prompt reporting a finished background task begins (HKH-P1b).
+pub const TASK_NOTIFICATION: &str = "<task-notification>";
+
+/// A prompt, read into a [`Prompt`] without keeping the rest of it; anything but text is
+/// absent.
+pub fn prompt<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Prompt>, D::Error> {
+    deserializer.deserialize_any(PromptText)
+}
+
+/// Reads a [`Prompt`].
+#[derive(Debug)]
+struct PromptText;
+
+impl<'de> Visitor<'de> for PromptText {
+    type Value = Option<Prompt>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Some(Prompt {
+            preview: Shape::Prompt(PROMPT_PREVIEW_CHARS).apply(value),
+            task_notification: value
+                .trim_start_matches(is_space)
+                .starts_with(TASK_NOTIFICATION),
+        }))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        skip_seq(seq).map(|()| None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        skip_map(map).map(|()| None)
+    }
 }
 
 /// The last message preview: the text cut to [`LAST_MESSAGE_PREVIEW_CHARS`].
@@ -525,6 +594,13 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+
+    /// The preview of a [`prompt`].
+    fn prompt_preview<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        prompt(deserializer).map(|prompt| prompt.and_then(|prompt| prompt.preview))
+    }
 
     #[derive(Debug, Default, Deserialize)]
     #[serde(default)]

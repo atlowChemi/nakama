@@ -92,6 +92,7 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "title",
             "permission_mode",
             "effort",
+            "task_notification",
         ],
         "tool.started" => &[
             "tool_use_id",
@@ -1157,6 +1158,7 @@ fn a_wrap_up_that_asks_ends_the_turn_with_its_question() {
             "actions": [
                 {"label": "Yes, merge"},
                 {"action": "commit"},
+                {"label": "Commit", "action": "commit"},
                 {"label": "Not now", "action": "PRIVATE"},
                 7,
             ],
@@ -1178,8 +1180,9 @@ fn a_wrap_up_that_asks_ends_the_turn_with_its_question() {
     };
     assert_eq!(*origin, QuestionOrigin::EndOfTurn);
     assert_eq!(question, "Merge it?");
+    // `commit` and any other app action is Desktop's own button, not an answer.
     let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["Yes, merge", "Not now"]);
+    assert_eq!(labels, ["Yes, merge"]);
 
     // A recap alone, or a blank ask, is an ordinary call.
     for input in [
@@ -1279,5 +1282,29 @@ fn desktops_placeholder_title_is_no_title() {
         titled["session_title"] = json!("Fix the login bug");
         let body = serde_json::to_value(in_desktop(hook, &titled).unwrap().body).unwrap();
         assert_eq!(body["title"], "Fix the login bug", "{hook}");
+    }
+}
+
+#[test]
+fn a_task_notification_prompt_is_marked_and_has_no_preview() {
+    // Claude Code's own prompt reporting a finished background sub-agent (HKH-P1b, Q48).
+    let payload = json!({
+        "session_id": "s",
+        "prompt": "  <task-notification>\nPRIVATE result\n</task-notification>",
+    });
+    let EventBody::TurnStarted(body) = map_json("UserPromptSubmit", &payload).unwrap().body else {
+        panic!("UserPromptSubmit");
+    };
+    assert!(body.task_notification);
+    assert_eq!(body.prompt_preview, None);
+
+    for prompt in ["Fix the <task-notification> parser", "hello"] {
+        let payload = json!({"session_id": "s", "prompt": prompt});
+        let EventBody::TurnStarted(body) = map_json("UserPromptSubmit", &payload).unwrap().body
+        else {
+            panic!("UserPromptSubmit");
+        };
+        assert!(!body.task_notification, "{prompt}");
+        assert_eq!(body.prompt_preview.as_deref(), Some(prompt));
     }
 }

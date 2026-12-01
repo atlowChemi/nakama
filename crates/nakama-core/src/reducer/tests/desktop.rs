@@ -3,6 +3,7 @@
 
 use nakama_schema::{
     EventBody, Plan, PlanChange, PlanStep, PlanStepStatus, QuestionOrigin, SessionUpdated,
+    TurnStarted,
 };
 
 use super::{
@@ -139,4 +140,81 @@ fn plan_progress_follows_its_changes_in_any_arrival_order() {
         assert_eq!(statuses(&order), Some(vec![I, P]), "{order:#?}");
     }
     assert_eq!(statuses(&[at(5, change(true, &[], None))]), None);
+}
+
+/// Claude Code's own prompt reporting finished background work.
+fn task_notification() -> EventBody {
+    EventBody::TurnStarted(TurnStarted {
+        task_notification: true,
+        ..TurnStarted::default()
+    })
+}
+
+#[test]
+fn a_task_notification_turn_answers_no_desktop_question() {
+    // A background sub-agent finishes after the turn ended with a question: Claude Code reports
+    // it in a turn of its own (Q48), which runs calls of its own and ends with `Stop`.
+    let asked = [
+        at(10, prompt()),
+        at(20, tool_started(Some("wrap"))),
+        at(21, end_of_turn_question()),
+        at(22, tool_finished(Some("wrap"))),
+        at(1_420, turn_finished()),
+        at(5_000, task_notification()),
+        at(5_100, tool_started(Some("recap"))),
+        at(5_101, tool_finished(Some("recap"))),
+        at(6_000, turn_finished()),
+    ];
+    for order in every_order(&asked[4..]).into_iter().take(720) {
+        let mut events = asked[..4].to_vec();
+        events.extend(order);
+        let state = run(&events);
+        assert_eq!(state.status(), Status::NeedsYou, "{events:#?}");
+        assert_eq!(
+            state.attention().unwrap().tool_use_id.as_deref(),
+            Some("wrap")
+        );
+    }
+
+    // The user's next prompt answers it.
+    let mut answered = asked.to_vec();
+    answered.push(at(9_000, prompt()));
+    assert_eq!(run(&answered).status(), Status::Working);
+    answered.reverse();
+    assert_eq!(run(&answered).status(), Status::Working);
+}
+
+/// The plan changes the stored state keeps.
+fn kept_changes(events: &[nakama_schema::SessionEvent]) -> serde_json::Value {
+    serde_json::to_value(run(events)).unwrap()["facts"]["plan_changes"].clone()
+}
+
+#[test]
+fn only_changes_since_the_newest_plan_are_stored() {
+    use PlanStepStatus::{InProgress as I, Pending as P};
+    let events = [
+        at(10, plan(&[I, P, P])),
+        at(20, change(true, &[], None)),
+        at(30, plan(&[I, P, P, P])),
+        at(40, change(false, &[1], Some(2))),
+    ];
+    for order in every_order(&events) {
+        let kept = kept_changes(&order);
+        let kept = kept.as_array().unwrap();
+        assert_eq!(kept.len(), 1, "{order:#?}");
+        assert_eq!(kept[0][1], serde_json::json!({"done": [1], "start": 2}));
+    }
+    // A change with no plan is kept until a plan replaces it.
+    assert_eq!(
+        kept_changes(&[at(5, change(true, &[], None))])
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        kept_changes(&[at(5, change(true, &[], None)), at(10, plan(&[I]))])
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
 }
