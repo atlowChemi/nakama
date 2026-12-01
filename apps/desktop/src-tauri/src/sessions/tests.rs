@@ -151,7 +151,7 @@ fn coalesce_messages(changes: Vec<Change>, gap: Duration) -> Vec<(Duration, Sess
         let task = tokio::spawn(coalesce::run(
             receiver,
             INTERVAL,
-            |state: &SessionState| SessionSummary::from(state),
+            |state: &SessionState| Some(SessionSummary::from(state)),
             |state: &SessionState| Places::default().folders(state),
             move |changed| {
                 emitted.send((start.elapsed(), changed)).unwrap();
@@ -438,7 +438,7 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 19, "{fields:?}");
+    assert_eq!(fields.len(), 20, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
@@ -1641,7 +1641,7 @@ fn a_resume_whose_first_folder_resolves_later_is_sent_again() {
         let task = tokio::spawn(coalesce::run(
             receiver,
             INTERVAL,
-            move |state: &SessionState| SessionSummary::resolved(state, &summarize_places),
+            move |state: &SessionState| Some(SessionSummary::resolved(state, &summarize_places)),
             move |state: &SessionState| index_places.folders(state),
             move |changed| out_tx.send(changed).unwrap(),
             |_| {},
@@ -1770,7 +1770,7 @@ fn coalesce_with_removals(changes: Vec<Change>, gap: Duration) -> Vec<Sent> {
         let task = tokio::spawn(coalesce::run(
             receiver,
             INTERVAL,
-            |state: &SessionState| SessionSummary::from(state),
+            |state: &SessionState| Some(SessionSummary::from(state)),
             |state: &SessionState| Places::default().folders(state),
             move |changed: SessionsChanged| {
                 let keys = ids(&mut changed.sessions.iter().map(|summary| &summary.key));
@@ -2467,3 +2467,5 @@ fn only_placements_that_took_another_folders_place_are_saved() {
     assert!(places.flush(RESOLVE_WAIT));
     assert!(memory().placements().is_empty(), "its row is dropped");
 }
+
+mod ignore;

@@ -18,6 +18,15 @@ export const commands = {
 	 *  the database is unavailable or cannot be read.
 	 */
 	getSession: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary | null>("get_session", { key }, options),
+	/**  The ignore list in effect. Empty until the user adds something. */
+	getIgnoreList: (options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("get_ignore_list", undefined, options),
+	/**
+	 *  Replaces the ignore list and saves it. It takes effect at once: the next events of a session it
+	 *  lists are not stored, and every session is sent again in a `sessions_changed` event, ignored
+	 *  ones under `hidden`. Returns the list as saved (entries trimmed, blanks and repeats left out).
+	 *  Rejects with an `IgnoreListError` when an entry is invalid or the list cannot be saved.
+	 */
+	setIgnoreList: (list: IgnoreList, options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("set_ignore_list", { list }, options),
 	/**  Whether Claude Code is connected to Nakama. Reads the files; writes nothing. */
 	installerStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionStatus>("installer_status", undefined, options),
 	/**
@@ -226,6 +235,35 @@ export type HooksBlockedReason =
 /**  The user's `settings.json` sets `disableAllHooks`. */
 "disabled_by_user";
 
+/**
+ *  Sessions to keep out of Nakama: by project folder prefix, or by launching app. Their events
+ *  are not stored, and they never show anywhere.
+ */
+export type IgnoreList = {
+	/**
+	 *  Folder prefixes, absolute or starting with `~/`, such as
+	 *  `~/Library/Application Support/Agent App/agent/`. A session whose project folder or
+	 *  repository is one of them, or inside one, is ignored.
+	 */
+	folders?: string[],
+	/**  Launching app names, as sessions show them (`launcher.name`), matched ignoring case. */
+	launchers?: string[],
+};
+
+/**  Why the ignore list was not changed. The list in effect is unchanged. */
+export type IgnoreListError = 
+/**
+ *  An entry is not valid: a folder that is not absolute and does not start with `~/`, or one
+ *  that would ignore everything (`/`) or the whole home folder (`~`, or a folder above it).
+ */
+{ kind: "invalid"; 
+/**  Which entry, and why. */
+message: string } | 
+/**  The list could not be saved. */
+{ kind: "storage"; 
+/**  What went wrong. */
+message: string };
+
 /**  An installer command's error. */
 export type InstallerError = {
 	kind: InstallerErrorKind,
@@ -270,6 +308,28 @@ export type LaunchCheck = {
 	 */
 	problem: string | null,
 };
+
+/**  The app that launched a session (PRD 03 FR-17), found by walking the agent process's ancestry. */
+export type LaunchingApp = {
+	/**  What kind of app it is. */
+	kind: LaunchingAppKind,
+	/**
+	 *  Its name as shown, such as `Claude Desktop`, `Terminal` or `VS Code`; for another app, its
+	 *  bundle's name.
+	 */
+	name: string,
+};
+
+/**  What kind of app launched a session. */
+export type LaunchingAppKind = 
+/**  Claude Desktop. */
+"claude_desktop" | 
+/**  A terminal app, or a terminal multiplexer or remote shell (`tmux`, `ssh`). */
+"terminal" | 
+/**  An IDE or editor. */
+"ide" | 
+/**  Any other app, such as another agent app. */
+"other";
 
 /**  Whether a diff line is unchanged, added or removed. */
 export type LineChange = "unchanged" | "added" | "removed";
@@ -489,6 +549,12 @@ export type SessionSummary = {
 	/**  The tool whose hooks report the session (Claude Code, a background job, another agent). */
 	tool: ReportingTool | null,
 	/**
+	 *  The app that launched the session (Claude Desktop, a terminal, an IDE, another app).
+	 *  `null` when it is not known: the process was gone when the session was first seen, or
+	 *  nothing in its ancestry is known.
+	 */
+	launcher: LaunchingApp | null,
+	/**
 	 *  The session that started this one: linked through Claude Desktop's session ids (a session
 	 *  started with Desktop's `start_session`), else as its producer reported it (a background
 	 *  job's dispatcher). Look it up by key among the other summaries; it may not be there.
@@ -531,6 +597,11 @@ export type SessionSummary = {
 export type SessionsChanged = {
 	/**  The sessions that changed, each with its newest summary. */
 	sessions: SessionSummary[],
+	/**
+	 *  Sessions the ignore list now hides: drop each one shown with this key. Never in
+	 *  `sessions`. Left out when there are none.
+	 */
+	hidden?: SessionKey[],
 };
 
 /**  Why a session command failed. */

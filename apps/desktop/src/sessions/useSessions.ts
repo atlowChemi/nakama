@@ -69,8 +69,9 @@ type Update = { changed: SessionsChanged } | { removed: SessionsRemoved };
 
 /**
  * The sessions, kept live: loads them through `list_sessions`, then applies every
- * `sessions_changed` event, which carries the new summary of each session that changed, and every
- * `sessions_removed` event, which names the sessions retention deleted.
+ * `sessions_changed` event, which carries the new summary of each session that changed and the
+ * keys of sessions the ignore list now hides (dropped), and every `sessions_removed` event, which
+ * names the sessions retention deleted.
  *
  * It listens before it lists, so no change is lost between the two, and holds back the events that
  * arrive while a list is in flight until the list is in. A summary older than the one shown (an
@@ -90,9 +91,12 @@ export function useSessions(): Sessions {
   let unlisten: UnlistenFn[] = [];
   let disposed = false;
 
-  function apply(changed: readonly SessionSummary[]): void {
-    if (changed.length === 0) return;
+  function apply({ sessions: changed, hidden = [] }: SessionsChanged): void {
+    if (changed.length === 0 && hidden.length === 0) return;
     const next = new Map(byId.value);
+    // Ignored now (the ignore list changed, or the session's repository resolved onto an ignored
+    // folder): the backend never sends these again until they are shown again.
+    for (const key of hidden) next.delete(sessionId(key));
     for (const summary of changed) {
       const id = sessionId(summary.key);
       const shown = next.get(id);
@@ -114,7 +118,7 @@ export function useSessions(): Sessions {
   }
 
   function update(event: Update): void {
-    if ('changed' in event) apply(event.changed.sessions);
+    if ('changed' in event) apply(event.changed);
     else remove(event.removed.sessions);
   }
 

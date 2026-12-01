@@ -2,6 +2,12 @@
 //!
 //! A pass ([`run_pass`]) applies four rules, in this order:
 //!
+//! 0. **Ignored sessions.** With an ignore list ([`spawn`]), every open session the list now hides
+//!    by its project folder or launcher is ended first ([`end_ignored`], reason
+//!    [`IGNORED_REASON`]): its later events are dropped, so it would otherwise stay as it was. The
+//!    end is soft, so the session's next event revives it if the entry is removed. A change to the
+//!    list wakes the thread for a pass at once.
+//!
 //! 1. **Staleness.** A session that is not Ended, has no PID and has had no event for
 //!    [`RetentionConfig::stale_after`] is ended with a synthetic `session.ended` (reason
 //!    [`STALE_REASON`]), stored and applied like any event, so a rebuild reproduces it. Sessions
@@ -44,10 +50,11 @@ use nakama_schema::{
     EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey, Timestamp,
 };
 
+use crate::ignore::{Ignore, Matcher};
 use crate::reducer::{SessionState, Status};
 use crate::store::{Store, StoreError};
 
-pub use crate::reducer::STALE_REASON;
+pub use crate::reducer::{IGNORED_REASON, STALE_REASON};
 
 /// Ended sessions deleted per write on the ingest server's store thread, at most.
 const SESSIONS_PER_DELETE: usize = 50;
@@ -374,16 +381,65 @@ pub(crate) struct RetentionThread {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Ends every open session `ignore` hides by its project folder or launcher, with a synthetic
+/// `session.ended` (reason [`IGNORED_REASON`]) written through `writer`, at most `batch` per
+/// write. Returns how many. Nothing to do with an empty list.
+///
+/// A session the list hides only through its repository's folder is not ended: its events are
+/// still stored ([`crate::ignore`]), so it never stays behind.
+///
+/// # Errors
+///
+/// When the database or the writer fails.
+pub fn end_ignored(
+    store: &Store,
+    writer: &mut impl Writer,
+    ignore: &Matcher,
+    now: Timestamp,
+    batch: usize,
+) -> Result<usize, RetentionError> {
+    if ignore.is_empty() {
+        return Ok(0);
+    }
+    let ends: Vec<SessionEvent> = store
+        .open_sessions()?
+        .iter()
+        .filter(|state| {
+            let facts = state.facts();
+            let folders = [facts.project_dir.get(), facts.start_cwd.get()];
+            ignore.hides(
+                folders.into_iter().flatten().map(String::as_str),
+                state.launcher(),
+            )
+        })
+        .map(|state| synthetic_end(state, IGNORED_REASON, now))
+        .collect();
+    for events in ends.chunks(batch.max(1)) {
+        writer.append(events.to_vec())?;
+    }
+    Ok(ends.len())
+}
+
 /// Starts a thread that runs a pass at once and then every [`RetentionConfig::interval`], on a
-/// connection of its own to the database at `path`, writing through `writer`.
+/// connection of its own to the database at `path`, writing through `writer`. With `ignore`, each
+/// pass first ends the sessions it hides ([`end_ignored`]), and a change to it starts a pass at
+/// once.
 pub(crate) fn spawn(
     path: PathBuf,
     mut writer: impl Writer + Send + 'static,
     config: RetentionConfig,
     clock: Clock,
+    ignore: Option<Arc<Ignore>>,
 ) -> std::io::Result<RetentionThread> {
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, sleep) = mpsc::channel::<()>();
+    if let Some(ignore) = &ignore {
+        let wake = wake.clone();
+        ignore.on_change(move || {
+            // Fails only once the thread is gone.
+            let _ = wake.send(());
+        });
+    }
     let stopping = Arc::clone(&stop);
     let thread = std::thread::Builder::new()
         .name("nakama-retention".to_owned())
@@ -399,7 +455,16 @@ pub(crate) fn spawn(
                         .ok();
                 }
                 if let Some(store) = &mut store {
-                    match run_pass(store, &mut writer, &config, clock(), &stopped) {
+                    let now = clock();
+                    let ended_ignored = ignore.as_ref().map_or(Ok(0), |ignore| {
+                        end_ignored(store, &mut writer, &ignore.matcher(), now, config.batch)
+                    });
+                    match ended_ignored {
+                        Ok(0) => {}
+                        Ok(ended) => tracing::info!(ended, "ended sessions the ignore list hides"),
+                        Err(error) => tracing::warn!(%error, "ending ignored sessions failed"),
+                    }
+                    match run_pass(store, &mut writer, &config, now, &stopped) {
                         Ok(report) => tracing::info!(
                             ended_stale = report.ended_stale,
                             deleted_sessions = report.deleted_sessions.len(),
@@ -411,9 +476,10 @@ pub(crate) fn spawn(
                         Err(error) => tracing::warn!(%error, "a retention pass failed"),
                     }
                 }
-                // A stop drops the sender, which ends the wait at once.
+                // A stop sends a wake-up after setting the flag, which ends the wait at once; so
+                // does a change to the ignore list, which runs a pass now.
                 match sleep.recv_timeout(config.interval) {
-                    Err(RecvTimeoutError::Timeout) if !stopped() => {}
+                    Ok(()) | Err(RecvTimeoutError::Timeout) if !stopped() => {}
                     _ => break,
                 }
             }
@@ -437,7 +503,10 @@ impl RetentionThread {
 impl Drop for RetentionThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        drop(self.wake.take());
+        // The ignore list may hold another sender, so the channel stays open: wake the thread.
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(());
+        }
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {

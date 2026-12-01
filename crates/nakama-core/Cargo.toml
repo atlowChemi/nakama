@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+nakama-proc = { path = "../nakama-proc" }
 nakama-schema = { path = "../nakama-schema" }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

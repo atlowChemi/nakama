@@ -1,0 +1,135 @@
+//! What the store asks beyond the event itself (ING-7): the launching app of a session's process,
+//! and whether the session is ignored.
+
+use std::collections::HashMap;
+
+use nakama_schema::{EventBody, SessionEvent, Timestamp};
+use rusqlite::Connection;
+
+use super::StoreError;
+use crate::launcher::Launcher;
+use crate::reducer::{Launch, SessionState};
+
+/// What the store asks about each incoming event, beyond the event itself. Every method has a
+/// default that asks nothing, which [`NoIntake`] keeps.
+pub trait Intake: std::fmt::Debug {
+    /// Whether [`Intake::launcher`] resolves launching apps at all. When it does not, the store
+    /// leaves each session's launch as it is.
+    fn resolves_launchers(&self) -> bool {
+        false
+    }
+
+    /// The launching app of process `pid`, which an event seen at `seen_at` reported
+    /// ([`crate::launcher::of_process`]). Asked once per process.
+    fn launcher(&mut self, pid: u32, seen_at: Timestamp) -> Option<Launcher> {
+        let _ = (pid, seen_at);
+        None
+    }
+
+    /// Whether a session in one of these project folders is ignored: its event is then dropped,
+    /// before its launcher is looked up.
+    fn ignores_folders(&self, folders: &[&str]) -> bool {
+        let _ = folders;
+        false
+    }
+
+    /// Whether a session launched by `launcher` is ignored: its event is then dropped.
+    fn ignores_launcher(&self, launcher: &Launcher) -> bool {
+        let _ = launcher;
+        false
+    }
+}
+
+/// An intake that asks nothing: no launching apps, nothing ignored.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoIntake;
+
+impl Intake for NoIntake {}
+
+/// The session's launch once `event` is applied: kept while its process is the same, resolved
+/// through `intake` for a process seen for the first time, and again when a `session.started`
+/// reports another process (a resume). A later event of an older process never changes it.
+pub(super) fn launch(
+    before: Option<&SessionState>,
+    event: &SessionEvent,
+    intake: &mut dyn Intake,
+) -> Option<Launch> {
+    let known = before.and_then(SessionState::launch);
+    let (Some(pid), true) = (event.pid, intake.resolves_launchers()) else {
+        return known.cloned();
+    };
+    let restarts = matches!(event.body, EventBody::SessionStarted(_));
+    match known {
+        Some(launch) if launch.pid == pid || !restarts => Some(launch.clone()),
+        _ => Some(Launch {
+            pid,
+            launcher: intake.launcher(pid, event.timestamp),
+        }),
+    }
+}
+
+/// The project folders an event's session is matched by: the one the event or the stored session
+/// reports (`project_dir`, else where it started). The event's working directory stands in only
+/// when neither has one, since it follows `cd`.
+pub(super) fn folders<'a>(
+    before: Option<&'a SessionState>,
+    event: &'a SessionEvent,
+) -> Vec<&'a str> {
+    let facts = before.map(SessionState::facts);
+    let mut folders: Vec<&str> = [
+        event.project_dir.as_ref(),
+        facts.and_then(|facts| facts.project_dir.get()),
+        facts.and_then(|facts| facts.start_cwd.get()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(String::as_str)
+    .collect();
+    if folders.is_empty()
+        && let Some(cwd) = &event.cwd
+    {
+        folders.push(cwd);
+    }
+    folders
+}
+
+impl super::Store {
+    /// Every session not Ended, as stored, such as those the ignore list came to hide
+    /// ([`crate::retention::end_ignored`]).
+    ///
+    /// # Errors
+    ///
+    /// On a database error, or when a stored state cannot be read.
+    pub fn open_sessions(&self) -> Result<Vec<SessionState>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT state FROM sessions WHERE status != 'ended'")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|state| Ok(serde_json::from_str(&state?)?))
+            .collect()
+    }
+}
+
+/// The launch each stored session has, by source name and session id, so a replay keeps it.
+pub(super) fn stored_launches(
+    conn: &Connection,
+) -> Result<HashMap<(&'static str, String), Launch>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT source, session_id, json_extract(state, '$.launch') FROM sessions
+         WHERE json_extract(state, '$.launch') IS NOT NULL",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut launches = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let source: String = row.get(0)?;
+        let Some(source) = super::source_from_name(&source) else {
+            continue;
+        };
+        let launch: Launch = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        launches.insert((super::source_name(source), row.get(1)?), launch);
+    }
+    Ok(launches)
+}
+
+#[cfg(test)]
+mod tests;

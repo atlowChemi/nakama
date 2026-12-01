@@ -19,6 +19,10 @@
 //! [`Change::Resolved`] never sends it again. Only a new committed state does: an event that
 //! arrived after the delete starts the session anew.
 //!
+//! A session the ignore list hides is sent by key only, under [`SessionsChanged::hidden`]. When the
+//! list changes ([`Change::Refilter`]), every session kept is sent again;
+//! deleted ones are forgotten already, so they never come back that way.
+//!
 //! Time comes from [`tokio::time`], so tests run it in virtual time with a paused clock.
 
 use std::collections::{HashMap, HashSet};
@@ -48,17 +52,19 @@ pub enum Change {
     Resolved(PathBuf),
     /// Retention deleted these sessions from the store: forgotten, and sent to the UI at once.
     Removed(Vec<SessionKey>),
+    /// The ignore list changed: every session is sent again, visible or hidden.
+    Refilter,
 }
 
 /// Emits the changes from `changes` through `emit`, at most one event per `interval`, until the
 /// sending side is dropped and everything it sent has been emitted. Each session's summary is
-/// built through `summarize` when its event goes out; `folder` names the folders a state's
-/// session is indexed under. Deleted sessions go out through `emit_removed` as soon as they
-/// arrive, before any later change.
+/// built through `summarize` when its event goes out, or listed as hidden when `summarize` gives
+/// none (the ignore list hides it); `folder` names the folders a state's session is indexed under.
+/// Deleted sessions go out through `emit_removed` as soon as they arrive, before any later change.
 pub async fn run(
     mut changes: UnboundedReceiver<Change>,
     interval: Duration,
-    summarize: impl Fn(&SessionState) -> SessionSummary,
+    summarize: impl Fn(&SessionState) -> Option<SessionSummary>,
     folder: impl Fn(&SessionState) -> Vec<PathBuf>,
     mut emit: impl FnMut(SessionsChanged),
     mut emit_removed: impl FnMut(SessionsRemoved),
@@ -149,6 +155,12 @@ impl Sessions {
                     self.mark(key);
                 }
             }
+            Change::Refilter => {
+                let keys: Vec<_> = self.states.keys().cloned().collect();
+                for key in keys {
+                    self.mark(key);
+                }
+            }
         }
     }
 
@@ -217,14 +229,24 @@ impl Sessions {
         }
     }
 
-    fn take(&mut self, summarize: impl Fn(&SessionState) -> SessionSummary) -> SessionsChanged {
+    fn take(
+        &mut self,
+        summarize: impl Fn(&SessionState) -> Option<SessionSummary>,
+    ) -> SessionsChanged {
         self.queued.clear();
-        SessionsChanged {
-            sessions: std::mem::take(&mut self.pending)
-                .iter()
-                .filter_map(|key| self.states.get(key))
-                .map(summarize)
-                .collect(),
+        let mut changed = SessionsChanged {
+            sessions: Vec::new(),
+            hidden: Vec::new(),
+        };
+        for key in std::mem::take(&mut self.pending) {
+            let Some(state) = self.states.get(&key) else {
+                continue;
+            };
+            match summarize(state) {
+                Some(summary) => changed.sessions.push(summary),
+                None => changed.hidden.push(key),
+            }
         }
+        changed
     }
 }

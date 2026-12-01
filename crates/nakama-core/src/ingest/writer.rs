@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::Counters;
 use crate::reducer::SessionState;
 use crate::retention::{self, RetentionError};
-use crate::store::Store;
+use crate::store::{Intake, NoIntake, Store};
 
 /// Batches waiting for the store. When the queue is full, connections wait to submit, which
 /// slows producers down instead of growing memory.
@@ -33,9 +33,12 @@ pub(super) struct Callbacks {
 
 /// What the store thread is asked to do.
 enum Job {
-    /// One batch's events, and where to report whether they were committed.
+    /// One batch's events, and where to report whether they were committed. `own` when Nakama
+    /// made them (retention's synthetic ends): they skip the intake, so the ignore list never
+    /// drops them.
     Batch {
         events: Vec<SessionEvent>,
+        own: bool,
         done: oneshot::Sender<Result<(), ()>>,
     },
     /// Retention's final delete of ended sessions ([`Store::delete_ended_sessions`]), and where
@@ -73,6 +76,7 @@ pub(super) enum SubmitError {
 /// Starts the store thread, which owns `store`.
 pub(super) fn spawn(
     mut store: Store,
+    mut intake: Box<dyn Intake + Send>,
     mut callbacks: Callbacks,
     counters: Arc<Counters>,
 ) -> io::Result<Writer> {
@@ -83,7 +87,13 @@ pub(super) fn spawn(
             // Panics in `on_change` are caught below, so reaching this means the store itself
             // panicked. Say so at once: every later batch is lost until the app restarts.
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
-                apply_all(&mut jobs, &mut store, &mut callbacks, &counters);
+                apply_all(
+                    &mut jobs,
+                    &mut store,
+                    intake.as_mut(),
+                    &mut callbacks,
+                    &counters,
+                );
             }));
             if let Err(payload) = run {
                 tracing::error!(
@@ -102,13 +112,18 @@ pub(super) fn spawn(
 fn apply_all(
     jobs: &mut mpsc::Receiver<Job>,
     store: &mut Store,
+    intake: &mut dyn Intake,
     callbacks: &mut Callbacks,
     counters: &Counters,
 ) {
     while let Some(job) = jobs.blocking_recv() {
         match job {
-            Job::Batch { events, done } => {
-                let result = apply_batch(&events, store, &mut callbacks.on_change, counters);
+            Job::Batch { events, own, done } => {
+                // Nakama's own events (synthetic ends) are never ignored: a hidden session must
+                // still end, and be deleted in time.
+                let intake: &mut dyn Intake = if own { &mut NoIntake } else { &mut *intake };
+                let result =
+                    apply_batch(&events, store, intake, &mut callbacks.on_change, counters);
                 // The connection may be gone (aborted at shutdown); the batch is committed anyway.
                 let _ = done.send(result);
             }
@@ -138,10 +153,11 @@ fn apply_all(
 fn apply_batch(
     events: &[SessionEvent],
     store: &mut Store,
+    intake: &mut dyn Intake,
     on_change: &mut OnChange,
     counters: &Counters,
 ) -> Result<(), ()> {
-    match store.append_all(events) {
+    match store.append_all_with(events, intake) {
         Ok(changed) => {
             Counters::bump(&counters.batches);
             Counters::add(
@@ -212,7 +228,11 @@ impl WriterHandle {
     pub(super) async fn submit(&self, events: Vec<SessionEvent>) -> Result<(), SubmitError> {
         let (done, committed) = oneshot::channel();
         self.queue
-            .send(Job::Batch { events, done })
+            .send(Job::Batch {
+                events,
+                own: false,
+                done,
+            })
             .await
             .map_err(|_| SubmitError::Closed)?;
         match committed.await {
@@ -228,7 +248,11 @@ impl retention::Writer for WriterHandle {
     fn append(&mut self, events: Vec<SessionEvent>) -> Result<(), RetentionError> {
         let (done, committed) = oneshot::channel();
         self.queue
-            .blocking_send(Job::Batch { events, done })
+            .blocking_send(Job::Batch {
+                events,
+                own: true,
+                done,
+            })
             .map_err(|_| RetentionError::Writer)?;
         match committed.blocking_recv() {
             Ok(Ok(())) => Ok(()),

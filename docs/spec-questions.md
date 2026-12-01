@@ -467,6 +467,27 @@ All answered.
      does.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
+### Q50 · Are an ignored session's events stored?
+
+- **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from
+  every view and from notifications" (PRD 03, FR-18); the spec keeps it "for tool-internal agents".
+- **Issue:** Nothing says whether Nakama still stores what an ignored session reports. Storing it
+  keeps a session's history if the entry is later removed; not storing it keeps nothing of
+  sessions the user chose not to watch, such as another app's own agents, with their prompts and
+  folders.
+- **Options:**
+  1. Store everything and only hide it.
+  2. Drop an ignored session's events as they arrive; hide what is already stored.
+  3. Option 2, and also delete the stored events of sessions an added entry matches.
+- **Proposal:** Option 2, the more private default without deleting anything on an edit. Matching
+  at arrival uses the folder as reported and the launcher, without reading the disk, so a session
+  matched only through its repository or a symlink is stored and hidden. What was stored before
+  an entry was added stays hidden until retention removes it. Retention ends it when the entry is
+  added, with a soft synthetic `session.ended` (reason `ignored`), so a session shown again later
+  is not frozen in its old status. Implemented in ING-7
+  ([ignore list](ignore-list.md)).
+- **Affects:** ING-7, INS-7b.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel

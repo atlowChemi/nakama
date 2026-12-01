@@ -84,6 +84,7 @@
 
 mod connection;
 mod line;
+mod live;
 mod socket;
 mod writer;
 
@@ -103,10 +104,12 @@ use tokio::task::JoinSet;
 
 use nakama_schema::{SessionKey, Timestamp};
 
+use crate::ignore::Ignore;
 use crate::reducer::SessionState;
 use crate::retention::{self, RetentionConfig};
-use crate::store::{self, Store, StoreError};
+use crate::store::{self, Intake, NoIntake, Store, StoreError};
 
+pub use live::LiveIntake;
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
 
 /// How long [`IngestServer::run`] waits, by default, for open connections to finish after it is
@@ -181,6 +184,8 @@ pub struct IngestServer {
     shutdown_grace: Option<Duration>,
     max_connections: usize,
     line_progress_timeout: Duration,
+    /// What the store asks about each event beyond the event ([`IngestServer::with_intake`]).
+    intake: Box<dyn Intake + Send>,
     // Last: removes the socket file, then releases the lock, after everything above is closed.
     socket: socket::SocketGuard,
 }
@@ -208,12 +213,32 @@ impl IngestServer {
                 config: config.retention.clone(),
                 clock: Arc::new(Timestamp::now),
                 on_removed: None,
+                ignore: None,
             }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
             line_progress_timeout: config.line_progress_timeout,
+            intake: Box::new(NoIntake),
             socket,
         })
+    }
+
+    /// Has the store ask `intake` about each event: its session's launching app, and whether the
+    /// session is ignored ([`Store::append_all_with`]). Without one, it asks nothing.
+    #[must_use]
+    pub fn with_intake(mut self, intake: impl Intake + Send + 'static) -> Self {
+        self.intake = Box::new(intake);
+        self
+    }
+
+    /// Applies `ignore` (PRD 03 FR-18): the store drops ignored sessions' events and resolves each
+    /// session's launching app ([`LiveIntake`]), and retention ends the stored sessions the list
+    /// comes to hide ([`retention::end_ignored`]), at once when it changes.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: Arc<Ignore>) -> Self {
+        self.intake = Box::new(LiveIntake::new(Arc::clone(&ignore)));
+        self.retention.ignore = Some(ignore);
+        self
     }
 
     /// Calls `on_removed` on the store thread with the sessions each retention pass deleted, in
@@ -261,30 +286,13 @@ impl IngestServer {
             shutdown_grace,
             max_connections,
             line_progress_timeout,
+            intake,
             mut socket,
         } = self;
         let counters = Arc::new(Counters::default());
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let Retention {
-            database_path,
-            config: retention,
-            clock,
-            on_removed,
-        } = *retention;
-        let callbacks = writer::Callbacks {
-            on_change: Box::new(on_change),
-            on_removed,
-        };
-        let writer = writer::spawn(store, callbacks, Arc::clone(&counters))?;
-        let retention = match retention {
-            Some(config) => Some(retention::spawn(
-                database_path,
-                writer.handle(),
-                config,
-                clock,
-            )?),
-            None => None,
-        };
+        let (writer, retention) =
+            (*retention).start(store, intake, Box::new(on_change), &counters)?;
         let mut connections = Connections {
             tasks: JoinSet::new(),
             next_id: 0,
@@ -372,6 +380,44 @@ struct Retention {
     config: Option<RetentionConfig>,
     clock: retention::Clock,
     on_removed: Option<writer::OnRemoved>,
+    /// The ignore list retention ends hidden sessions for ([`IngestServer::with_ignore`]).
+    ignore: Option<Arc<Ignore>>,
+}
+
+impl Retention {
+    /// Starts the store thread, which owns `store` and asks `intake` about each producer's event,
+    /// and the retention thread when retention is on, which writes through the store thread.
+    fn start(
+        self,
+        store: Store,
+        intake: Box<dyn Intake + Send>,
+        on_change: writer::OnChange,
+        counters: &Arc<Counters>,
+    ) -> io::Result<(writer::Writer, Option<retention::RetentionThread>)> {
+        let Self {
+            database_path,
+            config,
+            clock,
+            on_removed,
+            ignore,
+        } = self;
+        let callbacks = writer::Callbacks {
+            on_change,
+            on_removed,
+        };
+        let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters))?;
+        let retention = match config {
+            Some(config) => Some(retention::spawn(
+                database_path,
+                writer.handle(),
+                config,
+                clock,
+                ignore,
+            )?),
+            None => None,
+        };
+        Ok((writer, retention))
+    }
 }
 
 impl fmt::Debug for Retention {
@@ -380,6 +426,7 @@ impl fmt::Debug for Retention {
             .field("database_path", &self.database_path)
             .field("config", &self.config)
             .field("on_removed", &self.on_removed.is_some())
+            .field("ignore", &self.ignore)
             .finish_non_exhaustive()
     }
 }

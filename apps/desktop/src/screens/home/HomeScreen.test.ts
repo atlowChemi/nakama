@@ -217,6 +217,22 @@ describe('HomeScreen header and counts', () => {
     expect(card(view, 'idle')).toEqual({ label: 'Idle', figure: '2', sub: '2 ended today' });
   });
 
+  it('leaves out the sessions the ignore list hides: line, counts, ended today, projects', async () => {
+    mockBackend();
+    const view = await render();
+    const hidden = ['a-question', 'g-idle', 'ended-now'].map((id) => ({
+      source: 'claude-code' as const,
+      id,
+    }));
+    await events.sessionsChanged.emit({ sessions: [], hidden });
+    await flushPromises();
+
+    expect(line(view)).toBe('1 session needs you · 3 working · 2 idle, across 3 projects');
+    expect(card(view, 'needs-you')).toEqual({ label: 'Needs you', figure: '1', sub: 'longest 4m' });
+    expect(card(view, 'idle')).toEqual({ label: 'Idle', figure: '2', sub: 'None ended today' });
+    expect(shown(view).projects).toEqual(['alpha', 'beta', 'No project folder']);
+  });
+
   it('starts "ended today" again at local midnight, live', async () => {
     // The next local midnight, as the app computes it.
     const midnightMs = dayStartUs(NOW_MS + 24 * 60 * 60 * 1000) / 1000;
@@ -375,6 +391,25 @@ describe('HomeScreen empty states (HOM-4)', () => {
       counts: true,
       empty: null,
       projects: ['alpha'],
+    });
+  });
+
+  it('shows the empty state again when the ignore list hides every session', async () => {
+    listed = [summary('only', { status: 'working', status_since: agoUs(0) })];
+    mockBackend();
+    const view = await render();
+    expect(shown(view).counts).toBe(true);
+    await events.sessionsChanged.emit({
+      sessions: [],
+      hidden: [{ source: 'claude-code', id: 'only' }],
+    });
+    await flushPromises();
+    expect(shown(view)).toEqual({
+      line: null,
+      counts: false,
+      empty: 'No sessions yet',
+      connect: false,
+      projects: [],
     });
   });
 

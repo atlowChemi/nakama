@@ -26,6 +26,13 @@
 //! Nothing is rejected for its size (spec question Q30): an event is stored whole, however long
 //! its fields are.
 //!
+//! What the events cannot say comes through an [`Intake`]: the app that launched each session's
+//! process, resolved once per process and kept with the session ([`SessionState::launch`]), and
+//! the ignore list, whose sessions' events are dropped before they are stored
+//! ([`crate::ignore`]). [`Store::append`] and [`Store::append_all`] use none ([`NoIntake`]); the
+//! ingest server passes its own to [`Store::append_all_with`]. The launch is not in the events, so
+//! a replay or rebuild carries each session's over from its stored row.
+//!
 //! Sessions started from another one are linked to it through the host app's session ids
 //! ([`links`]): the link is part of the same transaction as the event that completes it, and
 //! replay links them the same way.
@@ -35,6 +42,7 @@
 
 mod base;
 mod folders;
+mod intake;
 mod links;
 mod migrations;
 mod prune;
@@ -43,6 +51,7 @@ mod prune;
 mod tests;
 
 pub use folders::{FOLDERS_FILE, FolderMemory};
+pub use intake::{Intake, NoIntake};
 pub use migrations::latest_version;
 pub use prune::VacuumStep;
 
@@ -226,7 +235,7 @@ impl Store {
     pub fn append(&mut self, event: &SessionEvent) -> Result<Option<SessionState>, StoreError> {
         let now = self.now();
         let tx = self.write()?;
-        let changed = append_in(&tx, event, now)?;
+        let changed = append_in(&tx, event, now, &mut NoIntake)?;
         tx.commit()?;
         Ok(changed.into_iter().next())
     }
@@ -244,12 +253,26 @@ impl Store {
         &mut self,
         events: impl IntoIterator<Item = &'a SessionEvent>,
     ) -> Result<Vec<SessionState>, StoreError> {
+        self.append_all_with(events, &mut NoIntake)
+    }
+
+    /// [`Store::append_all`], asking `intake` for each event's launching app and whether its
+    /// session is ignored. An ignored session's event is neither stored nor applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::append_all`].
+    pub fn append_all_with<'a>(
+        &mut self,
+        events: impl IntoIterator<Item = &'a SessionEvent>,
+        intake: &mut dyn Intake,
+    ) -> Result<Vec<SessionState>, StoreError> {
         let now = self.now();
         let tx = self.write()?;
         let mut changed: Vec<SessionState> = Vec::new();
         let mut index: HashMap<SessionKey, usize> = HashMap::new();
         for event in events {
-            for state in append_in(&tx, event, now)? {
+            for state in append_in(&tx, event, now, intake)? {
                 if let Some(&at) = index.get(state.key()) {
                     changed[at] = state;
                 } else {
@@ -375,6 +398,13 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
         index.relink(host)?;
     }
     let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
+    let mut launches = intake::stored_launches(conn)?;
+    for state in &mut sessions {
+        let key = (source_name(state.key().source), state.key().id.clone());
+        if let Some(launch) = launches.remove(&key) {
+            state.set_launch(Some(launch));
+        }
+    }
     sessions.sort_by(|a, b| {
         b.last_event_at()
             .cmp(&a.last_event_at())
@@ -442,13 +472,28 @@ fn state_format(conn: &Connection) -> Result<Option<i64>, StoreError> {
 /// saves every session that changed: the event's own first, then any it linked. Empty for a
 /// duplicate.
 ///
+/// Asks `intake` first: an event of an ignored session is dropped, and the session's launching app
+/// is resolved when its process is new ([`intake::launch`]).
+///
 /// `now` is when it is stored. Retention ages the event by its timestamp, but never by one later
 /// than `now`: an event a producer dated in the future still ages out.
 fn append_in(
     tx: &Transaction<'_>,
     event: &SessionEvent,
     now: Timestamp,
+    intake: &mut dyn Intake,
 ) -> Result<Vec<SessionState>, StoreError> {
+    let before = load_session(tx, &event.session)?;
+    // The folders first: they cost nothing, while a launcher may mean walking the process table.
+    if intake.ignores_folders(&intake::folders(before.as_ref(), event)) {
+        return Ok(Vec::new());
+    }
+    let launch = intake::launch(before.as_ref(), event, intake);
+    if let Some(launcher) = launch.as_ref().and_then(|launch| launch.launcher.as_ref())
+        && intake.ignores_launcher(launcher)
+    {
+        return Ok(Vec::new());
+    }
     let inserted = tx.execute(
         "INSERT INTO events (id, source, session_id, timestamp_us, kind, event)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -465,8 +510,8 @@ fn append_in(
     if inserted == 0 {
         return Ok(Vec::new());
     }
-    let before = load_session(tx, &event.session)?;
     let mut state = reduce(before.clone(), event);
+    state.set_launch(launch);
     let linked = links::link(&mut links::SqlIndex(tx), event, before.as_ref(), &mut state)?;
     save_session(tx, &state, now)?;
     for other in &linked {
