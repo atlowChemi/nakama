@@ -842,6 +842,17 @@ All answered.
 - **Answer (2026-11-29):** Option 2, as proposed. A running Claude Code process that sends no event
   for a while marks the integration "not reporting", with a hint to check `/doctor` for settings
   errors.
+- **Follow-up (INS-9, 2026-12-01):** "Running" and "a while" are made concrete without reading
+  any process's arguments or Claude Code's files. Every session fires `SessionStart` as its process
+  starts (ING-P1), so an agent that has run for two minutes with no batch at all arriving since it
+  started is not reporting. Only agents started since the app's start or the last Connect or
+  repair are judged, so a launch never begins with an alarm. Only sessions count: Claude Desktop's
+  agents, and a terminal's `claude` with a controlling terminal whose parent is a shell (an MCP
+  server or a script's `claude -p` is left out). A batch of an ignored session's events still
+  counts as arriving. With no Claude Code running, or no ingest server, nothing is judged. A
+  `claude` subcommand typed at a prompt, or a session left at its trust prompt, can still look
+  silent, so the status says Claude Code _may_ not be reporting and names what to check (`/doctor`,
+  and `disableAllHooks` in a project's settings) rather than a cause.
 
 ### Q49 · How long before a silent session is stale, and is a stale end final
 

@@ -289,3 +289,35 @@ fn ending_ignored_sessions_is_soft_and_leaves_the_rest() {
         .unwrap();
     assert!(dropped.is_empty());
 }
+
+/// INS-9 (Q40): the server's activity counts every valid batch as it arrives, a batch whose
+/// events are all ignored included, and nothing else: the installer reads it to tell a Claude
+/// Code that reports from one whose hooks do not run.
+#[test]
+fn activity_counts_valid_batches_even_when_their_events_are_ignored() {
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    let ignore = Arc::new(Ignore::in_memory(None));
+    ignore.set(&folders(&["/ignored/"])).unwrap();
+    let server = IngestServer::bind(&config)
+        .unwrap()
+        .with_intake(LiveIntake::new(Arc::clone(&ignore)));
+    let activity = server.activity();
+    assert_eq!(activity.last_batch(), None);
+    let server = start_server(server, &config, |_| {});
+
+    let mut producer = UnixStream::connect(&server.socket).unwrap();
+    producer.write_all(b"not json\n").unwrap();
+    producer.flush().unwrap();
+    let before = Timestamp::now();
+    producer
+        .write_all(&batch(vec![in_folder("hidden", "e1", "/ignored/task-1")]))
+        .unwrap();
+    drop(producer);
+
+    let database = server.database.clone();
+    let _ = server.stop();
+    assert!(stored_ids(&database, "hidden").is_empty());
+    let last = activity.last_batch().expect("the ignored batch arrived");
+    assert!(last >= before, "{last:?} < {before:?}");
+}

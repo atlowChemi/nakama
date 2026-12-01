@@ -26,6 +26,7 @@ pub mod managed;
 pub mod marker;
 pub mod paths;
 pub mod repairs;
+pub mod reporting;
 pub mod target;
 pub mod targets;
 
@@ -45,6 +46,7 @@ pub use managed::{HookBlock, HookPolicy, ManagedSettings};
 pub use marker::{FileMarker, MarkerStore, TargetMarker};
 pub use paths::Paths;
 pub use repairs::{Repair, RepairLog};
+pub use reporting::{QUIET_AFTER, Reporting, ReportingInput};
 pub use target::{
     Action, ChangeKind, Detection, FileChange, Finding, Purpose, Target, TargetId, TargetPlan,
     Workspace,
@@ -104,10 +106,38 @@ pub struct Health {
     /// refuses to start with one, so no session reports until it is fixed.
     pub unreadable_policy: Vec<(PathBuf, String)>,
     /// Whether a running agent's sessions are reporting (spec question Q40): a running Claude Code
-    /// that sends no event for a while is "not reporting", which no file check can see. Not
-    /// checked yet: it needs a running Claude Code process and the last event ingest received,
-    /// neither of which the installer reads. INS-9 (#185) adds it.
+    /// that sends no event for a while is "not reporting", which no file check can see.
+    /// [`verify`](Integration::verify) leaves it [`Reporting::NotChecked`]: it needs the running
+    /// processes and the last batch ingest received, which the caller reads and passes to
+    /// [`with_reporting`](Self::with_reporting) (INS-9).
     pub reporting: Reporting,
+}
+
+impl Health {
+    /// Whether every target is connected and up to date.
+    #[must_use]
+    pub fn connected(&self) -> bool {
+        !self.targets.is_empty()
+            && self
+                .targets
+                .iter()
+                .all(|t| t.state == TargetState::Connected)
+    }
+
+    /// This health with [`reporting`](Self::reporting) checked against `input`
+    /// ([`reporting::check`]). Only a connected integration whose hooks Claude Code would run is
+    /// checked: blocked hooks and an unreadable policy are reported on their own, and anything
+    /// else needs a repair or a Connect first.
+    #[must_use]
+    pub fn with_reporting(mut self, input: &ReportingInput<'_>) -> Self {
+        let runs = self.hooks_blocked.is_empty() && self.unreadable_policy.is_empty();
+        self.reporting = if runs && self.connected() {
+            reporting::check(input)
+        } else {
+            Reporting::NotChecked
+        };
+        self
+    }
 }
 
 /// One target's state.
@@ -130,14 +160,6 @@ pub enum TargetState {
     NeedsRepair,
     /// The files cannot be checked.
     Error { message: String },
-}
-
-/// Whether sessions report (Q40, INS-4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Reporting {
-    /// Not checked (see [`Health::reporting`]).
-    NotChecked,
 }
 
 /// What [`Integration::repair_on_launch`] did.

@@ -77,6 +77,13 @@ pub fn run() {
     ));
     // The store drops ignored sessions' events, and retention ends the stored ones it hides.
     let server = server.map(|server| server.with_ignore(std::sync::Arc::clone(&ignore)));
+    // When the last batch arrived, for the installer's "not reporting" check (INS-9). Only for a
+    // server that runs (it starts below only with a database): without one, nothing can arrive,
+    // so whether sessions report is not checked.
+    let activity = server
+        .as_ref()
+        .filter(|_| database_path.is_some())
+        .map(nakama_core::ingest::IngestServer::activity);
 
     let builder = specta_builder();
     let app = tauri::Builder::default()
@@ -84,7 +91,12 @@ pub fn run() {
         .setup(move |app| {
             // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
-            let installer = installer::Installer::from_env().map(std::sync::Arc::new);
+            let installer = installer::Installer::from_env()
+                .map(|installer| match activity {
+                    Some(activity) => installer.with_activity(activity),
+                    None => installer,
+                })
+                .map(std::sync::Arc::new);
             // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
             if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected)
             {
@@ -99,18 +111,9 @@ pub fn run() {
             {
                 tracing::warn!(%error, "could not set the app menu");
             }
-            // Verify and repair on launch (INS-4), off the main thread: startup never waits.
+            // The launch check (INS-4) and the reporting watch (INS-9), off the main thread.
             if let Some(installer) = &installer {
-                let handle = app.handle().clone();
-                let check = installer::spawn_launch_check(std::sync::Arc::clone(installer), move |status| {
-                    installer::announce(&handle, status);
-                });
-                if let Err(error) = check {
-                    // Without its thread, read the state here once (no repair), so the menu does
-                    // not stay on Connect.
-                    tracing::warn!(%error, "could not start the installer's launch check");
-                    installer::menu::update(app.handle(), installer.status().state);
-                }
+                installer::start_checks(app.handle(), installer);
             }
             app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {
