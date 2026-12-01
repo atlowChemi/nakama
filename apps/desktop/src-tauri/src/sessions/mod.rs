@@ -98,13 +98,31 @@ pub struct RunningTool {
     pub since: Timestamp,
 }
 
-/// Why a session needs the user, and since when (PRD 03 FR-13).
+/// Why a session needs the user, and since when (PRD 03 FR-13): one wait. Its kind is the
+/// request's `type`: a permission (tool and one-line summary) or a question (the ask, its options
+/// and where it came from).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct Attention {
     /// The permission (tool and summary) or question (with options) the session waits on.
     pub request: AttentionRequest,
     /// When the session started waiting, in microseconds since 1970.
     pub since: Timestamp,
+    /// The sub-agent that waits, by the agent's id for it; `null` for the session's main agent.
+    /// A sub-agent can wait after the main agent's turn ended.
+    pub agent_id: Option<String>,
+    /// The MCP server whose form waits, for a question from one (`mcp_elicitation`).
+    pub mcp_server: Option<String>,
+}
+
+impl From<&nakama_core::reducer::Attention> for Attention {
+    fn from(attention: &nakama_core::reducer::Attention) -> Self {
+        Self {
+            request: attention.request.clone(),
+            since: attention.since(),
+            agent_id: attention.agent_id.clone(),
+            mcp_server: attention.mcp_server.clone(),
+        }
+    }
 }
 
 /// Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
@@ -221,8 +239,12 @@ pub struct SessionSummary {
     pub parent: Option<SessionKey>,
     /// The newest tool call, while it runs. Never set on an Ended session.
     pub running_tool: Option<RunningTool>,
-    /// Why the session needs the user. Set exactly while the status is Needs you.
+    /// Why the session needs the user: the wait it has waited on longest. Set exactly while the
+    /// status is Needs you.
     pub attention: Option<Attention>,
+    /// Every wait the session needs the user for, oldest first: at most one for the main agent
+    /// and one for each sub-agent. Empty unless the status is Needs you; `attention` is the first.
+    pub attentions: Vec<Attention>,
     /// The error of the last turn, if it failed and nothing ran since. Never set on an Ended
     /// session.
     pub error: Option<TurnError>,
@@ -261,10 +283,8 @@ impl From<&SessionState> for SessionSummary {
                 summary: tool.summary.clone(),
                 since: tool.since(),
             }),
-            attention: state.attention().map(|attention| Attention {
-                request: attention.request.clone(),
-                since: attention.since(),
-            }),
+            attention: state.attention().as_ref().map(Attention::from),
+            attentions: state.attentions().iter().map(Attention::from).collect(),
             error: state.error().map(|error| TurnError {
                 message: error.message.clone(),
                 at: error.at,

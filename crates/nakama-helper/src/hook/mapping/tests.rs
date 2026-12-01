@@ -17,14 +17,17 @@ use std::path::{Path, PathBuf};
 
 use nakama_schema::framing::encode_batch;
 use nakama_schema::limits::{ELLIPSIS, HOST_TITLE_CHARS, PROMPT_PREVIEW_CHARS};
-use nakama_schema::{Batch, EventBody, ReportingTool, ToolOutcome};
+use nakama_schema::{
+    AttentionRequest, AttentionRequested, AttentionResolved, Batch, EventBody, QuestionOrigin,
+    ReportingTool, SubagentActivity, SubagentState, ToolOutcome,
+};
 use serde_json::{Value, json};
 
 use super::*;
 use crate::hook::parse_payload;
 
-/// Every hook this task maps (PRD 04 AC-1: each has at least one fixture).
-const MAPPED_HOOKS: [&str; 8] = [
+/// Every hook the helper maps (PRD 04 AC-1: each has at least one fixture).
+const MAPPED_HOOKS: [&str; 13] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -33,6 +36,11 @@ const MAPPED_HOOKS: [&str; 8] = [
     "Stop",
     "StopFailure",
     "SessionEnd",
+    "PermissionRequest",
+    "Notification",
+    "Elicitation",
+    "ElicitationResult",
+    "SubagentStop",
 ];
 
 /// Marks every fixture value that must never be forwarded.
@@ -65,7 +73,15 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "permission_mode",
             "effort",
         ],
-        "session.updated" => &["title", "transcript_path", "permission_mode", "effort"],
+        "session.updated" => &[
+            "title",
+            "transcript_path",
+            "permission_mode",
+            "effort",
+            "subagent.agent_id",
+            "subagent.agent_type",
+            "subagent.state",
+        ],
         "turn.started" => &[
             "prompt_id",
             "prompt_preview",
@@ -73,14 +89,39 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "permission_mode",
             "effort",
         ],
-        "tool.started" => &["tool_use_id", "tool_name", "summary"],
+        "tool.started" => &[
+            "tool_use_id",
+            "tool_name",
+            "summary",
+            "prompt_id",
+            "agent_id",
+            "input_digest",
+        ],
         "tool.finished" => &[
             "tool_use_id",
             "tool_name",
             "outcome",
             "child_session.host_session_id",
             "child_session.title",
+            "agent_id",
         ],
+        "attention.requested" => &[
+            "tool_use_id",
+            "prompt_id",
+            "agent_id",
+            "input_digest",
+            "mcp_server",
+            "reminder",
+            "request.type",
+            "request.tool_name",
+            "request.summary",
+            "request.message",
+            "request.origin",
+            "request.question",
+            "request.options",
+            "request.multi_select",
+        ],
+        "attention.resolved" => &["prompt_id", "mcp_server"],
         "turn.finished" => &["last_message_preview"],
         "turn.failed" => &["error"],
         "session.ended" => &["reason"],
@@ -124,6 +165,7 @@ fn envelope() -> Envelope {
             parent_session: None,
             inbox_socket: Some("/tmp/cc-socks/4242.sock".into()),
         },
+        entrypoint: Some("cli".into()),
     }
 }
 
@@ -239,6 +281,14 @@ fn unknown_fields_and_types_never_leave() {
         "tool_use_id": "toolu_1",
         "tool_input": {"command": "ls", "secret": "PRIVATE-input"},
         "tool_response": {"stdout": "PRIVATE-output"},
+        "notification_type": "permission_prompt",
+        "mcp_server_name": "server",
+        "agent_id": "agent-1",
+        "agent_type": "general-purpose",
+        "permission_suggestions": [{"PRIVATE": "PRIVATE-rule"}],
+        "requested_schema": {"properties": {"PRIVATE-field": {"description": "PRIVATE"}}},
+        "action": "accept",
+        "content": {"PRIVATE": "PRIVATE-answer"},
         "last_assistant_message": "done",
         "error": "rate_limit",
         "reason": "clear",
@@ -338,14 +388,13 @@ fn tool_finished_outcome_follows_the_hook() {
 fn unmapped_hooks_send_nothing() {
     let payload = json!({"session_id": "s", "tool_name": "Bash", "message": "x"});
     for hook in [
-        "PermissionRequest",
         "Notification",
         "SubagentStart",
         "SubagentStop",
         "PreCompact",
         "PostCompact",
         "PostToolBatch",
-        "Elicitation",
+        "ElicitationResult",
         "stop",
         "",
     ] {
@@ -373,7 +422,14 @@ fn needs_a_session_id() {
 fn the_project_folder_comes_from_the_environment_and_cwd_from_the_payload() {
     // After `cd apps/desktop`, Claude Code's payload `cwd` follows the shell while
     // `CLAUDE_PROJECT_DIR` stays at the folder the session was started in.
-    let payload = json!({"session_id": "abc", "cwd": "/work/project/apps/desktop"});
+    let payload = json!({
+        "session_id": "abc",
+        "cwd": "/work/project/apps/desktop",
+        "notification_type": "permission_prompt",
+        "mcp_server_name": "server",
+        "agent_id": "agent-1",
+        "agent_type": "general-purpose",
+    });
     for hook in MAPPED_HOOKS {
         let mut payload = payload.clone();
         payload["tool_name"] = json!("Bash");
@@ -652,8 +708,16 @@ fn a_started_session_title_is_optional_and_cut() {
 
 #[test]
 fn every_event_carries_the_host_session() {
+    let payload = json!({
+        "session_id": "s",
+        "tool_name": "Bash",
+        "notification_type": "permission_prompt",
+        "mcp_server_name": "server",
+        "agent_id": "agent-1",
+        "agent_type": "general-purpose",
+    });
     for hook in MAPPED_HOOKS {
-        let event = map_json(hook, &json!({"session_id": "s", "tool_name": "Bash"})).unwrap();
+        let event = map_json(hook, &payload).unwrap();
         assert_eq!(
             event.host_session_id.as_deref(),
             Some("local_00000000-0000-4000-8000-000000000001"),
@@ -801,4 +865,265 @@ fn reads_grok_camel_case_payloads() {
         panic!("{:?}", event.body);
     };
     assert_eq!(body.tool_name, "Bash");
+}
+
+// --- Waits on the user (HKH-3) ---
+
+fn attention_of(event: &SessionEvent) -> &AttentionRequested {
+    let EventBody::AttentionRequested(body) = &event.body else {
+        panic!("not an attention: {event:?}");
+    };
+    body
+}
+
+#[test]
+fn a_permission_request_carries_its_calls_digest_and_never_its_input() {
+    let input = json!({"command": "touch a.txt\nPRIVATE-second-line", "description": "PRIVATE"});
+    let payload = json!({
+        "session_id": "s",
+        "prompt_id": "p",
+        "tool_name": "Bash",
+        "tool_use_id": "toolu_1",
+        "tool_input": input,
+    });
+    let started = map_json("PreToolUse", &payload).unwrap();
+    let asked = map_json("PermissionRequest", &payload).unwrap();
+    let EventBody::ToolStarted(started) = &started.body else {
+        panic!("{started:?}");
+    };
+    let request = attention_of(&asked);
+    assert_eq!(request.input_digest, started.input_digest);
+    assert_eq!(request.prompt_id.as_deref(), Some("p"));
+    // The hook names no call; the backend ties it by digest.
+    assert_eq!(request.tool_use_id, None);
+    let digest = request.input_digest.as_deref().unwrap();
+    assert_eq!(digest.len(), nakama_schema::INPUT_DIGEST_HEX);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert!(matches!(
+        &request.request,
+        AttentionRequest::Permission { tool_name: Some(tool), summary: Some(summary), message: None }
+            if tool == "Bash" && summary == "touch a.txt …"
+    ));
+    assert_only_allowlisted(&asked, "PermissionRequest");
+
+    // Another input, even one differing only in a field never forwarded, has another digest.
+    let mut other = payload.clone();
+    other["tool_input"]["description"] = json!("PRIVATE other");
+    let other = map_json("PermissionRequest", &other).unwrap();
+    assert_ne!(attention_of(&other).input_digest, request.input_digest);
+}
+
+#[test]
+fn the_digest_is_of_the_input_text_as_sent() {
+    // Byte-identical `tool_input` in both hooks (HKH-P1) gives one digest; the helper never
+    // re-serializes it.
+    let pre =
+        br#"{"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls",  "a": 1}}"#;
+    let ask = br#"{"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls",  "a": 1}, "permission_suggestions": []}"#;
+    let EventBody::ToolStarted(started) = map("PreToolUse", pre).unwrap().body else {
+        panic!("PreToolUse");
+    };
+    let asked = map("PermissionRequest", ask).unwrap();
+    assert_eq!(attention_of(&asked).input_digest, started.input_digest);
+    assert_eq!(
+        started.input_digest.as_deref(),
+        Some(crate::hook::payload::digest(br#"{"command": "ls",  "a": 1}"#).as_str())
+    );
+}
+
+#[test]
+fn ask_user_question_is_a_question_from_both_hooks() {
+    let payload = json!({
+        "session_id": "s",
+        "prompt_id": "p",
+        "tool_name": "AskUserQuestion",
+        "tool_use_id": "toolu_q",
+        "tool_input": {"questions": [
+            {"question": "Which color?", "header": "Color", "multiSelect": true, "options": [
+                {"label": "Red", "description": "Warm"},
+                {"label": "Blue"},
+                {"description": "no label"},
+                "not an option",
+            ]},
+            {"question": "Second?", "options": [{"label": "Later"}]},
+        ]},
+    });
+    let pre = map_json("PreToolUse", &payload).unwrap();
+    let ask = map_json("PermissionRequest", &payload).unwrap();
+    for (event, id) in [(&pre, Some("toolu_q")), (&ask, None)] {
+        let body = attention_of(event);
+        assert_eq!(body.tool_use_id.as_deref(), id);
+        let AttentionRequest::Question {
+            origin,
+            question,
+            options,
+            multi_select,
+        } = &body.request
+        else {
+            panic!("not a question: {event:?}");
+        };
+        assert_eq!(*origin, QuestionOrigin::AskUserQuestion);
+        assert_eq!(question, "Which color?");
+        assert!(*multi_select);
+        let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Red", "Blue"]);
+        assert_eq!(options[0].description.as_deref(), Some("Warm"));
+    }
+    assert_eq!(
+        attention_of(&pre).input_digest,
+        attention_of(&ask).input_digest
+    );
+
+    // Unreadable questions still ask, so the session still needs you.
+    let unreadable =
+        json!({"session_id": "s", "tool_name": "AskUserQuestion", "tool_input": {"questions": 7}});
+    let body = attention_of(&map_json("PermissionRequest", &unreadable).unwrap()).clone();
+    assert!(
+        matches!(body.request, AttentionRequest::Question { ref question, .. } if question.is_empty())
+    );
+}
+
+#[test]
+fn only_a_permission_prompt_notification_is_a_reminder() {
+    for (kind, mapped) in [
+        ("permission_prompt", true),
+        ("idle_prompt", false),
+        ("auth_success", false),
+        ("elicitation_response", false),
+        ("agent_needs_input", false),
+    ] {
+        let payload = json!({
+            "session_id": "s",
+            "prompt_id": "p",
+            "notification_type": kind,
+            "message": "Claude needs your permission to use Bash",
+        });
+        let event = map_json("Notification", &payload);
+        assert_eq!(event.is_some(), mapped, "{kind}");
+        if let Some(event) = event {
+            let body = attention_of(&event);
+            assert!(body.reminder);
+            assert_eq!(body.prompt_id.as_deref(), Some("p"));
+        }
+    }
+}
+
+#[test]
+fn mcp_forms_wait_in_the_terminal_and_never_in_claude_desktop() {
+    let form = json!({
+        "session_id": "s",
+        "prompt_id": "p",
+        "mcp_server_name": "colors",
+        "message": "Pick a color and a size.",
+        "mode": "form",
+        "requested_schema": {"type": "object", "properties": {
+            "color": {"type": "string", "title": "Color", "enum": ["red", "blue"]},
+            "size": {"type": "string", "enum": ["S", 7, "L"]},
+            "note": {"type": "string", "title": "PRIVATE-free-text-title-is-fine-but-unused"},
+            "odd": "PRIVATE",
+        }},
+    });
+    let result = json!({
+        "session_id": "s",
+        "prompt_id": "p",
+        "mcp_server_name": "colors",
+        "action": "accept",
+        "content": {"color": "PRIVATE-answer"},
+    });
+    let terminal = map_json("Elicitation", &form).unwrap();
+    let body = attention_of(&terminal);
+    assert_eq!(body.mcp_server.as_deref(), Some("colors"));
+    let AttentionRequest::Question {
+        origin,
+        question,
+        options,
+        ..
+    } = &body.request
+    else {
+        panic!("{terminal:?}");
+    };
+    assert_eq!(*origin, QuestionOrigin::McpElicitation);
+    assert_eq!(question, "Pick a color and a size.");
+    let options: Vec<_> = options
+        .iter()
+        .map(|o| (o.label.as_str(), o.description.as_deref()))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("red", Some("Color")),
+            ("blue", Some("Color")),
+            ("S", Some("size")),
+            ("L", Some("size")),
+        ]
+    );
+    let resolved = map_json("ElicitationResult", &result).unwrap();
+    assert_eq!(
+        resolved.body,
+        EventBody::AttentionResolved(AttentionResolved {
+            tool_use_id: None,
+            prompt_id: Some("p".to_owned()),
+            mcp_server: Some("colors".to_owned()),
+        })
+    );
+    assert_only_allowlisted(&resolved, "ElicitationResult");
+
+    // Claude Desktop declines every form itself (Q47): neither hook sends anything.
+    for (hook, payload) in [("Elicitation", &form), ("ElicitationResult", &result)] {
+        let mut desktop = envelope();
+        desktop.entrypoint = Some(desktop::DESKTOP_ENTRYPOINT.to_owned());
+        let mut bytes = payload.to_string().into_bytes();
+        assert!(
+            to_event(hook, parse_payload(&mut bytes).unwrap(), desktop).is_none(),
+            "{hook}"
+        );
+    }
+}
+
+#[test]
+fn a_compaction_is_no_sub_agent() {
+    // Every compaction fires `SubagentStop` with a blank type and no `SubagentStart` (HKH-P1b).
+    for agent_type in [json!(""), json!("  "), json!(null)] {
+        let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": agent_type});
+        assert!(map_json("SubagentStop", &payload).is_none(), "{agent_type}");
+    }
+    let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": "general-purpose"});
+    let EventBody::SessionUpdated(body) = map_json("SubagentStop", &payload).unwrap().body else {
+        panic!("SubagentStop");
+    };
+    assert_eq!(
+        body.subagent,
+        Some(SubagentActivity {
+            agent_id: "a1".to_owned(),
+            agent_type: Some("general-purpose".to_owned()),
+            state: SubagentState::Stopped,
+        })
+    );
+}
+
+#[test]
+fn sub_agent_calls_carry_their_agent() {
+    let payload = json!({
+        "session_id": "s",
+        "prompt_id": "p",
+        "agent_id": "a1",
+        "agent_type": "general-purpose",
+        "tool_name": "Bash",
+        "tool_use_id": "toolu_1",
+        "tool_input": {"command": "ls"},
+    });
+    for hook in [
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+    ] {
+        let event = map_json(hook, &payload).unwrap();
+        let body = serde_json::to_value(&event.body).unwrap();
+        assert_eq!(body["agent_id"], "a1", "{hook}");
+    }
 }

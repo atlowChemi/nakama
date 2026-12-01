@@ -81,12 +81,23 @@ export type AppInfo = {
 	version: string,
 };
 
-/**  Why a session needs the user, and since when (PRD 03 FR-13). */
+/**
+ *  Why a session needs the user, and since when (PRD 03 FR-13): one wait. Its kind is the
+ *  request's `type`: a permission (tool and one-line summary) or a question (the ask, its options
+ *  and where it came from).
+ */
 export type Attention = {
 	/**  The permission (tool and summary) or question (with options) the session waits on. */
 	request: AttentionRequest,
 	/**  When the session started waiting, in microseconds since 1970. */
 	since: Timestamp,
+	/**
+	 *  The sub-agent that waits, by the agent's id for it; `null` for the session's main agent.
+	 *  A sub-agent can wait after the main agent's turn ended.
+	 */
+	agent_id: string | null,
+	/**  The MCP server whose form waits, for a question from one (`mcp_elicitation`). */
+	mcp_server: string | null,
 };
 
 /**  One option offered with a question. */
@@ -658,8 +669,16 @@ export type SessionSummary = {
 	parent: SessionKey | null,
 	/**  The newest tool call, while it runs. Never set on an Ended session. */
 	running_tool: RunningTool | null,
-	/**  Why the session needs the user. Set exactly while the status is Needs you. */
+	/**
+	 *  Why the session needs the user: the wait it has waited on longest. Set exactly while the
+	 *  status is Needs you.
+	 */
 	attention: Attention | null,
+	/**
+	 *  Every wait the session needs the user for, oldest first: at most one for the main agent
+	 *  and one for each sub-agent. Empty unless the status is Needs you; `attention` is the first.
+	 */
+	attentions: Attention[],
 	/**
 	 *  The error of the last turn, if it failed and nothing ran since. Never set on an Ended
 	 *  session.

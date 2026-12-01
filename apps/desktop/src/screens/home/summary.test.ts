@@ -139,6 +139,8 @@ describe('homeSummary', () => {
         attention: {
           request: { type: 'question', origin: 'ask_user_question', question: 'Which?' },
           since: agoUs(100),
+          agent_id: null,
+          mcp_server: null,
         },
       }),
       summary('no-request', { status: 'needs_you', status_since: agoUs(300), attention: null }),

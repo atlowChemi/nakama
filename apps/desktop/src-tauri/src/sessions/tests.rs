@@ -44,6 +44,7 @@ fn scripted(index: usize) -> SessionEvent {
             tool_use_id: Some(format!("call-{index}")),
             tool_name: "Bash".to_owned(),
             summary: Some(format!("make test-{index}")),
+            ..Default::default()
         }),
         2 => EventBody::AttentionRequested(AttentionRequested {
             tool_use_id: None,
@@ -52,12 +53,18 @@ fn scripted(index: usize) -> SessionEvent {
                 summary: Some("rm -rf build".to_owned()),
                 message: None,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
         3 => EventBody::ToolFinished(ToolFinished {
             tool_use_id: None,
             tool_name: "Bash".to_owned(),
             outcome: ToolOutcome::Succeeded,
             child_session: None,
+            ..Default::default()
         }),
         _ => EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some(format!("done {index}")),
@@ -309,6 +316,7 @@ fn starts_child(index: usize) -> SessionEvent {
                 host_session_id: CHILD_HOST.to_owned(),
                 title: Some("Write the docs".to_owned()),
             }),
+            ..Default::default()
         }),
     )
 }
@@ -438,8 +446,12 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 20, "{fields:?}");
+    assert_eq!(fields.len(), 21, "{fields:?}");
     assert_eq!(json["last_event_kind"], "attention.requested");
+    // The wait, with who waits (HKH-3); the main agent's has no sub-agent.
+    assert_eq!(json["attentions"][0], json["attention"]);
+    assert!(json["attention"]["agent_id"].is_null());
+    assert!(json["attention"]["mcp_server"].is_null());
     assert!(json["end_reason"].is_null());
     assert_eq!(json["status"], "needs_you");
     assert_eq!(json["key"]["source"], "claude-code");
@@ -1087,6 +1099,7 @@ fn worked_in(id: &str, micros: u64, project: Option<&Path>, cwd: &Path) -> Sessi
             tool_use_id: Some(id.to_owned()),
             tool_name: "Bash".to_owned(),
             summary: None,
+            ..Default::default()
         });
     }
     event

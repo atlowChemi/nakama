@@ -411,7 +411,7 @@ pub struct TurnStarted {
 }
 
 /// Body of `tool.started`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ToolStarted {
     /// The agent's id for this tool call.
@@ -422,10 +422,26 @@ pub struct ToolStarted {
     /// A one-line summary of the call (the first line of a command, a file path), in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The agent's id for the prompt the call belongs to ([`TurnStarted::prompt_id`]). With
+    /// `agent_id`, the tool name and `input_digest`, it ties a permission prompt that cannot name
+    /// its call to it ([`AttentionRequested`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    /// The sub-agent that made the call; absent for the session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// A digest of the call's input exactly as the agent sent it ([`INPUT_DIGEST_HEX`] hex
+    /// digits). Never the input itself: it only tells whether two hooks describe the same call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<String>,
 }
 
+/// How many lowercase hex digits an input digest has ([`ToolStarted::input_digest`]): the first
+/// 16 bytes of the SHA-256 of the input's JSON text.
+pub const INPUT_DIGEST_HEX: usize = 32;
+
 /// Body of `tool.finished`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ToolFinished {
     /// The agent's id for this tool call.
@@ -440,6 +456,9 @@ pub struct ToolFinished {
     /// new session's id and title are taken from the call; nothing else of its input or output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_session: Option<ChildSession>,
+    /// The sub-agent that made the call; absent for the session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 /// A host app session that another session started ([`ToolFinished::child_session`]).
@@ -455,17 +474,23 @@ pub struct ChildSession {
 }
 
 /// How a tool call ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOutcome {
     /// `PostToolUse`.
+    #[default]
     Succeeded,
     /// `PostToolUseFailure`.
     Failed,
 }
 
 /// Body of `attention.requested`.
+///
+/// The backend keeps one attention per tool call (spec question Q4). A hook that cannot name its
+/// call (Claude Code's `PermissionRequest`) sends the call's `prompt_id`, `agent_id` and
+/// `input_digest` instead, and the backend ties it to the `tool.started` with the same values,
+/// whichever of the two arrives first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct AttentionRequested {
@@ -474,6 +499,52 @@ pub struct AttentionRequested {
     pub tool_use_id: Option<String>,
     /// What the session is waiting for.
     pub request: AttentionRequest,
+    /// The agent's id for the prompt the wait belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    /// The sub-agent that is waiting; absent for the session's main agent. A sub-agent's wait
+    /// outlives the main agent's turn: only its own call's events, or the sub-agent stopping,
+    /// close it (spec question Q48).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// The digest of the call's input ([`ToolStarted::input_digest`]), when `tool_use_id` is
+    /// unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<String>,
+    /// The MCP server whose dialog is waiting ([`QuestionOrigin::McpElicitation`]). Its
+    /// `attention.resolved` names the same server and prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server: Option<String>,
+    /// A reminder that a wait is still open (Claude Code's `Notification` `permission_prompt`,
+    /// 6 s later), which names no call: it belongs to the newest wait of the same prompt, and
+    /// opens one only when there is none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reminder: bool,
+}
+
+impl AttentionRequested {
+    /// A request for `request` with nothing else known.
+    #[must_use]
+    pub const fn new(request: AttentionRequest) -> Self {
+        Self {
+            tool_use_id: None,
+            request,
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
+        }
+    }
+}
+
+/// Whether `value` is `false`, so a flag that is off is left out of the JSON.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What a session is waiting for, tagged by `type`.
@@ -537,12 +608,21 @@ pub struct AttentionOption {
 }
 
 /// Body of `attention.resolved`.
+///
+/// It settles the attention of its tool call, or else the dialog of its MCP server in its prompt;
+/// with neither, every open attention.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct AttentionResolved {
     /// The tool call whose attention was settled, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use_id: Option<String>,
+    /// The agent's id for the prompt the settled wait belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    /// The MCP server whose dialog was settled (`ElicitationResult`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server: Option<String>,
 }
 
 /// Body of `turn.finished`.

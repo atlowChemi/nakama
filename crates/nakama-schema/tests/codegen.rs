@@ -85,6 +85,11 @@ fn samples() -> String {
                     summary: Some("cargo clean".to_owned()),
                     message: Some("The agent needs your permission to use Bash".to_owned()),
                 },
+                prompt_id: None,
+                agent_id: None,
+                input_digest: None,
+                mcp_server: None,
+                reminder: false,
             }),
         )
         .into(),

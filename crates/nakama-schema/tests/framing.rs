@@ -158,6 +158,11 @@ fn long_fields_and_large_batches_are_accepted() {
                     .collect(),
                 multi_select: true,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
     );
     let plan = common::event(

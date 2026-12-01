@@ -448,6 +448,7 @@ mod tests {
             parent: None,
             running_tool: None,
             attention: None,
+            attentions: Vec::new(),
             error: None,
             end_reason: None,
             last_prompt_preview: None,

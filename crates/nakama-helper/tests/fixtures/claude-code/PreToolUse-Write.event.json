@@ -1,5 +1,6 @@
 {
   "body": {
+    "input_digest": "e7a6cde0d63a177eed2ce7ea4c0f397e",
     "kind": "tool.started",
     "summary": "/work/project/src/generated.rs",
     "tool_name": "Write",

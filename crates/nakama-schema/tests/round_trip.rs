@@ -35,12 +35,14 @@ fn every_kind_round_trips_with_only_required_fields() {
             tool_use_id: None,
             tool_name: "Read".to_owned(),
             summary: None,
+            ..Default::default()
         }),
         EventBody::ToolFinished(nakama_schema::ToolFinished {
             tool_use_id: None,
             tool_name: "Read".to_owned(),
             outcome: nakama_schema::ToolOutcome::Succeeded,
             child_session: None,
+            ..Default::default()
         }),
         EventBody::AttentionRequested(AttentionRequested {
             tool_use_id: None,
@@ -49,6 +51,11 @@ fn every_kind_round_trips_with_only_required_fields() {
                 summary: None,
                 message: None,
             },
+            prompt_id: None,
+            agent_id: None,
+            input_digest: None,
+            mcp_server: None,
+            reminder: false,
         }),
         EventBody::AttentionResolved(nakama_schema::AttentionResolved::default()),
         EventBody::TurnFinished(TurnFinished::default()),
@@ -229,6 +236,11 @@ fn question_wire_shape() {
             }],
             multi_select: false,
         },
+        prompt_id: None,
+        agent_id: None,
+        input_digest: None,
+        mcp_server: None,
+        reminder: false,
     });
     assert_eq!(
         serde_json::to_value(&body).expect("serializes"),

@@ -53,6 +53,14 @@ const STARTED_PREFIX: &str = "Started session \"";
 /// What follows the quoted title and precedes the new session's id.
 const ID_MARKER: &str = "\" (session_id: ";
 
+/// How Claude Code says it was started: Claude Desktop's own Claude Code sets
+/// [`DESKTOP_ENTRYPOINT`], a terminal `cli`.
+pub const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
+
+/// [`ENTRYPOINT_ENV`] in a Claude Code that Claude Desktop runs (HKH-P1's capture). A Claude Code
+/// started from its shell sets its own.
+pub const DESKTOP_ENTRYPOINT: &str = "claude-desktop";
+
 /// The prefix of a Desktop session id.
 const ID_PREFIX: &str = "local_";
 

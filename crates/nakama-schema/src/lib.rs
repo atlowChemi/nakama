@@ -25,8 +25,8 @@ mod validate;
 pub use batch::{Batch, Message};
 pub use event::{
     AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, ChildSession,
-    EventBody, EventKind, Plan, PlanStep, PlanStepStatus, QuestionOrigin, ReportingTool,
-    SessionEnded, SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source,
+    EventBody, EventKind, INPUT_DIGEST_HEX, Plan, PlanStep, PlanStepStatus, QuestionOrigin,
+    ReportingTool, SessionEnded, SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source,
     SubagentActivity, SubagentState, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed,
     TurnFinished, TurnStarted,
 };

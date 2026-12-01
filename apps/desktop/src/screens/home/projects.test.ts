@@ -38,7 +38,14 @@ const two = (status: SessionStatus, since: number): SessionSummary =>
     status,
     status_since: since,
     attention:
-      status === 'needs_you' ? { request: { type: 'permission', tool_name: 'Bash' }, since } : null,
+      status === 'needs_you'
+        ? {
+            request: { type: 'permission', tool_name: 'Bash' },
+            since,
+            agent_id: null,
+            mcp_server: null,
+          }
+        : null,
   });
 
 describe('groupProjects', () => {
@@ -333,7 +340,12 @@ describe('sessionMeta', () => {
       sessionMeta(
         summary('p', {
           status: 'needs_you',
-          attention: { request: { type: 'permission' }, since: 1 },
+          attention: {
+            request: { type: 'permission' },
+            since: 1,
+            agent_id: null,
+            mcp_server: null,
+          },
         }),
       ),
     ).toBe('asked for permission');
@@ -586,7 +598,12 @@ describe('groupProjects nesting', () => {
         status: 'needs_you',
         status_since: 5,
         parent: key('ended-lead'),
-        attention: { request: { type: 'permission', tool_name: 'Bash' }, since: 5 },
+        attention: {
+          request: { type: 'permission', tool_name: 'Bash' },
+          since: 5,
+          agent_id: null,
+          mcp_server: null,
+        },
       }),
       summary('working', { ...folder('/w/b'), status: 'working', status_since: 1 }),
       summary('a-row', { ...folder('/w/a'), parent: key('working') }),
