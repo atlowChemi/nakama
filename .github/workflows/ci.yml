@@ -46,7 +46,7 @@ jobs:
       - name: Read the Playwright and Ubuntu versions
         id: playwright
         run: |
-          echo "version=$(pnpm --filter @nakama/desktop exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          echo "version=$(pnpm --filter @nakama/ui exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
           echo "ubuntu=$(. /etc/os-release && echo "$VERSION_ID")" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright's WebKit
@@ -56,7 +56,7 @@ jobs:
           key: playwright-webkit-${{ runner.os }}-${{ steps.playwright.outputs.ubuntu }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright's WebKit and its system libraries
-        run: pnpm --filter @nakama/desktop exec playwright install --with-deps webkit
+        run: pnpm --filter @nakama/ui exec playwright install --with-deps webkit
 
       # One pnpm pipeline: oxlint (type-aware), oxfmt, the tsrs type check, the happy-dom tests and
       # the story tests in WebKit, as a parallel task graph (the two Vitest runs one at a time). It

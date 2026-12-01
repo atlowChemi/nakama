@@ -123,9 +123,15 @@ type-check it. Cover each state the component can be in, using made-up fixtures 
 serves the workbench at http://localhost:6006, with a toolbar switch between the light and dark
 themes (the app's own `data-theme`).
 
+Storybook runs from `packages/ui` (`@nakama/ui`, [ADR 0002](docs/adr/0002-ui-package.md)) and
+shows the package's components and the app's screens together. Generic components and their
+stories live in `packages/ui/src`; screen stories stay beside their screens in `apps/desktop/src`.
+What the app's screen stories need from the app (its router) is set up in
+`apps/desktop/.storybook/preview.ts`, which the package's `.storybook/main.ts` loads.
+
 `pnpm test:stories` runs every story as a test in Playwright's WebKit, once per theme
 ([Vitest browser mode](https://vitest.dev/guide/browser/) through `@storybook/addon-vitest`,
-configured in `apps/desktop/vitest.stories.config.ts`). Playwright's WebKit is the same engine as
+configured in `packages/ui/vitest.stories.config.ts`). Playwright's WebKit is the same engine as
 the app's WKWebView but not the same build: Playwright 1.65 ships WebKit 27.2, newer than macOS 15's
 Safari 18 WKWebView, so a feature that only newer WebKit has can pass here and still fail in the
 app. Check `build.target` (`safari18`) and the platform's release notes for anything recent. The
@@ -136,7 +142,7 @@ concurrency group in `pnpm-workspace.yaml`). A story fails when:
 - axe finds a violation (`@storybook/addon-a11y` with `a11y.test: 'error'`, `region` on: every
   story renders inside a `<main>`, as screens do, unless it brings its own landmarks);
 - a control misses Q31 once the story and its `play` function are done (checked after every
-  story in `.storybook/preview.ts`): a hit area under 44 px either way, measured with
+  story in `packages/ui/.storybook/preview.ts`): a hit area under 44 px either way, measured with
   `elementFromPoint` so padding and `::before` extensions count; a hit area overlapping another's;
   or a control drawn over another. A control known to be too small is exempted in its story with
   `parameters: { hitAreas: { exempt: ['<selector>'] } }` and a comment naming its issue; an
