@@ -1,5 +1,7 @@
-//! The store thread: the one owner of the [`Store`], applying batches in arrival order, and the
-//! retention writes that must be ordered with them ([`crate::retention::Writer`]).
+//! The store thread: the one owner of the [`Store`], applying batches in arrival order, the
+//! retention writes that must be ordered with them ([`crate::retention::Writer`]), and liveness:
+//! it follows each session's process as it commits, and ends the sessions of processes that exit
+//! ([`crate::liveness`]).
 
 use std::any::Any;
 use std::io;
@@ -11,7 +13,8 @@ use nakama_schema::{SessionEvent, SessionKey, Timestamp};
 use tokio::sync::{mpsc, oneshot};
 
 use super::Counters;
-use crate::reducer::SessionState;
+use crate::liveness::{self, LivenessError, Tracker};
+use crate::reducer::{SessionState, Status};
 use crate::retention::{self, RetentionError};
 use crate::store::{Intake, NoIntake, Store};
 
@@ -48,6 +51,20 @@ enum Job {
         before: Timestamp,
         done: oneshot::Sender<Result<Vec<SessionKey>, ()>>,
     },
+    /// Liveness: the open sessions with a PID, for startup reconciliation.
+    OpenWithPid {
+        done: oneshot::Sender<Result<Vec<SessionKey>, ()>>,
+    },
+    /// Liveness: checks these sessions' processes as stored now, watching or ending each.
+    Reconcile {
+        keys: Vec<SessionKey>,
+        done: oneshot::Sender<()>,
+    },
+    /// Liveness: these processes exited; ends the sessions still open on them.
+    Exited {
+        pids: Vec<u32>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 /// The running store thread.
@@ -73,28 +90,29 @@ pub(super) enum SubmitError {
     Closed,
 }
 
-/// Starts the store thread, which owns `store`.
+/// Starts the store thread, which owns `store`, and follows sessions' processes with `tracker`
+/// when liveness is on.
 pub(super) fn spawn(
-    mut store: Store,
-    mut intake: Box<dyn Intake + Send>,
-    mut callbacks: Callbacks,
+    store: Store,
+    intake: Box<dyn Intake + Send>,
+    callbacks: Callbacks,
     counters: Arc<Counters>,
+    tracker: Option<Tracker>,
 ) -> io::Result<Writer> {
     let (queue, mut jobs) = mpsc::channel::<Job>(QUEUE_BATCHES);
+    let mut thread = StoreThread {
+        store,
+        intake,
+        callbacks,
+        counters,
+        tracker,
+    };
     let thread = std::thread::Builder::new()
         .name("nakama-ingest-store".to_owned())
         .spawn(move || {
             // Panics in `on_change` are caught below, so reaching this means the store itself
             // panicked. Say so at once: every later batch is lost until the app restarts.
-            let run = panic::catch_unwind(AssertUnwindSafe(|| {
-                apply_all(
-                    &mut jobs,
-                    &mut store,
-                    intake.as_mut(),
-                    &mut callbacks,
-                    &counters,
-                );
-            }));
+            let run = panic::catch_unwind(AssertUnwindSafe(|| thread.apply_all(&mut jobs)));
             if let Err(payload) = run {
                 tracing::error!(
                     panic = panic_message(payload.as_ref()),
@@ -108,77 +126,170 @@ pub(super) fn spawn(
     })
 }
 
-/// Applies queued jobs in order until every handle is dropped.
-fn apply_all(
-    jobs: &mut mpsc::Receiver<Job>,
-    store: &mut Store,
-    intake: &mut dyn Intake,
-    callbacks: &mut Callbacks,
-    counters: &Counters,
-) {
-    while let Some(job) = jobs.blocking_recv() {
-        match job {
-            Job::Batch { events, own, done } => {
-                // Nakama's own events (synthetic ends) are never ignored: a hidden session must
-                // still end, and be deleted in time.
-                let intake: &mut dyn Intake = if own { &mut NoIntake } else { &mut *intake };
-                let result =
-                    apply_batch(&events, store, intake, &mut callbacks.on_change, counters);
-                // The connection may be gone (aborted at shutdown); the batch is committed anyway.
-                let _ = done.send(result);
-            }
-            Job::DeleteEnded { keys, before, done } => {
-                let result = match store.delete_ended_sessions(&keys, before) {
-                    Ok(deleted) => {
-                        if !deleted.is_empty()
-                            && let Some(on_removed) = &mut callbacks.on_removed
-                        {
-                            let removed = deleted.clone();
-                            notify(|| on_removed(removed), deleted.len(), counters);
-                        }
-                        Ok(deleted)
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "deleting ended sessions failed");
-                        Err(())
-                    }
-                };
-                let _ = done.send(result);
+/// What the store thread owns.
+struct StoreThread {
+    store: Store,
+    intake: Box<dyn Intake + Send>,
+    callbacks: Callbacks,
+    counters: Arc<Counters>,
+    tracker: Option<Tracker>,
+}
+
+impl StoreThread {
+    /// Applies queued jobs in order until every handle is dropped.
+    fn apply_all(&mut self, jobs: &mut mpsc::Receiver<Job>) {
+        while let Some(job) = jobs.blocking_recv() {
+            match job {
+                Job::Batch { events, own, done } => {
+                    let result = self.apply_batch(&events, own);
+                    // The connection may be gone (aborted at shutdown); the batch is committed
+                    // anyway.
+                    let _ = done.send(result);
+                }
+                Job::DeleteEnded { keys, before, done } => {
+                    let _ = done.send(self.delete_ended(&keys, before));
+                }
+                Job::OpenWithPid { done } => {
+                    let open = self.store.open_with_pid().map_err(|error| {
+                        tracing::error!(%error, "listing open sessions for liveness failed");
+                    });
+                    let _ = done.send(open);
+                }
+                Job::Reconcile { keys, done } => {
+                    self.reconcile(&keys);
+                    let _ = done.send(());
+                }
+                Job::Exited { pids, done } => {
+                    self.exited(&pids);
+                    let _ = done.send(());
+                }
             }
         }
     }
-}
 
-/// Stores and applies one batch, then reports the sessions it changed.
-fn apply_batch(
-    events: &[SessionEvent],
-    store: &mut Store,
-    intake: &mut dyn Intake,
-    on_change: &mut OnChange,
-    counters: &Counters,
-) -> Result<(), ()> {
-    match store.append_all_with(events, intake) {
-        Ok(changed) => {
-            Counters::bump(&counters.batches);
-            Counters::add(
-                &counters.events,
-                u64::try_from(events.len()).unwrap_or(u64::MAX),
-            );
-            if !changed.is_empty() {
-                let sessions = changed.len();
-                notify(|| on_change(changed), sessions, counters);
+    /// Stores and applies one batch, then follows and reports the sessions it changed. Nakama's
+    /// own events (`own`: synthetic ends) skip the intake, so the ignore list never drops them: a
+    /// hidden session must still end, and be deleted in time.
+    fn apply_batch(&mut self, events: &[SessionEvent], own: bool) -> Result<(), ()> {
+        let intake: &mut dyn Intake = if own {
+            &mut NoIntake
+        } else {
+            self.intake.as_mut()
+        };
+        match self.store.append_all_with(events, intake) {
+            Ok(changed) => {
+                Counters::bump(&self.counters.batches);
+                Counters::add(
+                    &self.counters.events,
+                    u64::try_from(events.len()).unwrap_or(u64::MAX),
+                );
+                let gone = self
+                    .tracker
+                    .as_mut()
+                    .map(|tracker| tracker.observe(&changed))
+                    .unwrap_or_default();
+                if !changed.is_empty() {
+                    let sessions = changed.len();
+                    let on_change = &mut self.callbacks.on_change;
+                    notify(|| on_change(changed), sessions, &self.counters);
+                }
+                self.end(&gone);
+                Ok(())
             }
-            Ok(())
+            Err(error) => {
+                Counters::bump(&self.counters.store_errors);
+                tracing::error!(
+                    %error,
+                    events = events.len(),
+                    "storing a batch failed: its events are lost"
+                );
+                Err(())
+            }
         }
-        Err(error) => {
-            Counters::bump(&counters.store_errors);
-            tracing::error!(
-                %error,
-                events = events.len(),
-                "storing a batch failed: its events are lost"
+    }
+
+    /// Retention's final delete of ended sessions; reports the sessions deleted.
+    fn delete_ended(
+        &mut self,
+        keys: &[SessionKey],
+        before: Timestamp,
+    ) -> Result<Vec<SessionKey>, ()> {
+        match self.store.delete_ended_sessions(keys, before) {
+            Ok(deleted) => {
+                if !deleted.is_empty()
+                    && let Some(on_removed) = &mut self.callbacks.on_removed
+                {
+                    let removed = deleted.clone();
+                    notify(|| on_removed(removed), deleted.len(), &self.counters);
+                }
+                Ok(deleted)
+            }
+            Err(error) => {
+                tracing::error!(%error, "deleting ended sessions failed");
+                Err(())
+            }
+        }
+    }
+
+    /// Ends `states`, whose processes are gone, with a synthetic `session.ended` each, as one of
+    /// Nakama's own batches.
+    fn end(&mut self, states: &[SessionState]) {
+        let Some(tracker) = &self.tracker else {
+            return;
+        };
+        if states.is_empty() {
+            return;
+        }
+        let ends = tracker.ends(states);
+        // Ended sessions are not followed further, so this does not come back here.
+        if self.apply_batch(&ends, true).is_err() {
+            tracing::warn!(
+                sessions = ends.len(),
+                "ending sessions whose process exited failed"
             );
-            Err(())
         }
+    }
+
+    /// Checks `keys` as stored now: watches each open session's process, or ends the session.
+    fn reconcile(&mut self, keys: &[SessionKey]) {
+        let Some(tracker) = &mut self.tracker else {
+            return;
+        };
+        let states: Vec<SessionState> = keys
+            .iter()
+            .filter_map(|key| {
+                self.store
+                    .session(key)
+                    .inspect_err(|error| tracing::warn!(%error, "reading a session failed"))
+                    .ok()
+                    .flatten()
+            })
+            .collect();
+        let gone = tracker.observe(&states);
+        self.end(&gone);
+    }
+
+    /// Ends each session still open on one of `pids`, which exited. A session that has ended, or
+    /// moved to another process (a resume), since is left as it is.
+    fn exited(&mut self, pids: &[u32]) {
+        let Some(tracker) = &mut self.tracker else {
+            return;
+        };
+        let on = tracker.exited(pids);
+        let states: Vec<SessionState> = on
+            .into_iter()
+            .filter_map(|(key, pid)| {
+                let state = self
+                    .store
+                    .session(&key)
+                    .inspect_err(|error| tracing::warn!(%error, "reading a session failed"))
+                    .ok()
+                    .flatten()?;
+                (state.status() != Status::Ended && state.facts().pid.get() == Some(&pid))
+                    .then_some(state)
+            })
+            .collect();
+        self.end(&states);
     }
 }
 
@@ -273,5 +384,37 @@ impl retention::Writer for WriterHandle {
             Ok(Ok(deleted)) => Ok(deleted),
             Ok(Err(())) | Err(_) => Err(RetentionError::Writer),
         }
+    }
+}
+
+/// Liveness's jobs, from its own thread: each waits until the store thread has done it.
+impl liveness::Jobs for WriterHandle {
+    fn open_with_pid(&mut self) -> Result<Vec<SessionKey>, LivenessError> {
+        let (done, listed) = oneshot::channel();
+        self.queue
+            .blocking_send(Job::OpenWithPid { done })
+            .map_err(|_| LivenessError::Closed)?;
+        match listed.blocking_recv() {
+            Ok(Ok(keys)) => Ok(keys),
+            // Logged by the store thread; nothing to reconcile.
+            Ok(Err(())) => Ok(Vec::new()),
+            Err(_) => Err(LivenessError::Closed),
+        }
+    }
+
+    fn reconcile(&mut self, keys: Vec<SessionKey>) -> Result<(), LivenessError> {
+        let (done, checked) = oneshot::channel();
+        self.queue
+            .blocking_send(Job::Reconcile { keys, done })
+            .map_err(|_| LivenessError::Closed)?;
+        checked.blocking_recv().map_err(|_| LivenessError::Closed)
+    }
+
+    fn exited(&mut self, pids: Vec<u32>) -> Result<(), LivenessError> {
+        let (done, ended) = oneshot::channel();
+        self.queue
+            .blocking_send(Job::Exited { pids, done })
+            .map_err(|_| LivenessError::Closed)?;
+        ended.blocking_recv().map_err(|_| LivenessError::Closed)
     }
 }

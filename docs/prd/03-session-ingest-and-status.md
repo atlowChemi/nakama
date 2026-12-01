@@ -93,7 +93,9 @@ without polling.
 ### Liveness and staleness
 
 - **FR-14** On the first event carrying a PID, the backend registers a kqueue process-exit
-  notification for it. When the process exits, the backend emits a synthetic `session.ended`.
+  notification for it. When the process exits, the backend emits a synthetic `session.ended`
+  (reason `process_exited`) for each session still open on that process. It is a hard end, like
+  a hook's (FR-8): a newer `session.started`, such as a resume on a new PID, revives the session.
 - **FR-15** To protect against PID reuse across Nakama restarts, the backend records the process
   start time with the PID and, on startup, ends sessions whose PID is gone or now belongs to a
   different process.

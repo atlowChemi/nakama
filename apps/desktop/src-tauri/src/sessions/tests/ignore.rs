@@ -304,6 +304,7 @@ fn each_folder_and_the_launcher_can_hide_a_session_alone() {
             kind: LauncherKind::Other,
             name: "Agent App".to_owned(),
         }),
+        started: None,
     }));
     let mut summary = SessionSummary::from(&state);
     summary.project = Some(ProjectLocation {

@@ -8,6 +8,7 @@ pub mod ignore;
 pub mod ingest;
 pub mod installer;
 pub mod launcher;
+pub mod liveness;
 pub mod reducer;
 pub mod retention;
 pub mod store;

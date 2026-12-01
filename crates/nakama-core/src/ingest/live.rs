@@ -1,5 +1,5 @@
-//! The intake the app's ingest server uses: launching apps from the live process table, and the
-//! ignore list in effect.
+//! The intake the app's ingest server uses: launching apps and process start times from the live
+//! process table, and the ignore list in effect.
 
 use std::sync::Arc;
 
@@ -39,6 +39,13 @@ impl Intake for LiveIntake {
 
     fn launcher(&mut self, pid: u32, seen_at: Timestamp) -> Option<Launcher> {
         self.launchers.of_process(pid, seen_at)
+    }
+
+    fn process_started(&mut self, pid: u32, seen_at: Timestamp) -> Option<Timestamp> {
+        let info = nakama_proc::info(pid)?;
+        let started = Timestamp::from_micros(info.started_micros);
+        // A process that started after the event cannot have sent it.
+        (started <= seen_at).then_some(started)
     }
 
     fn ignores_folders(&self, folders: &[&str]) -> bool {
