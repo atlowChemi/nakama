@@ -182,6 +182,11 @@ export type ConnectionStatus = {
 	 *  user's own settings (PRD 05 FR-7). Empty when they run.
 	 */
 	blocked: HooksBlocked[],
+	/**
+	 *  Which Claude Code the hooks are planned for; `null` when its version is unknown or too
+	 *  old (INS-8).
+	 */
+	planned_for: PlannedFor | null,
 };
 
 /**
@@ -388,6 +393,17 @@ export type LoginItemStatus = {
 	note: string | null,
 };
 
+/**  Which Claude Code a hook plan is for (INS-8, Q45): the oldest that reads the settings. */
+export type PlannedFor = {
+	/**  Its version, `2.1.331`. */
+	version: string,
+	/**
+	 *  Where it was read, in words: `Claude Desktop`, the launcher with `~` (`~/.local/bin/claude`),
+	 *  or `a running claude`.
+	 */
+	source: string,
+};
+
 /**
  *  Shown on a Connect review from a development build started with [`PROBE_EXTRA_HOOKS_ENV`]:
  *  the extra hooks it also installs for a probe capture.
@@ -480,6 +496,11 @@ export type Review = {
 	dev_warning: DevBuildWarning | null,
 	/**  Set on a Connect from a development build with the probe's extra hooks; `null` otherwise. */
 	probe_hooks: ProbeHooksNote | null,
+	/**
+	 *  Which Claude Code a Connect's hooks are for; `null` when its version is unknown or too old
+	 *  (the hooks every supported version has), and on a Disconnect.
+	 */
+	planned_for: PlannedFor | null,
 };
 
 /**  Which plan a review is for. */

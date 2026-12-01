@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-pub use claude_versions::{ClaudeCodeVersions, ClaudeKind, ClaudeProcess};
+pub use claude_versions::{ClaudeCodeVersions, ClaudeKind, ClaudeProcess, Reader};
 pub use diff::{DiffLine, DiffRow, FileDiff, LineKind};
 pub use error::InstallError;
 pub use guard::{GuardTarget, guard_script};

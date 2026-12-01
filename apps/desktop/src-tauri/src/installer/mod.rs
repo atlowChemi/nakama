@@ -62,8 +62,9 @@ use std::thread::JoinHandle;
 
 use nakama_core::installer::claude_versions;
 use nakama_core::installer::{
-    Action, ChangeKind, ClaudeCodeVersions, ClaudeProcess, DiffLine, DiffRow, FileChange, Finding,
-    HookBlock, InstallError, Integration, LineKind, Paths, Plan, Purpose, TargetState,
+    Action, ChangeKind, ClaudeCodeVersions, ClaudeKind, ClaudeProcess, DiffLine, DiffRow,
+    FileChange, Finding, HookBlock, InstallError, Integration, LineKind, Paths, Plan, Purpose,
+    Reader, TargetState,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -151,6 +152,38 @@ pub struct ConnectionStatus {
     /// Why Claude Code would not run Nakama's hooks, connected or not: a managed policy or the
     /// user's own settings (PRD 05 FR-7). Empty when they run.
     pub blocked: Vec<HooksBlocked>,
+    /// Which Claude Code the hooks are planned for; `null` when its version is unknown or too
+    /// old (INS-8).
+    pub planned_for: Option<PlannedFor>,
+}
+
+/// Which Claude Code a hook plan is for (INS-8, Q45): the oldest that reads the settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PlannedFor {
+    /// Its version, `2.1.331`.
+    pub version: String,
+    /// Where it was read, in words: `Claude Desktop`, the launcher with `~` (`~/.local/bin/claude`),
+    /// or `a running claude`.
+    pub source: String,
+}
+
+impl PlannedFor {
+    fn new(reader: &Reader, home: &Path) -> Self {
+        let source = match (&reader.launcher, reader.kind) {
+            (_, ClaudeKind::Desktop) => "Claude Desktop".to_owned(),
+            (Some(launcher), ClaudeKind::Terminal) => display_path(launcher, home),
+            (None, ClaudeKind::Terminal) => "a running claude".to_owned(),
+        };
+        Self {
+            version: reader.version.to_string(),
+            source,
+        }
+    }
+
+    /// "Claude Code 2.1.331 (Claude Desktop)".
+    fn describe(&self) -> String {
+        format!("Claude Code {} ({})", self.version, self.source)
+    }
 }
 
 /// What keeps Claude Code from running hooks.
@@ -325,6 +358,9 @@ pub struct Review {
     pub dev_warning: Option<DevBuildWarning>,
     /// Set on a Connect from a development build with the probe's extra hooks; `null` otherwise.
     pub probe_hooks: Option<ProbeHooksNote>,
+    /// Which Claude Code a Connect's hooks are for; `null` when its version is unknown or too old
+    /// (the hooks every supported version has), and on a Disconnect.
+    pub planned_for: Option<PlannedFor>,
 }
 
 /// What a confirm did.
@@ -495,9 +531,26 @@ impl Installer {
         let mut kept = self.versions.lock().unwrap_or_else(PoisonError::into_inner);
         if *kept != versions {
             tracing::info!(?versions, "Claude Code versions");
-            *kept = versions;
+            kept.clone_from(&versions);
         }
         versions
+    }
+
+    fn versions(&self) -> ClaudeCodeVersions {
+        self.versions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Which Claude Code the hook plan is for (INS-8): the oldest that reads the settings, with
+    /// where its version was read. `None` when the version is unknown or too old.
+    fn planned_for(&self) -> Option<PlannedFor> {
+        let versions = self.versions();
+        versions.planned()?;
+        versions
+            .oldest()
+            .map(|reader| PlannedFor::new(reader, &self.home))
     }
 
     /// Makes Connect also install the probe's extra hooks (HKH-P1b). Development builds only.
@@ -584,11 +637,7 @@ impl Installer {
     }
 
     fn integration(&self) -> Integration {
-        let version = self
-            .versions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .oldest();
+        let version = self.versions().planned();
         #[cfg(debug_assertions)]
         if self.probe_extra_hooks {
             return Integration::claude_code_with_probe_hooks(&self.paths, version, true);
@@ -677,6 +726,7 @@ impl Installer {
                 )),
                 _ => None,
             })
+            .chain(self.version_notices(&health.targets))
             .chain(health.unreadable_policy.iter().map(|(path, why)| {
                 format!(
                     "Claude Code cannot read its managed settings in {} ({why}), so it does not \
@@ -724,6 +774,7 @@ impl Installer {
             removed,
             notices,
             blocked,
+            planned_for: self.planned_for(),
             launch: self
                 .launch
                 .lock()
@@ -811,6 +862,67 @@ impl Installer {
         }
     }
 
+    /// What the status says about Claude Code's versions (INS-8): a reader too old to plan for,
+    /// hooks Nakama took out for an older reader, and changes that wait for a reviewed Connect.
+    fn version_notices(&self, targets: &[nakama_core::installer::TargetHealth]) -> Vec<String> {
+        let versions = self.versions();
+        let named = |reader: &Reader| PlannedFor::new(reader, &self.home).describe();
+        let mut notices = Vec::new();
+        if let Some(reader) = versions.unsupported() {
+            notices.push(format!(
+                "{} is older than Claude Code {}, the oldest Nakama plans its hooks for, so Nakama \
+                 leaves them as they are. Update it to get every hook.",
+                named(reader),
+                nakama_core::installer::targets::claude_hooks::OLDEST_SUPPORTED,
+            ));
+        }
+        let findings = || targets.iter().flat_map(|t| &t.findings);
+        let entries = |pick: fn(&Finding) -> Option<&String>| -> Vec<String> {
+            findings().filter_map(pick).cloned().collect()
+        };
+        let oldest = versions
+            .oldest()
+            .map_or_else(|| "Claude Code".to_owned(), named);
+        let retired = entries(|f| match f {
+            Finding::Retired { entry, .. } => Some(entry),
+            _ => None,
+        });
+        if !retired.is_empty() {
+            notices.push(format!(
+                "Nakama took out its {} hook{}: {oldest} does not have {}. Connect puts {} back \
+                 once every Claude Code here does.",
+                retired.join(", "),
+                if retired.len() == 1 { "" } else { "s" },
+                if retired.len() == 1 { "it" } else { "them" },
+                if retired.len() == 1 { "it" } else { "them" },
+            ));
+        }
+        let available = entries(|f| match f {
+            Finding::Available { entry, .. } => Some(entry),
+            _ => None,
+        });
+        if !available.is_empty() {
+            notices.push(format!(
+                "{oldest} has hooks Nakama can add: {}. Review the connection to add them.",
+                available.join(", ")
+            ));
+        }
+        if findings().any(|f| matches!(f, Finding::NewForm { .. })) {
+            notices.push(format!(
+                "{oldest} can run Nakama’s hooks without a shell. Review the connection to \
+                 switch them."
+            ));
+        }
+        if findings().any(|f| matches!(f, Finding::NoHooks { .. })) {
+            notices.push(format!(
+                "None of Nakama’s hooks are left in {}, so no session reports. Connect puts them \
+                 back; Disconnect forgets them.",
+                display_path(&self.paths.claude_settings(), &self.home)
+            ));
+        }
+        notices
+    }
+
     fn plan(&self, action: ReviewAction) -> Result<Plan, InstallerError> {
         self.integration()
             .plan(action.into())
@@ -830,6 +942,9 @@ impl Installer {
         let mut review = review(&id, action, &plan, &self.home, self.installed());
         review.dev_warning = self.dev_warning();
         review.probe_hooks = self.probe_hooks(action);
+        if action == ReviewAction::Connect {
+            review.planned_for = self.planned_for();
+        }
         *slot = Some(Pending { id, action, plan });
         review
     }
@@ -970,6 +1085,7 @@ fn review(id: &str, action: ReviewAction, plan: &Plan, home: &Path, installed: b
         empty: plan.is_empty(),
         dev_warning: None,
         probe_hooks: None,
+        planned_for: None,
         findings: plan
             .findings
             .iter()

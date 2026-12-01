@@ -38,6 +38,9 @@ pub struct ProcessInfo {
     pub parent: u32,
     /// When the process started, in microseconds since the Unix epoch.
     pub started_micros: u64,
+    /// Whether the process has a controlling terminal: one started from a shell in a terminal
+    /// does; one an app or `launchd` started does not.
+    pub terminal: bool,
 }
 
 /// The name and parent of process `pid`, whoever owns it: `None` if it does not exist, cannot be
@@ -78,6 +81,8 @@ mod sys {
     const PROC_PIDTBSDINFO: i32 = 3;
     /// `PROC_PIDT_SHORTBSDINFO`: a process's `proc_bsdshortinfo`.
     const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    /// `NODEV`, `(dev_t)-1`: the terminal device of a process with no controlling terminal.
+    const NODEV: u32 = u32::MAX;
     /// `PROC_PIDPATHINFO_MAXSIZE`: room for the longest executable path.
     const PATH_MAX_SIZE: usize = 4 * 1024;
 
@@ -166,6 +171,7 @@ mod sys {
                 .start_sec
                 .saturating_mul(1_000_000)
                 .saturating_add(info.start_usec),
+            terminal: info.tdev != NODEV,
         })
     }
 
@@ -282,6 +288,37 @@ mod tests {
             std::fs::canonicalize(path).unwrap(),
             std::fs::canonicalize(exe).unwrap()
         );
+    }
+
+    /// `terminal` is set exactly when the process has a controlling terminal: this test process
+    /// has one when `/dev/tty` opens, and a process `script` starts in a pseudo-terminal has one.
+    #[test]
+    fn a_process_has_a_terminal_exactly_when_it_has_a_controlling_one() {
+        let me = info(std::process::id()).expect("this process");
+        assert_eq!(me.terminal, std::fs::File::open("/dev/tty").is_ok());
+
+        let mut script = std::process::Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null", "/bin/sleep", "5"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let script_pid = script.id();
+        let child = (0..500).find_map(|_| {
+            let child = pids()
+                .into_iter()
+                .find(|&pid| short_info(pid).is_some_and(|i| i.parent == script_pid));
+            if child.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child
+        });
+        let sleeper = child.and_then(info);
+        let _ = script.kill();
+        let _ = script.wait();
+        let sleeper = sleeper.expect("script's child");
+        assert!(sleeper.terminal, "{sleeper:?}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::fs;
 
 use serde_json::Value;
 
-use super::super::targets::claude_hooks::{EVENTS, is_nakama_group};
+use super::super::targets::claude_hooks::{is_nakama_group, planned_events};
 use super::super::{
     Action, ClaudeHooksTarget, Finding, GuardTarget, InstallError, Integration, Repair, RepairLog,
     Reporting, TargetState, guard_script,
@@ -97,7 +97,14 @@ fn a_deleted_settings_file_is_not_recreated_by_repair() {
     fs::remove_file(home.settings()).unwrap();
     let plan = integration.repair().unwrap();
     assert!(plan.changes.is_empty());
-    assert_eq!(plan.findings.len(), EVENTS.len());
+    // Every entry is reported removed, and nothing of Nakama's is left.
+    assert_eq!(plan.findings.len(), planned_events(None).len() + 1);
+    assert_eq!(
+        plan.findings.last(),
+        Some(&Finding::NoHooks {
+            target: ClaudeHooksTarget::ID
+        })
+    );
     assert!(!home.settings().exists());
 }
 

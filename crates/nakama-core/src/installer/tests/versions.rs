@@ -1,18 +1,19 @@
-//! The version-aware hook plan (INS-8, PRD 05 FR-11a): which hooks a version gets, an upgrade
-//! that adds hooks, a downgrade that retires them, an unknown version that changes nothing, and
-//! Connect and Disconnect giving back the original bytes through all of it.
+//! The version-aware hook plan (INS-8, PRD 05 FR-11a): which hooks a version gets, a downgrade
+//! that retires hooks on its own, an upgrade that waits for a reviewed Connect, a version too old
+//! or unknown that changes nothing, and Connect and Disconnect giving back the original bytes
+//! through all of it.
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::targets::claude_hooks::{
-    ADDITIONAL_EVENTS, ASYNC_SINCE, EVENTS, EXEC_FORM_SINCE, Evidence, FIRST_VERSIONS,
-    first_version, is_nakama_group, planned_events, runs_async, without_nakama,
+    ADDITIONAL_EVENTS, EVENTS, EXEC_FORM_SINCE, Evidence, FIRST_VERSIONS, OLDEST_SUPPORTED,
+    first_version, is_nakama_group, planned_events, runs_async, users_part,
 };
 use super::super::{
     Action, ClaudeCodeVersion, ClaudeHooksTarget, Finding, Integration, MarkerStore, Plan,
-    TargetMarker, TargetState,
+    TargetId, TargetMarker, TargetState,
 };
 use super::{Home, fixture, round_trip_fixtures, run};
 
@@ -23,8 +24,12 @@ const fn v(major: u32, minor: u32, patch: u32) -> ClaudeCodeVersion {
 /// Desktop's bundled version in HKH-P1b, and the terminal's the same day.
 const DESKTOP: ClaudeCodeVersion = v(2, 1, 331);
 const TERMINAL: ClaudeCodeVersion = v(2, 1, 332);
-/// Has `SubagentStart` but not `Elicitation`, `StopFailure` or `PostToolUseFailure`.
-const BEFORE_ELICITATION: ClaudeCodeVersion = v(2, 1, 70);
+/// Supported, but without `PostToolUseFailure` (2.1.119) or exec form (2.1.139).
+const OLD: ClaudeCodeVersion = v(2, 1, 110);
+/// Has every hook, not exec form yet.
+const SHELL_ONLY: ClaudeCodeVersion = v(2, 1, 120);
+
+const HOOKS: TargetId = ClaudeHooksTarget::ID;
 
 fn settings(home: &Home) -> Value {
     serde_json::from_str(&home.read_settings()).unwrap()
@@ -38,12 +43,13 @@ fn nakama_groups(value: &Value, event: &str) -> usize {
 
 /// The events with a Nakama group in the settings file.
 fn installed(home: &Home) -> BTreeSet<String> {
-    settings(home)["hooks"]
+    let value = settings(home);
+    value["hooks"]
         .as_object()
         .map(|events| {
             events
                 .keys()
-                .filter(|event| nakama_groups(&settings(home), event) == 1)
+                .filter(|event| nakama_groups(&value, event) == 1)
                 .cloned()
                 .collect()
         })
@@ -52,7 +58,7 @@ fn installed(home: &Home) -> BTreeSet<String> {
 
 fn marker(home: &Home) -> TargetMarker {
     MarkerStore::new(home.paths.markers_dir())
-        .load(ClaudeHooksTarget::ID)
+        .load(HOOKS)
         .unwrap()
 }
 
@@ -77,6 +83,43 @@ fn states(integration: &Integration) -> Vec<TargetState> {
         .collect()
 }
 
+fn hooks_findings(integration: &Integration) -> Vec<Finding> {
+    integration.verify().targets[1].findings.clone()
+}
+
+fn found(finding: fn(TargetId, String) -> Finding, entry: &str) -> Finding {
+    finding(HOOKS, entry.to_owned())
+}
+
+fn removed(target: TargetId, entry: String) -> Finding {
+    Finding::RemovedByUser { target, entry }
+}
+
+fn available(target: TargetId, entry: String) -> Finding {
+    Finding::Available { target, entry }
+}
+
+fn retired(target: TargetId, entry: String) -> Finding {
+    Finding::Retired { target, entry }
+}
+
+/// Every Nakama handler is in exec form (or not), and `async` exactly where the rule says.
+fn every_handler_is_exec(home: &Home, exec: bool) {
+    let value = settings(home);
+    for (event, groups) in value["hooks"].as_object().unwrap() {
+        for group in groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| is_nakama_group(g))
+        {
+            let handler = &group["hooks"][0];
+            assert_eq!(handler.get("args").is_some(), exec, "{event}");
+            assert_eq!(handler.get("async").is_some(), runs_async(event), "{event}");
+        }
+    }
+}
+
 /// Every event Nakama installs has a first version, and every additional one runs `async`: the
 /// helper never decides for it, and none fires as a session ends.
 #[test]
@@ -99,124 +142,36 @@ fn every_planned_event_has_a_first_version() {
         .map(|f| f.name)
         .collect();
     assert_eq!(guessed, ["PostToolUseFailure"]);
-    assert_eq!(ASYNC_SINCE.evidence, Evidence::FirstMentioned);
 }
 
-/// The hooks each version gets, in install order.
+/// The hooks each version gets, in install order. A version unknown or older than Nakama
+/// supports gets the conservative set: that of the oldest supported version.
 #[test]
 fn the_event_set_follows_the_version() {
-    let table: [(Option<ClaudeCodeVersion>, &[&str]); 7] = [
-        // Unknown: Nakama's own hooks, as before INS-8.
-        (None, EVENTS),
-        (
-            Some(v(1, 0, 38)),
-            &["PreToolUse", "PostToolUse", "Notification", "Stop"],
-        ),
-        (
-            Some(v(2, 0, 44)),
-            &[
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-                "Notification",
-                "Stop",
-                "SessionEnd",
-                "SubagentStart",
-                "SubagentStop",
-            ],
-        ),
-        (
-            Some(BEFORE_ELICITATION),
-            &[
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-                "PermissionRequest",
-                "Notification",
-                "Stop",
-                "SessionEnd",
-                "SubagentStart",
-                "SubagentStop",
-            ],
-        ),
-        (
-            Some(v(2, 1, 76)),
-            &[
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-                "PermissionRequest",
-                "Notification",
-                "Stop",
-                "SessionEnd",
-                "Elicitation",
-                "ElicitationResult",
-                "SubagentStart",
-                "SubagentStop",
-            ],
-        ),
-        (
-            Some(v(2, 1, 118)),
-            &[
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-                "PermissionRequest",
-                "Notification",
-                "Stop",
-                "StopFailure",
-                "SessionEnd",
-                "Elicitation",
-                "ElicitationResult",
-                "SubagentStart",
-                "SubagentStop",
-            ],
-        ),
-        (
-            Some(DESKTOP),
-            &[
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-                "PostToolUseFailure",
-                "PermissionRequest",
-                "Notification",
-                "Stop",
-                "StopFailure",
-                "SessionEnd",
-                "Elicitation",
-                "ElicitationResult",
-                "SubagentStart",
-                "SubagentStop",
-            ],
-        ),
-    ];
-    for (version, want) in table {
-        assert_eq!(planned_events(version), want, "{version:?}");
+    let all: Vec<&str> = EVENTS.iter().chain(ADDITIONAL_EVENTS).copied().collect();
+    let without_failure: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|&e| e != "PostToolUseFailure")
+        .collect();
+    for (version, want) in [
+        (None, &without_failure),
+        (Some(v(0, 2, 0)), &without_failure),
+        (Some(v(2, 1, 100)), &without_failure),
+        (Some(OLDEST_SUPPORTED), &without_failure),
+        (Some(OLD), &without_failure),
+        (Some(v(2, 1, 119)), &all),
+        (Some(DESKTOP), &all),
+        (Some(v(3, 0, 0)), &all),
+    ] {
+        assert_eq!(&planned_events(version), want, "{version:?}");
     }
-    assert_eq!(
-        planned_events(Some(v(3, 0, 0))),
-        planned_events(Some(DESKTOP))
-    );
-    // Older than the first hooks: none.
-    assert!(planned_events(Some(v(1, 0, 37))).is_empty());
 }
 
-/// Connect installs exactly the version's hooks, and the review shows only those.
+/// Connect installs exactly the version's hooks, in its form, and the review shows only those.
 #[test]
 fn connect_installs_and_shows_only_the_planned_hooks() {
-    for version in [
-        BEFORE_ELICITATION,
-        v(2, 1, 118),
-        DESKTOP,
-        v(2, 1, 20),
-        v(2, 0, 44),
-    ] {
+    for version in [OLD, SHELL_ONLY, EXEC_FORM_SINCE, DESKTOP] {
         let home = Home::new();
         home.write_settings("{}\n");
         let integration = home.claude_code_at(version);
@@ -233,6 +188,7 @@ fn connect_installs_and_shows_only_the_planned_hooks() {
         integration.apply(&plan).unwrap();
         assert_eq!(installed(&home), set(&planned), "{version:?}");
         assert_eq!(marker(&home).entries, set(&planned), "{version:?}");
+        every_handler_is_exec(&home, version >= EXEC_FORM_SINCE);
         assert_eq!(
             states(&integration),
             [TargetState::Connected, TargetState::Connected],
@@ -241,43 +197,13 @@ fn connect_installs_and_shows_only_the_planned_hooks() {
     }
 }
 
-/// Exec form from 2.1.139; `async` only from the first version known to run it, sync before.
+/// Claude Code updates: the launch check adds nothing on its own. The new hook and exec form wait
+/// for a Connect the user reviews; the status says so.
 #[test]
-fn the_form_and_async_follow_the_version() {
-    for (version, exec, any_async) in [
-        (v(2, 1, 20), false, false),
-        (ASYNC_SINCE.version, false, true),
-        (EXEC_FORM_SINCE, true, true),
-        (TERMINAL, true, true),
-    ] {
-        let home = Home::new();
-        run(&home.claude_code_at(version), Action::Connect);
-        let value = settings(&home);
-        for event in planned_events(Some(version)) {
-            let group = value["hooks"][event]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|g| is_nakama_group(g))
-                .unwrap();
-            let handler = &group["hooks"][0];
-            assert_eq!(handler.get("args").is_some(), exec, "{version:?} {event}");
-            assert_eq!(
-                handler.get("async").is_some(),
-                any_async && runs_async(event),
-                "{version:?} {event}"
-            );
-        }
-    }
-}
-
-/// Claude Code updates: the launch check adds the hooks the new version has, never one the user
-/// removed, and leaves everything else as it was.
-#[test]
-fn an_upgrade_adds_the_new_hooks() {
+fn an_upgrade_waits_for_a_reviewed_connect() {
     let home = Home::new();
     home.write_settings(&fixture("user-hooks.json"));
-    run(&home.claude_code_at(BEFORE_ELICITATION), Action::Connect);
+    run(&home.claude_code_at(OLD), Action::Connect);
     // The user removes Nakama's SubagentStart entry.
     let mut value = settings(&home);
     value["hooks"]["SubagentStart"]
@@ -285,57 +211,36 @@ fn an_upgrade_adds_the_new_hooks() {
         .unwrap()
         .retain(|g| !is_nakama_group(g));
     home.write_settings(&(serde_json::to_string_pretty(&value).unwrap() + "\n"));
-    let before = settings(&home);
+    let before = home.read_settings();
 
     let upgraded = home.claude_code_at(TERMINAL);
     assert_eq!(
         states(&upgraded),
         [TargetState::Connected, TargetState::NeedsRepair]
     );
+    assert_eq!(
+        hooks_findings(&upgraded),
+        [
+            found(available, "PostToolUseFailure"),
+            found(removed, "SubagentStart"),
+            Finding::NewForm { target: HOOKS },
+        ]
+    );
     let launch = upgraded.repair_on_launch();
     assert_eq!(launch.error, None);
-    assert_eq!(launch.repaired.len(), 1, "settings.json only");
+    assert!(launch.repaired.is_empty(), "{:?}", launch.repaired);
+    assert_eq!(home.read_settings(), before, "nothing written on its own");
 
-    let added = set(&[
-        "PostToolUseFailure",
-        "StopFailure",
-        "Elicitation",
-        "ElicitationResult",
-    ]);
-    let mut want = set(&planned_events(Some(TERMINAL)));
-    want.remove("SubagentStart");
-    assert_eq!(installed(&home), want);
-    // The removed entry stays recorded as removed, and is reported.
-    let mut entries = want.clone();
-    entries.insert("SubagentStart".to_owned());
-    assert_eq!(marker(&home).entries, entries);
-    assert_eq!(
-        launch.health.targets[1].findings,
-        [Finding::RemovedByUser {
-            target: ClaudeHooksTarget::ID,
-            entry: "SubagentStart".to_owned(),
-        }]
-    );
-    // Nothing but the new groups changed.
-    let mut after = settings(&home);
-    for event in &added {
-        let groups = after["hooks"][event].as_array_mut().unwrap();
-        groups.retain(|g| !is_nakama_group(g));
-        if groups.is_empty() {
-            after["hooks"].as_object_mut().unwrap().remove(event);
-        }
-    }
-    // The form moved to exec; compare without Nakama's fields.
-    assert_eq!(without_nakama(after), without_nakama(before));
-    // A second launch has nothing to do; the removed entry is only reported.
+    // The reviewed Connect adds the new hook, restores the removed one and moves to exec form.
+    let plan = upgraded.plan(Action::Connect).unwrap();
+    assert!(hooks_diff(&plan, &home).contains("\"PostToolUseFailure\""));
+    upgraded.apply(&plan).unwrap();
+    assert_eq!(installed(&home), set(&planned_events(Some(TERMINAL))));
+    every_handler_is_exec(&home, true);
     assert_eq!(
         states(&upgraded),
         [TargetState::Connected, TargetState::Connected]
     );
-    let again = home.read_settings();
-    let launch = upgraded.repair_on_launch();
-    assert!(launch.repaired.is_empty(), "{:?}", launch.repaired);
-    assert_eq!(home.read_settings(), again);
 }
 
 /// An upgrade never connects what is not connected.
@@ -349,30 +254,31 @@ fn an_upgrade_adds_nothing_when_not_connected() {
         states(&integration),
         [TargetState::NotConnected, TargetState::NotConnected]
     );
+    assert!(hooks_findings(&integration).is_empty());
     let launch = integration.repair_on_launch();
     assert!(launch.repaired.is_empty());
     assert_eq!(home.read_settings(), before);
 }
 
-/// A downgrade (or Desktop bundling an older Claude Code than the terminal's) retires the hooks
-/// the old version lacks, which before 2.1.101 would void the whole file, and leaves the user's
-/// own hooks on those events.
+/// A downgrade (or Desktop bundling an older Claude Code than the terminal's) takes out, on its
+/// own, the hooks the old version lacks and the exec form it cannot run, and reports it. The
+/// user's own hook on the same event stays; the integration stays connected.
 #[test]
 fn a_downgrade_retires_the_hooks_the_old_version_lacks() {
-    let user_elicitation = r#"{
+    let user_failure = r#"{
   "hooks": {
-    "Elicitation": [
-      { "hooks": [{ "type": "command", "command": "/usr/local/bin/my-elicitation" }] }
+    "PostToolUseFailure": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/bin/my-failure-hook" }] }
     ]
   }
 }
 "#;
     let home = Home::new();
-    home.write_settings(user_elicitation);
+    home.write_settings(user_failure);
     run(&home.claude_code_at(TERMINAL), Action::Connect);
-    assert_eq!(nakama_groups(&settings(&home), "Elicitation"), 1);
+    assert_eq!(nakama_groups(&settings(&home), "PostToolUseFailure"), 1);
 
-    let downgraded = home.claude_code_at(BEFORE_ELICITATION);
+    let downgraded = home.claude_code_at(OLD);
     assert_eq!(
         states(&downgraded),
         [TargetState::Connected, TargetState::NeedsRepair]
@@ -380,39 +286,100 @@ fn a_downgrade_retires_the_hooks_the_old_version_lacks() {
     let launch = downgraded.repair_on_launch();
     assert_eq!(launch.error, None);
     assert_eq!(launch.repaired.len(), 1);
-    let planned = set(&planned_events(Some(BEFORE_ELICITATION)));
+    let planned = set(&planned_events(Some(OLD)));
     assert_eq!(installed(&home), planned);
-    assert_eq!(marker(&home).entries, planned);
+    every_handler_is_exec(&home, false);
+    let recorded = marker(&home);
+    assert_eq!(recorded.entries, planned);
+    assert_eq!(recorded.retired, set(&["PostToolUseFailure"]));
     let value = settings(&home);
-    assert_eq!(nakama_groups(&value, "Elicitation"), 0);
-    assert_eq!(value["hooks"]["Elicitation"].as_array().unwrap().len(), 1);
-    assert!(value["hooks"].get("ElicitationResult").is_none());
-    assert!(value["hooks"].get("StopFailure").is_none());
-    assert!(launch.health.targets[1].findings.is_empty());
-    // The marker forgot the keys it created under the retired hooks.
-    let recorded: Vec<_> = marker(&home)
-        .files
-        .values()
-        .flat_map(|file| file.edits.paths().cloned().collect::<Vec<_>>())
-        .collect();
-    assert!(
-        recorded
-            .iter()
-            .all(|path| !format!("{path:?}").contains("Elicitation")),
-        "{recorded:?}"
+    assert_eq!(nakama_groups(&value, "PostToolUseFailure"), 0);
+    assert_eq!(
+        value["hooks"]["PostToolUseFailure"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Reported, but nothing to do: still connected.
+    assert_eq!(
+        launch.health.targets[1].findings,
+        [found(retired, "PostToolUseFailure")]
     );
     assert_eq!(
         states(&downgraded),
         [TargetState::Connected, TargetState::Connected]
     );
+    // The marker forgot what it recorded under the retired hook.
+    let paths: Vec<_> = recorded
+        .files
+        .values()
+        .flat_map(|file| file.edits.paths().cloned().collect::<Vec<_>>())
+        .collect();
+    assert!(
+        paths
+            .iter()
+            .all(|path| !format!("{path:?}").contains("PostToolUseFailure")),
+        "{paths:?}"
+    );
 
     // Disconnect gives back the user's file exactly.
     run(&downgraded, Action::Disconnect);
-    assert_eq!(home.read_settings(), user_elicitation);
+    assert_eq!(home.read_settings(), user_failure);
 }
 
-/// A hook the user removed and that the old version lacks stays recorded, unreported while the
-/// version lacks it, so the next upgrade does not add it back.
+/// A key Nakama created for a hook it retires goes with it: an unknown event key, even empty,
+/// voids the file for a reader before 2.1.101.
+#[test]
+fn a_retired_hook_leaves_no_empty_key() {
+    for start in [
+        "{}\n",
+        "{\n  \"hooks\": {}\n}\n",
+        "{\n  \"hooks\": {\n    \"Stop\": []\n  }\n}\n",
+    ] {
+        let home = Home::new();
+        home.write_settings(start);
+        run(&home.claude_code_at(TERMINAL), Action::Connect);
+        let launch = home.claude_code_at(OLD).repair_on_launch();
+        assert_eq!(launch.error, None);
+        assert!(
+            settings(&home)["hooks"].get("PostToolUseFailure").is_none(),
+            "{start}: {}",
+            home.read_settings()
+        );
+        run(&home.claude_code_at(OLD), Action::Disconnect);
+        assert_eq!(home.read_settings(), start);
+    }
+}
+
+/// A retired hook comes back through the reviewed Connect once every reader has it again.
+#[test]
+fn a_retired_hook_comes_back_through_connect() {
+    let home = Home::new();
+    run(&home.claude_code_at(TERMINAL), Action::Connect);
+    let launch = home.claude_code_at(OLD).repair_on_launch();
+    assert_eq!(launch.error, None);
+
+    let upgraded = home.claude_code_at(TERMINAL);
+    assert_eq!(
+        hooks_findings(&upgraded),
+        [
+            found(available, "PostToolUseFailure"),
+            Finding::NewForm { target: HOOKS },
+        ]
+    );
+    run(&upgraded, Action::Connect);
+    let recorded = marker(&home);
+    assert!(recorded.retired.is_empty());
+    assert_eq!(recorded.entries, set(&planned_events(Some(TERMINAL))));
+    assert_eq!(
+        states(&upgraded),
+        [TargetState::Connected, TargetState::Connected]
+    );
+}
+
+/// A hook the user removed and that the old version lacks stays recorded as removed, so after an
+/// upgrade it is reported as removed, not offered as new.
 #[test]
 fn a_hook_the_user_removed_stays_removed_through_a_downgrade() {
     let home = Home::new();
@@ -421,24 +388,69 @@ fn a_hook_the_user_removed_stays_removed_through_a_downgrade() {
     value["hooks"]
         .as_object_mut()
         .unwrap()
-        .remove("ElicitationResult");
+        .remove("PostToolUseFailure");
     home.write_settings(&serde_json::to_string_pretty(&value).unwrap());
 
-    let launch = home.claude_code_at(BEFORE_ELICITATION).repair_on_launch();
+    let launch = home.claude_code_at(OLD).repair_on_launch();
     assert_eq!(launch.error, None);
     assert!(launch.health.targets[1].findings.is_empty());
-    assert!(marker(&home).entries.contains("ElicitationResult"));
+    assert!(marker(&home).entries.contains("PostToolUseFailure"));
+    assert!(marker(&home).retired.is_empty());
 
-    let launch = home.claude_code_at(TERMINAL).repair_on_launch();
-    assert_eq!(launch.error, None);
-    assert_eq!(nakama_groups(&settings(&home), "Elicitation"), 1);
-    assert_eq!(nakama_groups(&settings(&home), "ElicitationResult"), 0);
     assert_eq!(
-        launch.health.targets[1].findings,
-        [Finding::RemovedByUser {
-            target: ClaudeHooksTarget::ID,
-            entry: "ElicitationResult".to_owned(),
-        }]
+        hooks_findings(&home.claude_code_at(TERMINAL)),
+        [
+            found(removed, "PostToolUseFailure"),
+            Finding::NewForm { target: HOOKS },
+        ]
+    );
+}
+
+/// A Claude Code older than Nakama supports counts as an unknown version: nothing installed
+/// changes, and the integration stays connected.
+#[test]
+fn a_version_too_old_changes_nothing() {
+    for old in [v(0, 2, 0), v(1, 0, 38), v(2, 1, 100)] {
+        let home = Home::new();
+        home.write_settings(&fixture("user-hooks.json"));
+        run(&home.claude_code_at(TERMINAL), Action::Connect);
+        let connected = home.read_settings();
+        let integration = home.claude_code_at(old);
+        assert_eq!(
+            states(&integration),
+            [TargetState::Connected, TargetState::Connected],
+            "{old:?}"
+        );
+        let launch = integration.repair_on_launch();
+        assert!(launch.repaired.is_empty(), "{old:?}");
+        assert_eq!(home.read_settings(), connected, "{old:?}");
+        assert_eq!(marker(&home).entries, set(&planned_events(Some(TERMINAL))));
+    }
+}
+
+/// Connected, but nothing of Nakama's is left in the file: that needs attention, not "connected".
+#[test]
+fn no_hook_left_needs_attention() {
+    let home = Home::new();
+    home.write_settings(&fixture("user-hooks.json"));
+    let integration = home.claude_code_at(TERMINAL);
+    run(&integration, Action::Connect);
+    let mut value = settings(&home);
+    for groups in value["hooks"].as_object_mut().unwrap().values_mut() {
+        groups
+            .as_array_mut()
+            .unwrap()
+            .retain(|g| !is_nakama_group(g));
+    }
+    home.write_settings(&serde_json::to_string_pretty(&value).unwrap());
+    assert_eq!(
+        states(&integration),
+        [TargetState::Connected, TargetState::NeedsRepair]
+    );
+    let findings = hooks_findings(&integration);
+    assert!(
+        findings.contains(&Finding::NoHooks { target: HOOKS }),
+        "{findings:?}"
     );
 }
 
@@ -446,7 +458,7 @@ fn a_hook_the_user_removed_stays_removed_through_a_downgrade() {
 /// additional ones included, and neither Repair nor Connect changes them.
 #[test]
 fn an_unknown_version_keeps_the_hooks_installed() {
-    for version in [BEFORE_ELICITATION, TERMINAL] {
+    for version in [OLD, TERMINAL] {
         let home = Home::new();
         home.write_settings(&fixture("user-hooks.json"));
         run(&home.claude_code_at(version), Action::Connect);
@@ -461,25 +473,15 @@ fn an_unknown_version_keeps_the_hooks_installed() {
         let plan = unknown.plan(Action::Connect).unwrap();
         assert!(plan.changes.is_empty(), "{version:?}: {:?}", plan.changes);
         assert_eq!(home.read_settings(), connected, "{version:?}");
-        assert_eq!(
-            marker(&home).entries,
-            set(&planned_events(Some(version))),
-            "{version:?}"
-        );
     }
 }
 
 /// Connect then Disconnect gives back every fixture byte for byte, for every version; and so
-/// does an upgrade, a downgrade and an upgrade again before the Disconnect.
+/// does a downgrade, an upgrade and a Connect before the Disconnect.
 #[test]
 fn connect_and_disconnect_round_trip_on_every_version() {
     for (name, text) in round_trip_fixtures() {
-        for version in [
-            None,
-            Some(v(2, 1, 20)),
-            Some(BEFORE_ELICITATION),
-            Some(TERMINAL),
-        ] {
+        for version in [None, Some(OLD), Some(SHELL_ONLY), Some(TERMINAL)] {
             let home = Home::new();
             home.write_settings(&text);
             let integration = Integration::claude_code(&home.paths, version);
@@ -491,10 +493,13 @@ fn connect_and_disconnect_round_trip_on_every_version() {
         let home = Home::new();
         home.write_settings(&text);
         run(&home.claude_code_at(TERMINAL), Action::Connect);
-        for version in [BEFORE_ELICITATION, v(2, 0, 44), TERMINAL, DESKTOP] {
+        for version in [OLD, TERMINAL, SHELL_ONLY] {
             let launch = home.claude_code_at(version).repair_on_launch();
             assert_eq!(launch.error, None, "{name} {version:?}");
         }
+        run(&home.claude_code_at(DESKTOP), Action::Connect);
+        let launch = home.claude_code_at(OLD).repair_on_launch();
+        assert_eq!(launch.error, None, "{name}");
         let unknown = Integration::claude_code(&home.paths, None);
         run(&unknown, Action::Disconnect);
         assert_eq!(home.read_settings(), text, "{name}: after version changes");
@@ -506,8 +511,47 @@ fn connect_and_disconnect_round_trip_on_every_version() {
 fn a_created_file_is_removed_after_a_downgrade() {
     let home = Home::new();
     run(&home.claude_code_at(TERMINAL), Action::Connect);
-    let launch = home.claude_code_at(v(2, 0, 44)).repair_on_launch();
+    let launch = home.claude_code_at(OLD).repair_on_launch();
     assert_eq!(launch.error, None);
-    run(&home.claude_code_at(v(2, 0, 44)), Action::Disconnect);
+    run(&home.claude_code_at(OLD), Action::Disconnect);
     assert!(!home.settings().exists());
+}
+
+/// The repair guard lets a repair retire Nakama's hooks and the empty keys they leave, and change
+/// Nakama's own fields, but nothing else: not a group added, not a user's key removed.
+#[test]
+fn the_repair_guard_allows_only_retiring_and_owned_fields() {
+    let nakama = |event: &str, command: &str| json!({ "hooks": [{ "type": "command", "command": command, "args": [event] }] });
+    let guard = "/Users/u/.nakama/bin/nakama-hook";
+    let user = json!({ "hooks": [{ "type": "command", "command": "/bin/mine" }] });
+    let before = json!({
+        "model": "x",
+        "hooks": {
+            "Stop": [nakama("Stop", "/Users/old/.nakama/bin/nakama-hook")],
+            "PostToolUseFailure": [nakama("PostToolUseFailure", guard)],
+            "Notification": [user.clone()],
+        }
+    });
+    let same = |(a, b): (Value, Value)| a == b;
+    // Retire one hook (its key goes) and update the other's command: allowed.
+    let retired = json!({
+        "model": "x",
+        "hooks": { "Stop": [nakama("Stop", guard)], "Notification": [user] }
+    });
+    assert!(same(users_part(before.clone(), retired.clone())));
+    // A user's key removed with it: refused.
+    let mut lost = retired;
+    lost["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("Notification");
+    assert!(!same(users_part(before.clone(), lost)));
+    // A group added: refused.
+    let mut added = before.clone();
+    added["hooks"]["Elicitation"] = json!([nakama("Elicitation", guard)]);
+    assert!(!same(users_part(before.clone(), added)));
+    // An empty key of the user's taken out: refused.
+    let mut with_empty = before.clone();
+    with_empty["hooks"]["SessionEnd"] = json!([]);
+    assert!(!same(users_part(with_empty, before)));
 }

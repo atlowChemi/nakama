@@ -379,6 +379,21 @@ describe('ConnectScreen', () => {
     expect(await axeViolations(rootElement(view))).toEqual([]);
   });
 
+  it('names the Claude Code the hooks are planned for, or says its version is unknown', async () => {
+    mockInstaller();
+    const unknown = await render();
+    expect(unknown.find('[data-test="planned-for"]').text()).toContain('version could not be read');
+    unknown.unmount();
+
+    const planned_for = { version: '2.1.331', source: 'Claude Desktop' };
+    mockInstaller({ preview: () => ({ ...connectReview(), planned_for }) });
+    const view = await render();
+    expect(view.find('[data-test="planned-for"]').text()).toBe(
+      'For Claude Code 2.1.331 (Claude Desktop), the oldest that reads these settings.',
+    );
+    expect(await axeViolations(rootElement(view))).toEqual([]);
+  });
+
   it('names the probe switch and its extra hooks on a development build', async () => {
     mockInstaller();
     const plain = await render();

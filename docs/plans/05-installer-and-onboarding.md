@@ -134,9 +134,11 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
   voiding the file. These come from a summary of the changelog, not a line-by-line check, so INS-8
   confirms them before relying on them. INS-8 checked the changelog line by line (2026-12-01): all
   four hold, as do the first versions of Nakama's own hooks, which the plan gates too. No entry adds
-  `PostToolUseFailure` or the `async` field: the first entries that name them, 2.1.119 and 2.1.23,
-  are used, marked as unconfirmed (`claude_hooks::FIRST_VERSIONS`, `ASYNC_SINCE`). Claude Desktop runs its own bundled Claude Code (2.1.331 there, while the
-  terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
+  `PostToolUseFailure`: the first entry that names it, 2.1.119, is used, marked as unconfirmed
+  (`claude_hooks::FIRST_VERSIONS`). Every supported version runs `async`. What the launch check
+  changes on its own when the version changes, the oldest version supported (2.1.101) and the plan
+  for an unknown version are spec question Q51. Claude Desktop runs its own bundled Claude Code
+  (2.1.331 there, while the terminal's was 2.1.332), and both read the same `~/.claude/settings.json`, so the plan must hold
   for both versions (spec question Q45). Hook payloads carry no Claude Code version, and
   `CLAUDE_CODE_EXECPATH` was in no record.
 - **Touches:** `crates/nakama-core/src/installer/targets/claude_hooks*`

@@ -23,13 +23,21 @@
 //! The plan holds for the oldest Claude Code that reads the file: the terminal's and Claude
 //! Desktop's bundled one (Q45, [`ClaudeCodeVersions`]). For a known version it installs each event
 //! of [`EVENTS`] and [`ADDITIONAL_EVENTS`] that version has ([`FIRST_VERSIONS`]), in exec form from
-//! [`EXEC_FORM_SINCE`] and `async` from [`ASYNC_SINCE`]. A Connect installs exactly that set. A
-//! repair (the launch check) follows a version change: after an upgrade it adds the hooks the new
-//! version has, never one the user removed; after a downgrade it retires the hooks the old version
-//! lacks, forgetting what the marker recorded under them, so Disconnect still restores the file
-//! byte for byte. With the version unknown, nothing installed changes (PRD 05 FR-11a): the
-//! recorded hooks stay, each handler in its own form, and a fresh Connect installs [`EVENTS`] as a
-//! shell command line.
+//! [`EXEC_FORM_SINCE`]. A Connect installs exactly that set. When the version changes, the repair
+//! (the launch check) follows spec question Q51's proposal:
+//!
+//! - **On its own**, for safety: it retires the hooks an older reader lacks, and turns exec form
+//!   into a shell command line for a reader without `args`. The retired hooks are recorded
+//!   (`TargetMarker::retired`), reported ([`Finding::Retired`]), and what the marker recorded under
+//!   them is forgotten, so Disconnect still restores the file byte for byte.
+//! - **Through a reviewed Connect**: a hook every reader now has ([`Finding::Available`]) and exec
+//!   form now available ([`Finding::NewForm`]) make the integration need attention. A repair adds
+//!   nothing.
+//!
+//! A version older than [`OLDEST_SUPPORTED`] counts as unknown. With the version unknown, nothing
+//! installed changes (PRD 05 FR-11a): the recorded hooks stay, each handler in its own form, and a
+//! fresh Connect installs the conservative set ([`planned_events`] of `None`) as a shell command
+//! line.
 //!
 //! [`ClaudeCodeVersions`]: crate::installer::ClaudeCodeVersions
 //!
@@ -164,17 +172,25 @@ pub fn first_version(event: &str) -> Option<ClaudeCodeVersion> {
         .map(|first| first.version)
 }
 
-/// The first version known to run a hook `async`. No changelog entry adds the field: 2.1.23 is the
-/// first to name async hooks ("pending async hooks"), so older versions get sync entries.
-pub const ASYNC_SINCE: FirstVersion = first("async", (2, 1, 23), Evidence::FirstMentioned);
+/// The oldest Claude Code Nakama plans for: 2.1.101, the first that skips an event name it does
+/// not know instead of ignoring the whole `settings.json`. With an older reader, one hook it lacks
+/// would void every setting in the file, so Nakama does not plan for it: the version counts as
+/// unknown, nothing installed changes, and the status names the Claude Code to update
+/// ([`ClaudeCodeVersions::unsupported`]). Every version from this one has the `async` field (the
+/// first changelog entry to name async hooks is 2.1.23), so every hook that may be is `async`.
+///
+/// [`ClaudeCodeVersions::unsupported`]: crate::installer::ClaudeCodeVersions::unsupported
+pub const OLDEST_SUPPORTED: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 101);
 
 /// The hook events to install for `version`, in install order: every event of [`EVENTS`] and
-/// [`ADDITIONAL_EVENTS`] that version has. With the version unknown, [`EVENTS`].
+/// [`ADDITIONAL_EVENTS`] that version has. With the version unknown (or older than
+/// [`OLDEST_SUPPORTED`]), those of [`OLDEST_SUPPORTED`], the oldest reader Nakama plans for: the
+/// conservative set.
 #[must_use]
 pub fn planned_events(version: Option<ClaudeCodeVersion>) -> Vec<&'static str> {
-    let Some(version) = version else {
-        return EVENTS.to_vec();
-    };
+    let version = version
+        .filter(|&version| version >= OLDEST_SUPPORTED)
+        .unwrap_or(OLDEST_SUPPORTED);
     EVENTS
         .iter()
         .chain(ADDITIONAL_EVENTS)
@@ -228,6 +244,12 @@ impl ClaudeCodeVersion {
     }
 }
 
+impl std::fmt::Display for ClaudeCodeVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
 /// The first Claude Code version with a hook's `args` (exec form): its changelog for 2.1.139 adds
 /// "hook `args: string[]` field (exec form) that spawns the command directly without a shell".
 pub const EXEC_FORM_SINCE: ClaudeCodeVersion = ClaudeCodeVersion::new(2, 1, 139);
@@ -253,35 +275,6 @@ pub fn hook_form(version: Option<ClaudeCodeVersion>) -> HookForm {
     match version {
         Some(version) if version >= EXEC_FORM_SINCE => HookForm::Exec,
         _ => HookForm::Shell,
-    }
-}
-
-/// How Nakama's handlers are written for a version: the [`HookForm`], and whether `async` may be
-/// used at all ([`ASYNC_SINCE`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Style {
-    form: HookForm,
-    async_ok: bool,
-}
-
-impl Style {
-    /// The style for `version`; with it unknown, the one that runs everywhere and is async where
-    /// the rule says (what Connect wrote before INS-8).
-    fn of_version(version: Option<ClaudeCodeVersion>) -> Self {
-        Self {
-            form: hook_form(version),
-            async_ok: version.is_none_or(|version| version >= ASYNC_SINCE.version),
-        }
-    }
-
-    /// The style for an installed handler when the version is unknown: its own form (FR-11a),
-    /// and `async` where the rule says, as before INS-8. Only a version older than
-    /// [`ASYNC_SINCE`] has entries without it, and a repair puts back an `async` the user changed.
-    fn of_handler(handler: &Value) -> Self {
-        Self {
-            form: form_of(handler),
-            async_ok: true,
-        }
     }
 }
 
@@ -320,29 +313,17 @@ pub struct Group {
     hooks: Vec<Handler>,
 }
 
-/// Nakama's group for `event`, running the guard at `guard` in `form`, on a version that runs
-/// hooks `async`.
+/// Nakama's group for `event`, running the guard at `guard` in `form`.
 #[must_use]
 pub fn group(guard: &Path, event: &str, form: HookForm) -> Group {
-    styled_group(
-        guard,
-        event,
-        Style {
-            form,
-            async_ok: true,
-        },
-    )
-}
-
-fn styled_group(guard: &Path, event: &str, style: Style) -> Group {
     Group {
-        hooks: vec![handler(guard, event, style)],
+        hooks: vec![handler(guard, event, form)],
     }
 }
 
-fn handler(guard: &Path, event: &str, style: Style) -> Handler {
+fn handler(guard: &Path, event: &str, form: HookForm) -> Handler {
     let guard = guard.to_string_lossy();
-    let (command, args) = match style.form {
+    let (command, args) = match form {
         HookForm::Exec => (guard.into_owned(), Some(vec![event.to_owned()])),
         HookForm::Shell => (format!("{} {event}", sh_quote(&guard)), None),
     };
@@ -350,7 +331,7 @@ fn handler(guard: &Path, event: &str, style: Style) -> Handler {
         kind: "command",
         command,
         args,
-        run_async: style.async_ok && runs_async(event),
+        run_async: runs_async(event),
     }
 }
 
@@ -429,22 +410,22 @@ fn update_owned_fields(
     Ok(())
 }
 
-/// `settings` without what is Nakama's: its groups, whole, and the [`OWNED_FIELDS`] of its
-/// handlers in the user's groups, on any event; then the event arrays left empty, and `hooks` if
-/// nothing is left in it. What is left is the user's, which a repair must leave exactly as it is:
-/// a repair may add a group for a hook a newer version has, or retire one an older version lacks
-/// (INS-8), and update Nakama's fields, but nothing else. The user's groups keep their order, so a
-/// handler that moved, or a user's handler that changed, still shows.
+/// `settings` without the [`OWNED_FIELDS`] of every Nakama handler, on any event. Positions stay,
+/// so a handler that moved, or a user's handler that changed, still shows.
 #[must_use]
-pub fn without_nakama(mut settings: Value) -> Value {
-    let Some(events) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
-        return settings;
-    };
-    for groups in events.values_mut().filter_map(Value::as_array_mut) {
-        groups.retain(|group| !is_nakama_group(group));
-        let handlers = groups
-            .iter_mut()
-            .filter_map(|group| group.get_mut("hooks").and_then(Value::as_array_mut))
+pub fn without_owned_fields(mut settings: Value) -> Value {
+    let groups = settings
+        .get_mut("hooks")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|events| events.values_mut())
+        .filter_map(Value::as_array_mut)
+        .flatten();
+    for group in groups {
+        let handlers = group
+            .get_mut("hooks")
+            .and_then(Value::as_array_mut)
+            .into_iter()
             .flatten();
         for handler in handlers {
             if is_nakama_handler(handler)
@@ -456,13 +437,67 @@ pub fn without_nakama(mut settings: Value) -> Value {
             }
         }
     }
-    events.retain(|_, groups| groups.as_array().is_none_or(|groups| !groups.is_empty()));
-    if events.is_empty()
+    settings
+}
+
+/// The events on which `settings` has a Nakama handler.
+fn nakama_events(settings: &Value) -> BTreeSet<String> {
+    settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, groups)| {
+            groups
+                .as_array()
+                .is_some_and(|groups| groups.iter().any(has_nakama_handler))
+        })
+        .map(|(event, _)| event.clone())
+        .collect()
+}
+
+/// `settings` with Nakama's groups and handlers on `events` taken out, then those events' arrays
+/// if that left them empty, then `hooks` if that left it empty: what a retirement of `events`
+/// leaves (Nakama prunes the keys it created once they are empty).
+fn without_nakama_on(mut settings: Value, events: &BTreeSet<String>) -> Value {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return settings;
+    };
+    for event in events {
+        let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        groups.retain(|group| !is_nakama_group(group));
+        for group in groups.iter_mut() {
+            if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                handlers.retain(|handler| !is_nakama_handler(handler));
+            }
+        }
+        if groups.is_empty() {
+            hooks.remove(event);
+        }
+    }
+    if hooks.is_empty()
+        && !events.is_empty()
         && let Some(fields) = settings.as_object_mut()
     {
         fields.remove("hooks");
     }
     settings
+}
+
+/// What a repair from `before` to `after` must leave unchanged: everything but the
+/// [`OWNED_FIELDS`] of Nakama's handlers, and, on the events a repair retired (Nakama's handlers
+/// there before and none after), Nakama's handlers and the empty keys they leave. A repair adds
+/// no group (INS-8), so nothing else may differ.
+#[must_use]
+pub fn users_part(before: Value, after: Value) -> (Value, Value) {
+    let retired: BTreeSet<String> = nakama_events(&before)
+        .difference(&nakama_events(&after))
+        .cloned()
+        .collect();
+    let users = |settings| without_owned_fields(without_nakama_on(settings, &retired));
+    (users(before), users(after))
 }
 
 /// Claude Code's hooks in its user `settings.json`.
@@ -471,27 +506,40 @@ pub struct ClaudeHooksTarget {
     config_dir: PathBuf,
     settings: PathBuf,
     guard: PathBuf,
+    /// The oldest supported reader's version; `None` when unknown or too old.
     version: Option<ClaudeCodeVersion>,
     /// Also install [`PROBE_EXTRA_EVENTS`] (development builds only).
     #[cfg(debug_assertions)]
     probe_extra_hooks: bool,
 }
 
+/// What a plan does to one installed handler's form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormChange {
+    None,
+    /// Exec form on a reader without `args`: rewritten as a shell command line on its own, since
+    /// that reader would start the guard with no event (a repair, for safety).
+    ToShell,
+    /// A shell command line where every reader has exec form: left for a reviewed Connect.
+    ExecAvailable,
+}
+
 impl ClaudeHooksTarget {
     pub const ID: TargetId = TargetId("claude-code-hooks");
 
     /// The target for `paths` and the oldest Claude Code `version` that reads its settings
-    /// ([`ClaudeCodeVersions::oldest`]), `None` when it cannot be read: the hooks, their form and
-    /// whether they run `async` follow it ([`planned_events`], [`hook_form`], [`ASYNC_SINCE`]).
+    /// ([`ClaudeCodeVersions::planned`]), `None` when it cannot be read. A version older than
+    /// [`OLDEST_SUPPORTED`] counts as unknown. The hooks and their form follow it
+    /// ([`planned_events`], [`hook_form`]).
     ///
-    /// [`ClaudeCodeVersions::oldest`]: crate::installer::ClaudeCodeVersions::oldest
+    /// [`ClaudeCodeVersions::planned`]: crate::installer::ClaudeCodeVersions::planned
     #[must_use]
     pub fn new(paths: &Paths, version: Option<ClaudeCodeVersion>) -> Self {
         Self {
             config_dir: paths.claude_config_dir.clone(),
             settings: paths.claude_settings(),
             guard: paths.guard(),
-            version,
+            version: version.filter(|&version| version >= OLDEST_SUPPORTED),
             #[cfg(debug_assertions)]
             probe_extra_hooks: false,
         }
@@ -518,8 +566,8 @@ impl ClaudeHooksTarget {
 
     /// The events Connect installs and Repair keeps. For a known version, [`planned_events`].
     /// With it unknown, nothing installed changes (PRD 05 FR-11a): the recorded entries the plan
-    /// knows, or [`EVENTS`] when nothing is recorded. Then the probe's extra events, with the
-    /// switch.
+    /// knows, or, when nothing is recorded, the conservative set ([`planned_events`] of `None`).
+    /// Then the probe's extra events, with the switch.
     fn events(&self, entries: &BTreeSet<String>) -> Vec<&'static str> {
         let mut events = match self.version {
             Some(_) => planned_events(self.version),
@@ -529,7 +577,7 @@ impl ClaudeHooksTarget {
                 .copied()
                 .filter(|&event| entries.contains(event))
                 .collect(),
-            None => EVENTS.to_vec(),
+            None => planned_events(None),
         };
         for &event in self.probe_events() {
             if !events.contains(&event) {
@@ -539,9 +587,21 @@ impl ClaudeHooksTarget {
         events
     }
 
-    /// The style the version calls for; `None` when the version is unknown.
-    fn known_style(&self) -> Option<Style> {
-        self.version.map(|version| Style::of_version(Some(version)))
+    /// The form the version calls for; `None` when the version is unknown.
+    fn known_form(&self) -> Option<HookForm> {
+        self.version.map(|version| hook_form(Some(version)))
+    }
+
+    /// The form for an installed handler now in `current`, and what that changes. A Connect
+    /// moves it to the version's form; a repair only moves exec form to a shell command line on a
+    /// reader without `args`. With the version unknown it keeps its form (FR-11a).
+    fn form_for(&self, current: HookForm, restore: bool) -> (HookForm, FormChange) {
+        match (self.known_form(), current) {
+            (Some(want), _) if restore => (want, FormChange::None),
+            (Some(HookForm::Shell), HookForm::Exec) => (HookForm::Shell, FormChange::ToShell),
+            (Some(HookForm::Exec), HookForm::Shell) => (current, FormChange::ExecAvailable),
+            _ => (current, FormChange::None),
+        }
     }
 
     fn parse(&self, text: &str) -> Result<Document, InstallError> {
@@ -549,10 +609,10 @@ impl ClaudeHooksTarget {
     }
 
     /// Adds or updates Nakama's group for every event of `events`. New groups are written in
-    /// `new_style`. `restore` also adds the groups the user removed (Connect), otherwise those are
-    /// reported (Repair). A Repair of a connected integration adds a group for a planned event
-    /// never installed: a hook a newer Claude Code has (INS-8). Returns the events it added a
-    /// group for.
+    /// `new_form`. `restore` (Connect) also adds the groups the user removed; a repair reports
+    /// those, and adds nothing at all: a planned event never installed is reported as
+    /// [`Finding::Available`], for a Connect the user reviews (INS-8). Returns the form changes it
+    /// made or left.
     #[expect(
         clippy::too_many_arguments,
         reason = "one planning step; a struct would only rename them"
@@ -564,13 +624,13 @@ impl ClaudeHooksTarget {
         entries: &BTreeSet<String>,
         events: &[&'static str],
         restore: bool,
-        new_style: Style,
+        new_form: HookForm,
         findings: &mut Vec<Finding>,
-    ) -> Result<Vec<&'static str>, InstallError> {
+    ) -> Result<FormChanges, InstallError> {
         let edit = || InstallError::edit(&self.settings);
         let hooks = JsonPath::keys(["hooks"]);
         let connected = !entries.is_empty();
-        let mut added = Vec::new();
+        let mut changes = FormChanges::default();
         for &event in events {
             let array = hooks.key(event);
             let groups = match doc.value(&array).map_err(edit())? {
@@ -581,11 +641,10 @@ impl ClaudeHooksTarget {
             if let Some(i) = groups.iter().position(is_nakama_group) {
                 let handlers = groups[i]["hooks"].as_array().cloned().unwrap_or_default();
                 for (j, current) in handlers.iter().enumerate() {
-                    // With an unknown version an installed handler keeps its style (FR-11a).
-                    let style = self
-                        .known_style()
-                        .unwrap_or_else(|| Style::of_handler(current));
-                    let want = serde_json::to_value(handler(&self.guard, event, style))
+                    let (form, change) = self.form_for(form_of(current), restore);
+                    changes.to_shell |= change == FormChange::ToShell;
+                    changes.exec_available |= change == FormChange::ExecAvailable;
+                    let want = serde_json::to_value(handler(&self.guard, event, form))
                         .expect("a hook handler serializes");
                     let path = array.index(i).key("hooks").index(j);
                     update_owned_fields(doc, &path, current, &want, edits).map_err(edit())?;
@@ -595,27 +654,32 @@ impl ClaudeHooksTarget {
                     target: Self::ID,
                     entry: event.to_owned(),
                 });
-            } else if restore || (connected && !installed && is_planned_event(event)) {
-                let group = styled_group(&self.guard, event, new_style);
+            } else if restore {
+                let group = group(&self.guard, event, new_form);
                 let root = JsonPath::root();
                 doc.ensure(&root, "hooks", Container::Object, edits)
                     .and_then(|hooks| doc.ensure(&hooks, event, Container::Array, edits))
                     .and_then(|array| doc.append(&array, &group, edits))
                     .map_err(edit())?;
-                added.push(event);
             } else if installed {
                 findings.push(Finding::RemovedByUser {
                     target: Self::ID,
                     entry: event.to_owned(),
                 });
+            } else if connected && is_planned_event(event) {
+                findings.push(Finding::Available {
+                    target: Self::ID,
+                    entry: event.to_owned(),
+                });
             }
         }
-        Ok(added)
+        Ok(changes)
     }
 
     /// Removes Nakama's groups and handlers on every event `retire` picks, then the keys Nakama
-    /// created that are left empty. What Nakama recorded under those events is no longer
-    /// Nakama's: forgotten, so a key the user writes there later survives a Disconnect.
+    /// created that are left empty (an unknown event key, even empty, would void the file for a
+    /// reader before 2.1.101). What Nakama recorded under those events is no longer Nakama's:
+    /// forgotten, so a key the user writes there later survives a Disconnect.
     fn retire(
         &self,
         doc: &mut Document,
@@ -675,6 +739,94 @@ impl ClaudeHooksTarget {
         }
         Ok(())
     }
+
+    /// A repair of the settings in `text` (Q51): Nakama's fields brought up to date, exec form
+    /// turned into a shell command line for a reader without `args`, and the hooks an older reader
+    /// lacks retired, on their own; additions and exec form left for a reviewed Connect, and
+    /// reported. Returns the new text, and whether a handler went to shell form.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one planning step; a struct would only rename them"
+    )]
+    fn repair(
+        &self,
+        text: &str,
+        edits: &mut EditMarker,
+        entries: &mut BTreeSet<String>,
+        retired: &mut BTreeSet<String>,
+        events: &[&'static str],
+        form: HookForm,
+        findings: &mut Vec<Finding>,
+    ) -> Result<(String, bool), InstallError> {
+        let mut doc = self.parse(text)?;
+        let changes = self.connect(&mut doc, edits, entries, events, false, form, findings)?;
+        if changes.exec_available {
+            findings.push(Finding::NewForm { target: Self::ID });
+        }
+        // With the version unknown, nothing installed changes (FR-11a). The probe's extra hooks
+        // stay either way.
+        let newly = self.to_retire(&doc, entries, events)?;
+        if !newly.is_empty() {
+            self.retire(&mut doc, edits, |event| newly.contains(event))?;
+            entries.retain(|e| !newly.contains(e));
+            retired.extend(newly);
+        }
+        findings.extend(
+            retired
+                .iter()
+                .filter(|e| !events.contains(&e.as_str()))
+                .map(|entry| Finding::Retired {
+                    target: Self::ID,
+                    entry: entry.clone(),
+                }),
+        );
+        Ok((doc.into_string(), changes.to_shell))
+    }
+
+    /// The installed entries a repair retires: those the known version lacks that still have a
+    /// Nakama handler in `doc`. One the user removed stays recorded as removed, so a later
+    /// upgrade does not count it as available.
+    fn to_retire(
+        &self,
+        doc: &Document,
+        entries: &BTreeSet<String>,
+        events: &[&'static str],
+    ) -> Result<BTreeSet<String>, InstallError> {
+        if self.version.is_none() {
+            return Ok(BTreeSet::new());
+        }
+        let mut retired = BTreeSet::new();
+        for event in entries
+            .iter()
+            .filter(|e| is_planned_event(e) && !events.contains(&e.as_str()))
+        {
+            let array = JsonPath::keys(["hooks", event.as_str()]);
+            let present = match doc.value(&array) {
+                Ok(Some(Value::Array(groups))) => groups.iter().any(has_nakama_handler),
+                Ok(_) => false,
+                Err(error) => return Err(InstallError::edit(&self.settings)(error)),
+            };
+            if present {
+                retired.insert(event.clone());
+            }
+        }
+        Ok(retired)
+    }
+}
+
+/// The form changes a plan made or left, over all handlers.
+#[derive(Debug, Clone, Copy, Default)]
+struct FormChanges {
+    /// Some handler went from exec form to a shell command line ([`FormChange::ToShell`]).
+    to_shell: bool,
+    /// Some handler is a shell command line every reader could run in exec form
+    /// ([`FormChange::ExecAvailable`]).
+    exec_available: bool,
+}
+
+/// Whether the settings in `text` hold a Nakama handler on any event.
+fn has_any_nakama(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|settings| !nakama_events(&settings).is_empty())
 }
 
 impl Target for ClaudeHooksTarget {
@@ -698,14 +850,16 @@ impl Target for ClaudeHooksTarget {
         let mode = files.mode(&self.settings)?.unwrap_or(NEW_FILE_MODE);
         let mut file = marker.file(&self.settings);
         let mut entries: BTreeSet<String> = marker.entries.clone();
+        let mut retired: BTreeSet<String> = marker.retired.clone();
+        let connected = !entries.is_empty() || !retired.is_empty();
         let events = self.events(&entries);
-        // The style for groups added now: the version's, else the form recorded at the last
+        // The form for groups added now: the version's, else the one recorded at the last
         // Connect, else the one that works everywhere.
-        let style = self.known_style().unwrap_or_else(|| Style {
-            form: marker.hook_form.unwrap_or_else(|| hook_form(None)),
-            async_ok: true,
-        });
-        let form = style.form;
+        let form = self
+            .known_form()
+            .or(marker.hook_form)
+            .unwrap_or_else(|| hook_form(None));
+        let mut hook_form_now = marker.hook_form;
         let mut findings = Vec::new();
         let after = match (action, before.as_deref()) {
             (Action::Disconnect | Action::Repair, None) => {
@@ -714,8 +868,12 @@ impl Target for ClaudeHooksTarget {
                         target: Self::ID,
                         entry: entry.clone(),
                     }));
+                    if connected {
+                        findings.push(Finding::NoHooks { target: Self::ID });
+                    }
                 } else {
                     entries.clear();
+                    retired.clear();
                     file = FileMarker::default();
                 }
                 None
@@ -726,68 +884,57 @@ impl Target for ClaudeHooksTarget {
                 let text = doc.into_string();
                 let created = file.created;
                 entries.clear();
+                retired.clear();
                 file = FileMarker::default();
                 (!created || text != NEW_FILE).then_some(text)
             }
-            (Action::Connect | Action::Repair, text) => {
+            (Action::Connect, text) => {
                 let mut doc = self.parse(text.unwrap_or(NEW_FILE))?;
-                let restore = action == Action::Connect;
-                let added = self.connect(
+                self.connect(
                     &mut doc,
                     &mut file.edits,
                     &entries,
                     &events,
-                    restore,
-                    style,
+                    true,
+                    form,
                     &mut findings,
                 )?;
-                if restore {
-                    // A Connect installs exactly `events`: Nakama's entries on any other event
-                    // go (a hook the version lacks, the probe's after a Connect without the
-                    // switch).
-                    self.retire(&mut doc, &mut file.edits, |event| !events.contains(&event))?;
-                    file.created |= text.is_none();
-                    entries = events.iter().map(|&e| e.to_owned()).collect();
-                } else {
-                    // A repair for a known version retires the installed hooks it lacks (a
-                    // downgrade); with the version unknown, nothing installed changes (FR-11a).
-                    // The probe's extra hooks stay either way. A hook the user removed stays
-                    // recorded, so a later upgrade does not add it back.
-                    let mut retired = BTreeSet::new();
-                    for event in entries.iter().filter(|e| {
-                        self.version.is_some()
-                            && is_planned_event(e)
-                            && !events.contains(&e.as_str())
-                    }) {
-                        let array = JsonPath::keys(["hooks", event.as_str()]);
-                        let present = match doc.value(&array) {
-                            Ok(Some(Value::Array(groups))) => groups.iter().any(has_nakama_handler),
-                            Ok(_) => false,
-                            Err(error) => return Err(InstallError::edit(&self.settings)(error)),
-                        };
-                        if present {
-                            retired.insert(event.clone());
-                        }
-                    }
-                    if !retired.is_empty() {
-                        self.retire(&mut doc, &mut file.edits, |event| retired.contains(event))?;
-                    }
-                    entries.retain(|e| !retired.contains(e));
-                    entries.extend(added.iter().map(|&e| e.to_owned()));
-                }
+                // A Connect installs exactly `events`: Nakama's entries on any other event go (a
+                // hook the version lacks, the probe's after a Connect without the switch).
+                self.retire(&mut doc, &mut file.edits, |event| !events.contains(&event))?;
+                file.created |= text.is_none();
+                entries = events.iter().map(|&e| e.to_owned()).collect();
+                retired.clear();
+                hook_form_now = Some(form);
                 Some(doc.into_string())
             }
-        };
-        let hook_form = if entries.is_empty() {
-            None
-        } else if action == Action::Repair && self.version.is_none() {
-            marker.hook_form
-        } else {
-            Some(form)
+            (Action::Repair, Some(text)) => {
+                let (text, to_shell) = self.repair(
+                    text,
+                    &mut file.edits,
+                    &mut entries,
+                    &mut retired,
+                    &events,
+                    form,
+                    &mut findings,
+                )?;
+                if to_shell {
+                    hook_form_now = Some(HookForm::Shell);
+                }
+                if connected && !has_any_nakama(&text) {
+                    findings.push(Finding::NoHooks { target: Self::ID });
+                }
+                Some(text)
+            }
         };
         let mut new_marker = TargetMarker {
+            hook_form: if entries.is_empty() && retired.is_empty() {
+                None
+            } else {
+                hook_form_now
+            },
             entries,
-            hook_form,
+            retired,
             ..TargetMarker::default()
         };
         if !file.is_empty() {
@@ -801,9 +948,9 @@ impl Target for ClaudeHooksTarget {
     }
 
     /// A repair of `settings.json` may change only what is Nakama's: the [`OWNED_FIELDS`] of its
-    /// handlers, and its whole groups, which a repair adds for a hook a newer Claude Code has and
-    /// retires for one an older version lacks (INS-8). With those taken out ([`without_nakama`]),
-    /// the file before and after must hold the same JSON.
+    /// handlers, and, on the events it retires for an older reader, Nakama's handlers and the
+    /// empty keys they leave (INS-8). It adds no group. With those taken out ([`users_part`]), the
+    /// file before and after must hold the same JSON.
     ///
     /// The repair plan already edits only those, so this is a last guard against a planning bug,
     /// not a detector of outside changes: it compares the plan's own before and after. What
@@ -818,15 +965,16 @@ impl Target for ClaudeHooksTarget {
             path: self.settings.clone(),
             reason: reason.to_owned(),
         };
-        let users = |text: Option<&str>| -> Result<Option<Value>, InstallError> {
-            text.map(|text| {
-                serde_json::from_str(text)
-                    .map(without_nakama)
-                    .map_err(|_| unexpected("it is not JSON"))
+        let parse = |text: Option<&str>| -> Result<Value, InstallError> {
+            text.map_or(Ok(Value::Null), |text| {
+                serde_json::from_str(text).map_err(|_| unexpected("it is not JSON"))
             })
-            .transpose()
         };
-        if users(change.before.as_deref())? == users(change.after.as_deref())? {
+        let (before, after) = users_part(
+            parse(change.before.as_deref())?,
+            parse(change.after.as_deref())?,
+        );
+        if before == after {
             Ok(())
         } else {
             Err(unexpected(

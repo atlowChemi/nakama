@@ -410,6 +410,37 @@ All answered.
 - **Proposal:** Option 2. When Desktop's version is unknown, fall back to option 1.
 - **Affects:** INS-8.
 
+### Q51 · What the launch check changes when Claude Code's version changes
+
+- **Spec:** The plan installs the hooks the installed Claude Code supports, "retiring entries for
+  hooks an older version rejects" (PRD 05 FR-11a). On launch, Nakama repairs its own entries
+  silently and records it (FR-6, INS-4).
+- **Issue:** INS-8's first draft repaired version changes silently. On every existing install's
+  first launch, that added hooks the user never reviewed (the four of HKH-P1b) and rewrote every
+  entry into exec form. That goes past FR-6's "Nakama's entries brought up to date", and Q45 (which
+  version decides) has no answer yet. Two related choices need the same sign-off:
+  - Claude Code before 2.1.101 ignores the whole `settings.json` when it finds an event name it does
+    not know, so a single hook too new for it voids every setting in the file.
+  - The version may be unknown (no launcher found, no agent running).
+- **Options:**
+  1. Repair every version change silently, as in the first draft.
+  2. **Additions wait for review; safety removals happen on their own.** A hook every reader now
+     has, a hook Nakama took out that is back, or exec form now available makes the status "needs
+     attention" ("Review and reconnect"). The reviewed Connect adds it. A hook an older reader lacks,
+     and exec form a reader cannot run, are taken out at launch, with a backup, recorded and named in
+     the status. The integration stays connected, and the marker keeps the retired hooks so the
+     Connect can put them back.
+  3. Change nothing at launch; report every version change and leave all of it to Connect.
+- **Proposal:** Option 2, with three more rules:
+  - **Oldest supported version: 2.1.101.** With an older reader the version counts as unknown:
+    nothing installed changes, and the status names that Claude Code and asks for an update.
+  - **Unknown version.** A fresh Connect plans for 2.1.101, the conservative set: no
+    `PostToolUseFailure`, and shell form. Entries already installed keep their form (FR-11a).
+  - **Q45.** The plan holds for the older of the terminal's and Desktop's versions. The terminal's
+    is the `claude` the user runs (`~/.local/bin/claude`, then `PATH` order) or an older running
+    agent, not every install found. The review and status name the version and where it was read.
+- **Affects:** INS-8, Q45.
+
 ### Q46 · Desktop's `/clear` starts its successor with `startup`
 
 - **Spec:** A session counts as its host session's own only when it reported the host session id
