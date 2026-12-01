@@ -461,21 +461,26 @@ impl Marks {
                         Wait::Call(id) => Some(id),
                         _ => None,
                     };
-                    let went_on =
-                        |started: Option<OrderKey>, turn: Option<(OrderKey, TurnEdge)>| {
-                            newer(started)
-                                && turn.is_none_or(|(_, edge)| edge != TurnEdge::TaskNotification)
-                        };
+                    // A call that started when its turns may have been trimmed is not known to be
+                    // outside a `<task-notification>` turn, so it never counts.
+                    let went_on = |started: Option<OrderKey>,
+                                   turn: Option<(OrderKey, TurnEdge)>,
+                                   blind: bool| {
+                        newer(started)
+                            && !blind
+                            && turn.is_none_or(|(_, edge)| edge != TurnEdge::TaskNotification)
+                    };
                     return newer(self.user_turn_start())
                         || newer(self.resolved_unknown)
                         || went_on(
                             self.main_tool_started_unknown,
                             self.main_tool_started_unknown_turn,
+                            self.main_tool_started_unknown_blind,
                         )
                         || self.calls.iter().any(|(id, call)| {
                             call.agent.is_none()
                                 && Some(id.as_str()) != own
-                                && went_on(call.started, call.turn_before)
+                                && went_on(call.started, call.turn_before, call.blind)
                         });
                 }
                 if newer(self.turn_start()) || newer(self.resolved_unknown) {

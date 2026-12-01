@@ -257,3 +257,74 @@ fn a_desktop_question_outlasts_many_task_notification_turns() {
     ]);
     assert_eq!(run(&events).status(), Status::Working);
 }
+
+/// A Desktop question and its `Stop`, then a `<task-notification>` turn with a recap call, then
+/// `later` more such turns.
+fn question_through_task_notifications(later: u64) -> Vec<nakama_schema::SessionEvent> {
+    let mut events = vec![
+        at(10, prompt()),
+        at(20, tool_started(Some("wrap"))),
+        at(21, end_of_turn_question()),
+        at(22, tool_finished(Some("wrap"))),
+        at(1_420, turn_finished()),
+        at(5_000, task_notification()),
+        at(5_100, tool_started(Some("recap"))),
+        at(5_101, tool_finished(Some("recap"))),
+        at(6_000, turn_finished()),
+    ];
+    for turn in 1..=later {
+        let base = 10_000 * turn;
+        events.extend([
+            at(base, task_notification()),
+            at(base + 100, tool_started(Some(&format!("recap-{turn}")))),
+            at(base + 101, tool_finished(Some(&format!("recap-{turn}")))),
+            at(base + 1_000, turn_finished()),
+        ]);
+    }
+    events
+}
+
+#[test]
+fn a_late_task_notification_turn_still_leaves_the_question_open() {
+    // R2: the recap call is kept before the later turns, and its turn's start and end arrive
+    // after them all. The call still records its turn, so it is not the agent going on.
+    let events = question_through_task_notifications(17);
+    let (first, later) = events.split_at(9);
+    let mut arrival: Vec<_> = first[..5].to_vec();
+    arrival.extend([first[6].clone(), first[7].clone()]);
+    arrival.extend(later.iter().cloned());
+    arrival.extend([first[5].clone(), first[8].clone()]);
+    assert_eq!(run(&arrival).status(), Status::NeedsYou);
+
+    // The whole recap turn after the later turns, and the later turns newest first.
+    let mut whole: Vec<_> = first[..5].to_vec();
+    whole.extend(later.iter().rev().cloned());
+    whole.extend(first[5..].iter().cloned());
+    assert_eq!(run(&whole).status(), Status::NeedsYou);
+}
+
+#[test]
+fn a_desktop_question_is_the_same_in_any_arrival_order() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    for later in [5, 17, 20, 40] {
+        let events = question_through_task_notifications(later);
+        let in_order = run(&events);
+        assert_eq!(in_order.status(), Status::NeedsYou);
+        for _ in 0..300 {
+            let mut shuffled = events.clone();
+            for i in (1..shuffled.len()).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                shuffled.swap(i, usize::try_from(seed % (i as u64 + 1)).unwrap());
+            }
+            let state = run(&shuffled);
+            assert_eq!(state.status(), Status::NeedsYou, "{later} later turns");
+            assert_eq!(
+                state.attention(),
+                in_order.attention(),
+                "{later} later turns"
+            );
+        }
+    }
+}

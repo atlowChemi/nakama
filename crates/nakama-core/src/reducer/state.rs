@@ -339,6 +339,11 @@ struct Call {
     /// the kept turns are trimmed ([`attention::MAX_TURNS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_before: Option<(OrderKey, TurnEdge)>,
+    /// The call started when the turns before it may already have been trimmed: what it
+    /// recorded may miss its `<task-notification>` turn, so it never counts as the agent going
+    /// on past a question.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    blind: bool,
 }
 
 /// `seen` with `edge` if `edge` is before `at` and nearer to it.
@@ -466,6 +471,9 @@ struct Marks {
     /// [`Call::turn_before`] keeps it for a named call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     main_tool_started_unknown_turn: Option<(OrderKey, TurnEdge)>,
+    /// [`Call::blind`] for [`Marks::main_tool_started_unknown`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    main_tool_started_unknown_blind: bool,
     /// The newest `tool.started`, running or not.
     tool: Option<RunningTool>,
     /// The newest `session.ended` is soft, a stale end or an end for the ignore list
@@ -654,6 +662,12 @@ impl Marks {
         self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
         let turns = self.turns.clone();
         if body.agent_id.is_none() && body.tool_use_id.is_none() {
+            if self
+                .main_tool_started_unknown
+                .is_none_or(|newest| at > newest)
+            {
+                self.main_tool_started_unknown_blind = self.turns_trimmed_before(at);
+            }
             bump(&mut self.main_tool_started_unknown, at);
             for edge in &turns {
                 self.main_tool_started_unknown_turn = nearest_before(
@@ -664,7 +678,11 @@ impl Marks {
             }
         }
         if let Some(id) = body.tool_use_id.as_deref() {
+            let blind = self.turns_trimmed_before(at);
             let call = self.call_mut(id);
+            if call.started.is_none_or(|started| at > started) {
+                call.blind = blind;
+            }
             bump(&mut call.started, at);
             for edge in &turns {
                 call.turn_before = nearest_before(call.turn_before, *edge, call.started);
