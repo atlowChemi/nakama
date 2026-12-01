@@ -67,8 +67,9 @@ pub(super) const MAX_AGENT_CALLS: usize = 256;
 
 /// How many main-agent turn starts and ends are kept, newest first: to tell whether a
 /// sub-agent's wait was asked inside a turn. Each kept sub-agent request records its own nearest
-/// ones as they arrive ([`Asked::turn_before`]), so trimming never changes it; only a request
-/// that arrives after this many newer turn starts and ends is judged without the trimmed ones.
+/// ones as they arrive ([`Asked::turn_before`]), so trimming never changes it. A request that
+/// arrives after this many newer turn starts and ends may miss the trimmed ones, so it is never
+/// judged interrupted ([`Asked::blind`]).
 pub(super) const MAX_TURNS: usize = 32;
 
 /// How many settled MCP dialogs are kept, newest first.
@@ -90,6 +91,19 @@ pub(super) struct Asked {
     pub(super) turn_before: Option<(OrderKey, bool)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) turn_after: Option<(OrderKey, bool)>,
+    /// The request arrived after the turns around it were trimmed ([`MAX_TURNS`]): what it
+    /// recorded may miss them, so it is never judged interrupted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) blind: bool,
+}
+
+/// Whether `value` is `false`, so a flag that is off is left out of the stored state.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Asked {
@@ -469,28 +483,36 @@ impl Marks {
     /// Esc at its prompt ends it with no hook. A wait asked after the turn ended (a background
     /// sub-agent, Q48), or followed by a turn end, stays open.
     fn interrupted_in_turn(asked: &Asked) -> bool {
-        matches!(asked.turn_before, Some((_, true))) && matches!(asked.turn_after, Some((_, true)))
+        !asked.blind
+            && matches!(asked.turn_before, Some((_, true)))
+            && matches!(asked.turn_after, Some((_, true)))
     }
 
     /// Records a main-agent turn start (`starts`) or end, keeping the newest [`MAX_TURNS`].
     pub(super) fn turn_edge(&mut self, starts: bool, at: OrderKey) {
         let edge = (at, starts);
-        // An edge older than every kept one, with the list full, is trimmed at once: requests are
-        // judged without the trimmed turns, whichever order they arrived in ([`MAX_TURNS`]).
-        if self.turns.len() >= MAX_TURNS && self.turns.first().is_some_and(|oldest| edge < *oldest)
-        {
-            return;
-        }
+        // Seeing a nearer edge is never wrong for a request already kept, even one trimmed here.
         for asked in &mut self.asked {
             if asked.body.agent_id.is_some() && !asked.body.reminder {
                 asked.see_turn(edge);
             }
+        }
+        // An edge older than every kept one, with the list full, is trimmed at once: a request
+        // that arrives later is judged without it ([`Asked::blind`]).
+        if self.turns_trimmed_before(at) {
+            return;
         }
         if let Err(index) = self.turns.binary_search(&edge) {
             self.turns.insert(index, edge);
         }
         let excess = self.turns.len().saturating_sub(MAX_TURNS);
         self.turns.drain(..excess);
+    }
+
+    /// Whether the kept turns are full and all newer than `at`: turns before `at` may have been
+    /// trimmed.
+    pub(super) fn turns_trimmed_before(&self, at: OrderKey) -> bool {
+        self.turns.len() >= MAX_TURNS && self.turns.first().is_some_and(|(oldest, _)| at < *oldest)
     }
 
     /// Where `agent`'s state settles: a session start or end, or the sub-agent stopping.
@@ -507,8 +529,10 @@ impl Marks {
             body: body.clone(),
             turn_before: None,
             turn_after: None,
+            blind: false,
         };
         if body.agent_id.is_some() && !body.reminder {
+            asked.blind = self.turns_trimmed_before(at);
             for edge in &self.turns {
                 asked.see_turn(*edge);
             }

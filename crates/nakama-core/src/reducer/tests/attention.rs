@@ -853,3 +853,63 @@ fn a_sub_agents_wait_is_judged_by_its_newest_request() {
     ];
     in_every_order("newest interrupted", &events, Status::Working, &[]);
 }
+
+/// Shuffles `events` in place with a small deterministic generator.
+fn shuffle(events: &mut [nakama_schema::SessionEvent], seed: &mut u64) {
+    for i in (1..events.len()).rev() {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        events.swap(i, usize::try_from(*seed % (i as u64 + 1)).unwrap());
+    }
+}
+
+/// A background sub-agent that asks after the main `Stop` (Q48), then `later` more main turns.
+fn background_wait(later: u64) -> Vec<nakama_schema::SessionEvent> {
+    let mut events = vec![
+        at(10, prompt()),
+        at(15, turn_finished()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+    ];
+    for turn in 1..=later {
+        events.push(at(1_000 + 100 * turn, prompt()));
+        events.push(at(1_050 + 100 * turn, turn_finished()));
+    }
+    events
+}
+
+#[test]
+fn a_turn_end_arriving_after_many_later_turns_still_counts() {
+    // R1: the turn end before the request arrives last, after the kept turns filled up. The
+    // request is already kept, so it still records it, and its wait stays open.
+    let events = background_wait(17);
+    let mut late_end: Vec<_> = events
+        .iter()
+        .filter(|e| e.timestamp.as_micros() != 15)
+        .cloned()
+        .collect();
+    late_end.push(events[1].clone());
+    assert_eq!(run(&late_end).status(), Status::NeedsYou);
+    assert_eq!(waits(&run(&late_end)), [wait(Some("s"), Some(AGENT), 30)]);
+}
+
+#[test]
+fn a_background_wait_is_the_same_in_any_arrival_order() {
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    for later in [5, 17, 20, 40] {
+        let events = background_wait(later);
+        let in_order = run(&events);
+        assert_eq!(in_order.status(), Status::NeedsYou);
+        for _ in 0..300 {
+            let mut shuffled = events.clone();
+            shuffle(&mut shuffled, &mut seed);
+            let state = run(&shuffled);
+            assert_eq!(
+                (state.status(), waits(&state)),
+                (in_order.status(), waits(&in_order)),
+                "{later} later turns: {shuffled:#?}"
+            );
+        }
+    }
+}
