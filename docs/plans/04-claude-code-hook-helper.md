@@ -200,7 +200,28 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   environment scrub removed. Until this lands (M1), HKH-2 labels a hook run with `CLAUDE_JOB_DIR`
   set as a background job, with no `parent_session`, and labels every other run as Claude Code,
   including other tools that import the hooks.
-- **Touches:** `crates/nakama-helper/src/hook/guards*`
+  As built (`hook/guards.rs`): a run is Claude Code's own when `CLAUDE_PID` is the helper's parent
+  (ING-P1: all 160 recorded hook runs), or when `CLAUDE_CODE_SESSION_ID` is the payload's
+  `session_id` (a hook command that does not `exec` the helper; the agent is then `CLAUDE_PID`).
+  The parent is read before stdin, and a helper `launchd` adopted takes `CLAUDE_PID` only when
+  no session id in the environment marks the variables as another session's. An own run is
+  Claude Code, or a background job when `CLAUDE_JOB_DIR` is set (inherited by a job's shell
+  commands, so a `claude -p` a job runs counts as one too). Otherwise a known agent's hook marker
+  names it (Grok `GROK_HOOK_EVENT` or `GROK_SESSION_ID`, Devin `DEVIN_PROJECT_DIR`, Cursor
+  `CURSOR_PROJECT_DIR`, from their documentation, not captured), and it forwards none of Claude
+  Code's variables. With no `CLAUDE_PID` at all, `CLAUDE_CODE_ENTRYPOINT` (old version or scrubbed
+  environment) still means Claude Code. Last, the parent's executable path (`nakama-proc`, one
+  system call): a file named `claude` (Desktop's bundled app, a CLI on the `PATH`) or
+  `…/claude/versions/<version>` (the native installer, whose process name is the version) is
+  Claude Code; anything else, npm's `node` included, is an unknown tool named by its process name.
+  A run whose inherited `CLAUDE_PID` is another process names that Claude Code session
+  (`CLAUDE_CODE_SESSION_ID`) as its `parent_session`. The inbox socket is trusted only when its
+  file is named after the agent's PID (`<pid>.sock`, seen for Desktop's bundled Claude Code and a
+  terminal one). Background jobs are not tied to their dispatcher: no capture has recorded a job's
+  environment, and a wrong link is worse than none. Not yet confirmed by a capture: background jobs'
+  environment, the other agents' markers and payloads, and whether `CLAUDE_CODE_SESSION_ID` stays
+  current in a session's shell after a terminal `/clear`, resume or fork.
+- **Touches:** `crates/nakama-helper/src/hook/guards*`, `crates/nakama-proc` (the one `libproc` binding, shared with ING-7)
 - **Tests:** Fixture environments for each case: background job labelled and tied to its dispatcher,
   each known importer labelled, an unknown importer labelled by process name, inherited socket path
   dropped, scrubbed environment still forwards.
