@@ -40,7 +40,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -700,10 +700,20 @@ type Notify = Box<dyn Fn(&Path) + Send + Sync>;
 /// How a folder is resolved: [`resolve_folder`], or a stand-in in tests.
 pub type Resolver = fn(&Path) -> Result<Resolution, Unreadable>;
 
-/// How long a folder may stay not looked at (queued, or held by a slow or stuck mount the first
-/// time it is read) before [`Worktrees::look`] reports it [`Look::Unreadable`]. It is reported as
-/// changed then (by an idle resolver thread, within a few seconds), so whoever waits on it can
-/// pass it over; its answer still arrives later.
+/// How long a resolver thread may spend on a folder it reads for the first time (a slow or stuck
+/// mount) before [`Worktrees::look`] reports it [`Look::Unreadable`]. It is reported as changed
+/// then, by a timer thread of its own (so even when every resolver thread is stuck), and whoever
+/// waits on it can pass it over; its answer still arrives later.
+///
+/// It counts from when a resolver thread starts on the folder, never from when it was queued: a
+/// folder queued behind stuck threads has not been looked at, so it stays [`Look::Pending`] until
+/// a thread frees up and reads it. A few dead mounts therefore never make a healthy folder read
+/// as unreadable.
+///
+/// The trade-off: while [`RESOLVER_THREADS`] dead mounts hold every thread, no queued folder is
+/// read at all, so every Claude Desktop session that waits on one stays on its own project
+/// folder's card (and every folder not resolved yet shows no card) until a mount answers. A
+/// session never lands on a card it would not land on after a restart.
 pub const SLOW_AFTER: Duration = Duration::from_secs(10);
 
 /// How many folders are resolved at once. A folder on a stuck mount holds one thread until the
@@ -718,9 +728,9 @@ struct State {
     pending: HashMap<PathBuf, bool>,
     /// The earliest instant a waiting folder is due, so busy threads still retry on time.
     next_retry: Option<Instant>,
-    /// Folders not looked at yet, queued at the instant given; `true` once they were reported as
-    /// overdue ([`SLOW_AFTER`]).
-    first_queued: HashMap<PathBuf, (Instant, bool)>,
+    /// Folders a resolver thread is reading for the first time, since the instant given; `true`
+    /// once they were reported as overdue ([`SLOW_AFTER`]).
+    started: HashMap<PathBuf, (Instant, bool)>,
     /// [`SLOW_AFTER`], or another wait in tests.
     slow_after: Option<Duration>,
 }
@@ -738,12 +748,23 @@ struct Shared {
     missing_retry_after: Duration,
     resolve: Resolver,
     memory: Option<Box<dyn Memory>>,
+    /// Wakes the overdue timer ([`overdue_timer`]) when a folder starts or the wait changes, so
+    /// it sleeps until the earliest deadline. Holds at most one wake-up: one is enough.
+    wake: Option<SyncSender<()>>,
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every write is one insert or remove, so the state is consistent after any panic.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wakes the overdue timer; never waits.
+    fn wake_timer(&self) {
+        if let Some(wake) = &self.wake {
+            // Full: a wake-up is already waiting. Disconnected: the timer has stopped.
+            let _: Result<(), TrySendError<()>> = wake.try_send(());
+        }
     }
 }
 
@@ -756,6 +777,9 @@ impl Shared {
 ///
 /// - [`RESOLVER_THREADS`] threads share the queue, and a folder is queued or in flight at most
 ///   once: a folder on a stuck mount holds one thread, never more, and the rest go on.
+/// - A folder that holds its thread longer than [`SLOW_AFTER`] the first time it is read reads as
+///   unreadable and is reported once, by a timer thread that never reads the disk, so it is
+///   reported on time even while every resolver thread is stuck.
 /// - A folder is only ever written by the one thread working on it, so an older answer can never
 ///   replace a newer one.
 /// - Definite answers are kept until the app restarts. A folder that could not be read is tried
@@ -771,8 +795,9 @@ pub struct Worktrees {
     shared: Arc<Shared>,
     /// `None` for [`Self::inert`].
     queue: Option<Sender<PathBuf>>,
-    /// The resolver threads hold it weakly and stop within a tick of this value being dropped.
-    _alive: Arc<()>,
+    /// The resolver threads hold it weakly and stop within a tick of this value being dropped;
+    /// the overdue timer is woken then, and stops at once.
+    alive: Arc<()>,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -788,6 +813,16 @@ impl Default for Worktrees {
     /// [`Self::inert`].
     fn default() -> Self {
         Self::inert()
+    }
+}
+
+impl Drop for Worktrees {
+    fn drop(&mut self) {
+        // Ends the threads' liveness token now (the field would only go after this), then wakes
+        // the overdue timer so it sees that at once; resolver threads stop within a tick, or
+        // once a stuck read returns.
+        drop(std::mem::take(&mut self.alive));
+        self.shared.wake_timer();
     }
 }
 
@@ -815,9 +850,10 @@ impl Worktrees {
                 missing_retry_after: MISSING_RETRY_AFTER,
                 resolve: resolve_folder,
                 memory: None,
+                wake: None,
             }),
             queue: None,
-            _alive: Arc::new(()),
+            alive: Arc::new(()),
         }
     }
 
@@ -837,6 +873,7 @@ impl Worktrees {
         retry_after: Duration,
         memory: Option<Box<dyn Memory>>,
     ) -> Self {
+        let (wake, woken) = mpsc::sync_channel::<()>(1);
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             notify: OnceLock::new(),
@@ -844,12 +881,24 @@ impl Worktrees {
             missing_retry_after: missing_retry_after(retry_after),
             resolve,
             memory,
+            wake: Some(wake),
         });
         let (sender, receiver) = mpsc::channel::<PathBuf>();
         let receiver = Arc::new(Mutex::new(receiver));
         let alive = Arc::new(());
-        // Idle threads wake this often to retry unreadable folders that came due.
+        // Idle threads wake this often to retry unreadable folders that came due, and every
+        // thread checks this often whether to stop.
         let tick = retry_after.clamp(Duration::from_millis(10), Duration::from_secs(5));
+        {
+            // Weak: the timer holds the shared state only while it reports, so once every
+            // owner is gone its wake channel disconnects.
+            let timer = Arc::downgrade(&shared);
+            let alive = Arc::downgrade(&alive);
+            std::thread::Builder::new()
+                .name("nakama-worktrees-overdue".to_owned())
+                .spawn(move || overdue_timer(&timer, &woken, tick, &alive))
+                .expect("spawn the worktree overdue timer");
+        }
         for index in 0..RESOLVER_THREADS {
             let worker = Arc::clone(&shared);
             let receiver = Arc::clone(&receiver);
@@ -863,19 +912,21 @@ impl Worktrees {
         Self {
             shared,
             queue: Some(sender),
-            _alive: alive,
+            alive,
         }
     }
 
-    /// Sets how long a folder may stay not looked at before it reads as unreadable, in place of
-    /// [`SLOW_AFTER`]. For tests.
+    /// Sets how long a resolver thread may spend on a folder it reads for the first time before
+    /// the folder reads as unreadable, in place of [`SLOW_AFTER`]. For tests.
     #[doc(hidden)]
     pub fn set_slow_after(&self, slow_after: Duration) {
         self.shared.lock().slow_after = Some(slow_after);
+        self.shared.wake_timer();
     }
 
-    /// Sets what to call, on a resolver thread, with a folder whose answer arrived or changed.
-    /// Only the first call has an effect.
+    /// Sets what to call with a folder whose answer arrived or changed: on a resolver thread, or
+    /// on the overdue timer's thread when a folder's first read becomes overdue ([`SLOW_AFTER`]).
+    /// It must return quickly. Only the first call has an effect.
     pub fn on_change(&self, notify: impl Fn(&Path) + Send + Sync + 'static) {
         let _ = self.shared.notify.set(Box::new(notify));
     }
@@ -892,8 +943,9 @@ impl Worktrees {
     }
 
     /// [`Self::get`], telling a folder not looked at yet from one that could not be read. A
-    /// folder still not looked at [`SLOW_AFTER`] after it was first queued (a stuck mount) is
-    /// reported unreadable from then on, until its answer arrives.
+    /// folder whose first read has held its resolver thread for [`SLOW_AFTER`] (a stuck mount)
+    /// is reported unreadable from then on, until its answer arrives. A folder still queued, not
+    /// read yet, is [`Look::Pending`] however long it waits.
     #[must_use]
     pub fn look(&self, folder: &Path) -> Look {
         let (look, due) = {
@@ -906,7 +958,7 @@ impl Worktrees {
                 ),
                 None => {
                     let overdue = state
-                        .first_queued
+                        .started
                         .get(folder)
                         .is_some_and(|(at, _)| at.elapsed() >= state.slow_after());
                     (
@@ -950,11 +1002,6 @@ fn enqueue(shared: &Shared, queue: &Sender<PathBuf>, folder: &Path) {
             return;
         }
         state.pending.insert(folder.to_path_buf(), false);
-        if !state.entries.contains_key(folder) && !state.first_queued.contains_key(folder) {
-            state
-                .first_queued
-                .insert(folder.to_path_buf(), (Instant::now(), false));
-        }
     }
     if queue.send(folder.to_path_buf()).is_err() {
         shared.lock().pending.remove(folder);
@@ -967,7 +1014,7 @@ fn enqueue(shared: &Shared, queue: &Sender<PathBuf>, folder: &Path) {
 /// `tick`).
 ///
 /// Every thread can be held by a folder on a dead mount (three such folders take the whole pool);
-/// later folders then wait until one answers. There is no per-mount limit.
+/// later folders then wait, [`Look::Pending`], until one answers. There is no per-mount limit.
 fn resolver_thread(
     shared: &Shared,
     receiver: &Mutex<mpsc::Receiver<PathBuf>>,
@@ -976,31 +1023,36 @@ fn resolver_thread(
     alive: &std::sync::Weak<()>,
 ) {
     while alive.strong_count() > 0 {
-        let timeout = {
-            let state = shared.lock();
-            let slow_after = state.slow_after();
-            let next_overdue = state
-                .first_queued
-                .values()
-                .filter(|(_, reported)| !reported)
-                .map(|(at, _)| *at + slow_after)
-                .min();
-            [state.next_retry, next_overdue]
-                .into_iter()
-                .flatten()
-                .map(|due| due.saturating_duration_since(Instant::now()))
-                .fold(tick, Duration::min)
-        };
+        let timeout = shared
+            .lock()
+            .next_retry
+            .map(|due| due.saturating_duration_since(Instant::now()))
+            .map_or(tick, |until| until.min(tick));
         let next = receiver
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .recv_timeout(timeout);
         match next {
             Ok(folder) => {
+                // Read for the first time: the overdue wait (SLOW_AFTER) starts now, not when
+                // the folder was queued.
+                let first = {
+                    let mut state = shared.lock();
+                    let first = !state.entries.contains_key(&folder);
+                    if first {
+                        state
+                            .started
+                            .insert(folder.clone(), (Instant::now(), false));
+                    }
+                    first
+                };
+                if first {
+                    shared.wake_timer();
+                }
                 work(shared, &folder);
                 let again = {
                     let mut state = shared.lock();
-                    state.first_queued.remove(&folder);
+                    state.started.remove(&folder);
                     state.pending.remove(&folder) == Some(true)
                 };
                 if again {
@@ -1013,21 +1065,55 @@ fn resolver_thread(
         for folder in due_retries(shared) {
             enqueue(shared, retry, &folder);
         }
-        for folder in overdue(shared) {
+    }
+}
+
+/// The overdue timer: reports each folder whose first read has held its resolver thread for
+/// [`SLOW_AFTER`], once, when that time comes. It runs on a thread of its own and never reads the
+/// disk, so a report never waits for a resolver thread to come free. It sleeps until the
+/// earliest deadline, or until a folder starts or the wait changes (`woken`), and checks at least
+/// every `tick` whether to stop. Dropping [`Worktrees`] wakes it, and it stops at once.
+fn overdue_timer(
+    shared: &std::sync::Weak<Shared>,
+    woken: &mpsc::Receiver<()>,
+    tick: Duration,
+    alive: &std::sync::Weak<()>,
+) {
+    while alive.strong_count() > 0 {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        for folder in overdue(&shared) {
             if let Some(notify) = shared.notify.get() {
                 notify(&folder);
             }
         }
+        let timeout = {
+            let state = shared.lock();
+            let slow_after = state.slow_after();
+            state
+                .started
+                .values()
+                .filter(|(_, reported)| !reported)
+                .map(|(at, _)| (*at + slow_after).saturating_duration_since(Instant::now()))
+                .fold(tick, Duration::min)
+        };
+        // Not held while asleep, so the shared state (and the wake sender in it) can go.
+        drop(shared);
+        match woken.recv_timeout(timeout) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
-/// The folders not looked at yet that became overdue ([`SLOW_AFTER`]) since the last call: each
-/// is reported once, so whoever waits on it looks again and passes it over.
+/// The folders whose first read became overdue ([`SLOW_AFTER`]) since the last call: each is
+/// reported once, so whoever waits on it looks again and passes it over.
 fn overdue(shared: &Shared) -> Vec<PathBuf> {
     let mut state = shared.lock();
     let slow_after = state.slow_after();
     let mut overdue = Vec::new();
-    for (folder, (at, reported)) in &mut state.first_queued {
+    for (folder, (at, reported)) in &mut state.started {
         if !*reported && at.elapsed() >= slow_after {
             *reported = true;
             overdue.push(folder.clone());
@@ -1107,7 +1193,9 @@ fn work(shared: &Shared, folder: &Path) {
             },
         },
     };
-    let changed = previous.as_ref().and_then(Entry::shown) != next.shown();
+    // A first read always changes what `look` says (no longer pending), even when it found the
+    // folder unreadable with nothing to show: whoever waits on it is told.
+    let changed = previous.is_none() || previous.as_ref().and_then(Entry::shown) != next.shown();
     // A new definite answer, or a branch switch: saved before it is shown.
     if let Entry::Known(resolution) = &next
         && (changed || !matches!(previous, Some(Entry::Known(_))))

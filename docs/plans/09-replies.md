@@ -53,6 +53,9 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Build:** On `PermissionRequest`, send the attention as a request and wait for the app's decision
   up to the hold time; print Claude Code's decision output for allow or deny, `{}` otherwise; print
   `{}` and exit at once when the app is not running. App side: pending decisions keyed by attention, with expiry.
+  Not for `AskUserQuestion`: Claude Code fires `PermissionRequest` for it too (HKH-P1b), but it is
+  a question, not a permission (HKH-3). The helper prints `{}` at once and never holds it, since
+  allowing it from Nakama would answer nothing.
 - **Touches:** `crates/nakama-helper/src/hook/permission*`, `crates/nakama-core/src/replies/**`
 - **Tests:** PRD 09 AC-1 with a fake backend; no permission rule written anywhere.
 - **Done when:** A real default-mode session can be allowed and denied from a test client.
@@ -64,7 +67,9 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Stage:** M3
 - **Blocked by:** RPL-1, HOM-3, CNV-5, SHL-5
 - **Build:** Enable Allow once and Deny on every surface, with the remaining hold time, the "now asking
-  in its own window" state after the hold, and resolution when answered elsewhere.
+  in its own window" state after the hold, and resolution when answered elsewhere. Never for an
+  `AskUserQuestion` attention: it is a question (HKH-3, Q8) and shows its options, not Allow or
+  Deny.
 - **Touches:** Home cards, conversation, popover
 - **Tests:** PRD 09 AC-2 and AC-7.
 - **Done when:** All sub-issues are closed.
