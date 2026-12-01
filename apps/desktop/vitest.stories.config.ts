@@ -47,6 +47,9 @@ export default mergeConfig(
       ],
     },
     test: {
+      // A story's waits each allow for a loaded runner (LOAD_MARGIN_MS in test-utils/layout.ts), so
+      // a story with several of them needs more than Vitest's 5 s default.
+      testTimeout: 30_000,
       // Vitest's own server for the browser; never 1420, which `pnpm tauri dev` holds.
       api: { port: 63315, strictPort: false },
       projects: [

@@ -10,6 +10,37 @@ export const MIN_HIT_PX = 44;
 /** Rounding slack for comparing layout positions, in CSS pixels. */
 const EPSILON_PX = 0.5;
 
+/**
+ * Slack for a story's waits on top of what the wait is for (a delay, a transition, a mocked
+ * backend's answer): CI runners under load run timers and frames late. Story tests use it with
+ * every `waitFor`, never `waitFor`'s 1 s default.
+ */
+export const LOAD_MARGIN_MS = 3000;
+
+/**
+ * How long `element`'s CSS transitions take, delays included, in milliseconds: the longest of its
+ * `transition-duration` + `transition-delay` pairs, read from the computed style, so a wait follows
+ * the tokens (`--duration-fast`, …) instead of a copy of them. 0 with reduced motion.
+ */
+export function transitionMs(element: Element): number {
+  const style = getComputedStyle(element);
+  const durations = cssSeconds(style.transitionDuration);
+  const delays = cssSeconds(style.transitionDelay);
+  const longest = Math.max(
+    0,
+    ...durations.map((duration, index) => duration + (delays[index % delays.length] ?? 0)),
+  );
+  return Math.ceil(longest * 1000);
+}
+
+/** A computed list of CSS times (`0.12s, 50ms`) in seconds. */
+function cssSeconds(list: string): number[] {
+  return list.split(',').map((part) => {
+    const value = Number.parseFloat(part);
+    return part.trim().endsWith('ms') ? value / 1000 : value;
+  });
+}
+
 /** Waits for the next animation frame: the state there is what the last frame painted. */
 export function nextFrame(): Promise<void> {
   return new Promise((resolve) => {

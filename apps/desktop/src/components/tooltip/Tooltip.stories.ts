@@ -2,9 +2,9 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
-import { intersects } from '../../test-utils/layout';
+import { intersects, LOAD_MARGIN_MS, transitionMs } from '../../test-utils/layout';
 import Tooltip from './Tooltip.vue';
-import { SHOW_DELAY_MS, type TooltipSlotProps } from './useTooltip';
+import { HIDE_GRACE_MS, SHOW_DELAY_MS, type TooltipSlotProps } from './useTooltip';
 
 /** The open tooltip, or null. */
 function openTooltip(): HTMLElement | null {
@@ -33,14 +33,24 @@ async function expectOpenBeside(trigger: Element, text: string): Promise<void> {
       if (!open) throw new Error('no tooltip is open');
       return open;
     },
-    { timeout: SHOW_DELAY_MS + 1000 },
+    { timeout: SHOW_DELAY_MS + LOAD_MARGIN_MS },
   );
   await expect(tip).toHaveTextContent(text);
-  // Placed (Floating UI runs after opening) and faded in: beside the trigger, never on it, and in
-  // the window.
-  await waitFor(() => {
-    const problem = placementProblem(tip, trigger);
-    if (problem) throw new Error(problem);
+  // Placed (Floating UI runs after opening) and faded in, however long its fade is
+  // (`--duration-fast`): beside the trigger, never on it, and in the window.
+  await waitFor(
+    () => {
+      const problem = placementProblem(tip, trigger);
+      if (problem) throw new Error(problem);
+    },
+    { timeout: transitionMs(tip) + LOAD_MARGIN_MS },
+  );
+}
+
+/** Waits for every tooltip to close: after the grace period, when the pointer left. */
+async function expectClosed(): Promise<void> {
+  await waitFor(() => expect(openTooltip()).toBeNull(), {
+    timeout: HIDE_GRACE_MS + LOAD_MARGIN_MS,
   });
 }
 
@@ -114,7 +124,7 @@ export const Hover: Story = {
     await expectOpenBeside(button, 'Settings');
     await expect(button).toHaveAccessibleName('Settings');
     await userEvent.unhover(button);
-    await waitFor(() => expect(openTooltip()).toBeNull());
+    await expectClosed();
   },
 };
 
@@ -126,7 +136,7 @@ export const Focus: Story = {
     await expect(button).toHaveFocus();
     await expectOpenBeside(button, 'Settings');
     await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(openTooltip()).toBeNull());
+    await expectClosed();
   },
 };
 

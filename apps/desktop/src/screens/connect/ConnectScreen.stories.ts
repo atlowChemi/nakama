@@ -3,12 +3,15 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 
 import type { Review } from '../../bindings';
 import { fakeBackend } from '../../test-utils/backend';
+import { LOAD_MARGIN_MS } from '../../test-utils/layout';
 import ConnectScreen from './ConnectScreen.vue';
 import { connectReview, DEV_WARNING, status } from './fixtures';
 
 /** Waits for the review to load. */
 async function loaded(canvas: HTMLElement): Promise<void> {
-  await waitFor(() => expect(canvas.querySelector('[data-test="connect"]')).toBeEnabled());
+  await waitFor(() => expect(canvas.querySelector('[data-test="connect"]')).toBeEnabled(), {
+    timeout: LOAD_MARGIN_MS,
+  });
 }
 
 function review(changes: Partial<Review>): () => Review {
@@ -46,7 +49,9 @@ async function showSettings(canvas: HTMLElement): Promise<void> {
   const settings = [...files].find((file) => file.textContent?.includes('settings.json'));
   if (!settings) throw new Error('no settings.json in the review');
   await userEvent.click(settings);
-  await waitFor(() => expect(canvas.querySelector('[data-test="diff-fold"]')).not.toBeNull());
+  await waitFor(() => expect(canvas.querySelector('[data-test="diff-fold"]')).not.toBeNull(), {
+    timeout: LOAD_MARGIN_MS,
+  });
 }
 
 /** The diff's fold buttons are under 44 px tall (Q31), tracked in #203. */

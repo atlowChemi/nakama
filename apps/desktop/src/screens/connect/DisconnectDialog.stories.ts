@@ -3,6 +3,7 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import type { Review } from '../../bindings';
 import { fakeBackend } from '../../test-utils/backend';
+import { LOAD_MARGIN_MS } from '../../test-utils/layout';
 import DisconnectDialog from './DisconnectDialog.vue';
 import { DEV_WARNING, disconnectReview, status } from './fixtures';
 
@@ -12,7 +13,9 @@ function review(changes: Partial<Review>): () => Review {
 
 /** Waits for the review to load in the dialog. */
 async function loaded(canvas: HTMLElement): Promise<void> {
-  await waitFor(() => expect(canvas.querySelector('[data-test="disconnect"]')).toBeEnabled());
+  await waitFor(() => expect(canvas.querySelector('[data-test="disconnect"]')).toBeEnabled(), {
+    timeout: LOAD_MARGIN_MS,
+  });
 }
 
 /**

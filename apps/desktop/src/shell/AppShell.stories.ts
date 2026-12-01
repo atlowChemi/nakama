@@ -6,7 +6,14 @@ import type { ConnectionStatus, InstallerError, SessionSummary } from '../bindin
 import { status } from '../screens/connect/fixtures';
 import { fixture, NOW_MS, summary } from '../screens/home/fixtures';
 import { type FakeBackend, fakeBackend, liveSessions } from '../test-utils/backend';
-import { boxes, eachFrame, movedVertically, outside, overlaps } from '../test-utils/layout';
+import {
+  boxes,
+  eachFrame,
+  LOAD_MARGIN_MS,
+  movedVertically,
+  outside,
+  overlaps,
+} from '../test-utils/layout';
 import AppShell from './AppShell.vue';
 import { STORAGE_KEYS } from './storage';
 
@@ -99,7 +106,9 @@ const meta = {
   play: async ({ canvasElement }) => {
     const sidebar = sidebarOf(canvasElement);
     // The footer shows the backend's answer, not "Checking…", unless the story never answers.
-    await waitFor(() => expect(sidebar.querySelector('[data-test="sources"] li')).not.toBeNull());
+    await waitFor(() => expect(sidebar.querySelector('[data-test="sources"] li')).not.toBeNull(), {
+      timeout: LOAD_MARGIN_MS,
+    });
     await expect(frameProblems(sidebar)).toEqual([]);
 
     const before = boxes(rows(sidebar));

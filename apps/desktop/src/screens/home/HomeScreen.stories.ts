@@ -4,7 +4,7 @@ import { h } from 'vue';
 
 import { events, type SessionStatus, type SessionSummary } from '../../bindings';
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
-import { eachFrame, outside, overlaps } from '../../test-utils/layout';
+import { eachFrame, LOAD_MARGIN_MS, outside, overlaps } from '../../test-utils/layout';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import HomeScreen from './HomeScreen.vue';
 
@@ -66,7 +66,7 @@ function masonryProblems(canvas: HTMLElement): string[] {
 
 /** Waits for the masonry to measure its cards, then checks every frame for a while. */
 async function expectMasonrySettled(canvas: HTMLElement, label: string): Promise<void> {
-  await waitFor(() => expect(grid(canvas)).toHaveClass('is-masonry'));
+  await waitFor(() => expect(grid(canvas)).toHaveClass('is-masonry'), { timeout: LOAD_MARGIN_MS });
   const problems = await eachFrame(SETTLE_FRAMES, () => masonryProblems(canvas));
   await expect({ label, problems }).toEqual({ label, problems: [] });
 }
@@ -138,8 +138,9 @@ export const Masonry: Story = {
         NOW_MS,
       ),
     });
-    await waitFor(() =>
-      expect(cards(canvasElement)[0]?.getBoundingClientRect().height).toBeGreaterThan(before),
+    await waitFor(
+      () => expect(cards(canvasElement)[0]?.getBoundingClientRect().height).toBeGreaterThan(before),
+      { timeout: LOAD_MARGIN_MS },
     );
     await expectMasonrySettled(canvasElement, 'after a card grew');
   },
@@ -163,8 +164,9 @@ export const Narrow: Story = {
 export const WithNotice: Story = {
   args: { notice: 'Claude Code is connected.' },
   play: async ({ canvasElement }) => {
-    await waitFor(() =>
-      expect(canvasElement.querySelector('[data-test="home-notice"]')).not.toBeNull(),
+    await waitFor(
+      () => expect(canvasElement.querySelector('[data-test="home-notice"]')).not.toBeNull(),
+      { timeout: LOAD_MARGIN_MS },
     );
   },
 };
@@ -180,8 +182,9 @@ export const NothingConnected: Story = {
   args: { connection: 'none' },
   beforeEach: () => fakeBackend({ sessions: [] }),
   play: async ({ canvasElement }) => {
-    await waitFor(() =>
-      expect(canvasElement.querySelector('[data-test="connect-claude-code"]')).not.toBeNull(),
+    await waitFor(
+      () => expect(canvasElement.querySelector('[data-test="connect-claude-code"]')).not.toBeNull(),
+      { timeout: LOAD_MARGIN_MS },
     );
   },
 };
