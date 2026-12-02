@@ -1,4 +1,4 @@
-import type { ReportingTool, SessionSummary } from '../bindings';
+import type { SessionSummary } from '../bindings';
 import {
   compareNeeds,
   needOf,
@@ -13,7 +13,7 @@ export { KIND_LABEL, PERMISSION_ACTIONS } from '../screens/home/needs';
 /**
  * The menu bar popover's model (PRD 06 FR-5, the SHL-D1 board): one row per wait (Q53), oldest
  * first, so a new ask joins at the bottom and nothing above it moves under the pointer. A row is
- * Home's Needs you card ([`needOf`]) with what the popover adds: the tool label, and how a
+ * Home's Needs you card ([`needOf`], tool label included) with what the popover adds: how a
  * question is answered from a narrow row. Pure functions, so the components only render. Every
  * string from a session (title, tool, command, question, options) is agent output: render it as
  * text only, never as HTML.
@@ -21,13 +21,6 @@ export { KIND_LABEL, PERMISSION_ACTIONS } from '../screens/home/needs';
 
 /** The most options a question shows as buttons of its own; more get one "Choose in Nakama". */
 export const MAX_INLINE_OPTIONS = 3;
-
-/** A session's tool, labelled only when it is not Claude Code (SHL-D2). */
-export interface ToolLabel {
-  readonly text: string;
-  /** More about it, in the label's tooltip: the process behind an unknown tool. */
-  readonly description: string | null;
-}
 
 /**
  * How a question is answered from the row:
@@ -42,37 +35,13 @@ export type Answers =
   | { readonly mode: 'choose'; readonly label: string }
   | { readonly mode: 'none' };
 
-interface RowExtra {
-  /** The tool that reports the session, when it is not Claude Code. */
-  readonly tool: ToolLabel | null;
-}
+export type PermissionRow = PermissionNeed;
 
-export type PermissionRow = PermissionNeed & RowExtra;
-
-export interface QuestionRow extends QuestionNeed, RowExtra {
+export interface QuestionRow extends QuestionNeed {
   readonly answers: Answers;
 }
 
 export type PopoverRow = PermissionRow | QuestionRow;
-
-/** Blank reads as none. */
-function text(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed === undefined || trimmed === '' ? null : trimmed;
-}
-
-/** The label of a session's tool (SHL-D2): none for Claude Code itself. */
-export function toolLabel(tool: ReportingTool | null): ToolLabel | null {
-  if (tool === null || tool.kind === 'claude_code') return null;
-  if (tool.kind === 'claude_code_background_job') {
-    return { text: 'Background job', description: null };
-  }
-  if (tool.kind === 'other_agent') {
-    return { text: text(tool.name) ?? 'Unknown tool', description: null };
-  }
-  const process = text(tool.process_name);
-  return { text: 'Unknown tool', description: process ? `Reported by ${process}` : null };
-}
 
 /** The one button that opens a question in Nakama, for `count` options. */
 export function chooseLabel(count: number, multiSelect: boolean): string {
@@ -92,14 +61,13 @@ export function answersOf(options: readonly string[], multiSelect: boolean): Ans
 export function popoverRows(sessions: readonly SessionSummary[]): PopoverRow[] {
   const rows: PopoverRow[] = [];
   for (const session of sessions) {
-    const tool = toolLabel(session.tool);
     for (const wait of waitsOf(session)) {
       const need = needOf(session, wait, null);
       if (need.kind === 'permission') {
-        rows.push({ ...need, tool });
+        rows.push(need);
       } else {
         const options = need.options.map((option) => option.label.trim());
-        rows.push({ ...need, tool, answers: answersOf(options, need.multiSelect) });
+        rows.push({ ...need, answers: answersOf(options, need.multiSelect) });
       }
     }
   }

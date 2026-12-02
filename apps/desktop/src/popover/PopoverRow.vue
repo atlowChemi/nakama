@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import CodeLine from '@nakama/ui/blocks/CodeLine.vue';
-import Tag from '@nakama/ui/labels/Tag.vue';
 import { useFitsOneLine } from '@nakama/ui/layout/useFitsOneLine';
 import AttentionRow from '@nakama/ui/rows/AttentionRow.vue';
+import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useTemplateRef } from 'vue';
@@ -70,12 +70,7 @@ function onOpen(event: MouseEvent): void {
     <template #time><RelativeTime :since-us="row.sinceUs" data-test="popover-row-time" /></template>
     <template #meta>
       <span class="row-project" data-test="popover-row-project">{{ row.project }}</span>
-      <Tag
-        v-if="row.tool"
-        :text="row.tool.text"
-        :description="row.tool.description"
-        data-test="popover-row-tool"
-      />
+      <ToolTag v-if="row.tool" :name="row.tool.name" :description="row.tool.description" />
       <span v-if="row.launcher" class="row-launcher" data-test="popover-row-launcher"
         ><span aria-hidden="true">· </span><span class="visually-hidden">, </span
         >{{ row.launcher }}</span

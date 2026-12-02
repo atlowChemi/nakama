@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { summary } from '../screens/home/fixtures';
+import { toolLabel } from '../screens/home/projects';
 import { boardSessions, HOME, permission, question, wait, waiting } from './fixtures';
 import {
   answerInText,
@@ -10,7 +11,6 @@ import {
   type PopoverRow,
   popoverRows,
   quietLine,
-  toolLabel,
 } from './rows';
 
 function titles(rows: readonly PopoverRow[]): string[] {
@@ -149,23 +149,31 @@ describe('answersOf', () => {
   });
 });
 
-describe('toolLabel', () => {
-  it('labels only tools that are not Claude Code', () => {
-    expect(toolLabel({ kind: 'claude_code' })).toBeNull();
-    expect(toolLabel(null)).toBeNull();
-    expect(toolLabel({ kind: 'claude_code_background_job' })).toEqual({
-      text: 'Background job',
-      description: null,
-    });
-    expect(toolLabel({ kind: 'other_agent', name: 'Cursor' })).toEqual({
-      text: 'Cursor',
-      description: null,
-    });
-    expect(toolLabel({ kind: 'unknown', process_name: 'node' })).toEqual({
-      text: 'Unknown tool',
-      description: 'Reported by node',
-    });
-    expect(toolLabel({ kind: 'unknown' })).toEqual({ text: 'Unknown tool', description: null });
+describe('tool tags', () => {
+  it('tags a session exactly as Home does, and only when it is not Claude Code', () => {
+    const tools = [
+      { kind: 'claude_code' },
+      { kind: 'claude_code_background_job' },
+      { kind: 'other_agent', name: 'Cursor' },
+      { kind: 'other_agent', name: '  ' },
+      { kind: 'unknown', process_name: 'node' },
+      { kind: 'unknown' },
+      null,
+    ] as const;
+    const sessions = tools.map((tool, index) =>
+      waiting(`s${index}`, 'web-app', [wait(permission('Bash', 'ls'), 600 - index * 10)], { tool }),
+    );
+    const rows = popoverRows(sessions);
+    expect(rows.map((row) => row.tool)).toEqual(sessions.map((session) => toolLabel(session)));
+    expect(rows.map((row) => row.tool?.name ?? null)).toEqual([
+      null,
+      'Background job',
+      'Cursor',
+      'Unknown tool',
+      'Unknown tool',
+      'Unknown tool',
+      null,
+    ]);
   });
 });
 
