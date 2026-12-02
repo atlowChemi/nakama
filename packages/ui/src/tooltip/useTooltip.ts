@@ -1,4 +1,3 @@
-import { autoUpdate, computePosition, flip, offset, type Placement, shift } from '@floating-ui/dom';
 import {
   type ComponentPublicInstance,
   getCurrentScope,
@@ -14,11 +13,15 @@ import { claim, isWarm, type OpenTooltip, release } from './controller';
 export const SHOW_DELAY_MS = 400;
 /** A tooltip stays this long after the pointer leaves, so it can move onto the tooltip. */
 export const HIDE_GRACE_MS = 150;
-/** Space between the trigger and the tooltip, and kept free at the window's edges. */
-const GAP_PX = 8;
-const EDGE_PX = 8;
 
-export type TooltipPlacement = Placement;
+/**
+ * The side of the trigger the tooltip opens on. It flips to the opposite side when there is no
+ * room (Tooltip.vue's `position-try-fallbacks`).
+ */
+export type TooltipPlacement = 'top' | 'right' | 'bottom' | 'left';
+
+/** Counts tooltips, so each one's anchor name is its own (many can be on screen at once). */
+let anchors = 0;
 
 export interface TooltipOptions {
   /** Off: the tooltip never opens (an expanded sidebar names its links itself). */
@@ -32,7 +35,7 @@ export interface TooltipOptions {
 
 /**
  * Shows or hides the tooltip element: `data-open` (which its styles key on), and the popover in
- * the top layer where the engine has the Popover API (WebKit since Safari 17).
+ * the top layer.
  */
 function setShown(element: HTMLElement, shown: boolean): void {
   if (shown) element.dataset['open'] = 'true';
@@ -55,8 +58,11 @@ function bind(element: HTMLElement, events: Record<string, () => void>): () => v
  * A tooltip's behaviour: it opens on hover or focus of `trigger` after SHOW_DELAY_MS (at once
  * when another was just open), stays while the pointer is over the trigger or the tooltip, closes
  * on leave after HIDE_GRACE_MS, on blur, or on Esc, and is the only one open. The tooltip element
- * is a manual popover, so it sits in the top layer and no card or scroll container clips it;
- * Floating UI places it next to the trigger, flipping and shifting to stay in the window.
+ * is a manual popover, so it sits in the top layer and no card or scroll container clips it.
+ *
+ * CSS anchor positioning places it (Tooltip.vue's styles): while it is open, the trigger is the
+ * anchor named on the tooltip's `position-anchor`, so the engine keeps it beside the trigger as
+ * either moves, flips it to the other side when there is no room, and keeps it in the window.
  */
 export function useTooltip(
   trigger: Readonly<Ref<HTMLElement | null>>,
@@ -66,7 +72,10 @@ export function useTooltip(
   const open = ref(false);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
-  let stopUpdating: (() => void) | null = null;
+  anchors += 1;
+  const anchorName = `--nakama-tooltip-${String(anchors)}`;
+  /** The trigger carrying the anchor name while the tooltip is open. */
+  let anchored: HTMLElement | null = null;
 
   function clearTimers(): void {
     clearTimeout(showTimer);
@@ -75,18 +84,16 @@ export function useTooltip(
     hideTimer = undefined;
   }
 
-  async function place(): Promise<void> {
-    const anchor = trigger.value;
-    const floating = tooltip.value;
-    if (!anchor || !floating) return;
-    const { x, y } = await computePosition(anchor, floating, {
-      strategy: 'fixed',
-      placement: options.placement?.() ?? 'top',
-      middleware: [offset(GAP_PX), flip({ padding: EDGE_PX }), shift({ padding: EDGE_PX })],
-    });
-    // CSSOM, not a style attribute: the app's CSP allows only stylesheets from 'self'.
-    floating.style.left = `${x}px`;
-    floating.style.top = `${y}px`;
+  /**
+   * Ties the tooltip to its trigger, on the side asked for. Through CSSOM, not a style attribute:
+   * the app's CSP allows only stylesheets from 'self'. The trigger is named only while its tooltip
+   * is open, so nothing the trigger's own styles say is overridden for longer than that.
+   */
+  function tie(element: HTMLElement, floating: HTMLElement): void {
+    element.style.setProperty('anchor-name', anchorName);
+    anchored = element;
+    floating.style.setProperty('position-anchor', anchorName);
+    floating.dataset['placement'] = options.placement?.() ?? 'top';
   }
 
   // Why it is open: the pointer is over the trigger or the tooltip, or focus is on the trigger.
@@ -107,25 +114,23 @@ export function useTooltip(
 
   function show(): void {
     clearTimers();
-    const anchor = trigger.value;
+    const element = trigger.value;
     const floating = tooltip.value;
-    if (!anchor || !floating || open.value) return;
+    if (!element || !floating || open.value) return;
     if (!options.enabled() || options.shouldOpen?.() === false) return;
     claim(handle);
     open.value = true;
+    tie(element, floating);
     setShown(floating, true);
-    stopUpdating = autoUpdate(anchor, floating, () => {
-      void place();
-    });
   }
 
   function hide(): void {
     clearTimers();
     if (!open.value) return;
     open.value = false;
-    stopUpdating?.();
-    stopUpdating = null;
     if (tooltip.value) setShown(tooltip.value, false);
+    anchored?.style.removeProperty('anchor-name');
+    anchored = null;
     release(handle);
   }
 
@@ -176,12 +181,12 @@ export function useTooltip(
 
   const stopWatching = watch(
     [trigger, tooltip],
-    ([anchor, floating], _previous, onCleanup) => {
-      if (!anchor || !floating) return;
+    ([element, floating], _previous, onCleanup) => {
+      if (!element || !floating) return;
       floating.setAttribute('popover', 'manual');
-      const focusable = options.focusTarget?.(anchor) ?? anchor;
+      const focusable = options.focusTarget?.(element) ?? element;
       const unbind = [
-        bind(anchor, { pointerenter: pointerIn, pointerleave: pointerOut }),
+        bind(element, { pointerenter: pointerIn, pointerleave: pointerOut }),
         bind(floating, { pointerenter: tooltipIn, pointerleave: pointerOut }),
         bind(focusable, { focusin: focusIn, focusout: focusOut }),
       ];

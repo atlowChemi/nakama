@@ -69,7 +69,7 @@ Milestone: [01 Foundation](https://github.com/atlowChemi/nakama/milestone/1)
 - **Stage:** M1
 - **Blocked by:** FND-1, FND-D1
 - **Build:** `apps/desktop` with Vue 3 and TypeScript (ADR 0001), `vue-tsc` in the `check` script,
-  macOS 15 as the minimum and Apple Silicon as the only target, components written only with
+  macOS 26 as the minimum and Apple Silicon as the only target, components written only with
   `<script setup>` and the Composition API (so they can move to Vapor Mode later), one window titled
   Nakama, tauri-specta wired
   with one sample typed command called from the UI, and the frontend test runner. CI adds a debug

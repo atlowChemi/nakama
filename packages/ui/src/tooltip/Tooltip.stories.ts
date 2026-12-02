@@ -36,8 +36,8 @@ async function expectOpenBeside(trigger: Element, text: string): Promise<void> {
     { timeout: SHOW_DELAY_MS + LOAD_MARGIN_MS },
   );
   await expect(tip).toHaveTextContent(text);
-  // Placed (Floating UI runs after opening) and faded in, however long its fade is
-  // (`--duration-fast`): beside the trigger, never on it, and in the window.
+  // Faded in, however long its fade is (`--duration-fast`): beside the trigger, never on it, and
+  // in the window.
   await waitFor(
     () => {
       const problem = placementProblem(tip, trigger);
@@ -45,6 +45,45 @@ async function expectOpenBeside(trigger: Element, text: string): Promise<void> {
     },
     { timeout: transitionMs(tip) + LOAD_MARGIN_MS },
   );
+}
+
+/** The space between the trigger and the tooltip, and kept free at the window's edges. */
+const GAP_PX = 8;
+/** Rounding slack for comparing layout positions, in CSS pixels. */
+const EPSILON_PX = 0.5;
+
+type Side = 'top' | 'right' | 'bottom' | 'left';
+
+/** Which side of `trigger` the open tooltip is on, and how far from it. */
+function sideOf(tip: HTMLElement, trigger: Element): { side: Side; gap: number } | null {
+  const box = tip.getBoundingClientRect();
+  const anchor = trigger.getBoundingClientRect();
+  const gaps: [Side, number][] = [
+    ['top', anchor.top - box.bottom],
+    ['bottom', box.top - anchor.bottom],
+    ['left', anchor.left - box.right],
+    ['right', box.left - anchor.right],
+  ];
+  const found = gaps.find(([, gap]) => gap >= -EPSILON_PX);
+  return found ? { side: found[0], gap: found[1] } : null;
+}
+
+/** Checks the open tooltip is on `side` of `trigger`, GAP_PX away, and GAP_PX inside the window. */
+async function expectOnSide(trigger: Element, side: Side): Promise<HTMLElement> {
+  const tip = openTooltip();
+  if (!tip) throw new Error('no tooltip is open');
+  const placed = sideOf(tip, trigger);
+  await expect(placed?.side).toBe(side);
+  await expect(placed?.gap).toBeCloseTo(GAP_PX, 0);
+  const box = tip.getBoundingClientRect();
+  const room = Math.min(
+    box.left,
+    box.top,
+    window.innerWidth - box.right,
+    window.innerHeight - box.bottom,
+  );
+  await expect(room).toBeGreaterThanOrEqual(GAP_PX - EPSILON_PX);
+  return tip;
 }
 
 /** Waits for every tooltip to close: after the grace period, when the pointer left. */
@@ -98,8 +137,22 @@ function clippedText(tip: TooltipSlotProps, text: string) {
 }
 
 /**
- * The designed tooltip (SHL-1): a popover in the top layer, placed by Floating UI, opening on
- * hover or focus after a short delay.
+ * The icon button, pinned to a place in the window (`position: fixed`), such as a corner. Keep it
+ * a few pixels in from an edge above or below: its hit area reaches 5 px past its box (base.css),
+ * and the window would cut that off.
+ */
+function pinnedButton(place: Record<string, string>): NonNullable<Story['render']> {
+  return (args) => ({
+    setup: () => () =>
+      h('div', { style: { position: 'fixed', ...place } }, [
+        h(Tooltip, args, { default: (tip: TooltipSlotProps) => iconButton(tip) }),
+      ]),
+  });
+}
+
+/**
+ * The designed tooltip (SHL-1): a popover in the top layer, placed by CSS anchor positioning,
+ * opening on hover or focus after a short delay.
  */
 const meta = {
   title: 'Components/Tooltip',
@@ -147,10 +200,88 @@ export const Right: Story = {
     const button = triggerOf(canvasElement);
     await userEvent.hover(button);
     await expectOpenBeside(button, 'Settings');
-    const tip = openTooltip();
-    await expect(tip?.getBoundingClientRect().left).toBeGreaterThanOrEqual(
-      button.getBoundingClientRect().right,
-    );
+    await expectOnSide(button, 'right');
+  },
+};
+
+/** On top by default, the gap away, centred on the trigger. */
+export const Top: Story = {
+  play: async ({ canvasElement }) => {
+    const button = triggerOf(canvasElement);
+    await userEvent.hover(button);
+    await expectOpenBeside(button, 'Settings');
+    const tip = await expectOnSide(button, 'top');
+    const box = tip.getBoundingClientRect();
+    const anchor = button.getBoundingClientRect();
+    await expect((box.left + box.right) / 2).toBeCloseTo((anchor.left + anchor.right) / 2, 0);
+  },
+};
+
+/** Asked for below, near the bottom of the window: no room there, so it flips above. */
+export const FlipsAtBottom: Story = {
+  args: { placement: 'bottom' },
+  render: pinnedButton({ bottom: '8px', left: '50%' }),
+  play: async ({ canvasElement }) => {
+    const button = triggerOf(canvasElement);
+    await userEvent.hover(button);
+    await expectOpenBeside(button, 'Settings');
+    await expectOnSide(button, 'top');
+  },
+};
+
+/** Asked for on the right, at the window's right edge: it flips to the left. */
+export const FlipsAtRightEdge: Story = {
+  args: { placement: 'right' },
+  render: pinnedButton({ right: '0', top: '50%' }),
+  play: async ({ canvasElement }) => {
+    const button = triggerOf(canvasElement);
+    await userEvent.hover(button);
+    await expectOpenBeside(button, 'Settings');
+    await expectOnSide(button, 'left');
+  },
+};
+
+/**
+ * Near the top-left corner, asked for on top: it flips below, and slides right off its centred
+ * place to keep the gap from the window's left edge.
+ */
+export const NearCorner: Story = {
+  args: { text: 'Settings for this window and every new one' },
+  render: pinnedButton({ top: '8px', left: '8px' }),
+  play: async ({ canvasElement }) => {
+    const button = triggerOf(canvasElement);
+    await userEvent.hover(button);
+    await expectOpenBeside(button, 'Settings for this window and every new one');
+    const tip = await expectOnSide(button, 'bottom');
+    await expect(tip.getBoundingClientRect().left).toBeCloseTo(GAP_PX, 0);
+  },
+};
+
+/**
+ * Several triggers, as in the sidebar's rail: each tooltip is anchored to its own trigger. The
+ * second opens at once (one was just open) and beside the second trigger, not the first.
+ */
+export const Several: Story = {
+  args: { placement: 'right' },
+  render: (args) => ({
+    setup: () => () =>
+      h(
+        'div',
+        { style: { padding: '48px', display: 'grid', gap: '8px', justifyItems: 'start' } },
+        ['Home', 'Sessions', 'Settings'].map((text) =>
+          h(Tooltip, { ...args, text }, { default: (tip: TooltipSlotProps) => iconButton(tip) }),
+        ),
+      ),
+  }),
+  play: async ({ canvasElement }) => {
+    const [first, second] = canvasElement.querySelectorAll<HTMLElement>('[data-test="trigger"]');
+    if (!first || !second) throw new Error('the story has fewer than two triggers');
+    await userEvent.hover(first);
+    await expectOpenBeside(first, 'Home');
+    await expectOnSide(first, 'right');
+    await userEvent.hover(second);
+    await expectOpenBeside(second, 'Sessions');
+    await expectOnSide(second, 'right');
   },
 };
 

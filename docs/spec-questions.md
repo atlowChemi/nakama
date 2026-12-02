@@ -577,6 +577,8 @@ All answered.
 - **Proposal:** macOS 14 or later, Apple Silicon and Intel (universal) unless the build cost is high,
   then Apple Silicon only.
 - **Answer (2026-11-27):** macOS 15 Sequoia or later, Apple Silicon only.
+- **Answer (2026-12-02):** macOS 26 or later, Apple Silicon only. Raised from macOS 15 so the UI
+  can use Safari 26 WebKit features, starting with CSS anchor positioning (the tooltip).
 
 ### Q28 · Inherited environment and other agents using Claude Code's hooks
 

@@ -66,7 +66,8 @@ jobs:
 
   rust:
     name: Verify Rust (macOS)
-    # macOS 15 on Apple Silicon: Nakama's minimum and only target (spec question Q20).
+    # Apple Silicon, Nakama's only target. The app's minimum is macOS 26 (spec question Q20);
+    # moving this runner to a macOS 26 image is separate work.
     runs-on: macos-15
     timeout-minutes: 30
     steps:

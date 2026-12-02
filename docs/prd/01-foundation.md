@@ -59,8 +59,8 @@ options below, with the maintainer's sign-off.
   ([ADR 0001](../adr/0001-ui-framework.md)). It consumes the generated TypeScript types and typed
   Tauri commands; `.vue` files are type-checked by tsrs through `@vue/content-mapper` (FND-6) and
   covered by oxlint and oxfmt (FND-1 verifies the coverage).
-- **FR-10 Platform.** macOS 15 Sequoia or later, Apple Silicon only (spec question Q20). The Tauri
-  config, CI runners and CSS baseline (Safari 18-level WebKit) follow from this.
+- **FR-10 Platform.** macOS 26 or later, Apple Silicon only (spec question Q20). The Tauri config
+  and CSS baseline (Safari 26-level WebKit, with CSS anchor positioning) follow from this.
 
 ### UI framework options (decided: Vue 3)
 

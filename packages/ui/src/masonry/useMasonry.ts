@@ -1,7 +1,7 @@
 import { onScopeDispose, type Ref, ref, watch } from 'vue';
 
 /**
- * A masonry layout for a CSS grid, without `grid-template-rows: masonry` (which Safari 18-level
+ * A masonry layout for a CSS grid, without `grid-template-rows: masonry` (which Safari 26.0-level
  * WebKit, the minimum supported webview, does not have): the grid's rows are
  * {@link MASONRY_ROW_PX} tall with no row gap, and each item spans as many rows as its height plus
  * {@link MASONRY_GAP_PX} needs. An item is then only as tall as its content, and the next item in

@@ -25,7 +25,7 @@ stable path the installer can point to, and updates in place.
   whether checking for updates counts as network egress the spec forbids, is spec question Q13.
 - **FR-5** A release workflow on tag builds, signs, notarizes and publishes the `.dmg` and update
   manifest, with release notes from the changelog.
-- **FR-6** macOS 15 Sequoia or later, Apple Silicon only (spec question Q20), stated on the download
+- **FR-6** macOS 26 or later, Apple Silicon only (spec question Q20), stated on the download
   page and enforced by the bundle's minimum system version.
 - **FR-7** The app name, bundle identifier and icon are final before the first public release (name
   probe).
