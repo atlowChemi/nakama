@@ -487,6 +487,12 @@ struct Marks {
     /// posted one (PRD 03 FR-18b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<OrderKey>,
+    /// The newest event that answers the agent's message: the user's prompt (not a
+    /// `<task-notification>` turn), a session start or a session end (FR-18b, Q52). The same as
+    /// those marks while every event is kept; kept on its own so a session rebuilt after its events
+    /// were trimmed still knows, with [`Marks::message`] ([`SessionState::restore_unread`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered: Option<OrderKey>,
 }
 
 impl Marks {
@@ -534,7 +540,8 @@ impl Marks {
     /// clears it (Q52).
     fn message_since_prompt(&self) -> Option<OrderKey> {
         let answered = self
-            .session_started
+            .answered
+            .max(self.session_started)
             .max(self.session_ended)
             .max(self.user_turn_started);
         self.message.filter(|&message| Some(message) > answered)
@@ -587,6 +594,15 @@ impl Marks {
     fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
         if !matches!(event.body, EventBody::SessionEnded(_)) {
             bump(&mut self.alive, at);
+        }
+        match &event.body {
+            EventBody::SessionStarted(_) | EventBody::SessionEnded(_) => {
+                bump(&mut self.answered, at);
+            }
+            EventBody::TurnStarted(body) if !body.task_notification => {
+                bump(&mut self.answered, at);
+            }
+            _ => {}
         }
         match &event.body {
             EventBody::SessionStarted(_) => bump(&mut self.session_started, at),
@@ -944,11 +960,21 @@ impl SessionState {
                 .is_some_and(|message| self.seen.is_none_or(|seen| message.timestamp() > seen))
     }
 
-    /// Restores the agent's last message (`at`, the key of the `turn.finished` that carried it)
-    /// from the stored state, when the events that set it were deleted: the base keeps the
-    /// message's preview, not when it came ([`SessionState::from_base`]). Kept only if newer.
-    pub fn restore_last_message(&mut self, at: OrderKey) {
-        bump(&mut self.marks.message, at);
+    /// Restores, from the stored state, when the agent last posted a message (`message`, the key
+    /// of the `turn.finished` that carried it) and the newest event that answered one
+    /// (`answered`: the user's prompt, a session start or end), when the events that set them were
+    /// deleted: the base keeps the message's preview, not when it came
+    /// ([`SessionState::from_base`]). Each is kept only if newer, so the session reads Unread as
+    /// it did before the trim.
+    pub fn restore_unread(&mut self, message: Option<OrderKey>, answered: Option<OrderKey>) {
+        for (slot, at) in [
+            (&mut self.marks.message, message),
+            (&mut self.marks.answered, answered),
+        ] {
+            if let Some(at) = at {
+                bump(slot, at);
+            }
+        }
     }
 
     /// Records that the user saw the session at `at`: opened its conversation in Nakama or marked

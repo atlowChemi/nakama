@@ -66,30 +66,41 @@ fn mark_seen_in(
     Ok((state.unread() != unread).then_some(state))
 }
 
-/// The agent's last message of each session whose events were trimmed, by source name and session
-/// id: the key of the `turn.finished` that carried it, so a replay keeps it although the event is
-/// gone ([`SessionState::restore_last_message`]).
-pub(super) fn stored_messages(
+/// What Unread is judged by, for each session whose events were trimmed, by source name and
+/// session id: the keys of the agent's last message and of the newest event that answered one, so
+/// a replay keeps them although the events are gone ([`SessionState::restore_unread`]).
+pub(super) fn stored_unread_marks(
     conn: &Connection,
-) -> Result<HashMap<(&'static str, String), OrderKey>, StoreError> {
+) -> Result<HashMap<(&'static str, String), UnreadMarks>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT source, session_id, json_extract(state, '$.marks.message') FROM sessions
-         WHERE events_trimmed = 1 AND json_extract(state, '$.marks.message') IS NOT NULL",
+        "SELECT source, session_id, json_extract(state, '$.marks.message'),
+                json_extract(state, '$.marks.answered')
+         FROM sessions WHERE events_trimmed = 1",
     )?;
     let mut rows = statement.query([])?;
-    let mut messages = HashMap::new();
+    let mut marks = HashMap::new();
+    // A mark written in another format reads as none: the rebuild goes on without it.
+    let key = |text: Option<String>| text.and_then(|text| serde_json::from_str(&text).ok());
     while let Some(row) = rows.next()? {
         let source: String = row.get(0)?;
         let Some(source) = source_from_name(&source) else {
             continue;
         };
-        // Written in another format: the rebuild goes on without it.
-        let Ok(at) = serde_json::from_str::<OrderKey>(&row.get::<_, String>(2)?) else {
-            continue;
+        let found = UnreadMarks {
+            message: key(row.get(2)?),
+            answered: key(row.get(3)?),
         };
-        messages.insert((source_name(source), row.get(1)?), at);
+        if found.message.is_some() || found.answered.is_some() {
+            marks.insert((source_name(source), row.get(1)?), found);
+        }
     }
-    Ok(messages)
+    Ok(marks)
+}
+
+/// A trimmed session's stored marks that Unread is judged by ([`stored_unread_marks`]).
+pub(super) struct UnreadMarks {
+    pub(super) message: Option<OrderKey>,
+    pub(super) answered: Option<OrderKey>,
 }
 
 /// When the user last saw each stored session, by source name and session id, so a replay keeps

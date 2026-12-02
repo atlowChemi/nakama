@@ -325,17 +325,21 @@ fn a_session_rebuilt_from_its_facts_gets_its_last_message_back_from_the_store() 
     assert_eq!(rebuilt.last_message_at(), None);
     assert!(!rebuilt.unread());
 
-    // The store restores the stored one; an older one never replaces it.
-    let message = crate::reducer::OrderKey::new(
-        Timestamp::from_micros(40),
-        nakama_schema::EventKind::TurnFinished,
-    );
-    rebuilt.restore_last_message(message);
-    rebuilt.restore_last_message(crate::reducer::OrderKey::new(
-        Timestamp::from_micros(30),
-        nakama_schema::EventKind::TurnFinished,
-    ));
+    // The store restores the stored marks; an older one never replaces a newer one.
+    let key = |micros, kind| crate::reducer::OrderKey::new(Timestamp::from_micros(micros), kind);
+    let finished = nakama_schema::EventKind::TurnFinished;
+    rebuilt.restore_unread(Some(key(40, finished)), None);
+    rebuilt.restore_unread(Some(key(30, finished)), None);
     assert_eq!(rebuilt.last_message_at(), Some(Timestamp::from_micros(40)));
     assert_eq!(rebuilt.status(), Status::Idle);
     assert!(rebuilt.unread());
+
+    // The user's prompt after it answered it: read, though the prompt itself was trimmed.
+    let mut answered = SessionState::from_base(&state.base());
+    answered.restore_unread(
+        Some(key(40, finished)),
+        Some(key(50, nakama_schema::EventKind::TurnStarted)),
+    );
+    assert_eq!(answered.last_message_at(), Some(Timestamp::from_micros(40)));
+    assert!(!answered.unread());
 }

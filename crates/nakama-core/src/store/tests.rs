@@ -1697,6 +1697,111 @@ fn a_trimmed_session_keeps_a_message_older_than_its_newest_event() {
     assert!(state.unread());
 }
 
+fn failed(id: &str, micros: u64) -> SessionEvent {
+    event(
+        id,
+        micros,
+        EventBody::TurnFailed(nakama_schema::TurnFailed::default()),
+    )
+}
+
+/// The user's prompt after the message answered it; the prompt is trimmed, the message read stays
+/// read after a rebuild, whichever way the prompt's turn ended.
+#[test]
+fn a_trimmed_prompt_still_answers_the_message_before_it() {
+    for (name, end) in [
+        ("failed", failed("e4", 4_000)),
+        ("no message", finished_without_message("e4", 4_000)),
+    ] {
+        let mut store = Store::open_in_memory().expect("open");
+        store
+            .append_all(&[
+                prompt("e1", 1_000),
+                finished("e2", 2_000),
+                prompt("e3", 3_000),
+                end,
+            ])
+            .expect("append");
+        let before = stored_state(&store, "s1");
+        assert_eq!(before.status(), Status::Idle, "{name}");
+        assert!(!before.unread(), "{name}");
+        assert_eq!(store.delete_events_before(us(4_500), 10).expect("trim"), 4);
+        store.rebuild().expect("rebuild");
+        let state = stored_state(&store, "s1");
+        assert_eq!(state.last_message_at(), Some(us(2_000)), "{name}");
+        assert!(
+            !state.unread(),
+            "{name}: still answered by the trimmed prompt"
+        );
+    }
+}
+
+/// Random timelines delivered in random order, then trimmed at a random point and rebuilt: the
+/// rebuilt session reports the same last message, and the same Unread whenever trimming left its
+/// status as it was (a session active within the event window keeps its latest turn, Q32).
+#[test]
+fn trimming_and_rebuilding_keeps_unread() {
+    let mut rng = 0x2545_F491_4F6C_DD1D_u64;
+    let mut below = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % n
+    };
+    let mut compared = 0;
+    for case in 0..400 {
+        let mut events = Vec::new();
+        let mut now = 0;
+        for step in 0..3 + below(10) {
+            now += 1_000 * (1 + below(3));
+            let id = format!("c{case}-{step}");
+            events.push(match below(8) {
+                0 => prompt(&id, now),
+                1 => task_notification(&id, now),
+                2 | 3 => finished(&id, now),
+                4 => finished_without_message(&id, now),
+                5 => failed(&id, now),
+                6 => event(
+                    &id,
+                    now,
+                    EventBody::SessionEnded(nakama_schema::SessionEnded::default()),
+                ),
+                _ => event(
+                    &id,
+                    now,
+                    EventBody::SessionStarted(nakama_schema::SessionStarted::default()),
+                ),
+            });
+        }
+        for i in (1..events.len()).rev() {
+            events.swap(i, usize::try_from(below(i as u64 + 1)).expect("small"));
+        }
+        let mut store = Store::open_in_memory().expect("open");
+        store.append_all(&events).expect("append");
+        if below(2) == 0 {
+            store
+                .mark_seen(&key("s1"), us(below(now + 1_000)))
+                .expect("mark");
+        }
+        let live = stored_state(&store, "s1");
+        store
+            .delete_events_before(us(below(now + 2_000)), 1_000)
+            .expect("trim");
+        store.rebuild().expect("rebuild");
+        let rebuilt = stored_state(&store, "s1");
+        assert_eq!(
+            rebuilt.last_message_at(),
+            live.last_message_at(),
+            "case {case}: {events:#?}"
+        );
+        if rebuilt.status() == live.status() {
+            compared += 1;
+            assert_eq!(rebuilt.unread(), live.unread(), "case {case}: {events:#?}");
+        }
+    }
+    assert!(compared > 300, "only {compared} cases kept their status");
+}
+
 /// A database written before Nakama recorded when the user saw a session: every session counts as
 /// seen when it is rebuilt at open, so none turns Unread at once; a later message does.
 #[test]
