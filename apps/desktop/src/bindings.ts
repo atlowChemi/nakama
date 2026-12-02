@@ -39,6 +39,22 @@ export const commands = {
 	 *  Rejects with an `IgnoreListError` when an entry is invalid or the list cannot be saved.
 	 */
 	setIgnoreList: (list: IgnoreList, options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("set_ignore_list", { list }, options),
+	/**
+	 *  Lists the pinned projects, the first pinned first. Rejects with a `SessionsError` when the
+	 *  database is unavailable or cannot be read.
+	 */
+	listPinnedProjects: (options?: InvokeOptions) => __TAURI_INVOKE<PinnedProject[]>("list_pinned_projects", undefined, options),
+	/**
+	 *  Pins a project, after every project already pinned (one already pinned keeps its place), and
+	 *  returns every pinned project. Rejects with a `SessionsError` when the database is unavailable
+	 *  or cannot be written.
+	 */
+	pinProject: (project: string, options?: InvokeOptions) => __TAURI_INVOKE<PinnedProject[]>("pin_project", { project }, options),
+	/**
+	 *  Unpins a project and returns every pinned project. Rejects with a `SessionsError` when the
+	 *  database is unavailable or cannot be written.
+	 */
+	unpinProject: (project: string, options?: InvokeOptions) => __TAURI_INVOKE<PinnedProject[]>("unpin_project", { project }, options),
 	/**  Whether Claude Code is connected to Nakama. Reads the files; writes nothing. */
 	installerStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionStatus>("installer_status", undefined, options),
 	/**
@@ -418,6 +434,14 @@ export type LoginItemStatus = {
 	note: string | null,
 };
 
+/**  A project pinned on Home. */
+export type PinnedProject = {
+	/**  The project's folder, as Home keys its card (`ProjectLocation.key`, else the project folder). */
+	project: string,
+	/**  When it was pinned, in microseconds since 1970. */
+	pinned_at: Timestamp,
+};
+
 /**  An agent's plan: its steps in order, each with a status. */
 export type Plan = {
 	/**  The steps, in order. */
@@ -725,6 +749,11 @@ export type SessionSummary = {
 	 */
 	plan: Plan | null,
 	/**
+	 *  The sub-agents the session is running, by id. A background sub-agent stays here after
+	 *  the turn that started it ended, until it stops. Empty on an Ended session.
+	 */
+	subagents: Subagent[],
+	/**
 	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
 	 *  while the status is Ended, and only when the agent gave a reason.
 	 */
@@ -796,6 +825,17 @@ export type Source =
 "claude-code" | 
 /**  The OpenCode plugin (PRD 11). */
 "opencode";
+
+/**
+ *  A sub-agent a session is running (HKH-6): started and not stopped, in the foreground or in
+ *  the background after the turn that started it ended.
+ */
+export type Subagent = {
+	/**  The agent's id for the sub-agent, as a sub-agent's wait names it (`Attention.agent_id`). */
+	agent_id: string,
+	/**  The sub-agent's type, as the agent names it (Claude Code's `general-purpose`, `Explore`). */
+	agent_type: string | null,
+};
 
 /**
  *  A point in time with microsecond precision: microseconds since the Unix epoch.

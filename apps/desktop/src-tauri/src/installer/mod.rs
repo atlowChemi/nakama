@@ -51,7 +51,9 @@
 //! `settings.json` stops every hook) is reported in the status's `reporting`, with a hint to run
 //! `/doctor` (INS-9, [`nakama_core::installer::reporting`]). The status reads the running agents
 //! and the ingest server's last batch ([`Activity`]) each time, and [`spawn_reporting_watch`]
-//! announces it when it changes, so the sidebar and Home follow without a reload.
+//! announces it when it changes, so the sidebar and Home follow without a reload. Without a
+//! running ingest server (no database, or a server that failed after it started), it is not
+//! checked.
 //!
 //! # Not here yet
 //!
@@ -68,6 +70,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use nakama_core::answered::Reminders;
 use nakama_core::ingest::Activity;
 use nakama_core::installer::claude_versions;
 use nakama_core::installer::{
@@ -557,9 +560,12 @@ pub struct Installer {
     processes: Source<Vec<ClaudeProcess>>,
     /// The time: the system clock in the app, a fake one in tests.
     clock: Source<Timestamp>,
-    /// When the ingest server last received a batch; `None` without a server, and then whether
-    /// sessions report is not checked.
+    /// When the ingest server last received a batch; `None` without a server, and then, as once
+    /// the server has stopped, whether sessions report is not checked.
     activity: Option<Activity>,
+    /// Whether permission prompts are reminded, which the ingest server reads (HKH-9): set from
+    /// every status check. `None` without a server.
+    reminders: Option<Reminders>,
     /// Since when every new Claude Code session should report: the app's start, or the last time
     /// Nakama wrote the hooks (a Connect or a launch repair), whichever is later.
     since: Mutex<Timestamp>,
@@ -590,6 +596,7 @@ impl Installer {
             processes: Source::new(Vec::new),
             clock: Source::new(Timestamp::now),
             activity: None,
+            reminders: None,
             since: Mutex::new(Timestamp::now()),
             reported: Mutex::new(ReportingStatus::NOT_CHECKED),
             pending: Mutex::new(None),
@@ -623,10 +630,19 @@ impl Installer {
     }
 
     /// Checks whether Claude Code's sessions report against the ingest server's `activity`
-    /// (Q40). Without it, that is never checked.
+    /// (Q40). Without it, or once the server has stopped, that is not checked.
     #[must_use]
     pub fn with_activity(mut self, activity: Activity) -> Self {
         self.activity = Some(activity);
+        self
+    }
+
+    /// Tells the ingest server, through `reminders`, whether permission prompts are reminded,
+    /// on every status check ([`nakama_core::installer::Health::reminds_permissions`]), so it answers a prompt with no
+    /// reminder only while Nakama's `Notification` hook is installed and runs (HKH-9).
+    #[must_use]
+    pub fn with_reminders(mut self, reminders: Reminders) -> Self {
+        self.reminders = Some(reminders);
         self
     }
 
@@ -812,7 +828,16 @@ impl Installer {
         let installed = integration.detect().installed;
         let now = (self.clock.0)();
         let health = integration.verify();
-        let health = match &self.activity {
+        if let Some(reminders) = &self.reminders {
+            reminders.set(health.reminds_permissions());
+        }
+        // A server that stopped (it failed after it started) hears nothing: every new session
+        // would read as not reporting, so whether they report is not checked.
+        let health = match self
+            .activity
+            .as_ref()
+            .filter(|activity| !activity.stopped())
+        {
             Some(activity) => health.with_reporting(&ReportingInput {
                 now,
                 since: *self.since.lock().unwrap_or_else(PoisonError::into_inner),

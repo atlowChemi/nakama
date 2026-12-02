@@ -85,6 +85,15 @@
 //! like retention's, and reach `on_change` like any batch. Shutdown stops the thread before the
 //! store thread finishes.
 //!
+//! # Answered permissions
+//!
+//! When [`IngestConfig::answer_unreminded`] is set and the app says prompts are reminded
+//! ([`IngestServer::reminders`]), the store thread works out, after each batch it commits, when a
+//! permission prompt with no reminder is due an answer, and [`IngestServer::run`] starts the
+//! answering thread, which wakes then and has the store thread write it ([`crate::answered`],
+//! HKH-9). Those answers are Nakama's own events, like retention's, and reach `on_change` like any
+//! batch. Shutdown stops the thread before the store thread finishes.
+//!
 //! # Shutdown
 //!
 //! When the shutdown future completes, the server removes the socket file so no new producer
@@ -107,7 +116,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -117,6 +126,7 @@ use tokio::task::JoinSet;
 
 use nakama_schema::{SessionKey, Timestamp};
 
+use crate::answered::{self, Reminders};
 use crate::ignore::Ignore;
 use crate::liveness::{self, LivenessConfig};
 use crate::reducer::SessionState;
@@ -161,6 +171,11 @@ pub struct IngestConfig {
     /// Liveness ([`crate::liveness`]): sessions end when their process exits. `None` to watch
     /// nothing.
     pub liveness: Option<LivenessConfig>,
+    /// How long after a permission request its reminder must have come, before a prompt with no
+    /// reminder counts as answered ([`crate::answered`]), or `None` never to answer one. Even
+    /// with a grace, nothing is answered until the app says prompts are reminded
+    /// ([`IngestServer::reminders`]).
+    pub answer_unreminded: Option<Duration>,
 }
 
 impl IngestConfig {
@@ -178,6 +193,7 @@ impl IngestConfig {
             line_progress_timeout: DEFAULT_LINE_PROGRESS_TIMEOUT,
             retention: None,
             liveness: None,
+            answer_unreminded: None,
         }
     }
 
@@ -189,6 +205,7 @@ impl IngestConfig {
         let mut config = Self::new(default_socket_path()?, store::default_path()?);
         config.retention = Some(RetentionConfig::default());
         config.liveness = Some(LivenessConfig::default());
+        config.answer_unreminded = Some(answered::GRACE);
         Some(config)
     }
 }
@@ -239,6 +256,8 @@ impl IngestServer {
                 ignore: None,
                 liveness: config.liveness.clone(),
                 queue: writer::Queue::new(),
+                answer_unreminded: config.answer_unreminded,
+                reminders: Reminders::default(),
             }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
@@ -262,6 +281,14 @@ impl IngestServer {
     #[must_use]
     pub fn activity(&self) -> Activity {
         self.activity.clone()
+    }
+
+    /// Whether permission prompts are reminded, shared with the caller, which sets it from the
+    /// installer's health: Nakama's `Notification` hook is installed and Claude Code runs hooks.
+    /// Off until set. While it is off, no prompt is answered ([`crate::answered`]).
+    #[must_use]
+    pub fn reminders(&self) -> Reminders {
+        self.retention.reminders.clone()
     }
 
     /// Has the store ask `intake` about each event: its session's launching app, and whether the
@@ -312,7 +339,26 @@ impl IngestServer {
     ///
     /// When the listener cannot be registered with the runtime or the store thread cannot be
     /// started. Errors on single connections are logged, never returned.
-    pub async fn run<F>(
+    ///
+    /// Once the future returns, or is dropped, even before it first ran, [`Activity::stopped`]
+    /// says so.
+    pub fn run<F>(
+        self,
+        on_change: F,
+        shutdown: impl Future<Output = ()>,
+    ) -> impl Future<Output = io::Result<IngestStats>>
+    where
+        F: FnMut(Vec<SessionState>) + Send + 'static,
+    {
+        let stopped = StopOnDrop(self.activity.clone());
+        async move {
+            let _stopped = stopped;
+            self.serve(on_change, shutdown).await
+        }
+    }
+
+    /// [`run`](Self::run)'s work.
+    async fn serve<F>(
         self,
         on_change: F,
         shutdown: impl Future<Output = ()>,
@@ -336,8 +382,12 @@ impl IngestServer {
             ..Counters::default()
         });
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let (writer, retention, liveness) =
-            (*retention).start(store, intake, Box::new(on_change), &counters)?;
+        let Started {
+            writer,
+            retention,
+            liveness,
+            answering,
+        } = (*retention).start(store, intake, Box::new(on_change), &counters)?;
         let mut connections = Connections {
             tasks: JoinSet::new(),
             next_id: 0,
@@ -413,6 +463,11 @@ impl IngestServer {
                 .await
                 .map_err(io::Error::other)?;
         }
+        if let Some(answering) = answering {
+            tokio::task::spawn_blocking(move || answering.stop())
+                .await
+                .map_err(io::Error::other)?;
+        }
         // Every connection is done, so the queue is closed once the writer's own handle goes.
         tokio::task::spawn_blocking(move || writer.finish())
             .await
@@ -439,6 +494,10 @@ struct Retention {
     /// The store thread's queue, made at bind so [`IngestServer::seen_writer`] works before
     /// `run`.
     queue: writer::Queue,
+    /// [`IngestConfig::answer_unreminded`].
+    answer_unreminded: Option<Duration>,
+    /// Whether permission prompts are reminded ([`IngestServer::reminders`]).
+    reminders: Reminders,
 }
 
 impl Retention {
@@ -451,11 +510,7 @@ impl Retention {
         intake: Box<dyn Intake + Send>,
         on_change: writer::OnChange,
         counters: &Arc<Counters>,
-    ) -> io::Result<(
-        writer::Writer,
-        Option<retention::RetentionThread>,
-        Option<liveness::LivenessThread>,
-    )> {
+    ) -> io::Result<Started> {
         let Self {
             database_path,
             config,
@@ -464,6 +519,8 @@ impl Retention {
             ignore,
             liveness,
             queue,
+            answer_unreminded,
+            reminders,
         } = self;
         let callbacks = writer::Callbacks {
             on_change,
@@ -483,6 +540,14 @@ impl Retention {
                 (None, None, None)
             }
         };
+        let schedule = answer_unreminded.map(|grace| (grace, answered::schedule()));
+        let answering = schedule
+            .as_ref()
+            .map(|(grace, (send, _))| writer::Answering {
+                grace: *grace,
+                reminders: reminders.clone(),
+                schedule: send.clone(),
+            });
         let writer = writer::spawn(
             store,
             intake,
@@ -490,7 +555,17 @@ impl Retention {
             Arc::clone(counters),
             tracker,
             queue,
+            answering,
         )?;
+        let answering = match schedule {
+            Some((_, (send, due))) => Some(answered::spawn(
+                writer.handle(),
+                send,
+                due,
+                Arc::clone(&clock),
+            )?),
+            None => None,
+        };
         let liveness = match waiter {
             Some(waiter) => Some(liveness::spawn(waiter, writer.handle())?),
             None => None,
@@ -506,8 +581,21 @@ impl Retention {
             )?),
             None => None,
         };
-        Ok((writer, retention, liveness))
+        Ok(Started {
+            writer,
+            retention,
+            liveness,
+            answering,
+        })
     }
+}
+
+/// The threads [`Retention::start`] started: the store thread, and those that write through it.
+struct Started {
+    writer: writer::Writer,
+    retention: Option<retention::RetentionThread>,
+    liveness: Option<liveness::LivenessThread>,
+    answering: Option<answered::AnsweringThread>,
 }
 
 impl fmt::Debug for Retention {
@@ -518,6 +606,8 @@ impl fmt::Debug for Retention {
             .field("on_removed", &self.on_removed.is_some())
             .field("ignore", &self.ignore)
             .field("liveness", &self.liveness)
+            .field("answer_unreminded", &self.answer_unreminded)
+            .field("reminders", &self.reminders)
             .finish_non_exhaustive()
     }
 }
@@ -650,19 +740,39 @@ struct Counters {
     activity: Activity,
 }
 
-/// When an [`IngestServer`] last received a valid batch, in microseconds since the Unix epoch
-/// (0 for never). Touched as the batch arrives, before the store sees it, so a batch of an ignored
-/// session's events counts too: it arrived, even though the store drops it. A cheap handle to
-/// clone and read from any thread.
+/// When an [`IngestServer`] last received a valid batch, and whether it has stopped. Touched as
+/// the batch arrives, before the store sees it, so a batch of an ignored session's events counts
+/// too: it arrived, even though the store drops it. A cheap handle to clone and read from any
+/// thread.
 #[derive(Debug, Clone, Default)]
-pub struct Activity(Arc<AtomicU64>);
+pub struct Activity(Arc<ActivityState>);
+
+#[derive(Debug, Default)]
+struct ActivityState {
+    /// Microseconds since the Unix epoch; 0 for never.
+    last_batch: AtomicU64,
+    stopped: AtomicBool,
+}
 
 impl Activity {
     /// When the last valid batch arrived; `None` before the first.
     #[must_use]
     pub fn last_batch(&self) -> Option<Timestamp> {
-        let micros = self.0.load(Ordering::Relaxed);
+        let micros = self.0.last_batch.load(Ordering::Relaxed);
         (micros > 0).then(|| Timestamp::from_micros(micros))
+    }
+
+    /// Whether the server has stopped: [`IngestServer::run`] returned, on an error or a shutdown,
+    /// or was dropped. No batch arrives after that, so the silence says nothing about whether
+    /// sessions report.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Records that the server stopped. The server records its own; tests record theirs.
+    pub fn stop(&self) {
+        self.0.stopped.store(true, Ordering::Relaxed);
     }
 
     /// Records a batch that arrived now.
@@ -673,7 +783,19 @@ impl Activity {
     /// Records a batch that arrived `at`; an earlier time than the last one recorded is ignored.
     /// The server records its own; tests record theirs.
     pub fn record(&self, at: Timestamp) {
-        self.0.fetch_max(at.as_micros(), Ordering::Relaxed);
+        self.0
+            .last_batch
+            .fetch_max(at.as_micros(), Ordering::Relaxed);
+    }
+}
+
+/// Records on [`Activity`] that the server stopped when dropped: as [`IngestServer::run`] returns,
+/// whatever it returns, or when its future is dropped.
+struct StopOnDrop(Activity);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 

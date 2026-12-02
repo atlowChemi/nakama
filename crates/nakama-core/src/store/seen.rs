@@ -13,7 +13,7 @@ use crate::reducer::{OrderKey, SessionState};
 /// The first [`STATE_FORMAT`] that records when the user saw a session. A database written in an
 /// older one never tracked it: its sessions count as seen when it is rebuilt, so upgrading does
 /// not mark every finished session Unread at once.
-pub(super) const SEEN_SINCE_FORMAT: i64 = 9;
+pub(super) const SEEN_SINCE_FORMAT: i64 = 11;
 
 const _: () = assert!(SEEN_SINCE_FORMAT <= STATE_FORMAT);
 

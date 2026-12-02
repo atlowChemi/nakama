@@ -17,7 +17,9 @@
 //! - per tool call, its newest `tool.started`, `tool.finished` and `attention.resolved`, the
 //!   sub-agent that made it and what ties a request that cannot name it to it, plus the same for
 //!   events with no `tool_use_id`;
-//! - per sub-agent, its newest tool event and its newest stop;
+//! - per sub-agent, its newest tool event and its newest stop, and for the running sub-agents its
+//!   newest start and type, plus the newest background list a `turn.finished` carried
+//!   ([`SessionState::running_subagents`], HKH-6);
 //! - every `attention.requested` that nothing has settled for good, and the newest
 //!   `tool.started`, with its details;
 //! - each fact (title, working directory, plan, previews, …), which keeps the value from the
@@ -70,6 +72,7 @@
 //! | `tool.started`, `tool.finished` | Working; closes an older wait of the same call             |
 //! | `attention.requested`           | Needs you, recording kind, details and since (FR-13)       |
 //! | `attention.resolved`            | closes an older wait of the same call or MCP dialog        |
+//! | `attention.resolved` (`no_reminder`) | the same, unless a reminder joined the wait (HKH-9)   |
 //! | `turn.finished`                 | Idle, unless an end-of-turn question or a sub-agent waits  |
 //! | `turn.failed`                   | Idle with an error marker (FR-11)                          |
 //! | `session.started`               | Idle (a new or resumed process)                            |
@@ -83,7 +86,9 @@
 //! it (Claude Code's `PermissionRequest` names no call, so it is tied to its `tool.started` by
 //! prompt, agent, tool and input digest, in either arrival order; its `Notification` 6 s later
 //! is a reminder that joins it). A main-agent wait closes on a new prompt or turn end, a
-//! sub-agent's only on its own call's events or its stop. The rules are in `state/attention.rs`;
+//! sub-agent's only on its own call's events or its stop. Claude Code reports no answer to a
+//! permission prompt, so the backend writes one when no reminder came within the grace
+//! ([`crate::answered`]); it closes the wait only while no reminder joined it. The rules are in `state/attention.rs`;
 //! [`SessionState::attention`] is the wait the session has waited on longest.
 //!
 //! # Unread (FR-18b, spec questions Q29 and Q52)
@@ -103,8 +108,9 @@ mod tests;
 
 pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
-    ASK_USER_QUESTION, Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink, RunningTool,
-    SessionBase, SessionFacts, SessionState, StartedSession, Status, Subagent, TurnError,
+    ASK_USER_QUESTION, Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink,
+    RunningSubagent, RunningTool, SessionBase, SessionFacts, SessionState, StartedSession, Status,
+    Subagents, TurnError, UnremindedPermission,
 };
 
 /// The `session.ended` reason of a stale end, which the backend writes for a session that went

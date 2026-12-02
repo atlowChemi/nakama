@@ -198,6 +198,53 @@ fn a_late_tool_started_re_keys_the_attention_to_its_call() {
 }
 
 #[test]
+fn a_request_whose_call_was_lost_never_ties_to_a_much_later_call() {
+    // #208: the request's own `PreToolUse` was lost and its call ended unseen; a later call with
+    // the same input is another call. Tied to it, the session would show Needs you for it,
+    // dated from the old request.
+    const S: u64 = 1_000_000;
+    let events = [
+        at(10 * S, prompt()),
+        at(30 * S, asks(None, DIGEST)),
+        at(40 * S, finished("a", None)),
+        at(50 * S, started("b", None, DIGEST)),
+    ];
+    in_every_order("much later", &events, Status::Working, &[]);
+
+    // A `PreToolUse` stamped after its request, within the look-ahead, is still its call.
+    let late = [
+        at(10 * S, prompt()),
+        at(30 * S, asks(None, DIGEST)),
+        at(34 * S, started("b", None, DIGEST)),
+    ];
+    in_every_order(
+        "late",
+        &late,
+        Status::NeedsYou,
+        &[wait(Some("b"), None, 30 * S)],
+    );
+
+    // Just past the look-ahead, it is not.
+    let past = [
+        at(10 * S, prompt()),
+        at(30 * S, asks(None, DIGEST)),
+        at(35 * S + 1, started("b", None, DIGEST)),
+    ];
+    in_every_order("past", &past, Status::Working, &[]);
+    let edge = [
+        at(10 * S, prompt()),
+        at(30 * S, asks(None, DIGEST)),
+        at(35 * S, started("b", None, DIGEST)),
+    ];
+    in_every_order(
+        "edge",
+        &edge,
+        Status::NeedsYou,
+        &[wait(Some("b"), None, 30 * S)],
+    );
+}
+
+#[test]
 fn both_hooks_for_one_prompt_give_one_attention() {
     let events = [
         at(20, prompt()),
@@ -682,6 +729,71 @@ fn a_foreground_sub_agents_wait_closes_at_the_next_prompt() {
         Status::NeedsYou,
         &[wait(Some("s"), Some(AGENT), 30)],
     );
+}
+
+/// The main agent's `Agent` call `agent` answering `async_launched`: its sub-agent runs in the
+/// background.
+fn launched_in_background(agent: &str) -> EventBody {
+    EventBody::ToolFinished(ToolFinished {
+        tool_use_id: Some("launch".to_owned()),
+        tool_name: "Agent".to_owned(),
+        background_agent: Some(agent.to_owned()),
+        ..ToolFinished::default()
+    })
+}
+
+#[test]
+fn a_prompt_typed_mid_turn_never_closes_a_background_sub_agents_wait() {
+    // #208: a background sub-agent asks before the main turn's `Stop`, and the user types a
+    // prompt while that turn runs, which fires `UserPromptSubmit` too (HKH-P1b).
+    let events = [
+        at(10, prompt()),
+        at(12, started("launch", None, OTHER_DIGEST)),
+        at(13, launched_in_background(AGENT)),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(50, prompt()),
+    ];
+    in_every_order(
+        "launched in the background",
+        &events,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 30)],
+    );
+
+    // Known only from a later turn end that lists it.
+    let listed = [
+        at(10, prompt()),
+        at(20, started("s", Some(AGENT), DIGEST)),
+        at(30, asks(Some(AGENT), DIGEST)),
+        at(50, prompt()),
+        at(
+            60,
+            EventBody::TurnFinished(nakama_schema::TurnFinished {
+                background_subagents: Some(vec![nakama_schema::BackgroundSubagent {
+                    agent_id: AGENT.to_owned(),
+                    agent_type: None,
+                }]),
+                ..nakama_schema::TurnFinished::default()
+            }),
+        ),
+    ];
+    in_every_order(
+        "listed",
+        &listed,
+        Status::NeedsYou,
+        &[wait(Some("s"), Some(AGENT), 30)],
+    );
+
+    // Another sub-agent launched in the background does not make this one background.
+    let mut other = events.to_vec();
+    other[2] = at(13, launched_in_background("agent-2"));
+    in_every_order("another one", &other, Status::Working, &[]);
+
+    // Its own events still close it.
+    let mut answered = events.to_vec();
+    answered.push(at(60, finished("s", Some(AGENT))));
+    in_every_order("answered", &answered, Status::Working, &[]);
 }
 
 #[test]

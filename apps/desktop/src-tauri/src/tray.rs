@@ -450,6 +450,7 @@ mod tests {
             attention: None,
             attentions: Vec::new(),
             plan: None,
+            subagents: Vec::new(),
             error: None,
             end_reason: None,
             last_prompt_preview: None,

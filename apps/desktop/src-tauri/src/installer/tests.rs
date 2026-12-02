@@ -1332,6 +1332,24 @@ mod reporting {
     }
 
     #[test]
+    fn each_status_check_tells_ingest_whether_prompts_are_reminded() {
+        // HKH-9: the server answers a prompt with no reminder only while this is on.
+        let home = Home::new();
+        let world = World::new();
+        let reminders = nakama_core::answered::Reminders::default();
+        let installer = world.installer(&home).with_reminders(reminders.clone());
+        let _ = installer.status();
+        assert!(!reminders.on(), "not connected");
+        let review = installer.preview(ReviewAction::Connect).unwrap();
+        assert!(matches!(
+            installer.confirm(&review.id).unwrap(),
+            ConfirmOutcome::Applied { .. }
+        ));
+        let _ = installer.status();
+        assert!(reminders.on(), "connected");
+    }
+
+    #[test]
     fn a_session_that_reported_is_reporting() {
         let home = Home::new();
         let world = World::new();
@@ -1467,6 +1485,33 @@ mod reporting {
             installer.status().reporting.state,
             ReportingState::NotChecked
         );
+    }
+
+    /// A server that started and then failed hears nothing more: that is not every new session
+    /// failing to report, so it is not checked from then on, and the watch says so once.
+    #[test]
+    fn a_stopped_ingest_server_is_not_checked() {
+        let home = Home::new();
+        let world = World::new();
+        let installer = connected(&world, &home);
+        world.wait(1);
+        world.start(ClaudeKind::Terminal);
+        world.wait(5);
+        assert_eq!(
+            installer.reporting_changed().map(|s| s.reporting.state),
+            Some(ReportingState::NotReporting)
+        );
+        world.activity.stop();
+        assert_eq!(
+            installer.reporting_changed().map(|s| s.reporting.state),
+            Some(ReportingState::NotChecked)
+        );
+        world.start(ClaudeKind::Desktop);
+        world.wait(30);
+        let status = installer.status();
+        assert_eq!(status.state, ConnectionState::Connected);
+        assert_eq!(status.reporting.state, ReportingState::NotChecked);
+        assert!(installer.reporting_changed().is_none());
     }
 
     #[test]

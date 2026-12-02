@@ -233,6 +233,13 @@ function leave(): void {
   font-size: var(--text-xs);
 }
 
+/* Q31: drawn 30 px tall to fit the file row, with a 44 px hit area. Like `.btn::before`, it sits
+   on the padding box, inside the 1 px border, and reaches past it above and below: 28 + 2 * 8 =
+   44. That stays inside the file row's 8 px padding, so it never reaches the next file. */
+.dialog-toggle::before {
+  inset: -8px 0;
+}
+
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

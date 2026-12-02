@@ -41,6 +41,7 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     attention: null,
     attentions: [],
     plan: null,
+    subagents: [],
     error: null,
     end_reason: null,
     last_prompt_preview: null,

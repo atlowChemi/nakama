@@ -26,6 +26,7 @@ fn finished_turn() -> [Vec<u8>; 2] {
     let mut finished = event("s1", "e2", 2_000);
     finished.body = EventBody::TurnFinished(TurnFinished {
         last_message_preview: Some("Done.".to_owned()),
+        ..TurnFinished::default()
     });
     [line(event("s1", "e1", 1_000)), line(finished)]
 }

@@ -311,7 +311,8 @@ pub trait Target {
 
     /// Checks a file change a repair planned, before anything is written: a repair may change only
     /// what is Nakama's in this target's files (PRD 05 FR-2, FR-6). Called for every change this
-    /// target contributed to, with the file as the plan read it. The default accepts it.
+    /// target contributed to, with the file as the plan read it, and the target's marker before
+    /// the plan (`old`) and as the plan would store it (`new`). The default accepts it.
     ///
     /// A target that shares a file with another (the status line target in `settings.json`, PRD
     /// 10) must leave the other target's part alone here, or compare only its own.
@@ -320,8 +321,13 @@ pub trait Target {
     ///
     /// [`InstallError::Unexpected`] when the change touches something that is not Nakama's: the
     /// whole repair is refused and nothing is written.
-    fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
-        let _ = change;
+    fn check_repair(
+        &self,
+        change: &FileChange,
+        old: &TargetMarker,
+        new: &TargetMarker,
+    ) -> Result<(), InstallError> {
+        let _ = (change, old, new);
         Ok(())
     }
 }

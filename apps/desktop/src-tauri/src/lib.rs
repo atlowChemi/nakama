@@ -8,6 +8,7 @@ mod installer;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
+mod pins;
 mod sessions;
 mod tray;
 mod window;
@@ -28,6 +29,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sessions::mark_session_read,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
+            pins::list_pinned_projects,
+            pins::pin_project,
+            pins::unpin_project,
             installer::installer_status,
             installer::installer_preview,
             installer::installer_confirm::<tauri::Wry>,
@@ -81,10 +85,13 @@ pub fn run() {
     // When the last batch arrived, for the installer's "not reporting" check (INS-9). Only for a
     // server that runs (it starts below only with a database): without one, nothing can arrive,
     // so whether sessions report is not checked.
-    let activity = server
+    // Also whether permission prompts are reminded, which the installer sets from each status
+    // check: the server answers a prompt with no reminder only then (HKH-9).
+    let (activity, reminders) = server
         .as_ref()
         .filter(|_| database_path.is_some())
-        .map(nakama_core::ingest::IngestServer::activity);
+        .map(|server| (server.activity(), server.reminders()))
+        .unzip();
 
     let builder = specta_builder();
     let app = tauri::Builder::default()
@@ -93,13 +100,16 @@ pub fn run() {
             // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
             let installer = installer::Installer::from_env()
-                .map(|installer| match activity {
-                    Some(activity) => installer.with_activity(activity),
-                    None => installer,
+                .map(|installer| match (activity, reminders) {
+                    (Some(activity), Some(reminders)) => {
+                        installer.with_activity(activity).with_reminders(reminders)
+                    }
+                    _ => installer,
                 })
                 .map(std::sync::Arc::new);
             // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
-            if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected)
+            if let Err(error) =
+                tray::install(app.handle(), installer::ConnectionState::NotConnected)
             {
                 tracing::warn!(%error, "could not add the menu bar item");
             }
@@ -118,45 +128,7 @@ pub fn run() {
             }
             app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {
-                // The server has opened the database and brought it up to date.
-                // Resolves project folders (git repositories and worktrees) on threads of their own,
-                // for the commands and the change events alike, and keeps their answers next to
-                // the database (opened on first use, on those threads), so a folder deleted since
-                // keeps its card.
-                let memory = std::sync::Arc::new(nakama_core::store::FolderMemory::at(
-                    database_path.with_file_name(nakama_core::store::FOLDERS_FILE),
-                ));
-                let worktrees = std::sync::Arc::new(
-                    nakama_core::worktree::Worktrees::start_remembering(std::sync::Arc::clone(
-                        &memory,
-                    )),
-                );
-                // Where Desktop sessions were placed, read once here (one small table).
-                let places = sessions::Places::remembering(worktrees, memory);
-                let reader =
-                    sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places))
-                        .with_ignore(ignore);
-                let handle = app.handle().clone();
-                let removed_handle = app.handle().clone();
-                let (on_change, on_removed) = sessions::changes(
-                    &reader,
-                    move |changed: sessions::SessionsChanged| {
-                        if let Err(error) = changed.emit(&handle) {
-                            tracing::warn!(%error, "could not send sessions_changed to the webview");
-                        }
-                        tray::sessions_changed(&handle, &changed);
-                    },
-                    move |removed: sessions::SessionsRemoved| {
-                        if let Err(error) = removed.emit(&removed_handle) {
-                            tracing::warn!(%error, "could not send sessions_removed to the webview");
-                        }
-                        tray::sessions_removed(&removed_handle, &removed.sessions);
-                    },
-                );
-                tray::count_from(app.handle(), reader.clone());
-                app.manage(reader);
-                app.manage(sessions::SeenSessions::new(server.seen_writer()));
-                app.manage(ingest::start(server, on_change, on_removed));
+                start_sessions(app, server, &database_path, ignore);
             } else {
                 app.manage(sessions::SessionReader::unavailable());
                 app.manage(sessions::SeenSessions::unavailable());
@@ -176,6 +148,53 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     app.run(on_run_event);
+}
+
+/// Starts the sessions bridge on a bound ingest server whose database is at `database_path`: the
+/// reader the commands use, the change events, the menu bar count, where sessions are marked read,
+/// and the server itself.
+fn start_sessions(
+    app: &tauri::App,
+    server: nakama_core::ingest::IngestServer,
+    database_path: &std::path::Path,
+    ignore: std::sync::Arc<nakama_core::ignore::Ignore>,
+) {
+    // The server has opened the database and brought it up to date.
+    // Resolves project folders (git repositories and worktrees) on threads of their own,
+    // for the commands and the change events alike, and keeps their answers next to
+    // the database (opened on first use, on those threads), so a folder deleted since
+    // keeps its card.
+    let memory = std::sync::Arc::new(nakama_core::store::FolderMemory::at(
+        database_path.with_file_name(nakama_core::store::FOLDERS_FILE),
+    ));
+    let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::start_remembering(
+        std::sync::Arc::clone(&memory),
+    ));
+    // Where Desktop sessions were placed, read once here (one small table).
+    let places = sessions::Places::remembering(worktrees, memory);
+    let reader = sessions::SessionReader::open_with(database_path, std::sync::Arc::new(places))
+        .with_ignore(ignore);
+    let handle = app.handle().clone();
+    let removed_handle = app.handle().clone();
+    let (on_change, on_removed) = sessions::changes(
+        &reader,
+        move |changed: sessions::SessionsChanged| {
+            if let Err(error) = changed.emit(&handle) {
+                tracing::warn!(%error, "could not send sessions_changed to the webview");
+            }
+            tray::sessions_changed(&handle, &changed);
+        },
+        move |removed: sessions::SessionsRemoved| {
+            if let Err(error) = removed.emit(&removed_handle) {
+                tracing::warn!(%error, "could not send sessions_removed to the webview");
+            }
+            tray::sessions_removed(&removed_handle, &removed.sessions);
+        },
+    );
+    tray::count_from(app.handle(), reader.clone());
+    app.manage(reader);
+    app.manage(sessions::SeenSessions::new(server.seen_writer()));
+    app.manage(ingest::start(server, on_change, on_removed));
 }
 
 /// What the app does on its run loop's events.

@@ -15,6 +15,7 @@ use crate::reducer::{SessionState, Status, reduce};
 fn finished_with(message: Option<&str>) -> EventBody {
     EventBody::TurnFinished(TurnFinished {
         last_message_preview: message.map(str::to_owned),
+        ..TurnFinished::default()
     })
 }
 

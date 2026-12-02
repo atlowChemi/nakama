@@ -212,6 +212,10 @@ pub struct SessionIds {
     sentences: Vec<String>,
     /// More sentences than [`SessionIds::MAX`]: too many to be one start.
     overflow: bool,
+    /// Not Desktop's: the `agentId` of a response object that says its sub-agent runs in the
+    /// background (`isAsync: true` or `status: "async_launched"`), as Claude Code's `Agent`
+    /// call answers (HKH-P1b). Read only from the top-level object.
+    background_agent: Option<String>,
 }
 
 impl SessionIds {
@@ -230,6 +234,12 @@ impl SessionIds {
             .filter_map(|sentence| started_id(sentence, title));
         let id = ids.next()?;
         ids.all(|other| other == id).then(|| id.to_owned())
+    }
+
+    /// The sub-agent a response says it started in the background, if one does
+    /// ([`SessionIds::background_agent`]).
+    pub fn background_agent(&self) -> Option<&str> {
+        self.background_agent.as_deref()
     }
 
     fn add_from(&mut self, text: &str) {
@@ -352,10 +362,17 @@ impl<'de> Visitor<'de> for Response<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let mut ids = SessionIds::default();
         let mut is_error = false;
+        let mut agent_id = None;
+        let mut is_async = false;
         while let Some(key) = map.next_key::<Key>()? {
             match key {
                 Key::Content => map.next_value_seed(BlocksSeed(&mut ids))?,
                 Key::IsError => is_error |= map.next_value_seed(FlagSeed)?,
+                Key::AgentId => agent_id = map.next_value_seed(TextSeed)?,
+                Key::IsAsync => is_async |= map.next_value_seed(FlagSeed)?,
+                Key::Status => {
+                    is_async |= map.next_value_seed(TextSeed)?.as_deref() == Some(ASYNC_LAUNCHED);
+                }
                 Key::Other => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -363,6 +380,9 @@ impl<'de> Visitor<'de> for Response<'_> {
         }
         if !is_error {
             self.0.merge(ids);
+            if is_async {
+                self.0.background_agent = agent_id;
+            }
         }
         Ok(())
     }
@@ -427,6 +447,20 @@ impl<'de> de::DeserializeSeed<'de> for FlagSeed {
         Ok(lenient::flag(deserializer)?.unwrap_or(false))
     }
 }
+
+/// Text, in full; any other value reads as `None`.
+struct TextSeed;
+
+impl<'de> de::DeserializeSeed<'de> for TextSeed {
+    type Value = Option<String>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        lenient::text(deserializer)
+    }
+}
+
+/// The `status` of an `Agent` call that started its sub-agent in the background (HKH-P1b).
+const ASYNC_LAUNCHED: &str = "async_launched";
 
 struct BlocksSeed<'a>(&'a mut SessionIds);
 
@@ -517,11 +551,15 @@ impl<'de> Visitor<'de> for TextIds<'_> {
     }
 }
 
-/// The keys of a response object: only `content` and the error flag are read.
+/// The keys of a response object: only `content` and the error flag are read, and an `Agent`
+/// call's sub-agent id and whether it runs in the background.
 #[derive(Debug, PartialEq, Eq)]
 enum Key {
     Content,
     IsError,
+    AgentId,
+    IsAsync,
+    Status,
     Other,
 }
 
@@ -539,6 +577,9 @@ impl<'de> Deserialize<'de> for Key {
                 Ok(match value {
                     "content" => Key::Content,
                     "isError" | "is_error" => Key::IsError,
+                    "agentId" => Key::AgentId,
+                    "isAsync" => Key::IsAsync,
+                    "status" => Key::Status,
                     _ => Key::Other,
                 })
             }
@@ -571,6 +612,37 @@ mod tests {
     /// Desktop's sentence for a proposal.
     fn proposed(title: &str) -> String {
         format!("Proposed \"{title}\" (task_id: task_00000001). The user sees a card to start it.")
+    }
+
+    fn background_agent(json: &str) -> Option<String> {
+        serde_json::from_str::<SessionIds>(json)
+            .expect("any JSON value reads")
+            .background_agent()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn reads_the_sub_agent_an_agent_call_started_in_the_background() {
+        // HKH-P1b: `Agent`'s `PostToolUse` answers at once for a background sub-agent.
+        for json in [
+            r#"{"isAsync": true, "status": "async_launched", "agentId": "a1", "prompt": "x"}"#,
+            r#"{"agentId": "a1", "status": "async_launched"}"#,
+            r#"{"agentId": "a1", "isAsync": true}"#,
+        ] {
+            assert_eq!(background_agent(json).as_deref(), Some("a1"), "{json}");
+        }
+        // A foreground sub-agent's response, an error, and anything not an object name none.
+        for json in [
+            r#"{"agentId": "a1", "status": "completed", "content": []}"#,
+            r#"{"agentId": "a1", "isAsync": false}"#,
+            r#"{"agentId": "a1", "isAsync": true, "isError": true}"#,
+            r#"{"status": "async_launched"}"#,
+            r#"{"agentId": 7, "isAsync": true}"#,
+            r#"[{"agentId": "a1", "isAsync": true}]"#,
+            r#""agentId""#,
+        ] {
+            assert_eq!(background_agent(json), None, "{json}");
+        }
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! bounded vacuum, ingest running alongside a pass, and the server's schedule. Every database is
 //! in a temporary directory.
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nakama_schema::{
     AttentionRequested, ChildSession, EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded,
@@ -671,74 +672,115 @@ fn a_pass_stops_between_batches_when_asked() {
     assert_eq!(report.deleted_events, 20);
 }
 
-/// Ingest commits one event at a time on its own connection, a few thousand a second, while a
-/// pass deletes a large backlog on another: no commit waits long, and the pass gets through.
+/// The writer waits at most one batch, however loaded the machine is (issue #199 replaced a
+/// wall-clock version of this test). Checked at every point where a pass yields to ingest (its
+/// `stop` check, before each batch and vacuum step), without timing anything:
+///
+/// - the write lock is free there, so no transaction spans two batches;
+/// - an ingest append on another connection commits there;
+/// - the backlog shrank by at most one batch since the last yield.
+///
+/// A pass that held one transaction for the whole pass, or deleted without a bound, fails.
 #[test]
 fn a_pass_never_blocks_ingest_for_long() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("nakama.db");
-    {
-        let mut store = Store::open(&path).unwrap();
-        for chunk in 0..40_u64 {
-            let events: Vec<_> = (0..1000_u64)
-                .map(|n| {
-                    let at = DAY_US + chunk * 1000 + n;
-                    let session = format!("old-{}", n % 50);
-                    prompt(&session, &format!("old-{chunk}-{n}"), at, Some(PID))
-                })
-                .collect();
-            store.append_all(&events).unwrap();
-        }
-    }
-
-    let pass_path = path.clone();
-    let pass = std::thread::spawn(move || {
-        let mut store = Store::open(&pass_path).unwrap();
-        let mut writer = Store::open(&pass_path).unwrap();
-        let config = RetentionConfig {
-            pause: Duration::from_millis(1),
-            ..RetentionConfig::default()
-        };
-        let started = Instant::now();
-        let report = run_pass(&mut store, &mut writer, &config, now(), &watchable, &|| {
-            false
+    let mut db = Db::new();
+    // A backlog by age, across 50 sessions, stored in bulk.
+    let aged: Vec<_> = (0..10_000_u64)
+        .map(|n| {
+            prompt(
+                &format!("old-{}", n % 50),
+                &format!("old-{n}"),
+                DAY_US + n,
+                Some(PID),
+            )
         })
-        .unwrap();
-        (report, started.elapsed())
-    });
-
-    let mut ingest = Store::open(&path).unwrap();
-    let mut waits = Vec::new();
-    let mut appended = 0_u64;
-    while !pass.is_finished() || appended < 50 {
-        let event = prompt("live", &format!("live-{appended}"), NOW + appended, Some(2));
-        let start = Instant::now();
-        ingest.append(&event).unwrap();
-        waits.push(start.elapsed());
-        appended += 1;
-        // A busy producer, not one that holds the lock back to back.
-        std::thread::sleep(Duration::from_micros(200));
+        .collect();
+    db.append_at(DAY_US + 10_000, &aged);
+    // Ended sessions with more events than a batch each, deleted with their session.
+    let mut gone = Vec::new();
+    for s in 0..3 {
+        let id = format!("gone-{s}");
+        gone.push(started(
+            &id,
+            &format!("{id}-a"),
+            NOW - 9 * DAY_US,
+            Some(PID),
+        ));
+        gone.extend(
+            (1..=1200).map(|n| prompt(&id, &format!("{id}-{n}"), NOW - 9 * DAY_US + n, Some(PID))),
+        );
+        gone.push(ended(&id, &format!("{id}-z"), NOW - 8 * DAY_US));
     }
-    let (report, took) = pass.join().unwrap();
+    db.append_at(NOW - 8 * DAY_US, &gone);
+    let total = aged.len() + gone.len();
 
-    assert_eq!(report.deleted_events, 40_000);
-    assert_eq!(
-        ingest.events(&key("live")).unwrap().len(),
-        usize::try_from(appended).unwrap()
-    );
-    // Measured against the pass itself, so a loaded machine slows both: a pass that held the
-    // lock throughout would make an append wait about as long as the pass.
-    waits.sort();
-    let slowest = waits[waits.len() - 1];
-    let p99 = waits[waits.len() * 99 / 100];
+    let config = config();
+    let batch = config.batch;
+    let reader = Connection::open(&db.path).unwrap();
+    let backlog = || -> usize {
+        let count: i64 = reader
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE session_id <> 'live'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        usize::try_from(count).unwrap()
+    };
+    assert_eq!(backlog(), total);
+    // Fails at once, rather than after a busy timeout, while another connection writes.
+    let probe = Connection::open(&db.path).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    let ingest = RefCell::new(Store::open(&db.path).unwrap());
+    let left = Cell::new(total);
+    let largest = Cell::new(0);
+    let yields = Cell::new(0_u64);
+    let shrank = |now: usize| {
+        let deleted = left.get().checked_sub(now).unwrap();
+        assert!(
+            deleted <= batch,
+            "one step deleted {deleted} events, more than a batch of {batch}"
+        );
+        largest.set(largest.get().max(deleted));
+        left.set(now);
+    };
+    let stop = || {
+        if let Err(error) = probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK;") {
+            panic!("the pass held the write lock between batches: {error}");
+        }
+        let n = yields.get();
+        ingest
+            .borrow_mut()
+            .append(&prompt("live", &format!("live-{n}"), NOW + n, Some(2)))
+            .unwrap();
+        yields.set(n + 1);
+        shrank(backlog());
+        false
+    };
+
+    let report = run_pass(
+        &mut db.pass,
+        &mut db.writer,
+        &config,
+        now(),
+        &watchable,
+        &stop,
+    )
+    .unwrap();
+    // The last batch, after the last yield.
+    shrank(backlog());
+
+    assert_eq!(report.deleted_events, total);
+    assert_eq!(report.deleted_sessions.len(), 3);
+    assert_eq!(left.get(), 0);
+    // Full batches, so the bound was reached, and ingest got in before each.
+    assert_eq!(largest.get(), batch);
+    let yields = usize::try_from(yields.get()).unwrap();
     assert!(
-        slowest < took / 2 || slowest < Duration::from_millis(100),
-        "an append waited {slowest:?} during a {took:?} pass"
+        yields >= total / batch,
+        "{yields} yields for {total} events"
     );
-    assert!(
-        p99 < Duration::from_millis(250),
-        "1% of appends waited {p99:?} or more during a {took:?} pass"
-    );
+    assert_eq!(ingest.borrow().events(&key("live")).unwrap().len(), yields);
 }
 
 #[test]

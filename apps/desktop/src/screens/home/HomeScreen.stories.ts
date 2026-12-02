@@ -160,6 +160,39 @@ export const Narrow: Story = {
   },
 };
 
+/**
+ * Pinned projects (HOM-6): beta and an idle folder with no session left come first, in pin order;
+ * pinning gamma from its button moves it after them.
+ */
+export const Pinned: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      sessions: liveSessions(fixture(), NOW_MS),
+      pins: [`${HOME}/work/beta`, `${HOME}/work/quiet`],
+    }),
+  play: async ({ canvasElement }) => {
+    const names = () =>
+      cards(canvasElement).map(
+        (card) => card.querySelector('[data-test="project-name"]')?.textContent ?? '',
+      );
+    await waitFor(
+      () => expect(names()).toEqual(['beta', 'quiet', 'alpha', 'gamma', 'No project folder']),
+      {
+        timeout: LOAD_MARGIN_MS,
+      },
+    );
+    const gamma = cards(canvasElement)[3]?.querySelector<HTMLElement>('[data-test="pin-button"]');
+    gamma?.click();
+    await waitFor(
+      () => expect(names()).toEqual(['beta', 'quiet', 'gamma', 'alpha', 'No project folder']),
+      {
+        timeout: LOAD_MARGIN_MS,
+      },
+    );
+    await expectMasonrySettled(canvasElement, 'after pinning');
+  },
+};
+
 /** After Connect: a notice to dismiss. */
 export const WithNotice: Story = {
   args: { notice: 'Claude Code is connected.' },

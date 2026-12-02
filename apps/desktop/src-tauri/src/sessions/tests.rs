@@ -68,6 +68,7 @@ fn scripted(index: usize) -> SessionEvent {
         }),
         _ => EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some(format!("done {index}")),
+            ..TurnFinished::default()
         }),
     };
     SessionEvent {
@@ -446,7 +447,8 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 24, "{fields:?}");
+    assert_eq!(fields.len(), 25, "{fields:?}");
+    assert_eq!(json["subagents"], serde_json::json!([]));
     // Needs you: never Unread (FR-18b), and no message yet.
     assert_eq!(json["unread"], false);
     assert!(json["last_message_at"].is_null());
@@ -2567,6 +2569,7 @@ fn marking_a_session_read_reaches_the_ui() {
             index,
             EventBody::TurnFinished(TurnFinished {
                 last_message_preview: Some("Done.".to_owned()),
+                ..TurnFinished::default()
             }),
         )
     };

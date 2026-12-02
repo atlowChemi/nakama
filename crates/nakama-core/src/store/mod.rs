@@ -47,6 +47,7 @@ mod folders;
 mod intake;
 mod links;
 mod migrations;
+mod pins;
 mod prune;
 mod seen;
 
@@ -56,6 +57,7 @@ mod tests;
 pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use intake::{Intake, NoIntake};
 pub use migrations::latest_version;
+pub use pins::PinnedProject;
 pub use prune::VacuumStep;
 
 /// The SQL that limits retention to the sources this build knows, for a test that checks it
@@ -100,9 +102,14 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 7: attention as a set of open waits, tied to their calls (HKH-3): the kept requests, each
 ///   call's sub-agent and signature, sub-agents' marks and MCP dialogs.
 /// - 8: the `plan_changes` fact (HKH-4).
-/// - 9: when the agent last posted a message and when the user last saw the session (ING-8,
-///   PRD 03 FR-18b). A rebuild from an older format counts every session as seen then.
-pub const STATE_FORMAT: i64 = 9;
+/// - 9: the `subagents` fact as each sub-agent's start and stop and the newest background list
+///   (HKH-6).
+/// - 10: each call's `answered` (HKH-9) and sub-agents' `background` mark; requests tied to a
+///   later call only within the look-ahead.
+/// - 11: when the agent last posted a message, the newest event that answered one, and when the
+///   user last saw the session (ING-8, PRD 03 FR-18b). A rebuild from an older format counts every
+///   session as seen then.
+pub const STATE_FORMAT: i64 = 11;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -664,6 +671,9 @@ pub enum StoreError {
         /// The newest version this build knows.
         supported: u32,
     },
+    /// A project to pin is not an absolute folder path of a sane length (`pins::project_key`);
+    /// the value as given.
+    InvalidProject(String),
 }
 
 impl fmt::Display for StoreError {
@@ -677,6 +687,9 @@ impl fmt::Display for StoreError {
                 f,
                 "the database is version {found}, newer than this build supports ({supported})"
             ),
+            Self::InvalidProject(project) => {
+                write!(f, "not a project folder: {}", project.escape_debug())
+            }
         }
     }
 }
@@ -687,7 +700,7 @@ impl std::error::Error for StoreError {
             Self::Sqlite(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Io(error) => Some(error),
-            Self::JournalMode(_) | Self::NewerDatabase { .. } => None,
+            Self::JournalMode(_) | Self::NewerDatabase { .. } | Self::InvalidProject(_) => None,
         }
     }
 }

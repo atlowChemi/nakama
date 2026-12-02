@@ -41,6 +41,7 @@ function summary(
     attention: null,
     attentions: [],
     plan: null,
+    subagents: [],
     error: null,
     last_prompt_preview: null,
     last_message_preview: null,

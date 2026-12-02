@@ -69,6 +69,7 @@ fn finished(id: &str, micros: u64) -> SessionEvent {
         micros,
         EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some("Done.".to_owned()),
+            ..TurnFinished::default()
         }),
     )
 }
@@ -306,7 +307,7 @@ fn fixture_day_ends_in_the_expected_states() {
         beta.attention()
             .is_some_and(|attention| attention.is_end_of_turn())
     );
-    assert_eq!(beta.facts().running_subagents().count(), 0);
+    assert_eq!(beta.running_subagents().len(), 0);
     assert_eq!(
         beta.facts().project_dir.get().map(String::as_str),
         Some("/work/beta")
@@ -1849,4 +1850,157 @@ fn sessions_from_before_unread_count_as_seen_at_upgrade() {
     drop(conn);
     store.rebuild().expect("rebuild");
     assert_eq!(store.sessions().expect("sessions"), before);
+}
+
+/// Databases written by the formats just before unread state (9 and 10: sub-agents and answered
+/// prompts) have sessions with no seen time and no message marks. Opened by this build, they are
+/// rebuilt, and every session counts as seen at open: a finished turn from before the upgrade is
+/// not Unread, a trimmed one included, while a message after it is.
+#[test]
+fn a_format_10_database_counts_every_session_as_seen() {
+    const _: () = assert!(seen::SEEN_SINCE_FORMAT == 11 && STATE_FORMAT == 11);
+    for format in [9, 10] {
+        let (_dir, path) = temp_db();
+        let mut store = Store::open(&path).expect("open");
+        store
+            .append_all(&[prompt("e1", 1_000), finished("e2", 2_000)])
+            .expect("append");
+        let mut trimmed = finished("t2", 2_000);
+        trimmed.session = key("trimmed");
+        let mut asked = prompt("t1", 1_000);
+        asked.session = key("trimmed");
+        store.append_all(&[asked, trimmed]).expect("append");
+        drop(store);
+
+        // As that format wrote them: no unread state at all, and the trimmed session's events gone.
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch(&format!(
+            "UPDATE meta SET value = {format} WHERE key = 'state_format';
+             UPDATE sessions SET state = json_remove(state, '$.seen', '$.marks.message',
+                                                     '$.marks.answered');
+             DELETE FROM events WHERE session_id = 'trimmed';
+             UPDATE sessions SET events_trimmed = 1 WHERE session_id = 'trimmed';"
+        ))
+        .expect("older format");
+        drop(conn);
+
+        let mut store = Store::open(&path).expect("reopen");
+        assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
+        assert!(all_seen(&store), "format {format}");
+        let state = stored_state(&store, "s1");
+        assert_eq!(state.last_message_at(), Some(us(2_000)), "format {format}");
+        let seen_at = state.seen_at().expect("seen at upgrade");
+        assert!(seen_at > us(2_000), "format {format}");
+        // The trimmed session's message time is gone with its events; it is not Unread.
+        let trimmed = stored_state(&store, "trimmed");
+        assert_eq!(trimmed.last_message_at(), None, "format {format}");
+        assert!(!trimmed.unread(), "format {format}");
+
+        // A message after the upgrade is Unread.
+        store
+            .append(&finished("e3", seen_at.as_micros() + 1))
+            .expect("append");
+        assert!(stored_state(&store, "s1").unread(), "format {format}");
+    }
+}
+
+// --- Pinned projects (PRD 07 FR-5b) ---
+
+fn pinned_names(pins: &[super::PinnedProject]) -> Vec<&str> {
+    pins.iter().map(|pin| pin.project.as_str()).collect()
+}
+
+#[test]
+fn projects_are_pinned_in_order_and_unpinned() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.set_clock(std::sync::Arc::new(|| Timestamp::from_micros(5_000)));
+    assert!(store.pinned_projects().expect("pins").is_empty());
+
+    store.pin_project("/repos/beta").expect("pin");
+    let pins = store.pin_project("/repos/alpha").expect("pin");
+    assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
+    assert_eq!(pins[0].pinned_at, Timestamp::from_micros(5_000));
+
+    // Pinning again keeps its place, written another way too.
+    store.pin_project("/repos/beta").expect("pin again");
+    let pins = store
+        .pin_project(" /repos/beta// ")
+        .expect("pin as written");
+    assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
+
+    // Unpinned and pinned again, it goes last.
+    let pins = store.unpin_project("/repos/beta").expect("unpin");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha"]);
+    let pins = store.pin_project("/repos/beta").expect("pin");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha", "/repos/beta"]);
+    // Unpinning a project that is not pinned changes nothing.
+    let pins = store.unpin_project("/repos/gamma").expect("unpin other");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha", "/repos/beta"]);
+}
+
+#[test]
+fn pins_survive_a_reopen_and_a_rebuild() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store.append(&prompt("e1", 1_000)).expect("append");
+    store.pin_project("/repos/alpha").expect("pin");
+    store.pin_project("/repos/beta").expect("pin");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha", "/repos/beta"]
+    );
+    store.rebuild().expect("rebuild");
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha", "/repos/beta"]
+    );
+}
+
+#[test]
+fn project_keys_are_absolute_trimmed_folders() {
+    use super::pins::{MAX_PROJECT_BYTES, project_key};
+
+    assert_eq!(project_key("/repos/app").as_deref(), Some("/repos/app"));
+    assert_eq!(
+        project_key("  /repos/app/  ").as_deref(),
+        Some("/repos/app")
+    );
+    assert_eq!(project_key("/repos/app///").as_deref(), Some("/repos/app"));
+    assert_eq!(project_key("/").as_deref(), Some("/"));
+    assert_eq!(project_key("//").as_deref(), Some("/"));
+    for invalid in ["", "   ", "repos/app", "./app", "~/app", "/repos/a\0pp"] {
+        assert_eq!(project_key(invalid), None, "{invalid:?}");
+    }
+    let longest = format!("/{}", "a".repeat(MAX_PROJECT_BYTES - 1));
+    assert_eq!(project_key(&longest).as_deref(), Some(longest.as_str()));
+    assert_eq!(project_key(&format!("{longest}b")), None);
+}
+
+#[test]
+fn an_invalid_project_is_refused_and_changes_nothing() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.pin_project("/repos/alpha").expect("pin");
+    for invalid in ["", "  ", "relative/path", "/a\0b"] {
+        assert!(
+            matches!(store.pin_project(invalid), Err(StoreError::InvalidProject(given)) if given == invalid),
+            "pin {invalid:?}"
+        );
+        assert!(
+            matches!(
+                store.unpin_project(invalid),
+                Err(StoreError::InvalidProject(_))
+            ),
+            "unpin {invalid:?}"
+        );
+    }
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha"]
+    );
+    // Unpinning takes the key as written too.
+    let pins = store.unpin_project("/repos/alpha/").expect("unpin");
+    assert!(pins.is_empty());
 }
