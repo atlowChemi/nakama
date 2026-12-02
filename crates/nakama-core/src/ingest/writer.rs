@@ -66,11 +66,12 @@ enum Job {
         pids: Vec<u32>,
         done: oneshot::Sender<()>,
     },
-    /// Writes the synthetic answers of these sessions due by `now` ([`crate::answered`]).
+    /// Writes the synthetic answers of these sessions due by `now` ([`crate::answered`]), and
+    /// reports those left unanswered because prompts are not known to be reminded.
     Answer {
         keys: Vec<SessionKey>,
         now: Timestamp,
-        done: oneshot::Sender<()>,
+        done: oneshot::Sender<Vec<SessionKey>>,
     },
 }
 
@@ -186,8 +187,7 @@ impl StoreThread {
                     let _ = done.send(());
                 }
                 Job::Answer { keys, now, done } => {
-                    self.answer(&keys, now);
-                    let _ = done.send(());
+                    let _ = done.send(self.answer(&keys, now));
                 }
             }
         }
@@ -235,15 +235,12 @@ impl StoreThread {
         }
     }
 
-    /// Sends the answering thread when each of `states` has a synthetic answer due, while
-    /// prompts are reminded.
+    /// Sends the answering thread when each of `states` has a synthetic answer due, whether or
+    /// not prompts are reminded yet: that is checked when the answer is written.
     fn schedule(&self, states: &[SessionState]) {
         let Some(answering) = &self.answering else {
             return;
         };
-        if !answering.reminders.on() {
-            return;
-        }
         for state in states {
             if let Some(at) = answered::due(state, answering.grace) {
                 // Fails only once the answering thread is gone, at shutdown.
@@ -272,32 +269,43 @@ impl StoreThread {
     }
 
     /// Writes the synthetic answers of `keys` due by `now`, as one of Nakama's own batches, while
-    /// prompts are reminded.
-    fn answer(&mut self, keys: &[SessionKey], now: Timestamp) {
+    /// prompts are reminded. While they are not, writes nothing and returns the sessions that
+    /// had an answer due, to try again.
+    fn answer(&mut self, keys: &[SessionKey], now: Timestamp) -> Vec<SessionKey> {
         let Some(answering) = &self.answering else {
-            return;
+            return Vec::new();
         };
-        if !answering.reminders.on() {
-            return;
-        }
         let grace = answering.grace;
-        let events: Vec<SessionEvent> = keys
-            .iter()
-            .filter_map(|key| {
-                self.store
-                    .session(key)
-                    .inspect_err(|error| tracing::warn!(%error, "reading a session failed"))
-                    .ok()
-                    .flatten()
-            })
-            .flat_map(|state| answered::answers(&state, now, grace))
-            .collect();
+        let reminded = answering.reminders.on();
+        let mut deferred = Vec::new();
+        let mut events: Vec<SessionEvent> = Vec::new();
+        for key in keys {
+            let Some(state) = self
+                .store
+                .session(key)
+                .inspect_err(|error| tracing::warn!(%error, "reading a session failed"))
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            let due = answered::answers(&state, now, grace);
+            if due.is_empty() {
+                continue;
+            }
+            if reminded {
+                events.extend(due);
+            } else {
+                deferred.push(key.clone());
+            }
+        }
         if !events.is_empty() && self.apply_batch(&events, true).is_err() {
             tracing::warn!(
                 events = events.len(),
                 "closing answered permission prompts failed"
             );
         }
+        deferred
     }
 
     /// Retention's final delete of ended sessions; reports the sessions deleted.
@@ -478,7 +486,11 @@ impl retention::Writer for WriterHandle {
 
 /// The answering thread's jobs: each waits until the store thread has done it.
 impl answered::Jobs for WriterHandle {
-    fn answer(&mut self, keys: Vec<SessionKey>, now: Timestamp) -> Result<(), answered::Closed> {
+    fn answer(
+        &mut self,
+        keys: Vec<SessionKey>,
+        now: Timestamp,
+    ) -> Result<Vec<SessionKey>, answered::Closed> {
         let (done, answered) = oneshot::channel();
         self.queue
             .blocking_send(Job::Answer { keys, now, done })

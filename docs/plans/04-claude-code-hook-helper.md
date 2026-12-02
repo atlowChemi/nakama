@@ -377,7 +377,10 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
     not `AskUserQuestion`, MCP forms, end-of-turn questions, nor a request whose call is unknown.
   - The switch (`answered::Reminders`, `IngestServer::reminders`) is off until the app's
     installer turns it on, on each status check, from `Health::reminds_permissions`: the hooks
-    target connected with Nakama's `Notification` hook in it, and hooks not blocked.
+    target connected with Nakama's `Notification` hook in it, and hooks not blocked. Answers
+    are scheduled whether or not it is on, and written only while it is; a session whose answer
+    was due while it was off is tried again every 2 s (`answered::RETRY`), so a prompt waiting at
+    launch, or arriving before the app's first check, is answered once it turns on.
   - Follow-ups from #208: a request is tied to a call that starts after it only within 5 s
     (`LOOK_AHEAD_MICROS`), so a request whose own `PreToolUse` was lost never ties to a much
     later call with the same input; a sub-agent known to run in the background (`tool.finished`

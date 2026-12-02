@@ -20,9 +20,13 @@
 //!   which the app sets from the installer's health): without it, every prompt would look
 //!   answered.
 //!
-//! The store thread asks [`due`] after each batch it commits, and the answering thread
-//! ([`spawn`]) wakes at each time due and has the store thread write what is due then
-//! ([`answers`]), as Nakama's own events, like retention's synthetic ends. Each synthetic event's
+//! The store thread asks [`due`] after each batch it commits, and for the stored sessions at
+//! startup, whether or not prompts are reminded yet. The answering thread ([`spawn`]) wakes at
+//! each time due and has the store thread write what is due then ([`answers`]), as Nakama's own
+//! events, like retention's synthetic ends. The switch is checked only then: while it is off
+//! (the app has not checked the install yet, or the hook is missing), nothing is written, and the
+//! sessions still waiting are tried again every [`RETRY`], so a prompt that arrived before the
+//! app's first check is answered once the switch turns on. Each synthetic event's
 //! id comes from the session, the call and the request's time, so writing it twice stores it once.
 
 use std::collections::BTreeMap;
@@ -44,6 +48,10 @@ use crate::retention::Clock;
 /// open: the reminder fires 6.0 to 6.2 s after it (HKH-P1, HKH-P1b), and its helper may start
 /// late under load.
 pub const GRACE: Duration = Duration::from_secs(8);
+
+/// How soon a session whose answer was due while prompts were not known to be reminded is tried
+/// again.
+pub const RETRY: Duration = Duration::from_secs(2);
 
 /// The longest the answering thread sleeps with nothing due, so a clock that jumps is noticed.
 const MAX_SLEEP: Duration = Duration::from_mins(1);
@@ -137,12 +145,14 @@ pub fn answer(state: &SessionState, wait: &UnremindedPermission, grace: Duration
 
 /// What the answering thread asks of the store thread.
 pub(crate) trait Jobs {
-    /// Writes the synthetic answers of `keys` due by `now`, while prompts are reminded.
+    /// Writes the synthetic answers of `keys` due by `now`, while prompts are reminded. Returns
+    /// the sessions that had an answer due but were not answered because they are not: to try
+    /// again later.
     ///
     /// # Errors
     ///
     /// When the store thread has stopped.
-    fn answer(&mut self, keys: Vec<SessionKey>, now: Timestamp) -> Result<(), Closed>;
+    fn answer(&mut self, keys: Vec<SessionKey>, now: Timestamp) -> Result<Vec<SessionKey>, Closed>;
 }
 
 /// The store thread has stopped.
@@ -197,8 +207,16 @@ pub(crate) fn spawn(
                         keys.push(key);
                     }
                 }
-                if !keys.is_empty() && jobs.answer(keys, now).is_err() {
-                    break;
+                if !keys.is_empty() {
+                    let Ok(deferred) = jobs.answer(keys, now) else {
+                        break;
+                    };
+                    if !deferred.is_empty() {
+                        pending
+                            .entry(after(now, RETRY))
+                            .or_default()
+                            .extend(deferred);
+                    }
                 }
                 let sleep = pending.keys().next().map_or(MAX_SLEEP, |next| {
                     Duration::from_micros(next.as_micros().saturating_sub(now.as_micros()))

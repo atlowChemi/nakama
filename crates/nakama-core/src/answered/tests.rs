@@ -206,10 +206,57 @@ type Asked = Vec<(Vec<SessionKey>, Timestamp)>;
 struct Recorded(Arc<Mutex<Asked>>);
 
 impl Jobs for Recorded {
-    fn answer(&mut self, keys: Vec<SessionKey>, now: Timestamp) -> Result<(), Closed> {
+    fn answer(&mut self, keys: Vec<SessionKey>, now: Timestamp) -> Result<Vec<SessionKey>, Closed> {
         self.0.lock().unwrap().push((keys, now));
-        Ok(())
+        Ok(Vec::new())
     }
+}
+
+/// Answers nothing the first time, as while prompts are not known to be reminded; records each
+/// try.
+#[derive(Clone, Default)]
+struct DefersOnce(Arc<Mutex<Asked>>);
+
+impl Jobs for DefersOnce {
+    fn answer(&mut self, keys: Vec<SessionKey>, now: Timestamp) -> Result<Vec<SessionKey>, Closed> {
+        let mut tries = self.0.lock().unwrap();
+        let first = tries.is_empty();
+        tries.push((keys.clone(), now));
+        Ok(if first { keys } else { Vec::new() })
+    }
+}
+
+#[test]
+fn a_session_deferred_while_the_switch_is_off_is_tried_again() {
+    let now = Arc::new(Mutex::new(time(0)));
+    let clock_now = Arc::clone(&now);
+    let clock: crate::retention::Clock = Arc::new(move || *clock_now.lock().unwrap());
+    let jobs = DefersOnce::default();
+    let (send, receive) = schedule();
+    let thread = spawn(jobs.clone(), send.clone(), receive, clock).unwrap();
+    send.send(Due::At(key(), time(10 * S))).unwrap();
+    *now.lock().unwrap() = time(10 * S);
+    send.send(Due::Wake).unwrap();
+    let tried = |n: usize| {
+        for _ in 0..500 {
+            if jobs.0.lock().unwrap().len() >= n {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("tried {} times, not {n}", jobs.0.lock().unwrap().len());
+    };
+    tried(1);
+    // Not again before the retry is due.
+    *now.lock().unwrap() = time(11 * S);
+    send.send(Due::Wake).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(jobs.0.lock().unwrap().len(), 1);
+    *now.lock().unwrap() = time(12 * S);
+    send.send(Due::Wake).unwrap();
+    tried(2);
+    assert_eq!(jobs.0.lock().unwrap()[1], (vec![key()], time(12 * S)));
+    thread.stop();
 }
 
 fn wait_for(recorded: &Recorded, jobs: usize) {

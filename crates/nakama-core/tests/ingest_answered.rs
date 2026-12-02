@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use nakama_core::answered::Reminders;
 use nakama_core::ingest::IngestServer;
 use nakama_core::reducer::Status;
 use nakama_core::store::Store;
@@ -23,8 +24,8 @@ use tempfile::TempDir;
 
 use common::{config, event, key, start_server, stored_ids};
 
-/// A short grace, so the test runs fast; the app's is 8 s.
-const GRACE: Duration = Duration::from_millis(300);
+/// A short grace, so the test runs fast, with room for a loaded machine; the app's is 8 s.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// Long enough for anything the server does on its own; only a broken server takes this long.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -45,7 +46,11 @@ fn with(body: EventBody, id: &str, micros: u64) -> SessionEvent {
 
 /// A prompt, a call, and its `PermissionRequest`, stamped from now.
 fn asked() -> Vec<SessionEvent> {
-    let t = now();
+    asked_at(now())
+}
+
+/// [`asked`], stamped from `t`: the request at `t` + 2 µs.
+fn asked_at(t: u64) -> Vec<SessionEvent> {
     vec![
         with(
             EventBody::TurnStarted(TurnStarted {
@@ -82,7 +87,10 @@ fn asked() -> Vec<SessionEvent> {
     ]
 }
 
-fn reminder() -> SessionEvent {
+/// The reminder of the request [`asked_at`] `t` stamped, 1 ms after it (6 s in Claude Code). Never
+/// stamped from the clock: on a loaded machine that could tie with the request, and a reminder
+/// joins only a request stamped before it.
+fn reminder_after(t: u64) -> SessionEvent {
     with(
         EventBody::AttentionRequested(AttentionRequested {
             prompt_id: Some(PROMPT.to_owned()),
@@ -94,7 +102,7 @@ fn reminder() -> SessionEvent {
             })
         }),
         "e4",
-        now(),
+        t + 1_000,
     )
 }
 
@@ -124,17 +132,27 @@ fn answered_ids(database: &Path) -> Vec<String> {
 /// Starts a server answering after [`GRACE`], with prompts reminded or not; sends each status
 /// the session changes to.
 fn server(dir: &Path, reminded: bool) -> (common::Running, mpsc::Receiver<Status>) {
+    let (running, statuses, _) = server_with_switch(dir, reminded);
+    (running, statuses)
+}
+
+/// [`server`], also returning the switch, to turn on later.
+fn server_with_switch(
+    dir: &Path,
+    reminded: bool,
+) -> (common::Running, mpsc::Receiver<Status>, Reminders) {
     let mut config = config(dir);
     config.answer_unreminded = Some(GRACE);
     let server = IngestServer::bind(&config).unwrap();
-    server.reminders().set(reminded);
+    let reminders = server.reminders();
+    reminders.set(reminded);
     let (sender, statuses) = mpsc::channel();
     let running = start_server(server, &config, move |states| {
         for state in states {
             let _ = sender.send(state.status());
         }
     });
-    (running, statuses)
+    (running, statuses, reminders)
 }
 
 /// Waits for the session to change to `want`.
@@ -167,8 +185,9 @@ fn an_unreminded_prompt_is_answered_after_the_grace() {
 fn a_reminded_prompt_stays_needs_you() {
     let dir = TempDir::new().unwrap();
     let (running, changes) = server(dir.path(), true);
-    let mut events = asked();
-    events.push(reminder());
+    let t = now();
+    let mut events = asked_at(t);
+    events.push(reminder_after(t));
     send(&running.socket, events);
     wait_for(&changes, Status::NeedsYou);
     assert!(changes.recv_timeout(GRACE * 4).is_err(), "nothing changes");
@@ -201,6 +220,42 @@ fn a_prompt_waiting_at_startup_is_answered() {
     drop(store);
 
     let (running, changes) = server(dir.path(), true);
+    wait_for(&changes, Status::Working);
+    let database = running.database.clone();
+    running.stop();
+    assert_eq!(answered_ids(&database).len(), 1);
+}
+
+#[test]
+fn a_prompt_waiting_at_startup_is_answered_once_the_switch_turns_on() {
+    // The app turns the switch on only after its launch check, after the store thread has read
+    // the stored sessions: they must still be answered then.
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    std::fs::create_dir_all(config.database_path.parent().unwrap()).unwrap();
+    let mut store = Store::open(&config.database_path).unwrap();
+    store.append_all(&asked()).unwrap();
+    drop(store);
+
+    let (running, changes, reminders) = server_with_switch(dir.path(), false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(status(&running.database), Some(Status::NeedsYou));
+    reminders.set(true);
+    wait_for(&changes, Status::Working);
+    let database = running.database.clone();
+    running.stop();
+    assert_eq!(answered_ids(&database).len(), 1);
+}
+
+#[test]
+fn a_prompt_that_arrives_before_the_switch_turns_on_is_answered_then() {
+    let dir = TempDir::new().unwrap();
+    let (running, changes, reminders) = server_with_switch(dir.path(), false);
+    send(&running.socket, asked());
+    wait_for(&changes, Status::NeedsYou);
+    // Past its grace, with the switch still off: nothing yet.
+    assert!(changes.recv_timeout(GRACE * 2).is_err(), "nothing changes");
+    reminders.set(true);
     wait_for(&changes, Status::Working);
     let database = running.database.clone();
     running.stop();

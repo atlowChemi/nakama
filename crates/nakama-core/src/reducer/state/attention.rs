@@ -153,7 +153,8 @@ pub(super) struct AgentMarks {
     pub(super) tool: Option<OrderKey>,
     /// It runs in the background (Q48): the call that started it said so, or a turn end listed
     /// it. Its waits outlive the main agent's turns, and a prompt typed while the main turn runs
-    /// never closes them.
+    /// never closes them. Like the rest of these marks, it is lost if the agent is dropped past
+    /// [`MAX_AGENTS`] without a kept request, which can depend on arrival order (a known limit).
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) background: bool,
 }

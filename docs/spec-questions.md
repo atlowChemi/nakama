@@ -505,6 +505,10 @@ All answered.
      one was not checked, and a question is often open for minutes.
   4. Whether the reminder hook is installed and runs is known from the installer, not per
      session: a project's `disableAllHooks` stops every hook, so no prompt is seen there either.
+  5. After Deny or Esc the turn stops with no hook at all, and an answer cannot tell Deny from
+     Allow. So a denied or dismissed prompt reads Working once answered, not Idle, until the next
+     prompt or turn end; if the user walks away, it stays Working (seen on the HKH-P1 `cli-esc`,
+     `desktop-deny` and `desktop-esc` timelines). Before, it stayed Needs you instead.
 - **Proposal:**
   1. The backend writes `attention.resolved` with `no_reminder` for a permission from
      `PermissionRequest` tied to its call, 8 s after the request, when no reminder joined it; the
@@ -513,13 +517,16 @@ All answered.
   2. Only while the installer's health says Nakama's `Notification` hook is installed and hooks
      are not blocked. Off until the app has checked.
   3. Leave `AskUserQuestion`, MCP forms (no reminder at all) and end-of-turn questions out.
-  4. Accept points 1 and 2 of the issue as limits: point 1 is today's behavior, and point 2 needs
-     a capture first.
+  4. Accept points 1, 2 and 5 of the issue as limits: point 1 is today's behavior, point 2 needs
+     a capture first, and point 5 has no signal to tell Deny from Allow (Working is closer to the
+     truth than Needs you for a prompt nobody is looking at).
   5. SHL-4 (notifications, Q47's grace): a wait closed this way opened at least 8 s earlier, so a
      grace shorter than that has already notified for it, which is right: the prompt was real.
      Its closing only withdraws that notification, like any closed wait; `no_reminder` marks it
      if SHL-4 needs to tell.
-- **HKH-9 (2026-12-02):** proposals 1 to 3 are built (`crate::answered`); 4 and 5 stand.
+- **HKH-9 (2026-12-02):** proposals 1 to 3 are built (`crate::answered`); 4 and 5 stand. The
+  answer is scheduled whether or not the switch is on yet, and written only while it is, so a
+  prompt waiting at launch, or arriving before the app's first check, is answered once it turns on.
 - **Affects:** HKH-9, SHL-4, Q7.
 
 ### Q50 · Are an ignored session's events stored?
