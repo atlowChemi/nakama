@@ -82,7 +82,11 @@ export function useNotifications(): Notifications {
 
   async function act(kind: 'request' | 'settings'): Promise<void> {
     if (kind === 'settings') {
-      await commands.notificationsOpenSettings();
+      try {
+        await commands.notificationsOpenSettings();
+      } catch {
+        // Nothing to show: the button stays, and the text already says where to go.
+      }
       return;
     }
     if (busy.value) return;

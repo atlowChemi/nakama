@@ -8,8 +8,9 @@
 //! - **`UNUserNotificationCenter`** (SHL-P1), behind [`Center`] so the rules and the commands test
 //!   without macOS. The request identifier is the wait's id, so posting a wait again replaces it;
 //!   the thread identifier is the session, which groups its notifications.
-//! - **Bundle only.** Outside an `.app` bundle (`pnpm tauri dev`) the notification center aborts
-//!   the process, so there is no center there and [`NotificationPermission::Unavailable`] says why.
+//! - **Bundle only.** Outside an `.app` bundle with a bundle identifier (`pnpm tauri dev`) the
+//!   notification center aborts the process, so there is no center there, and
+//!   [`NotificationPermission::Unavailable`] says why.
 //! - **Clicks.** A click opens the window and keeps the session to open
 //!   ([`take_opened_session`]); [`NotificationOpened`] tells a running webview to take it, and a
 //!   webview that loads later (a click that launched Nakama) takes it as it starts. The delegate
@@ -26,7 +27,7 @@ pub mod rules;
 mod center;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use nakama_schema::{SessionKey, Timestamp};
 use serde::Serialize;
@@ -82,8 +83,9 @@ pub struct Notifications {
     rules: Mutex<Rules>,
     /// Whether the main window has focus.
     focused: AtomicBool,
-    /// No center outside an `.app` bundle.
-    center: Option<Arc<dyn Center>>,
+    /// Set once, in [`install`], after this state is managed, so a click that arrives as the
+    /// delegate is set finds it. Never set outside an `.app` bundle.
+    center: OnceLock<Arc<dyn Center>>,
     /// The session a click asked to open, until the webview takes it.
     opened: Mutex<Option<SessionKey>>,
 }
@@ -92,7 +94,7 @@ impl std::fmt::Debug for Notifications {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Notifications")
             .field("focused", &self.focused)
-            .field("center", &self.center.as_ref().map(|_| "center"))
+            .field("center", &self.center.get().map(|_| "center"))
             .finish_non_exhaustive()
     }
 }
@@ -101,16 +103,27 @@ impl Notifications {
     /// Notifications for an app that started at `started`, posted through `center`.
     #[must_use]
     pub fn new(started: Timestamp, center: Option<Arc<dyn Center>>) -> Self {
-        Self {
+        let notifications = Self {
             rules: Mutex::new(Rules::new(started)),
             focused: AtomicBool::new(false),
-            center,
+            center: OnceLock::new(),
             opened: Mutex::new(None),
+        };
+        if let Some(center) = center {
+            notifications.set_center(center);
+        }
+        notifications
+    }
+
+    /// Sets the center; the first one set stays.
+    fn set_center(&self, center: Arc<dyn Center>) {
+        if self.center.set(center).is_err() {
+            tracing::warn!("the notification center was already set");
         }
     }
 
     fn apply(&self, actions: Vec<Action>) {
-        let Some(center) = &self.center else {
+        let Some(center) = self.center.get() else {
             return;
         };
         for action in actions {
@@ -166,27 +179,21 @@ impl Notifications {
 /// Sets up notifications: the center and its delegate when the app runs from an `.app` bundle.
 /// Call it in `setup()`, so a click that launched Nakama is delivered.
 pub fn install<R: Runtime>(app: &AppHandle<R>) {
-    let started = Timestamp::now();
+    // First, so a click delivered as soon as the delegate is set finds it.
+    app.manage(Notifications::new(Timestamp::now(), None));
     #[cfg(target_os = "macos")]
-    let center: Option<Arc<dyn Center>> = crate::macos::in_app_bundle().then(|| {
+    if crate::macos::in_app_bundle() && crate::macos::has_bundle_identifier() {
         let handle = app.clone();
-        let center: Arc<dyn Center> =
-            Arc::new(center::NotificationCenter::install(move |session| {
-                clicked(&handle, session);
-            }));
-        center
-    });
-    #[cfg(not(target_os = "macos"))]
-    let center = None;
-    match &center {
-        Some(center) => center.permission(Box::new(|permission| {
+        let center = Arc::new(center::NotificationCenter::install(move |session| {
+            clicked(&handle, session);
+        }));
+        center.permission(Box::new(|permission| {
             tracing::info!(?permission, "notification permission at launch");
-        })),
-        None => {
-            tracing::info!("notifications are off: this build does not run from an app bundle");
-        }
+        }));
+        app.state::<Notifications>().set_center(center);
+        return;
     }
-    app.manage(Notifications::new(started, center));
+    tracing::info!("notifications are off: this build does not run from an app bundle");
 }
 
 /// A notification about `session` was clicked: opens the window on it.
@@ -226,7 +233,7 @@ pub fn focus_changed<R: Runtime>(app: &AppHandle<R>, focused: bool) {
 pub fn restore_from<R: Runtime>(app: &AppHandle<R>, reader: SessionReader) {
     let Some(center) = app
         .try_state::<Notifications>()
-        .and_then(|notifications| notifications.center.clone())
+        .and_then(|notifications| notifications.center.get().cloned())
     else {
         return;
     };
@@ -249,7 +256,7 @@ pub fn restore_from<R: Runtime>(app: &AppHandle<R>, reader: SessionReader) {
 }
 
 fn center(notifications: &Notifications) -> Option<Arc<dyn Center>> {
-    notifications.center.clone()
+    notifications.center.get().cloned()
 }
 
 async fn read_permission(center: &Arc<dyn Center>) -> NotificationPermission {

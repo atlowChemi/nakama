@@ -87,6 +87,43 @@ describe('Settings › Notifications', () => {
     expect(calls.filter((cmd) => cmd === 'notifications_status')).toHaveLength(2);
   });
 
+  it('asks once while a request is running', async () => {
+    const pending: { answer?: (permission: NotificationPermission) => void } = {};
+    const calls: string[] = [];
+    mockIPC((cmd) => {
+      calls.push(cmd);
+      if (cmd === 'notifications_status') return 'not_determined';
+      if (cmd === 'notifications_request') {
+        return new Promise<NotificationPermission>((resolve) => {
+          pending.answer = resolve;
+        });
+      }
+      return null;
+    });
+    const view = await render();
+    const button = view.find('[data-test="notifications-request"]');
+    await button.trigger('click');
+    await button.trigger('click');
+    await flushPromises();
+    expect(calls.filter((cmd) => cmd === 'notifications_request')).toHaveLength(1);
+    expect(button.attributes('aria-disabled')).toBe('true');
+    pending.answer?.('allowed');
+    await flushPromises();
+    expect(text(view)).toMatch(/^On\./);
+  });
+
+  it('keeps its text when System Settings cannot be opened', async () => {
+    mockIPC((cmd) => {
+      if (cmd === 'notifications_status') return 'denied';
+      if (cmd === 'notifications_open_settings') throw new Error('no');
+      return null;
+    });
+    const view = await render();
+    await view.find('[data-test="notifications-settings"]').trigger('click');
+    await flushPromises();
+    expect(text(view)).toMatch(/^Off\./);
+  });
+
   it('explains a build without the app bundle, with no button', async () => {
     mockBackend('unavailable');
     const view = await render();

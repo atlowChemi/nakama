@@ -161,14 +161,27 @@ fn a_reminder_of_an_open_wait_posts_nothing() {
 }
 
 #[test]
-fn a_wait_whose_since_moves_earlier_is_not_announced_again() {
+fn a_wait_whose_since_moves_earlier_keeps_its_notification() {
     // A late first request moves the wait's start earlier: the same wait, not a new one.
     let mut rules = rules();
     rules.changed(&changed(vec![waiting("a", vec![wait(2_500)])]), false);
-    let actions = rules.changed(&changed(vec![waiting("a", vec![wait(2_000)])]), false);
-    assert!(posted(&actions).is_empty());
-    // The posted one is taken back; its wait is now known by its earlier start.
-    assert_eq!(withdrawn(&actions), [id("a", None, 2_500)]);
+    assert_eq!(
+        rules.changed(&changed(vec![waiting("a", vec![wait(2_000)])]), false),
+        []
+    );
+    // Nor is it announced when its start moves back: the mark never moved earlier.
+    assert_eq!(
+        rules.changed(&changed(vec![waiting("a", vec![wait(2_500)])]), false),
+        []
+    );
+    // It is withdrawn, under the id it was posted with, when it closes.
+    assert_eq!(
+        rules.changed(
+            &changed(vec![session("a", SessionStatus::Working, Vec::new())]),
+            false
+        ),
+        [Action::Withdraw(vec![id("a", None, 2_500)])]
+    );
 }
 
 #[test]
@@ -333,34 +346,93 @@ fn an_ignored_session_never_posts() {
 #[test]
 fn the_startup_listing_keeps_open_waits_and_withdraws_the_rest() {
     let mut rules = rules();
-    // A wait that started before launch: marked, never announced.
     let listing = [
         waiting("a", vec![wait(500)]),
         session("b", SessionStatus::Idle, Vec::new()),
+        // Its wait started earlier than the notification left for it: the same wait.
+        waiting("c", vec![wait(250)]),
+        // A newer wait than the notification left for it: that one closed.
+        waiting("d", vec![wait(700)]),
     ];
     let delivered = [
         id("a", None, 500),
         id("b", None, 400),
         id("gone", None, 300),
+        id("c", None, 260),
+        id("d", None, 600),
+        "not a wait id".to_owned(),
     ];
     assert_eq!(
         rules.restored(&listing, &delivered),
         [Action::Withdraw(vec![
             id("b", None, 400),
-            id("gone", None, 300)
+            id("d", None, 600),
+            id("gone", None, 300),
+            "not a wait id".to_owned(),
         ])]
     );
+    // Waits open at launch are never announced.
     assert_eq!(
         rules.changed(&changed(vec![waiting("a", vec![wait(500)])]), false),
         []
     );
-    // The kept one is withdrawn when its wait closes.
+    // A kept one is withdrawn when its wait closes, and stays while it is open.
     assert_eq!(
         rules.changed(
             &changed(vec![session("a", SessionStatus::Working, Vec::new())]),
             false
         ),
         [Action::Withdraw(vec![id("a", None, 500)])]
+    );
+    assert_eq!(
+        rules.changed(&changed(vec![waiting("c", vec![wait(250)])]), false),
+        []
+    );
+    assert_eq!(
+        rules.removed(&[key("c")]),
+        [Action::Withdraw(vec![id("c", None, 260)])]
+    );
+}
+
+#[test]
+fn a_change_event_before_the_listing_wins_over_it() {
+    let mut rules = rules();
+    // The wait closed after the listing was read, and its change event came first.
+    rules.changed(
+        &changed(vec![session("a", SessionStatus::Working, Vec::new())]),
+        false,
+    );
+    // A session reported only by its key (hidden) counts as reported too.
+    rules.changed(
+        &SessionsChanged {
+            sessions: Vec::new(),
+            hidden: vec![key("h")],
+        },
+        false,
+    );
+    let listing = [
+        waiting("a", vec![wait(500)]),
+        waiting("h", vec![wait(500)]),
+        waiting("b", vec![wait(500)]),
+    ];
+    let delivered = [id("a", None, 500), id("h", None, 500), id("b", None, 500)];
+    assert_eq!(
+        rules.restored(&listing, &delivered),
+        [Action::Withdraw(vec![
+            id("a", None, 500),
+            id("h", None, 500)
+        ])]
+    );
+    // A session whose change event said it is still waiting keeps its notification.
+    let mut rules = super::Rules::new(Timestamp::from_micros(STARTED));
+    rules.changed(&changed(vec![waiting("a", vec![wait(500)])]), false);
+    assert_eq!(rules.restored(&[], &[id("a", None, 500)]), []);
+    assert_eq!(
+        withdrawn(&rules.changed(
+            &changed(vec![session("a", SessionStatus::Idle, Vec::new())]),
+            false
+        )),
+        [id("a", None, 500)]
     );
 }
 
@@ -384,23 +456,33 @@ fn the_startup_listing_leaves_this_runs_own_notifications() {
 #[test]
 fn marks_stay_bounded() {
     let mut rules = rules();
-    for n in 0..(MAX_MARKS as u64 + 10) {
+    let total = MAX_MARKS as u64 + 10;
+    for n in 0..total {
         let id = format!("s{n}");
         rules.changed(&changed(vec![waiting(&id, vec![wait(STARTED + n)])]), true);
     }
-    assert!(rules.marks() <= MAX_MARKS);
+    // Trimmed once, at one past the bound, to the newest half; nine more since.
+    assert_eq!(rules.marks(), MAX_MARKS / 2 + 9);
     // The newest are kept: their waits are not announced again.
-    let newest = format!("s{}", MAX_MARKS + 9);
+    let newest = format!("s{}", total - 1);
     assert_eq!(
         rules.changed(
-            &changed(vec![waiting(
-                &newest,
-                vec![wait(STARTED + MAX_MARKS as u64 + 9)]
-            )]),
+            &changed(vec![waiting(&newest, vec![wait(STARTED + total - 1)])]),
             false
         ),
         []
     );
+    // Nor is a still-open wait whose mark went.
+    assert_eq!(
+        rules.changed(&changed(vec![waiting("s0", vec![wait(STARTED)])]), false),
+        []
+    );
+    // A new wait still is.
+    let actions = rules.changed(
+        &changed(vec![waiting("s0", vec![wait(STARTED + total)])]),
+        false,
+    );
+    assert_eq!(posted(&actions), [id("s0", None, STARTED + total)]);
 }
 
 #[test]
@@ -421,6 +503,43 @@ fn the_notice_names_the_session_and_the_ask() {
     untitled.project = None;
     let notice = super::notice(&untitled, &untitled.attentions[0]);
     assert_eq!(notice.title, UNTITLED);
+
+    // A long title and folder are clipped.
+    let mut long = waiting("a", vec![wait(2_000)]);
+    long.title = Some("t".repeat(200));
+    long.project = Some(ProjectLocation {
+        key: "k".to_owned(),
+        path: format!("/repos/{}", "p".repeat(200)),
+        worktree: None,
+    });
+    let notice = super::notice(&long, &long.attentions[0]);
+    assert_eq!(notice.title.chars().count(), MAX_TITLE);
+    assert_eq!(
+        notice.subtitle.map(|subtitle| subtitle.chars().count()),
+        Some(MAX_TITLE)
+    );
+}
+
+#[test]
+fn the_project_folder_falls_back_as_home_does() {
+    let folder = |project: Option<&str>, project_dir: Option<&str>, start_cwd: Option<&str>| {
+        let mut session = waiting("a", vec![wait(2_000)]);
+        session.title = None;
+        session.cwd = Some("/latest/cd".to_owned());
+        session.project = project.map(|path| ProjectLocation {
+            key: path.to_owned(),
+            path: path.to_owned(),
+            worktree: None,
+        });
+        session.project_dir = project_dir.map(str::to_owned);
+        session.start_cwd = start_cwd.map(str::to_owned);
+        super::notice(&session, &session.attentions[0]).title
+    };
+    assert_eq!(folder(Some("/r/main"), Some("/r/wt"), Some("/s")), "main");
+    assert_eq!(folder(None, Some("/r/wt/"), Some("/s")), "wt");
+    // Blank or unusable folders are skipped; the latest working directory is never used.
+    assert_eq!(folder(Some("  "), Some("/"), Some("/started/here")), "here");
+    assert_eq!(folder(None, None, None), UNTITLED);
 }
 
 #[test]
@@ -513,10 +632,27 @@ fn long_text_is_clipped_on_one_line() {
     });
     assert!(body.chars().count() <= MAX_BODY);
     assert!(body.starts_with("Line one word"));
-    assert!(body.ends_with('…'));
+    assert!(body.ends_with("word…"));
     // Multi-byte characters are never split.
     assert_eq!(clip(&"é".repeat(10), 5), "éééé…");
     assert_eq!(clip("short", 5), "short");
+    // No space before the ellipsis.
+    assert_eq!(clip("ab cd", 4), "ab…");
+}
+
+#[test]
+fn the_cut_never_splits_a_character() {
+    // A combining accent stays with its letter.
+    assert_eq!(clip("abce\u{301}fgh", 5), "abc…");
+    // An emoji sequence joined by ZWJ stays whole.
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    assert_eq!(clip(&format!("ab{family}cdef"), 5), "ab…");
+    assert_eq!(clip(&format!("ab{family}cdef"), 8), format!("ab{family}…"));
+    // A skin tone stays with its hand.
+    assert_eq!(clip("ab\u{1F44B}\u{1F3FD}cdef", 4), "ab…");
+    // A flag (two regional indicators) stays whole.
+    assert_eq!(clip("ab\u{1F1EF}\u{1F1F5}cdef", 4), "ab…");
+    assert_eq!(clip("ab\u{1F1EF}\u{1F1F5}cdef", 5), "ab\u{1F1EF}\u{1F1F5}…");
 }
 
 #[test]
@@ -541,4 +677,20 @@ fn a_thread_names_its_session() {
     assert_eq!(session_for_thread("claude-code:"), None);
     assert_eq!(session_for_thread("other:a"), None);
     assert_eq!(session_for_thread("no-colon"), None);
+}
+
+#[test]
+fn a_wait_id_reads_back() {
+    let since = Timestamp::from_micros(42);
+    for (session, agent) in [("a", None), ("local_1/x", Some("agent-7"))] {
+        let parsed = parse_wait_id(&wait_id(&key(session), agent, since));
+        assert_eq!(
+            parsed,
+            Some((key(session), agent.map(str::to_owned), since)),
+            "{session}"
+        );
+    }
+    assert_eq!(parse_wait_id("claude-code:a//not-a-number"), None);
+    assert_eq!(parse_wait_id("other:a//1"), None);
+    assert_eq!(parse_wait_id("1"), None);
 }

@@ -34,6 +34,13 @@ pub fn in_app_bundle() -> bool {
     ))
 }
 
+/// Whether the main bundle has a bundle identifier, which `UNUserNotificationCenter` needs besides
+/// an `.app` bundle: without one it raises the same exception as outside a bundle.
+#[must_use]
+pub fn has_bundle_identifier() -> bool {
+    NSBundle::mainBundle().bundleIdentifier().is_some()
+}
+
 /// The Apple event being handled, read while the app finishes launching: the launch's `oapp`
 /// event and its `prdt` (`keyAEPropData`) parameter, which names why macOS opened the app (`lgit`
 /// for a login item, `ilpb` for a notification click, nothing for Finder or `open`). `AppKit` sends

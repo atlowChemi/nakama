@@ -12,12 +12,16 @@
 //!   request arrived late and moved its `since` earlier.
 //! - **Only waits that start while Nakama runs.** A wait that started before Nakama did (an older
 //!   wait reported in a session's first change after launch, or seen in the startup listing) is
-//!   not announced: the menu bar count shows it.
+//!   not announced: the menu bar count shows it. Past [`MAX_MARKS`] marks, the oldest half goes,
+//!   and waits older than the ones kept count as older than Nakama.
 //! - **Quiet while the window is focused.** A wait that starts while Nakama's window has focus is
 //!   not posted, since the window shows it, and counts as announced.
 //! - **Taken back when it ends.** A posted notification is withdrawn once its wait closes, its
 //!   session stops needing the user, the ignore list hides it, or retention deletes it, so
-//!   Notification Center only holds waits that are still open.
+//!   Notification Center only holds waits that are still open. It belongs to its session and
+//!   agent: while that agent's open wait started at or before the notification's, it is the same
+//!   wait (its start moved earlier) and the notification stays; a later start is a new wait. At
+//!   launch, notifications an earlier run left are kept only while their wait is still open.
 //! - **Idle, Working and Ended never notify**, and ignored sessions never reach here: the change
 //!   events carry only visible sessions, and hidden ones by key.
 
@@ -127,18 +131,51 @@ fn open_waits(session: &SessionSummary) -> &[Attention] {
     }
 }
 
-/// A mark: one session's agent (`None` for the main agent).
-type Mark = (SessionKey, Option<String>);
+/// A session's agent: `None` for the main agent.
+type Agent = Option<String>;
+
+/// A mark: one session's agent.
+type Mark = (SessionKey, Agent);
+
+/// A notification on screen: its request identifier and the start of the wait it was posted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Posted {
+    id: String,
+    since: Timestamp,
+}
+
+/// The wait `id` ([`wait_id`]) names: its session, agent and start.
+fn parse_wait_id(id: &str) -> Option<(SessionKey, Agent, Timestamp)> {
+    let mut parts = id.rsplitn(3, '/');
+    let since = parts.next()?.parse().ok()?;
+    let agent = parts.next()?;
+    let key = session_for_thread(parts.next()?)?;
+    let agent = (!agent.is_empty()).then(|| agent.to_owned());
+    Some((key, agent, Timestamp::from_micros(since)))
+}
+
+/// Whether an open wait that started at `open` is the one a notification was posted for at
+/// `posted`. An agent waits on one thing at a time, and a newer wait closes the older one (HKH-3),
+/// so a later start is a new wait; a start at or before it is the same wait, whose first request
+/// arrived late.
+fn same_wait(open: Option<&Timestamp>, posted: Timestamp) -> bool {
+    open.is_some_and(|&open| open <= posted)
+}
 
 /// The rules' state.
 #[derive(Debug)]
 pub struct Rules {
-    /// When Nakama started: older waits are not announced.
+    /// When Nakama started: older waits are not announced. Raised when marks are trimmed.
     started: Timestamp,
     /// Per session and agent, the newest `since` announced or passed over.
     announced: HashMap<Mark, Timestamp>,
-    /// Per session, the notifications posted and not withdrawn yet.
-    posted: HashMap<SessionKey, HashSet<String>>,
+    /// Per session and agent, the notification on screen.
+    posted: HashMap<SessionKey, HashMap<Agent, Posted>>,
+    /// Per session and agent, the start of the open wait, as the newest change event said.
+    open: HashMap<SessionKey, HashMap<Agent, Timestamp>>,
+    /// The sessions change events reported before the startup listing came in, whose state is
+    /// newer than the listing's; `None` once it came.
+    seen: Option<HashSet<SessionKey>>,
 }
 
 impl Rules {
@@ -149,6 +186,8 @@ impl Rules {
             started,
             announced: HashMap::new(),
             posted: HashMap::new(),
+            open: HashMap::new(),
+            seen: Some(HashSet::new()),
         }
     }
 
@@ -158,24 +197,33 @@ impl Rules {
         let mut actions = Vec::new();
         for session in &changed.sessions {
             let waits = open_waits(session);
-            let open: HashSet<String> = waits
-                .iter()
-                .map(|attention| attention_id(&session.key, attention))
-                .collect();
+            let mut open: HashMap<Agent, Timestamp> = HashMap::new();
+            for attention in waits {
+                let since = open
+                    .entry(attention.agent_id.clone())
+                    .or_insert(attention.since);
+                *since = (*since).max(attention.since);
+            }
+            // Before the waits are marked: a notification stays while its wait is open.
             withdraw.extend(self.withdraw_closed(&session.key, &open));
+            self.set_open(&session.key, open);
             for attention in waits {
                 if self.announce(&session.key, attention) && !focused {
                     let notice = notice(session, attention);
-                    self.posted
-                        .entry(session.key.clone())
-                        .or_default()
-                        .insert(notice.id.clone());
+                    self.posted.entry(session.key.clone()).or_default().insert(
+                        attention.agent_id.clone(),
+                        Posted {
+                            id: notice.id.clone(),
+                            since: attention.since,
+                        },
+                    );
                     actions.push(Action::Post(notice));
                 }
             }
         }
         for key in &changed.hidden {
-            withdraw.extend(self.withdraw_closed(key, &HashSet::new()));
+            withdraw.extend(self.withdraw_closed(key, &HashMap::new()));
+            self.set_open(key, HashMap::new());
         }
         self.trim();
         if !withdraw.is_empty() {
@@ -187,10 +235,11 @@ impl Rules {
 
     /// What to do after retention deleted `keys`.
     pub fn removed(&mut self, keys: &[SessionKey]) -> Vec<Action> {
-        let mut withdraw: Vec<String> = keys
-            .iter()
-            .flat_map(|key| self.withdraw_closed(key, &HashSet::new()))
-            .collect();
+        let mut withdraw = Vec::new();
+        for key in keys {
+            withdraw.extend(self.withdraw_closed(key, &HashMap::new()));
+            self.set_open(key, HashMap::new());
+        }
         if withdraw.is_empty() {
             return Vec::new();
         }
@@ -200,31 +249,70 @@ impl Rules {
 
     /// Takes the startup listing and the notifications Notification Center still holds from an
     /// earlier run (`delivered`, by request identifier). Those whose wait is still open are kept,
-    /// and withdrawn once it closes; the rest are withdrawn now. Waits open at startup are never
-    /// announced (they started before Nakama did), so they are only marked.
+    /// and withdrawn once it closes; the rest are withdrawn now. A session a change event already
+    /// reported is judged by that event, which is newer than the listing. Nothing is announced
+    /// here: waits that started before Nakama did never are, and newer ones come in change events.
     pub fn restored(&mut self, sessions: &[SessionSummary], delivered: &[String]) -> Vec<Action> {
-        let mut open = HashMap::new();
-        for session in sessions {
+        let seen = self.seen.take().unwrap_or_default();
+        let mut listed: HashMap<&SessionKey, HashMap<&Agent, Timestamp>> = HashMap::new();
+        for session in sessions
+            .iter()
+            .filter(|session| !seen.contains(&session.key))
+        {
             for attention in open_waits(session) {
-                open.insert(attention_id(&session.key, attention), &session.key);
-                self.mark(&session.key, attention);
+                let since = listed
+                    .entry(&session.key)
+                    .or_default()
+                    .entry(&attention.agent_id)
+                    .or_insert(attention.since);
+                *since = (*since).max(attention.since);
             }
         }
         let mut withdraw = Vec::new();
         for id in delivered {
-            match open.get(id) {
-                Some(&key) => {
-                    self.posted
+            let ours = self
+                .posted
+                .values()
+                .any(|posted| posted.values().any(|posted| &posted.id == id));
+            if ours {
+                // Posted by this run, whose own rules withdraw it.
+                continue;
+            }
+            let Some((key, agent, since)) = parse_wait_id(id) else {
+                withdraw.push(id.clone());
+                continue;
+            };
+            let open = if seen.contains(&key) {
+                self.open
+                    .get(&key)
+                    .and_then(|open| open.get(&agent))
+                    .copied()
+            } else {
+                listed.get(&key).and_then(|open| open.get(&agent)).copied()
+            };
+            let taken = self
+                .posted
+                .get(&key)
+                .is_some_and(|posted| posted.contains_key(&agent));
+            if same_wait(open.as_ref(), since) && !taken {
+                if !seen.contains(&key) {
+                    // Kept: its wait must be known open to be withdrawn when it closes.
+                    self.open
                         .entry(key.clone())
                         .or_default()
-                        .insert(id.clone());
+                        .insert(agent.clone(), open.unwrap_or(since));
                 }
-                // Posted by this run, whose own rules withdraw it.
-                None if self.posted.values().any(|ids| ids.contains(id)) => {}
-                None => withdraw.push(id.clone()),
+                self.posted.entry(key).or_default().insert(
+                    agent,
+                    Posted {
+                        id: id.clone(),
+                        since,
+                    },
+                );
+            } else {
+                withdraw.push(id.clone());
             }
         }
-        self.trim();
         if withdraw.is_empty() {
             return Vec::new();
         }
@@ -242,6 +330,8 @@ impl Rules {
         new && attention.since >= self.started
     }
 
+    /// Records `attention` as seen. The mark never moves earlier: a wait whose start moved
+    /// earlier and back is still the one announced.
     fn mark(&mut self, key: &SessionKey, attention: &Attention) {
         let mark = self
             .announced
@@ -250,23 +340,45 @@ impl Rules {
         *mark = (*mark).max(attention.since);
     }
 
-    /// Takes the session's posted notifications that are not in `open` off the posted list, and
-    /// returns them.
-    fn withdraw_closed(&mut self, key: &SessionKey, open: &HashSet<String>) -> Vec<String> {
+    /// Records the session's open waits, and that a change event reported it.
+    fn set_open(&mut self, key: &SessionKey, open: HashMap<Agent, Timestamp>) {
+        if let Some(seen) = &mut self.seen {
+            seen.insert(key.clone());
+        }
+        if open.is_empty() {
+            self.open.remove(key);
+        } else {
+            self.open.insert(key.clone(), open);
+        }
+    }
+
+    /// Takes the session's notifications whose wait is not among the `open` ones off the posted
+    /// list, and returns their request identifiers.
+    fn withdraw_closed(
+        &mut self,
+        key: &SessionKey,
+        open: &HashMap<Agent, Timestamp>,
+    ) -> Vec<String> {
         let Some(posted) = self.posted.get_mut(key) else {
             return Vec::new();
         };
-        let closed: Vec<String> = posted.difference(open).cloned().collect();
-        for id in &closed {
-            posted.remove(id);
-        }
+        let mut closed = Vec::new();
+        posted.retain(|agent, posted| {
+            let keep = same_wait(open.get(agent), posted.since);
+            if !keep {
+                closed.push(posted.id.clone());
+            }
+            keep
+        });
         if posted.is_empty() {
             self.posted.remove(key);
         }
         closed
     }
 
-    /// Keeps the marks bounded: past [`MAX_MARKS`], the newest half by `since` stays.
+    /// Keeps the marks bounded: past [`MAX_MARKS`], the newest half by `since` stays, and waits
+    /// older than those kept are no longer announced, so a wait whose mark went is not announced
+    /// again.
     fn trim(&mut self) {
         if self.announced.len() <= MAX_MARKS {
             return;
@@ -276,6 +388,7 @@ impl Rules {
         let keep_from = since[since.len() - MAX_MARKS / 2];
         self.announced
             .retain(|_, &mut announced| announced >= keep_from);
+        self.started = self.started.max(keep_from);
     }
 
     /// How many marks are kept.
@@ -285,14 +398,62 @@ impl Rules {
     }
 }
 
+/// The zero-width joiner, which joins the characters around it into one emoji.
+const ZWJ: char = '\u{200D}';
+
+/// Whether `c` belongs to the character before it: a combining mark, a variation selector, an
+/// emoji modifier or tag, or a zero-width joiner. An approximation of Unicode's grapheme rules
+/// for the scripts and emoji a notification is likely to hold, without a segmentation crate.
+fn extends(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{0591}'..='\u{05BD}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0900}'..='\u{0903}'
+            | '\u{093A}'..='\u{094F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | ZWJ
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{3099}'..='\u{309A}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+            | '\u{E0020}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// Whether `c` is a regional indicator, two of which make a flag.
+fn regional(c: char) -> bool {
+    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
 /// Cuts `text` to `max` characters, ending with `…` when it was longer, after folding every run of
-/// whitespace (line breaks included) into one space.
+/// whitespace (line breaks included) into one space. The cut never splits an accented letter, an
+/// emoji sequence or a flag: it moves back to the start of one.
 fn clip(text: &str, max: usize) -> String {
     let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if folded.chars().count() <= max {
+    let chars: Vec<char> = folded.chars().collect();
+    if chars.len() <= max {
         return folded;
     }
-    let mut clipped: String = folded.chars().take(max.saturating_sub(1)).collect();
+    let mut cut = max.saturating_sub(1);
+    while cut > 0 && (extends(chars[cut]) || chars[cut - 1] == ZWJ) {
+        cut -= 1;
+    }
+    let flags = chars[..cut]
+        .iter()
+        .rev()
+        .take_while(|&&c| regional(c))
+        .count();
+    if flags % 2 == 1 {
+        cut -= 1;
+    }
+    let mut clipped: String = chars[..cut].iter().collect();
     clipped.truncate(clipped.trim_end().len());
     clipped.push('…');
     clipped
@@ -303,16 +464,23 @@ fn present(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
-/// The project folder's name, as Home's card shows it: the last part of its path.
+/// The project folder's name, as Home's card shows it: the last part of the first usable folder
+/// of the resolved project, the project folder, and the folder the session started in.
 fn project_name(session: &SessionSummary) -> Option<String> {
-    let path = session
-        .project
-        .as_ref()
-        .map(|project| project.path.as_str())
-        .or(session.project_dir.as_deref())
-        .or(session.cwd.as_deref())?;
-    let name = std::path::Path::new(path).file_name()?.to_str()?;
-    present(Some(name)).map(str::to_owned)
+    [
+        session
+            .project
+            .as_ref()
+            .map(|project| project.path.as_str()),
+        session.project_dir.as_deref(),
+        session.start_cwd.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|path| {
+        let name = std::path::Path::new(path.trim()).file_name()?.to_str()?;
+        present(Some(name)).map(str::to_owned)
+    })
 }
 
 /// What the session asks (Q55's proposal).

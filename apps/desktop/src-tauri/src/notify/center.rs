@@ -74,20 +74,22 @@ define_class!(
         ) {
             // SAFETY: a constant string macOS defines.
             let default = unsafe { UNNotificationDefaultActionIdentifier };
-            if *response.actionIdentifier() == *default {
-                let thread = response
-                    .notification()
-                    .request()
-                    .content()
-                    .threadIdentifier()
-                    .to_string();
+            let clicked = *response.actionIdentifier() == *default;
+            let thread = response
+                .notification()
+                .request()
+                .content()
+                .threadIdentifier()
+                .to_string();
+            // First, so nothing below can keep macOS waiting.
+            completion_handler.call(());
+            if clicked {
                 if let Some(session) = rules::session_for_thread(&thread) {
                     (self.ivars().on_click)(session);
                 } else {
                     tracing::warn!(%thread, "a clicked notification names no session");
                 }
             }
-            completion_handler.call(());
         }
     }
 );

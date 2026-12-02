@@ -212,18 +212,35 @@ fn a_request_reports_the_permission_after_it() {
 
 #[test]
 fn a_click_keeps_the_session_for_the_webview_once() {
-    // `clicked` also opens the window and emits `notification_opened`, which the mock runtime
-    // cannot (the event is not mounted): the session it keeps is checked here.
     let app = tauri::test::mock_app();
+    // `clicked` emits `notification_opened`, which must be mounted.
+    tauri_specta::Builder::<tauri::test::MockRuntime>::new()
+        .events(tauri_specta::collect_events![NotificationOpened])
+        .mount_events(&app);
     app.manage(Notifications::new(Timestamp::from_micros(100), None));
-    let notifications = app.state::<Notifications>();
-    notifications.open(key("a"));
+    clicked(app.handle(), key("a"));
     assert_eq!(take_opened_session(app.state()), Some(key("a")));
     assert_eq!(take_opened_session(app.state()), None);
     // The newest click wins.
-    notifications.open(key("a"));
-    notifications.open(key("b"));
+    clicked(app.handle(), key("a"));
+    clicked(app.handle(), key("b"));
     assert_eq!(take_opened_session(app.state()), Some(key("b")));
+}
+
+#[test]
+fn the_state_is_there_before_a_center_is_set() {
+    // `install` manages the state first and sets the center after, so a click the delegate hands
+    // over at once finds it.
+    let center = Arc::new(FakeCenter::default());
+    let notifications = Notifications::new(Timestamp::from_micros(100), None);
+    notifications.changed(&changed(vec![session("a", Some(200))]));
+    notifications.set_center(Arc::<FakeCenter>::clone(&center));
+    notifications.changed(&changed(vec![session("b", Some(300))]));
+    assert_eq!(center.calls(), ["post claude-code:b//300"]);
+    // The first center set stays.
+    notifications.set_center(Arc::new(FakeCenter::default()));
+    notifications.changed(&changed(vec![session("c", Some(400))]));
+    assert_eq!(center.calls().len(), 2);
 }
 
 #[test]

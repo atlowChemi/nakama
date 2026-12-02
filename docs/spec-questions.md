@@ -527,7 +527,9 @@ All answered.
   2. As 1, with the latest prompt as the title of an untitled session, as Home shows it.
   3. A fixed title ("Needs you") with the session and the ask in the body.
 - **Proposal:** Option 1. A folder name reads well in a banner and leaks nothing of the prompt
-  onto the lock screen; the sound can be turned off per app in System Settings.
+  onto the lock screen; the sound can be turned off per app in System Settings. The body (a
+  command or a question's text) shows on the lock screen only as macOS's Show previews setting
+  allows, which is When Unlocked by default.
 - **Affects:** SHL-4 (built as option 1).
 
 ### Q56 · When a notification fires, stays quiet and goes away
