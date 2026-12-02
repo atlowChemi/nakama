@@ -1,4 +1,4 @@
-import { LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
+import { extendedHitAreaProblems, LOAD_MARGIN_MS, settled } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
@@ -36,21 +36,19 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Its "Show changes" toggles are under 44 px tall (Q31), tracked in #203. */
-const TOGGLES_TOO_SMALL = { hitAreas: { exempt: ['.dialog-toggle'] } };
-
 /** Cancel has focus, so Return never disconnects by accident. */
 export const Default: Story = {
-  parameters: TOGGLES_TOO_SMALL,
   play: async ({ canvasElement }) => {
     await loaded(canvasElement);
     await expect(within(canvasElement).getByRole('button', { name: 'Cancel' })).toHaveFocus();
   },
 };
 
-/** Every file's changes, shown. The diffs' fold buttons are under 44 px too (#203). */
+/**
+ * Every file's changes, shown. The toggles and the diffs' fold buttons keep their drawn height
+ * with a 44 px hit area (Q31, #203).
+ */
 export const ChangesShown: Story = {
-  parameters: { hitAreas: { exempt: ['.dialog-toggle', '.diff-fold'] } },
   play: async ({ canvasElement }) => {
     await loaded(canvasElement);
     const toggles = within(canvasElement).getAllByRole('button', { name: /^Show changes/ });
@@ -60,11 +58,14 @@ export const ChangesShown: Story = {
       // oxlint-disable-next-line no-await-in-loop -- one file at a time
       await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     }
+    const folds = [...canvasElement.querySelectorAll<HTMLElement>('.diff-fold')];
+    await expect(folds).toHaveLength(2);
+    await settled();
+    await expect(extendedHitAreaProblems([...toggles, ...folds])).toEqual([]);
   },
 };
 
 export const DevelopmentBuild: Story = {
-  parameters: TOGGLES_TOO_SMALL,
   beforeEach: () => fakeBackend({ review: review({ dev_warning: DEV_WARNING }) }),
 };
 

@@ -211,6 +211,7 @@ const { items, toggle } = useUnfold(
 }
 
 .diff-fold {
+  position: relative;
   width: 100%;
   padding: 4px 16px;
   border: 0;
@@ -219,6 +220,30 @@ const { items, toggle } = useUnfold(
   color: var(--color-muted);
   font-size: var(--text-xs);
   text-align: left;
+}
+
+/* Q31: the fold keeps its drawn height (one line of small text), with a 44 px hit area: a
+   transparent box centered on it, reaching over the edges of the lines above and below. Those
+   are text, not controls, so nothing else loses a click. */
+.diff-fold::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  translate: 0 -50%;
+}
+
+/* The scroll box clips what reaches past the table, so a fold on the first or last row reaches
+   over the lines on its inner side only. */
+.diff-fold-row:first-child .diff-fold::before {
+  top: 0;
+  translate: none;
+}
+
+.diff-fold-row:last-child .diff-fold::before {
+  top: auto;
+  bottom: 0;
+  translate: none;
 }
 
 .diff-fold:hover {
