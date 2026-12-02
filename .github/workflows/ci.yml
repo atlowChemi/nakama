@@ -114,17 +114,17 @@ jobs:
         run: pnpm verify:rust
 
       # The helper's probe capture (HKH-P1, HKH-P2, ING-P1) must exist only in debug builds: build
-      # the release helper and check none of the capture's strings is in it. `--workspace` keeps the
-      # feature set of `verify:rust`'s tests, so the test itself is not rebuilt.
+      # the release helper and check none of the capture's strings is in it. `--workspace --tests`
+      # selects the targets `verify:rust` built, with the same features, so no test is rebuilt.
       - name: Check the release helper has no probe capture
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --test probe -- --ignored release_binary_has_no_capture
+        run: cargo test --workspace --locked --tests -- --ignored release_binary_has_no_capture
 
       # The installer's probe switch is compiled out of release builds: build the release app and
-      # check it has no probe switch (HKH-P1b).
+      # check it has no probe switch (HKH-P1b). Same target selection as above.
       - name: Check the release app has no probe switch
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --lib -- --ignored release_app_has_no_probe_switch
+        run: cargo test --workspace --locked --tests -- --ignored release_app_has_no_probe_switch
 
       # Development-only code (the installer's fake home and probe switch, the helper's capture) is
       # compiled out of release builds: lint those builds too, so code used only in debug builds
