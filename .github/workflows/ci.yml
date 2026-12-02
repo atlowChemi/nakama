@@ -67,9 +67,10 @@ jobs:
 
   rust:
     name: Verify Rust (macOS)
-    # Apple Silicon, Nakama's only target. The app's minimum is macOS 26 (spec question Q20);
-    # moving this runner to a macOS 26 image is separate work.
-    runs-on: macos-15
+    # macOS 26 on Apple Silicon: Nakama's minimum and only target (spec question Q20). Pinned to
+    # `macos-26`, not `macos-latest`, so the image moves only when this line does. A new image
+    # changes the Rust cache keys, so the first run on one starts cold.
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       # Every rustc warning fails the build, in every profile. Clippy already denies warnings in debug
@@ -196,10 +197,11 @@ jobs:
     # On Linux (pull requests that change no bundle input, see `app-inputs`): builds the frontend for
     # production, the half of the app build that lint and tests do not cover. Verify Rust compiles
     # and tests the app's Rust code on macOS. For a .dmg of such a branch, run CI on it by hand.
-    # If `app-inputs` fails, its output is empty and this takes the macOS path.
+    # If `app-inputs` fails, its output is empty and this takes the macOS path. The macOS runner is
+    # the same pinned image as Verify Rust's (see there).
     needs: app-inputs
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.app-inputs.outputs.macos != 'false' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.app-inputs.outputs.macos != 'false' && 'macos-26' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
