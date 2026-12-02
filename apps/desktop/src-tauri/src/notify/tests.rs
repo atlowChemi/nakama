@@ -115,6 +115,8 @@ fn session(id: &str, since: Option<u64>) -> SessionSummary {
         end_reason: None,
         last_prompt_preview: None,
         last_message_preview: None,
+        last_message_at: None,
+        unread: false,
         first_event_at: Timestamp::from_micros(1),
         last_event_at: Timestamp::from_micros(1),
         last_event_kind: EventKind::AttentionRequested,

@@ -977,6 +977,24 @@ All answered.
   unknown version gets the conservative set (that of 2.1.101). The version that decides follows
   Q45's answer.
 
+### Q52 · Which turns clear Unread
+
+- **Spec:** Unread "clears when you send the session a new prompt (from anywhere, through
+  `UserPromptSubmit`)" (PRD 03, FR-18b). The plan's ING-8 says "clear on the next
+  `turn.started`".
+- **Issue:** Not every `turn.started` is your prompt. When background work finishes after a turn
+  ended, Claude Code starts a turn of its own, whose `UserPromptSubmit` prompt is a
+  `<task-notification>` block (Q48). If that turn clears Unread and then ends without a message of
+  its own (or fails), the reply you never saw stops showing as Unread, though you did nothing.
+- **Proposal:** Only your prompt clears it: a `turn.started` that is not a `<task-notification>`
+  turn, or a session start (a resume) or end. A `<task-notification>` turn shows Working while it
+  runs, as any turn does, so the session is not Unread meanwhile; when it ends with a message, that
+  newer message is Unread; when it ends without one, or fails, the earlier unseen message is Unread
+  again. A turn counts as "finished with a message" only when `turn.finished` carries a non-blank
+  last message. Built this way in ING-8.
+- **Affects:** ING-8, HOM-5.
+- **Answer (2026-12-02):** Accepted as proposed.
+
 ### Q53 · One Needs you card per session, or per wait
 
 - **Spec:** "Needs you cards, oldest first. Each shows the kind (Permission or Question) and wait

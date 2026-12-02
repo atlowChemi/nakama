@@ -46,6 +46,8 @@ export function summary(id: string, overrides: Partial<SessionSummary> = {}): Se
     end_reason: null,
     last_prompt_preview: null,
     last_message_preview: null,
+    last_message_at: null,
+    unread: false,
     first_event_at: agoUs(3600),
     last_event_at: agoUs(60),
     last_event_kind: 'turn.finished',

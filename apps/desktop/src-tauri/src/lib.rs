@@ -27,6 +27,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::app_info::<tauri::Wry>,
             sessions::list_sessions,
             sessions::get_session,
+            sessions::mark_session_read,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
             pins::list_pinned_projects,
@@ -136,36 +137,10 @@ pub fn run() {
             }
             app.manage(installer::InstallerState(installer));
             if let (Some(server), Some(database_path)) = (server, database_path) {
-                // The server has opened the database and brought it up to date.
-                // Resolves project folders (git repositories and worktrees) on threads of their own,
-                // for the commands and the change events alike, and keeps their answers next to
-                // the database (opened on first use, on those threads), so a folder deleted since
-                // keeps its card.
-                let memory = std::sync::Arc::new(nakama_core::store::FolderMemory::at(
-                    database_path.with_file_name(nakama_core::store::FOLDERS_FILE),
-                ));
-                let worktrees =
-                    std::sync::Arc::new(nakama_core::worktree::Worktrees::start_remembering(
-                        std::sync::Arc::clone(&memory),
-                    ));
-                // Where Desktop sessions were placed, read once here (one small table).
-                let places = sessions::Places::remembering(worktrees, memory);
-                let reader =
-                    sessions::SessionReader::open_with(&database_path, std::sync::Arc::new(places))
-                        .with_ignore(ignore);
-                let handle = app.handle().clone();
-                let removed_handle = app.handle().clone();
-                let (on_change, on_removed) = sessions::changes(
-                    &reader,
-                    move |changed| sessions_changed(&handle, &changed),
-                    move |removed| sessions_removed(&removed_handle, &removed),
-                );
-                tray::count_from(app.handle(), reader.clone());
-                notify::restore_from(app.handle(), reader.clone());
-                app.manage(reader);
-                app.manage(ingest::start(server, on_change, on_removed));
+                start_sessions(app, server, &database_path, ignore);
             } else {
                 app.manage(sessions::SessionReader::unavailable());
+                app.manage(sessions::SeenSessions::unavailable());
             }
             // The window is created hidden; a login launch leaves it so (Q42).
             window::at_launch(app.handle());
@@ -182,6 +157,44 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     app.run(on_run_event);
+}
+
+/// Starts the sessions bridge on a bound ingest server whose database is at `database_path`: the
+/// reader the commands use, the change events, the menu bar count, the notifications, where
+/// sessions are marked read, and the server itself.
+fn start_sessions(
+    app: &tauri::App,
+    server: nakama_core::ingest::IngestServer,
+    database_path: &std::path::Path,
+    ignore: std::sync::Arc<nakama_core::ignore::Ignore>,
+) {
+    // The server has opened the database and brought it up to date.
+    // Resolves project folders (git repositories and worktrees) on threads of their own,
+    // for the commands and the change events alike, and keeps their answers next to
+    // the database (opened on first use, on those threads), so a folder deleted since
+    // keeps its card.
+    let memory = std::sync::Arc::new(nakama_core::store::FolderMemory::at(
+        database_path.with_file_name(nakama_core::store::FOLDERS_FILE),
+    ));
+    let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::start_remembering(
+        std::sync::Arc::clone(&memory),
+    ));
+    // Where Desktop sessions were placed, read once here (one small table).
+    let places = sessions::Places::remembering(worktrees, memory);
+    let reader = sessions::SessionReader::open_with(database_path, std::sync::Arc::new(places))
+        .with_ignore(ignore);
+    let handle = app.handle().clone();
+    let removed_handle = app.handle().clone();
+    let (on_change, on_removed) = sessions::changes(
+        &reader,
+        move |changed| sessions_changed(&handle, &changed),
+        move |removed| sessions_removed(&removed_handle, &removed),
+    );
+    tray::count_from(app.handle(), reader.clone());
+    notify::restore_from(app.handle(), reader.clone());
+    app.manage(reader);
+    app.manage(sessions::SeenSessions::new(server.seen_writer()));
+    app.manage(ingest::start(server, on_change, on_removed));
 }
 
 /// Sends a change event to the webview, the menu bar count and the notifications.
