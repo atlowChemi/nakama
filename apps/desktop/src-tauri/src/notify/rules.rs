@@ -18,10 +18,11 @@
 //!   not posted, since the window shows it, and counts as announced.
 //! - **Taken back when it ends.** A posted notification is withdrawn once its wait closes, its
 //!   session stops needing the user, the ignore list hides it, or retention deletes it, so
-//!   Notification Center only holds waits that are still open. It belongs to its session and
-//!   agent: while that agent's open wait started at or before the notification's, it is the same
-//!   wait (its start moved earlier) and the notification stays; a later start is a new wait. At
-//!   launch, notifications an earlier run left are kept only while their wait is still open.
+//!   Notification Center only holds waits that are still open. Each notification belongs to its
+//!   session and agent, and is matched to one of that agent's open waits: the one with its start,
+//!   else one that started earlier (its start moved earlier: the same wait); a later start is a
+//!   new wait. At launch, notifications an earlier run left are kept only while their wait is
+//!   still open.
 //! - **Idle, Working and Ended never notify**, and ignored sessions never reach here: the change
 //!   events carry only visible sessions, and hidden ones by key.
 
@@ -154,12 +155,46 @@ fn parse_wait_id(id: &str) -> Option<(SessionKey, Agent, Timestamp)> {
     Some((key, agent, Timestamp::from_micros(since)))
 }
 
-/// Whether an open wait that started at `open` is the one a notification was posted for at
-/// `posted`. An agent waits on one thing at a time, and a newer wait closes the older one (HKH-3),
-/// so a later start is a new wait; a start at or before it is the same wait, whose first request
-/// arrived late.
-fn same_wait(open: Option<&Timestamp>, posted: Timestamp) -> bool {
-    open.is_some_and(|&open| open <= posted)
+/// Which of one agent's `posted` waits (by start) are still among its `open` ones (by start),
+/// matched one to one. A posted wait matches an open wait with its own start first. Else it
+/// matches the newest unmatched open wait that started before it: its first request arrived late
+/// and moved its start earlier, which is still the same wait. A newer start is a new wait (an agent
+/// asks one thing at a time, and a newer wait closes the older; HKH-3).
+fn still_open(posted: &[Timestamp], open: &[Timestamp]) -> Vec<bool> {
+    let mut matched = vec![false; posted.len()];
+    let mut free = open.to_vec();
+    for (index, since) in posted.iter().enumerate() {
+        if let Some(at) = free.iter().position(|open| open == since) {
+            free.swap_remove(at);
+            matched[index] = true;
+        }
+    }
+    let mut moved: Vec<usize> = (0..posted.len()).filter(|&index| !matched[index]).collect();
+    moved.sort_by_key(|&index| std::cmp::Reverse(posted[index]));
+    for index in moved {
+        let earlier = free
+            .iter()
+            .enumerate()
+            .filter(|&(_, open)| *open < posted[index])
+            .max_by_key(|&(_, open)| *open)
+            .map(|(at, _)| at);
+        if let Some(at) = earlier {
+            free.swap_remove(at);
+            matched[index] = true;
+        }
+    }
+    matched
+}
+
+/// The open waits of `session`, by agent: their starts.
+fn open_by_agent(session: &SessionSummary) -> HashMap<Agent, Vec<Timestamp>> {
+    let mut open: HashMap<Agent, Vec<Timestamp>> = HashMap::new();
+    for attention in open_waits(session) {
+        open.entry(attention.agent_id.clone())
+            .or_default()
+            .push(attention.since);
+    }
+    open
 }
 
 /// The rules' state.
@@ -169,13 +204,12 @@ pub struct Rules {
     started: Timestamp,
     /// Per session and agent, the newest `since` announced or passed over.
     announced: HashMap<Mark, Timestamp>,
-    /// Per session and agent, the notification on screen.
-    posted: HashMap<SessionKey, HashMap<Agent, Posted>>,
-    /// Per session and agent, the start of the open wait, as the newest change event said.
-    open: HashMap<SessionKey, HashMap<Agent, Timestamp>>,
-    /// The sessions change events reported before the startup listing came in, whose state is
-    /// newer than the listing's; `None` once it came.
-    seen: Option<HashSet<SessionKey>>,
+    /// Per session and agent, the notifications on screen. Usually one; an agent's older wait can
+    /// stay open beside a newer one until something closes it.
+    posted: HashMap<SessionKey, HashMap<Agent, Vec<Posted>>>,
+    /// Until the startup listing came in: the sessions change events reported, with their open
+    /// waits, which are newer than the listing's. `None` once it came.
+    reported: Option<HashMap<SessionKey, HashMap<Agent, Vec<Timestamp>>>>,
 }
 
 impl Rules {
@@ -186,8 +220,7 @@ impl Rules {
             started,
             announced: HashMap::new(),
             posted: HashMap::new(),
-            open: HashMap::new(),
-            seen: Some(HashSet::new()),
+            reported: Some(HashMap::new()),
         }
     }
 
@@ -196,34 +229,31 @@ impl Rules {
         let mut withdraw = Vec::new();
         let mut actions = Vec::new();
         for session in &changed.sessions {
-            let waits = open_waits(session);
-            let mut open: HashMap<Agent, Timestamp> = HashMap::new();
-            for attention in waits {
-                let since = open
-                    .entry(attention.agent_id.clone())
-                    .or_insert(attention.since);
-                *since = (*since).max(attention.since);
-            }
-            // Before the waits are marked: a notification stays while its wait is open.
+            let open = open_by_agent(session);
             withdraw.extend(self.withdraw_closed(&session.key, &open));
-            self.set_open(&session.key, open);
+            self.report(&session.key, open);
+            // Oldest first: an agent's two waits in one change both post.
+            let mut waits: Vec<&Attention> = open_waits(session).iter().collect();
+            waits.sort_by_key(|attention| attention.since);
             for attention in waits {
                 if self.announce(&session.key, attention) && !focused {
                     let notice = notice(session, attention);
-                    self.posted.entry(session.key.clone()).or_default().insert(
-                        attention.agent_id.clone(),
-                        Posted {
+                    self.posted
+                        .entry(session.key.clone())
+                        .or_default()
+                        .entry(attention.agent_id.clone())
+                        .or_default()
+                        .push(Posted {
                             id: notice.id.clone(),
                             since: attention.since,
-                        },
-                    );
+                        });
                     actions.push(Action::Post(notice));
                 }
             }
         }
         for key in &changed.hidden {
             withdraw.extend(self.withdraw_closed(key, &HashMap::new()));
-            self.set_open(key, HashMap::new());
+            self.report(key, HashMap::new());
         }
         self.trim();
         if !withdraw.is_empty() {
@@ -238,7 +268,7 @@ impl Rules {
         let mut withdraw = Vec::new();
         for key in keys {
             withdraw.extend(self.withdraw_closed(key, &HashMap::new()));
-            self.set_open(key, HashMap::new());
+            self.report(key, HashMap::new());
         }
         if withdraw.is_empty() {
             return Vec::new();
@@ -250,67 +280,65 @@ impl Rules {
     /// Takes the startup listing and the notifications Notification Center still holds from an
     /// earlier run (`delivered`, by request identifier). Those whose wait is still open are kept,
     /// and withdrawn once it closes; the rest are withdrawn now. A session a change event already
-    /// reported is judged by that event, which is newer than the listing. Nothing is announced
-    /// here: waits that started before Nakama did never are, and newer ones come in change events.
+    /// reported is judged by that event, which is newer than the listing. A wait this run posted
+    /// for is its own: an older notification cannot claim it. Nothing is announced here: waits
+    /// that started before Nakama did never are, and newer ones come in change events.
     pub fn restored(&mut self, sessions: &[SessionSummary], delivered: &[String]) -> Vec<Action> {
-        let seen = self.seen.take().unwrap_or_default();
-        let mut listed: HashMap<&SessionKey, HashMap<&Agent, Timestamp>> = HashMap::new();
-        for session in sessions
-            .iter()
-            .filter(|session| !seen.contains(&session.key))
-        {
-            for attention in open_waits(session) {
-                let since = listed
-                    .entry(&session.key)
-                    .or_default()
-                    .entry(&attention.agent_id)
-                    .or_insert(attention.since);
-                *since = (*since).max(attention.since);
+        let mut open = self.reported.take().unwrap_or_default();
+        for session in sessions {
+            if !open.contains_key(&session.key) {
+                open.insert(session.key.clone(), open_by_agent(session));
             }
         }
+        let ours: HashSet<&String> = self
+            .posted
+            .values()
+            .flat_map(HashMap::values)
+            .flatten()
+            .map(|posted| &posted.id)
+            .collect();
+        let mut left: HashMap<Mark, Vec<Posted>> = HashMap::new();
         let mut withdraw = Vec::new();
-        for id in delivered {
-            let ours = self
-                .posted
-                .values()
-                .any(|posted| posted.values().any(|posted| &posted.id == id));
-            if ours {
-                // Posted by this run, whose own rules withdraw it.
-                continue;
+        for id in delivered.iter().filter(|id| !ours.contains(id)) {
+            match parse_wait_id(id) {
+                Some((key, agent, since)) => left.entry((key, agent)).or_default().push(Posted {
+                    id: id.clone(),
+                    since,
+                }),
+                None => withdraw.push(id.clone()),
             }
-            let Some((key, agent, since)) = parse_wait_id(id) else {
-                withdraw.push(id.clone());
-                continue;
-            };
-            let open = if seen.contains(&key) {
-                self.open
-                    .get(&key)
-                    .and_then(|open| open.get(&agent))
-                    .copied()
-            } else {
-                listed.get(&key).and_then(|open| open.get(&agent)).copied()
-            };
-            let taken = self
+        }
+        for ((key, agent), earlier) in left {
+            let posted = self
                 .posted
                 .get(&key)
-                .is_some_and(|posted| posted.contains_key(&agent));
-            if same_wait(open.as_ref(), since) && !taken {
-                if !seen.contains(&key) {
-                    // Kept: its wait must be known open to be withdrawn when it closes.
-                    self.open
-                        .entry(key.clone())
-                        .or_default()
-                        .insert(agent.clone(), open.unwrap_or(since));
+                .and_then(|posted| posted.get(&agent))
+                .map_or(&[][..], Vec::as_slice);
+            let starts: Vec<Timestamp> = posted
+                .iter()
+                .chain(&earlier)
+                .map(|posted| posted.since)
+                .collect();
+            let waits = open
+                .get(&key)
+                .and_then(|open| open.get(&agent))
+                .map_or(&[][..], Vec::as_slice);
+            let matched = still_open(&starts, waits);
+            let mut kept = Vec::new();
+            for (posted, open) in earlier.into_iter().zip(&matched[posted.len()..]) {
+                if *open {
+                    kept.push(posted);
+                } else {
+                    withdraw.push(posted.id);
                 }
-                self.posted.entry(key).or_default().insert(
-                    agent,
-                    Posted {
-                        id: id.clone(),
-                        since,
-                    },
-                );
-            } else {
-                withdraw.push(id.clone());
+            }
+            if !kept.is_empty() {
+                self.posted
+                    .entry(key)
+                    .or_default()
+                    .entry(agent)
+                    .or_default()
+                    .extend(kept);
             }
         }
         if withdraw.is_empty() {
@@ -340,15 +368,10 @@ impl Rules {
         *mark = (*mark).max(attention.since);
     }
 
-    /// Records the session's open waits, and that a change event reported it.
-    fn set_open(&mut self, key: &SessionKey, open: HashMap<Agent, Timestamp>) {
-        if let Some(seen) = &mut self.seen {
-            seen.insert(key.clone());
-        }
-        if open.is_empty() {
-            self.open.remove(key);
-        } else {
-            self.open.insert(key.clone(), open);
+    /// Records the session's open waits for the startup listing, until it came.
+    fn report(&mut self, key: &SessionKey, open: HashMap<Agent, Vec<Timestamp>>) {
+        if let Some(reported) = &mut self.reported {
+            reported.insert(key.clone(), open);
         }
     }
 
@@ -357,19 +380,27 @@ impl Rules {
     fn withdraw_closed(
         &mut self,
         key: &SessionKey,
-        open: &HashMap<Agent, Timestamp>,
+        open: &HashMap<Agent, Vec<Timestamp>>,
     ) -> Vec<String> {
         let Some(posted) = self.posted.get_mut(key) else {
             return Vec::new();
         };
         let mut closed = Vec::new();
-        posted.retain(|agent, posted| {
-            let keep = same_wait(open.get(agent), posted.since);
-            if !keep {
-                closed.push(posted.id.clone());
-            }
-            keep
-        });
+        for (agent, notices) in posted.iter_mut() {
+            let starts: Vec<Timestamp> = notices.iter().map(|posted| posted.since).collect();
+            let waits = open.get(agent).map_or(&[][..], Vec::as_slice);
+            let matched = still_open(&starts, waits);
+            let mut index = 0;
+            notices.retain(|posted| {
+                let keep = matched[index];
+                index += 1;
+                if !keep {
+                    closed.push(posted.id.clone());
+                }
+                keep
+            });
+        }
+        posted.retain(|_, notices| !notices.is_empty());
         if posted.is_empty() {
             self.posted.remove(key);
         }

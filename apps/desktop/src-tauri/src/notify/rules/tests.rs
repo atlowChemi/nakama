@@ -694,3 +694,90 @@ fn a_wait_id_reads_back() {
     assert_eq!(parse_wait_id("other:a//1"), None);
     assert_eq!(parse_wait_id("1"), None);
 }
+
+#[test]
+fn two_open_waits_of_one_agent_are_each_withdrawn() {
+    // The reducer can report two waits of one agent: an older wait whose newest request is newer
+    // than the second wait's first.
+    let mut rules = rules();
+    let actions = rules.changed(
+        &changed(vec![waiting("a", vec![wait(2_500), wait(2_000)])]),
+        false,
+    );
+    assert_eq!(
+        posted(&actions),
+        [id("a", None, 2_000), id("a", None, 2_500)]
+    );
+    // The older closes: only its notification goes.
+    assert_eq!(
+        rules.changed(&changed(vec![waiting("a", vec![wait(2_500)])]), false),
+        [Action::Withdraw(vec![id("a", None, 2_000)])]
+    );
+    // Then the other.
+    assert_eq!(
+        rules.changed(
+            &changed(vec![session("a", SessionStatus::Working, Vec::new())]),
+            false
+        ),
+        [Action::Withdraw(vec![id("a", None, 2_500)])]
+    );
+
+    // Both close at once.
+    let mut rules = super::Rules::new(Timestamp::from_micros(STARTED));
+    rules.changed(
+        &changed(vec![waiting("a", vec![wait(2_000), wait(2_500)])]),
+        false,
+    );
+    assert_eq!(
+        rules.changed(
+            &changed(vec![session("a", SessionStatus::Idle, Vec::new())]),
+            false
+        ),
+        [Action::Withdraw(vec![
+            id("a", None, 2_000),
+            id("a", None, 2_500)
+        ])]
+    );
+}
+
+#[test]
+fn a_later_wait_closing_the_one_whose_start_moved_is_told_apart() {
+    let mut rules = rules();
+    rules.changed(
+        &changed(vec![waiting("a", vec![wait(2_000), wait(2_500)])]),
+        false,
+    );
+    // The 2,500 wait's start moves to 2,100: both still open, nothing changes.
+    assert_eq!(
+        rules.changed(
+            &changed(vec![waiting("a", vec![wait(2_000), wait(2_100)])]),
+            false
+        ),
+        []
+    );
+    // The 2,000 one closes: its own notification goes, not the moved one's.
+    assert_eq!(
+        rules.changed(&changed(vec![waiting("a", vec![wait(2_100)])]), false),
+        [Action::Withdraw(vec![id("a", None, 2_000)])]
+    );
+}
+
+#[test]
+fn an_earlier_runs_notification_cannot_claim_a_wait_this_run_posted() {
+    let mut rules = rules();
+    // This run posted for the wait at 2,000; its start then moved to 1,800.
+    rules.changed(&changed(vec![waiting("a", vec![wait(2_000)])]), false);
+    rules.changed(&changed(vec![waiting("a", vec![wait(1_800)])]), false);
+    // A notification left from an earlier run that would also match 1,800 goes.
+    assert_eq!(
+        rules.restored(&[], &[id("a", None, 1_900), id("a", None, 2_000)]),
+        [Action::Withdraw(vec![id("a", None, 1_900)])]
+    );
+    assert_eq!(
+        rules.changed(
+            &changed(vec![session("a", SessionStatus::Idle, Vec::new())]),
+            false
+        ),
+        [Action::Withdraw(vec![id("a", None, 2_000)])]
+    );
+}
