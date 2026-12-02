@@ -178,3 +178,36 @@ export const NOTHING_NEEDS_YOU = {
   title: 'Nothing needs you',
   hint: 'Permissions and questions from your sessions show up here, oldest first.',
 } as const;
+
+/** A card as shown: its wait, and whether it was answered while the hold kept it in place. */
+export interface NeedItem {
+  readonly need: Need;
+  readonly answered: boolean;
+}
+
+/**
+ * What the section shows next, from what it `shown` and the `live` waits (oldest first). Without
+ * a hold, exactly the live waits. While `held` (the user points at or works in the section), no
+ * card moves: every shown card keeps its place, updated when its wait is still live and marked
+ * answered when it is not, and new waits join at the end.
+ */
+export function holdNeeds(
+  shown: readonly NeedItem[],
+  live: readonly Need[],
+  held: boolean,
+): NeedItem[] {
+  if (!held) return live.map((need) => ({ need, answered: false }));
+  const byId = new Map(live.map((need) => [need.id, need]));
+  const kept = shown.map((item) => {
+    const current = byId.get(item.need.id);
+    return current ? { need: current, answered: false } : { need: item.need, answered: true };
+  });
+  const shownIds = new Set(shown.map((item) => item.need.id));
+  const added = live
+    .filter((need) => !shownIds.has(need.id))
+    .map((need) => ({ need, answered: false }));
+  return [...kept, ...added];
+}
+
+/** What an answered card says while it stays in place. */
+export const ANSWERED = 'Answered. This card leaves once the pointer or focus leaves Needs you.';

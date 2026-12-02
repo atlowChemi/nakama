@@ -6,6 +6,7 @@ import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
 
 import {
+  ANSWERED,
   answerElsewhereText,
   KIND_LABEL,
   mcpFormText,
@@ -16,11 +17,18 @@ import {
   SUB_AGENT,
 } from './needs';
 
-const props = defineProps<{ need: Need }>();
+const props = withDefaults(
+  defineProps<{
+    need: Need;
+    /** Answered while the hold kept the card in place (see useNeeds): it is dimmed and says so. */
+    answered?: boolean;
+  }>(),
+  { answered: false },
+);
 
 /** The explanation under the buttons, which every button points to. */
 const noteId = useId();
-const note = computed(() => answerElsewhereText(props.need.launcher));
+const note = computed(() => (props.answered ? ANSWERED : answerElsewhereText(props.need.launcher)));
 const hasActions = computed(
   () => props.need.kind === 'permission' || props.need.options.length > 0,
 );
@@ -34,7 +42,13 @@ function describedBy(tooltip: string | undefined): string {
 <template>
   <!-- PRD 07 FR-3. Answering in place comes with PRD 09: until then the buttons are shown but
        aria-disabled (focusable, so their explanation is read) and do nothing. -->
-  <AttentionCard :kind="KIND_LABEL[need.kind]" data-test="need" :data-kind="need.kind">
+  <AttentionCard
+    :kind="KIND_LABEL[need.kind]"
+    :class="{ 'need--answered': answered }"
+    data-test="need"
+    :data-kind="need.kind"
+    :data-answered="answered || undefined"
+  >
     <template #time
       ><span class="visually-hidden">Waiting for </span
       ><RelativeTime :since-us="need.sinceUs" data-test="need-time"
@@ -120,6 +134,17 @@ function describedBy(tooltip: string | undefined): string {
 </template>
 
 <style scoped>
+/* Answered while the hold keeps it in place: no longer amber, and its note says so. */
+.need--answered.need--answered {
+  border-color: var(--color-border);
+}
+
+/* Q31: a short label ("No") still gets a 44 px wide target; .btn's own hit area only reaches up
+   and down. */
+.btn {
+  min-width: 44px;
+}
+
 .need-where {
   color: var(--color-muted);
   font-size: var(--text-xs);

@@ -8,6 +8,7 @@ import { defineComponent, h } from 'vue';
 import { type Attention, events, type SessionSummary } from '../../bindings';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import NeedsSection from './NeedsSection.vue';
+import { HOLD_MAX_MS } from './useExpiryHold';
 
 let listed: SessionSummary[] = [];
 let wrapper: VueWrapper | null = null;
@@ -83,6 +84,19 @@ const permission = (command: string, secondsAgo: number): Attention => ({
   agent_id: null,
   mcp_server: null,
 });
+
+/** The cards' titles, in order, each answered one marked. */
+const titles = (view: VueWrapper) =>
+  view.findAll('[data-test="need"]').map((card) => {
+    const title = card.find('[data-test="need-title"]').text();
+    return card.attributes('data-answered') === undefined ? title : `${title} (answered)`;
+  });
+const answer = async (id: string, title: string) => {
+  await events.sessionsChanged.emit({
+    sessions: [summary(id, { status: 'working', status_since: agoUs(0), title })],
+  });
+  await flushPromises();
+};
 
 describe('NeedsSection (HOM-3)', () => {
   beforeEach(() => {
@@ -326,5 +340,76 @@ describe('NeedsSection (HOM-3)', () => {
     expect(view.find('[data-test="need"] img').exists()).toBe(false);
     expect(view.find('[data-test="need"] b').exists()).toBe(false);
     expect(view.find('[data-test="need-summary"]').text()).toBe('<img src=x onerror=alert(1)>');
+  });
+
+  describe('while the pointer or focus is in the section (FR-8)', () => {
+    const asked = permission('make', 0);
+    const newWait = summary('fresh', {
+      status: 'needs_you',
+      status_since: agoUs(0),
+      title: 'Fresh wait',
+      attention: asked,
+      attentions: [asked],
+    });
+
+    it('keeps an answered card in place and adds new ones at the end, then puts them in order', async () => {
+      mockBackend();
+      const view = await render();
+      const section = view.find('[data-test="needs"]');
+      await section.trigger('pointerenter');
+
+      await answer('a-question', 'Stream review');
+      expect(titles(view)).toEqual(['Stream review (answered)', 'Hook helper']);
+      expect(view.find('[data-answered] [data-test="need-note"]').text()).toBe(
+        'Answered. This card leaves once the pointer or focus leaves Needs you.',
+      );
+      await events.sessionsChanged.emit({ sessions: [newWait] });
+      await flushPromises();
+      expect(titles(view)).toEqual(['Stream review (answered)', 'Hook helper', 'Fresh wait']);
+
+      await section.trigger('pointerleave');
+      await flushPromises();
+      expect(titles(view)).toEqual(['Hook helper', 'Fresh wait']);
+    });
+
+    it(`lets go of a pointer that has not moved for ${HOLD_MAX_MS / 1000} seconds`, async () => {
+      mockBackend();
+      const view = await render();
+      await view.find('[data-test="needs"]').trigger('pointerenter');
+      await answer('a-question', 'Stream review');
+      expect(titles(view)).toEqual(['Stream review (answered)', 'Hook helper']);
+      vi.advanceTimersByTime(HOLD_MAX_MS + 1000);
+      await flushPromises();
+      expect(titles(view)).toEqual(['Hook helper']);
+    });
+
+    it('moves focus to the next card when the focused card leaves, then to the heading', async () => {
+      mockBackend();
+      const view = await render();
+      const section = view.find('[data-test="needs"]');
+      const link = view.find<HTMLElement>('[data-test="need-open"]').element;
+      link.focus();
+      await section.trigger('focusin');
+
+      // Answered: held in place while focus is in it.
+      await answer('a-question', 'Stream review');
+      expect(titles(view)).toEqual(['Stream review (answered)', 'Hook helper']);
+      expect(document.activeElement).toBe(link);
+
+      // The hold lets go: the card leaves and focus goes to the card now in its place.
+      vi.advanceTimersByTime(HOLD_MAX_MS + 1000);
+      await flushPromises();
+      expect(titles(view)).toEqual(['Hook helper']);
+      const allow = view.find<HTMLElement>('[data-test="need-action"]').element;
+      expect(document.activeElement).toBe(allow);
+
+      // The last card leaves: focus goes to the section's heading.
+      await section.trigger('focusin');
+      await answer('a-perm', 'Hook helper');
+      vi.advanceTimersByTime(HOLD_MAX_MS + 1000);
+      await flushPromises();
+      expect(view.find('[data-test="need"]').exists()).toBe(false);
+      expect(document.activeElement).toBe(view.find('#needs-heading').element);
+    });
   });
 });

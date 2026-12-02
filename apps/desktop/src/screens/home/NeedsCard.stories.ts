@@ -169,6 +169,33 @@ export const SubAgentLongTitle: Story = {
   },
 };
 
+/** Answered while the pointer or focus kept it in place: no longer amber, and it says so. */
+export const Answered: Story = { args: { answered: true } };
+
+/** Short options ("No", "OK"): each button is still at least 44 px wide (Q31). */
+export const ShortOptions: Story = {
+  args: {
+    need: need({
+      type: 'question',
+      origin: 'ask_user_question',
+      question: 'Go on?',
+      options: [{ label: 'No' }, { label: 'OK' }, { label: '1' }],
+      multi_select: false,
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    const widths = [...canvasElement.querySelectorAll('[data-test="need-action"]')].map(
+      (button) => button.getBoundingClientRect().width,
+    );
+    await expect(widths).toHaveLength(3);
+    for (const width of widths) {
+      // oxlint-disable-next-line no-await-in-loop -- one assertion per button
+      await expect(width).toBeGreaterThanOrEqual(44);
+    }
+  },
+};
+
 /** A narrow window: the footer wraps under the note, nothing scrolls sideways. */
 export const Narrow: Story = {
   args: Question.args,

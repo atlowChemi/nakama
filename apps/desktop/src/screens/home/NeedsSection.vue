@@ -1,19 +1,37 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
+import { useTemplateRef } from 'vue';
 
 import { NOTHING_NEEDS_YOU } from './needs';
 import NeedsCard from './NeedsCard.vue';
 import { useNeeds } from './useNeeds';
 
-const needs = useNeeds();
+const { items, hold } = useNeeds(
+  useTemplateRef<HTMLElement>('section'),
+  useTemplateRef<HTMLElement>('heading'),
+);
 </script>
 
 <template>
-  <!-- PRD 07 FR-3: every wait, oldest first; FR-7: says so when nothing waits. -->
-  <section class="needs" aria-labelledby="needs-heading" data-test="needs">
-    <h2 id="needs-heading">Needs you</h2>
-    <ul v-if="needs.length > 0" class="needs-list" data-test="needs-list">
-      <li v-for="need in needs" :key="need.id"><NeedsCard :need /></li>
+  <!-- PRD 07 FR-3: every wait, oldest first; FR-7: says so when nothing waits. While the pointer
+       or focus is here, answered cards stay in place (FR-8). The heading takes focus when the
+       last focused card leaves. -->
+  <section
+    ref="section"
+    class="needs"
+    aria-labelledby="needs-heading"
+    data-test="needs"
+    @pointerenter="hold.onPointer"
+    @pointermove="hold.onPointer"
+    @pointerleave="hold.onPointer"
+    @focusin="hold.onFocus"
+    @focusout="hold.onFocus"
+  >
+    <h2 id="needs-heading" ref="heading" tabindex="-1" class="needs-heading">Needs you</h2>
+    <ul v-if="items.length > 0" class="needs-list" data-test="needs-list">
+      <li v-for="item in items" :key="item.need.id">
+        <NeedsCard :need="item.need" :answered="item.answered" />
+      </li>
     </ul>
     <EmptyState
       v-else
@@ -33,6 +51,15 @@ const needs = useNeeds();
 
 /* Oldest first, in reading order; cards wrap down to one column, and min() keeps a card from
    forcing a sideways scroll in a narrow window (PRD 07 AC-6). */
+.needs-heading:focus {
+  outline: none;
+}
+
+.needs-heading:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
 .needs-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));

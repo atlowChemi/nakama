@@ -4,6 +4,7 @@ import type { Attention, AttentionRequest, SessionSummary } from '../../bindings
 import { agoUs, fixture, folder, HOME, summary } from './fixtures';
 import {
   answerElsewhereText,
+  holdNeeds,
   needsOf,
   permissionAsk,
   type PermissionNeed,
@@ -190,5 +191,24 @@ describe('copy', () => {
     expect(permissionAsk('Bash')).toBe('Wants to run Bash');
     expect(permissionAsk('')).toBe('Wants permission');
     expect(permissionAsk(undefined)).toBe('Wants permission');
+  });
+});
+
+describe('holdNeeds', () => {
+  const [older, newer] = needsOf(fixture());
+  const fresh = needsOf([waiting('fresh', [wait(bash('ls'), 1)])])[0]!;
+
+  it('shows exactly the live waits without a hold', () => {
+    const shown = holdNeeds([], [older!, newer!], false);
+    expect(holdNeeds(shown, [newer!], false)).toEqual([{ need: newer, answered: false }]);
+  });
+
+  it('while held, keeps answered cards in place and appends new ones', () => {
+    const shown = holdNeeds([], [older!, newer!], false);
+    expect(holdNeeds(shown, [newer!, fresh], true)).toEqual([
+      { need: older, answered: true },
+      { need: newer, answered: false },
+      { need: fresh, answered: false },
+    ]);
   });
 });
