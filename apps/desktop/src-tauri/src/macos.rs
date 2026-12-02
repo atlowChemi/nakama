@@ -1,7 +1,8 @@
 //! The macOS calls Tauri does not wrap: where the app runs from, the Apple event that launched it,
 //! the end of a full screen exit, and the login item (`SMAppService`). The workspace denies
-//! `unsafe_code`; this module is the one place that allows it, because the `ServiceManagement` and
-//! notification observer bindings are `unsafe`. Keep it small: the decisions live in
+//! `unsafe_code`; this module and the notification center ([`crate::notify`]'s `center.rs`) are
+//! the only places that allow it, because the `ServiceManagement`, notification observer and
+//! `UserNotifications` bindings are `unsafe`. Keep it small: the decisions live in
 //! [`crate::login_item`] and [`crate::window`], which test them without macOS.
 
 #![allow(unsafe_code)]
@@ -132,7 +133,8 @@ impl Service for MainAppService {
     }
 }
 
-fn describe(error: &NSError) -> String {
+/// An `NSError` in words: its description, domain and code.
+pub fn describe(error: &NSError) -> String {
     format!(
         "{} ({} {})",
         error.localizedDescription(),
