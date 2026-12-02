@@ -185,6 +185,7 @@ jobs:
             echo "macos=true" >> "$GITHUB_OUTPUT"
           else
             macos=$(.github/scripts/app-bundle-inputs.sh HEAD^1 HEAD)
+            macos=false # TEMPORARY: check the Linux path's cache key; reverted next commit
             echo "macos=$macos" >> "$GITHUB_OUTPUT"
           fi
 
