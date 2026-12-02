@@ -100,8 +100,9 @@ function setTrigger(element: Element | ComponentPublicInstance | null): void {
  * - On the side asked for (`position-area`), centred on the trigger across the other axis.
  * - The margin is both the gap to the trigger and the room kept free at the window's edges: the
  *   margin box has to fit in the window, or the engine tries the next fallback.
- * - No room on that side: the opposite one (`flip-block` for top and bottom, `flip-inline` for
- *   right and left); with room on neither, it stays on the side asked for.
+ * - No room on that side for it at its natural width (`width: max-content`): the opposite one
+ *   (`flip-block` for top and bottom, `flip-inline` for right and left); with room on neither,
+ *   it stays on the side asked for.
  * - Too wide or too tall to sit centred: it slides along that side to stay in the window (the
  *   area spans the whole window across that axis), and never onto the trigger, whose row or
  *   column the area leaves out.
@@ -109,6 +110,8 @@ function setTrigger(element: Element | ComponentPublicInstance | null): void {
 .tooltip {
   position: fixed;
   inset: auto;
+  /* Its natural width, so a fallback is tried rather than the text squeezed into a narrow gap. */
+  width: max-content;
   max-width: min(360px, calc(100vw - 2 * var(--tooltip-gap)));
   margin: var(--tooltip-gap);
   position-area: top span-all;

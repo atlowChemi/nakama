@@ -86,6 +86,13 @@ async function expectOnSide(trigger: Element, side: Side): Promise<HTMLElement> 
   return tip;
 }
 
+/** How many lines the tooltip's text wraps onto. */
+function lineCount(tip: HTMLElement): number {
+  const range = document.createRange();
+  range.selectNodeContents(tip);
+  return new Set([...range.getClientRects()].map((line) => Math.round(line.top))).size;
+}
+
 /** Waits for every tooltip to close: after the grace period, when the pointer left. */
 async function expectClosed(): Promise<void> {
   await waitFor(() => expect(openTooltip()).toBeNull(), {
@@ -238,6 +245,22 @@ export const FlipsAtRightEdge: Story = {
     await userEvent.hover(button);
     await expectOpenBeside(button, 'Settings');
     await expectOnSide(button, 'left');
+  },
+};
+
+/**
+ * Asked for on the right, a little in from the window's right edge: there is some room there, but
+ * not enough for its text on one line. It flips to the left instead of squeezing into the gap.
+ */
+export const FlipsNearRightEdge: Story = {
+  args: { placement: 'right' },
+  render: pinnedButton({ right: '60px', top: '50%' }),
+  play: async ({ canvasElement }) => {
+    const button = triggerOf(canvasElement);
+    await userEvent.hover(button);
+    await expectOpenBeside(button, 'Settings');
+    const tip = await expectOnSide(button, 'left');
+    await expect(lineCount(tip)).toBe(1);
   },
 };
 

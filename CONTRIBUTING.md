@@ -135,8 +135,11 @@ configured in `packages/ui/vitest.stories.config.ts`). Playwright's WebKit is th
 the app's WKWebView but not the same build: Playwright 1.65 ships WebKit 27.2, newer than the
 Safari 26.0 WKWebView of macOS 26, the oldest the app supports, so a feature that only newer WebKit
 has can pass here and still fail in the app. Check `build.target` (`safari26`) and the platform's
-release notes for anything recent. The story tests are part of `pnpm test` and `pnpm verify`, one
-Vitest run at a time (the `vitest` concurrency group in `pnpm-workspace.yaml`). A story fails when:
+release notes for anything recent. For example, the tooltip's CSS anchor positioning
+(`anchor-name`, `position-area`, `position-try-fallbacks`) shipped in Safari 26.0, but it was
+checked only in the macOS 26.4 WKWebView, not on 26.0 itself. The story tests are part of
+`pnpm test` and `pnpm verify`, one Vitest run at a time (the `vitest` concurrency group in
+`pnpm-workspace.yaml`). A story fails when:
 
 - it throws while rendering, or its `play` function fails;
 - axe finds a violation (`@storybook/addon-a11y` with `a11y.test: 'error'`, `region` on: every
