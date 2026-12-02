@@ -1,5 +1,5 @@
-//! When a notification is posted or taken back, and what it says (PRD 06 FR-6, spec questions Q52
-//! and Q53). Pure: [`super`] feeds it the change events and hands what it decides to the
+//! When a notification is posted or taken back, and what it says (PRD 06 FR-6, spec questions Q55
+//! and Q56). Pure: [`super`] feeds it the change events and hands what it decides to the
 //! notification center.
 //!
 //! - **One per wait.** Each open attention of a Needs you session is one wait, told apart by its
@@ -315,7 +315,7 @@ fn project_name(session: &SessionSummary) -> Option<String> {
     present(Some(name)).map(str::to_owned)
 }
 
-/// What the session asks (Q52's proposal).
+/// What the session asks (Q55's proposal).
 #[must_use]
 pub fn ask(attention: &Attention) -> String {
     let text = match &attention.request {
@@ -347,7 +347,7 @@ pub fn ask(attention: &Attention) -> String {
     clip(&text, MAX_BODY)
 }
 
-/// The notification for one wait of `session` (Q52's proposal): the session's title, else its
+/// The notification for one wait of `session` (Q55's proposal): the session's title, else its
 /// project folder's name, with the project folder under a title of its own, and the ask.
 #[must_use]
 pub fn notice(session: &SessionSummary, attention: &Attention) -> Notice {

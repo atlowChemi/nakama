@@ -105,7 +105,7 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
     that opens System Settings › Notifications. The request comes when Q43 decides.
   - **Bundle only.** Without an `.app` bundle the notification center aborts the process, so it is
     skipped there.
-  - **Built (SHL-4).** The rules follow Q52 and Q53's proposals: one notification per wait
+  - **Built (SHL-4).** The rules follow Q55 and Q56's proposals: one notification per wait
     (session, agent, start), none for waits older than the app or started while the window has
     focus, and a closed wait's notification is withdrawn. Until onboarding (M5) asks (Q43),
     Settings › Notifications shows the permission with Turn on notifications and Open System

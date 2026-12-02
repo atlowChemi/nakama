@@ -4,7 +4,7 @@
 //! - **From the reducer's attentions.** The change events the webview and the menu bar get carry
 //!   each session's open attentions; [`rules`] decides from them what to post and withdraw (one
 //!   notification per wait, never twice, none for Idle or ignored sessions, quiet while the window
-//!   has focus; spec questions Q52 and Q53). Nothing here works out Needs you on its own.
+//!   has focus; spec questions Q55 and Q56). Nothing here works out Needs you on its own.
 //! - **`UNUserNotificationCenter`** (SHL-P1), behind [`Center`] so the rules and the commands test
 //!   without macOS. The request identifier is the wait's id, so posting a wait again replaces it;
 //!   the thread identifier is the session, which groups its notifications.

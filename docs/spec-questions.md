@@ -509,7 +509,7 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
-### Q52 · What a notification says
+### Q55 · What a notification says
 
 - **Spec:** "A native notification fires once when a session enters Needs you, naming the session
   and the ask" (PRD 06, FR-6). Nothing says what "naming the session" means for a session without a
@@ -530,7 +530,7 @@ All answered.
   onto the lock screen; the sound can be turned off per app in System Settings.
 - **Affects:** SHL-4 (built as option 1).
 
-### Q53 · When a notification fires, stays quiet and goes away
+### Q56 · When a notification fires, stays quiet and goes away
 
 - **Spec:** "It does not fire again for the same attention, and never for Idle" (FR-6);
   "Entering Needs you produces exactly one notification per attention" (AC-4).
