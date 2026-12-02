@@ -91,15 +91,16 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let reader = reader(&dir);
 
-        let pins = async_runtime::block_on(reader.pin_project(" /repos/app/ ".to_owned()))
+        let pins = async_runtime::block_on(reader.pin_project("/repos/app /".to_owned()))
             .unwrap()
             .into_iter()
             .map(PinnedProject::from)
             .collect::<Vec<_>>();
-        assert_eq!(names(&pins), ["/repos/app"]);
+        // The trailing slash goes; the space at the end of the folder's name stays.
+        assert_eq!(names(&pins), ["/repos/app "]);
         let listed = async_runtime::block_on(reader.pinned_projects()).unwrap();
         assert_eq!(listed.len(), 1);
-        let left = async_runtime::block_on(reader.unpin_project("/repos/app".to_owned())).unwrap();
+        let left = async_runtime::block_on(reader.unpin_project("/repos/app ".to_owned())).unwrap();
         assert!(left.is_empty());
     }
 
@@ -107,7 +108,7 @@ mod tests {
     fn an_invalid_project_is_refused_with_a_message() {
         let dir = TempDir::new().unwrap();
         let reader = reader(&dir);
-        for invalid in ["", "relative/app", "~/app"] {
+        for invalid in ["", " /repos/app", "relative/app", "~/app"] {
             let error =
                 async_runtime::block_on(reader.pin_project(invalid.to_owned())).unwrap_err();
             assert!(

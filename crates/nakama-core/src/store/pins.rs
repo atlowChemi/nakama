@@ -15,16 +15,18 @@ use super::{Store, StoreError, micros};
 /// so only a value that is not a folder is refused.
 pub const MAX_PROJECT_BYTES: usize = 4096;
 
-/// A project's key as stored: trimmed, without trailing slashes (the root stays `/`), as Home
-/// writes a card's id. `None` when it is not an absolute folder path: blank, relative, with a NUL,
-/// or longer than [`MAX_PROJECT_BYTES`].
+/// A project's key as stored: the folder as written, without trailing slashes (the root stays
+/// `/`). That is the rule Home writes a card's id by (`projectKey` in the app's
+/// `screens/home/projects.ts`), so a pin always matches its card. Spaces are kept: a folder's name
+/// may start or end with one. `None` when it is not an absolute folder path (anything before the
+/// leading `/`, a space included, makes it relative), has a NUL, or is longer than
+/// [`MAX_PROJECT_BYTES`].
 #[must_use]
 pub fn project_key(project: &str) -> Option<String> {
-    let trimmed = project.trim();
-    if !trimmed.starts_with('/') || trimmed.contains('\0') || trimmed.len() > MAX_PROJECT_BYTES {
+    if !project.starts_with('/') || project.contains('\0') || project.len() > MAX_PROJECT_BYTES {
         return None;
     }
-    let key = trimmed.trim_end_matches('/');
+    let key = project.trim_end_matches('/');
     Some(if key.is_empty() {
         "/".to_owned()
     } else {

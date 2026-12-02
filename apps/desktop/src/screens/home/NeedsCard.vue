@@ -8,6 +8,7 @@ import { computed, useId } from 'vue';
 
 import {
   ANSWERED,
+  ANSWERED_LABEL,
   answerElsewhereText,
   KIND_LABEL,
   mcpFormText,
@@ -50,10 +51,14 @@ function describedBy(tooltip: string | undefined): string {
     :data-kind="need.kind"
     :data-answered="answered || undefined"
   >
-    <template #time
-      ><span class="visually-hidden">Waiting for </span
-      ><RelativeTime :since-us="need.sinceUs" data-test="need-time"
-    /></template>
+    <!-- Answered, the wait is over: its time stops counting and says so. -->
+    <template #time>
+      <span v-if="answered" data-test="need-answered">{{ ANSWERED_LABEL }}</span>
+      <template v-else
+        ><span class="visually-hidden">Waiting for </span
+        ><RelativeTime :since-us="need.sinceUs" data-test="need-time"
+      /></template>
+    </template>
     <template #context>
       <p class="need-where" data-test="need-where">
         <span data-test="need-project">{{ need.project }}</span>
