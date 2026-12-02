@@ -200,7 +200,6 @@ minimumReleaseAgeExclude:
   - '@tsrs/win32-arm64@7.1.0-beta.tsrs5'
   - '@tsrs/win32-x64@7.1.0-beta.tsrs5'
   - '@types/estree@1.0.11'
-  - '@types/node@24.19.4'
   - '@vitest/browser-playwright@5.1.2'
   - '@vitest/browser@5.1.2'
   - '@vitest/mocker@5.1.2'
