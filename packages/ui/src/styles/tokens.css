@@ -32,6 +32,8 @@
   --color-border: light-dark(#e1e4ea, #272c36);
   --color-track: light-dark(#e4e7ec, #272c36);
   --color-code-bg: light-dark(#f3f4f7, #0e1014);
+  /* A panel's footer bar, such as the menu bar popover's: the page in light, the sidebar in dark. */
+  --color-panel-foot: light-dark(#f5f6f8, #12151b);
 
   /* Text */
   --color-text: light-dark(#14171c, #e9ebef);

@@ -12,9 +12,9 @@
 //!   path waits for (`SessionReader::finish`) while it blocks the main thread. So the title is set
 //!   in a task queued on the main thread, never awaited, and [`stop`] turns updates off as the app
 //!   exits.
-//! - **Clicks.** A left click opens the window; the popover replaces that in SHL-5. A right click
-//!   shows the menu: Open Nakama, the app menu's Connect or Disconnect items (until INS-7a removes
-//!   them), and Quit. The menu answers its own items. While a connected Claude Code is not
+//! - **Clicks.** A left click opens the popover (SHL-5, [`crate::popover`]). A right click, or a
+//!   Control-click, shows the menu: Open Nakama, the app menu's Connect or Disconnect items (until
+//!   INS-7a removes them), and Quit. The menu answers its own items. While a connected Claude Code is not
 //!   reporting (Q40, INS-9), a first item says so and opens the window, where Home shows what to
 //!   check.
 
@@ -24,7 +24,7 @@ use std::sync::{Mutex, PoisonError};
 
 use nakama_schema::SessionKey;
 use tauri::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::installer::{ConnectionState, ReviewAction, menu as connection_menu};
@@ -302,12 +302,33 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, state: ConnectionState) -> tauri:
 )]
 fn on_tray_icon_event<R: Runtime>(tray: &TrayIcon<R>, event: TrayIconEvent) {
     if let TrayIconEvent::Click {
-        button: MouseButton::Left,
-        button_state: MouseButtonState::Up,
+        button,
+        button_state,
+        rect,
         ..
     } = event
     {
-        crate::window::open(tray.app_handle());
+        crate::popover::clicked(tray.app_handle(), button, button_state, rect);
+    }
+}
+
+/// Shows the item's menu, as a right click does (for a Control-click). Queued on the main thread,
+/// never awaited: the menu runs its own loop until it closes.
+pub fn show_menu<R: Runtime>(app: &AppHandle<R>) {
+    let Some(icon) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "tray-icon is Tauri's dependency, not this crate's, so its method cannot be named"
+    )]
+    let queued = app.run_on_main_thread(move || {
+        if let Err(error) = icon.with_inner_tray_icon(|inner| inner.show_menu()) {
+            tracing::warn!(%error, "could not show the menu bar menu");
+        }
+    });
+    if let Err(error) = queued {
+        tracing::warn!(%error, "could not queue the menu bar menu");
     }
 }
 
