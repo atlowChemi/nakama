@@ -487,6 +487,41 @@ All answered.
   Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
+### Q54 · Closing a permission prompt nobody reported answering
+
+- **Spec:** A permission's attention closes on its call's events, a new prompt or a turn end
+  (Q7). Claude Code fires no hook when the user answers a prompt: Allow shows only as the call's
+  `PostToolUse`, when the tool finishes, and Deny or Esc show nothing (HKH-P1).
+- **Issue:** After Allow on a long command the session stays Needs you for as long as the command
+  runs. `Notification` (`permission_prompt`) fires 6.0 to 6.2 s after `PermissionRequest`, and
+  only while the prompt is still open (HKH-P1, HKH-P1b), so a prompt with no reminder well after
+  6 s was answered. Several things are not settled by the probes:
+  1. A prompt answered after its reminder (the user took longer than 6 s) still has no signal
+     before the tool finishes.
+  2. The reminder carries only `prompt_id`, so it joins the newest open request of its prompt. A
+     main agent and a background sub-agent each with a prompt open at once (never captured) could
+     leave the other one looking unreminded.
+  3. `AskUserQuestion` gets the same reminder, but whether every question still open at 6 s gets
+     one was not checked, and a question is often open for minutes.
+  4. Whether the reminder hook is installed and runs is known from the installer, not per
+     session: a project's `disableAllHooks` stops every hook, so no prompt is seen there either.
+- **Proposal:**
+  1. The backend writes `attention.resolved` with `no_reminder` for a permission from
+     `PermissionRequest` tied to its call, 8 s after the request, when no reminder joined it; the
+     reducer lets it close the wait only while no reminder joined it, so a late reminder reopens
+     it in any arrival order.
+  2. Only while the installer's health says Nakama's `Notification` hook is installed and hooks
+     are not blocked. Off until the app has checked.
+  3. Leave `AskUserQuestion`, MCP forms (no reminder at all) and end-of-turn questions out.
+  4. Accept points 1 and 2 of the issue as limits: point 1 is today's behavior, and point 2 needs
+     a capture first.
+  5. SHL-4 (notifications, Q47's grace): a wait closed this way opened at least 8 s earlier, so a
+     grace shorter than that has already notified for it, which is right: the prompt was real.
+     Its closing only withdraws that notification, like any closed wait; `no_reminder` marks it
+     if SHL-4 needs to tell.
+- **HKH-9 (2026-12-02):** proposals 1 to 3 are built (`crate::answered`); 4 and 5 stand.
+- **Affects:** HKH-9, SHL-4, Q7.
+
 ### Q50 · Are an ignored session's events stored?
 
 - **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from

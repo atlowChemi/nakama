@@ -82,6 +82,7 @@ pub fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<E
             tool_use_id: None,
             prompt_id,
             mcp_server: Some(mcp_server_name?),
+            no_reminder: false,
         }),
         _ => return None,
     })

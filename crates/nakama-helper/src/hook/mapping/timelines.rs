@@ -444,6 +444,93 @@ fn probe_timelines_show_their_waits_in_any_arrival_order() {
 }
 
 #[test]
+fn answering_unreminded_prompts_never_closes_one_still_open() {
+    // HKH-9: every prompt the probes left open past 6 s got its reminder, so answering the
+    // prompts with no reminder after the grace changes no checkpoint: each still shows what the
+    // scenario shows.
+    let mut failures = Vec::new();
+    for (scenario, checks) in SCENARIOS {
+        let events = events(scenario);
+        for &(at_ms, want) in *checks {
+            let mut prefix: Vec<SessionEvent> = events
+                .iter()
+                .filter(|(t_ms, _)| *t_ms <= at_ms)
+                .map(|(_, event)| event.clone())
+                .collect();
+            let now = Timestamp::from_micros(START_US + at_ms * 1000);
+            let state = replay(&prefix).unwrap();
+            prefix.extend(nakama_core::answered::answers(
+                &state,
+                now,
+                nakama_core::answered::GRACE,
+            ));
+            let answered = replay(&prefix).unwrap();
+            if let Some(problem) = mismatch(&answered, want) {
+                failures.push(format!("{scenario} @{at_ms}: {problem}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The status just before `at_ms` (ms), with the prompts that got no reminder answered then, or
+/// not.
+fn status_before(events: &[(u64, SessionEvent)], at_ms: u64, answer: bool) -> Status {
+    let mut prefix: Vec<SessionEvent> = events
+        .iter()
+        .filter(|(t_ms, _)| *t_ms < at_ms)
+        .map(|(_, event)| event.clone())
+        .collect();
+    if answer {
+        let now = Timestamp::from_micros(START_US + (at_ms - 1) * 1000);
+        let state = replay(&prefix).unwrap();
+        prefix.extend(nakama_core::answered::answers(
+            &state,
+            now,
+            nakama_core::answered::GRACE,
+        ));
+    }
+    replay(&prefix).unwrap().status()
+}
+
+#[test]
+fn a_denied_or_dismissed_prompt_is_closed_after_the_grace() {
+    // HKH-P1: Deny and Esc fire no hook, and these prompts got no reminder, so they read Needs
+    // you until the next prompt, 13 to 75 s later. Answered after the grace, they do not.
+    for (scenario, request_ms, next_prompt_ms) in [
+        ("hkh-p1/cli-esc", 11_837, 86_552),
+        ("hkh-p1/desktop-deny", 2_213, 15_273),
+        ("hkh-p1/desktop-esc", 4_349, 24_393),
+    ] {
+        let events = events(scenario);
+        assert!(
+            events.iter().any(|(t_ms, _)| *t_ms == next_prompt_ms),
+            "{scenario}: no hook at {next_prompt_ms}"
+        );
+        assert_eq!(
+            status_before(&events, next_prompt_ms, false),
+            Status::NeedsYou,
+            "{scenario} unanswered"
+        );
+        assert_ne!(
+            status_before(&events, next_prompt_ms, true),
+            Status::NeedsYou,
+            "{scenario} answered"
+        );
+        // Before the grace, it still waits.
+        assert_eq!(
+            status_before(&events, request_ms + 7_900, true),
+            Status::NeedsYou,
+            "{scenario} within the grace"
+        );
+    }
+
+    // A prompt still open at 6 s got its reminder, and is never answered.
+    let events = events("hkh-p1/cli-allow-after-wait");
+    assert_eq!(status_before(&events, 21_925, true), Status::NeedsYou);
+}
+
+#[test]
 fn every_scenario_is_checked() {
     let mut missing = Vec::new();
     for probe in ["hkh-p1", "hkh-p1b", "hkh-p2"] {

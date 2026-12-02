@@ -90,6 +90,13 @@ export type AttentionResolved = {
 	prompt_id?: string | null,
 	/**  The MCP server whose dialog was settled (`ElicitationResult`). */
 	mcp_server?: string | null,
+	/**
+	 *  Nakama's own resolution of a permission prompt that got no reminder (`Notification`
+	 *  `permission_prompt`) within its grace period after the request, so the user answered it
+	 *  (HKH-9). No hook sends it. It settles its call's permission only while no reminder joined
+	 *  that wait, so a reminder that arrives after it keeps the wait open.
+	 */
+	no_reminder?: boolean,
 };
 
 /**  A sub-agent running in the background when a turn ended. */
@@ -403,6 +410,11 @@ export type ToolFinished = {
 	child_session?: ChildSession | null,
 	/**  The sub-agent that made the call; absent for the session's main agent. */
 	agent_id?: string | null,
+	/**
+	 *  The sub-agent this call started in the background (Claude Code's `Agent` call answering
+	 *  `status: "async_launched"`), which outlives the call and the turn (spec question Q48).
+	 */
+	background_agent?: string | null,
 };
 
 /**  How a tool call ended. */

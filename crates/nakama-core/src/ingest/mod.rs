@@ -81,6 +81,15 @@
 //! like retention's, and reach `on_change` like any batch. Shutdown stops the thread before the
 //! store thread finishes.
 //!
+//! # Answered permissions
+//!
+//! When [`IngestConfig::answer_unreminded`] is set and the app says prompts are reminded
+//! ([`IngestServer::reminders`]), the store thread works out, after each batch it commits, when a
+//! permission prompt with no reminder is due an answer, and [`IngestServer::run`] starts the
+//! answering thread, which wakes then and has the store thread write it ([`crate::answered`],
+//! HKH-9). Those answers are Nakama's own events, like retention's, and reach `on_change` like any
+//! batch. Shutdown stops the thread before the store thread finishes.
+//!
 //! # Shutdown
 //!
 //! When the shutdown future completes, the server removes the socket file so no new producer
@@ -113,6 +122,7 @@ use tokio::task::JoinSet;
 
 use nakama_schema::{SessionKey, Timestamp};
 
+use crate::answered::{self, Reminders};
 use crate::ignore::Ignore;
 use crate::liveness::{self, LivenessConfig};
 use crate::reducer::SessionState;
@@ -156,6 +166,11 @@ pub struct IngestConfig {
     /// Liveness ([`crate::liveness`]): sessions end when their process exits. `None` to watch
     /// nothing.
     pub liveness: Option<LivenessConfig>,
+    /// How long after a permission request its reminder must have come, before a prompt with no
+    /// reminder counts as answered ([`crate::answered`]), or `None` never to answer one. Even
+    /// with a grace, nothing is answered until the app says prompts are reminded
+    /// ([`IngestServer::reminders`]).
+    pub answer_unreminded: Option<Duration>,
 }
 
 impl IngestConfig {
@@ -173,6 +188,7 @@ impl IngestConfig {
             line_progress_timeout: DEFAULT_LINE_PROGRESS_TIMEOUT,
             retention: None,
             liveness: None,
+            answer_unreminded: None,
         }
     }
 
@@ -184,6 +200,7 @@ impl IngestConfig {
         let mut config = Self::new(default_socket_path()?, store::default_path()?);
         config.retention = Some(RetentionConfig::default());
         config.liveness = Some(LivenessConfig::default());
+        config.answer_unreminded = Some(answered::GRACE);
         Some(config)
     }
 }
@@ -233,6 +250,8 @@ impl IngestServer {
                 on_removed: None,
                 ignore: None,
                 liveness: config.liveness.clone(),
+                answer_unreminded: config.answer_unreminded,
+                reminders: Reminders::default(),
             }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
@@ -248,6 +267,14 @@ impl IngestServer {
     #[must_use]
     pub fn activity(&self) -> Activity {
         self.activity.clone()
+    }
+
+    /// Whether permission prompts are reminded, shared with the caller, which sets it from the
+    /// installer's health: Nakama's `Notification` hook is installed and Claude Code runs hooks.
+    /// Off until set. While it is off, no prompt is answered ([`crate::answered`]).
+    #[must_use]
+    pub fn reminders(&self) -> Reminders {
+        self.retention.reminders.clone()
     }
 
     /// Has the store ask `intake` about each event: its session's launching app, and whether the
@@ -341,8 +368,12 @@ impl IngestServer {
             ..Counters::default()
         });
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let (writer, retention, liveness) =
-            (*retention).start(store, intake, Box::new(on_change), &counters)?;
+        let Started {
+            writer,
+            retention,
+            liveness,
+            answering,
+        } = (*retention).start(store, intake, Box::new(on_change), &counters)?;
         let mut connections = Connections {
             tasks: JoinSet::new(),
             next_id: 0,
@@ -418,6 +449,11 @@ impl IngestServer {
                 .await
                 .map_err(io::Error::other)?;
         }
+        if let Some(answering) = answering {
+            tokio::task::spawn_blocking(move || answering.stop())
+                .await
+                .map_err(io::Error::other)?;
+        }
         // Every connection is done, so the queue is closed once the writer's own handle goes.
         tokio::task::spawn_blocking(move || writer.finish())
             .await
@@ -440,6 +476,10 @@ struct Retention {
     ignore: Option<Arc<Ignore>>,
     /// Liveness ([`IngestConfig::liveness`]).
     liveness: Option<LivenessConfig>,
+    /// [`IngestConfig::answer_unreminded`].
+    answer_unreminded: Option<Duration>,
+    /// Whether permission prompts are reminded ([`IngestServer::reminders`]).
+    reminders: Reminders,
 }
 
 impl Retention {
@@ -452,11 +492,7 @@ impl Retention {
         intake: Box<dyn Intake + Send>,
         on_change: writer::OnChange,
         counters: &Arc<Counters>,
-    ) -> io::Result<(
-        writer::Writer,
-        Option<retention::RetentionThread>,
-        Option<liveness::LivenessThread>,
-    )> {
+    ) -> io::Result<Started> {
         let Self {
             database_path,
             config,
@@ -464,6 +500,8 @@ impl Retention {
             on_removed,
             ignore,
             liveness,
+            answer_unreminded,
+            reminders,
         } = self;
         let callbacks = writer::Callbacks {
             on_change,
@@ -483,7 +521,31 @@ impl Retention {
                 (None, None, None)
             }
         };
-        let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters), tracker)?;
+        let schedule = answer_unreminded.map(|grace| (grace, answered::schedule()));
+        let answering = schedule
+            .as_ref()
+            .map(|(grace, (send, _))| writer::Answering {
+                grace: *grace,
+                reminders: reminders.clone(),
+                schedule: send.clone(),
+            });
+        let writer = writer::spawn(
+            store,
+            intake,
+            callbacks,
+            Arc::clone(counters),
+            tracker,
+            answering,
+        )?;
+        let answering = match schedule {
+            Some((_, (send, due))) => Some(answered::spawn(
+                writer.handle(),
+                send,
+                due,
+                Arc::clone(&clock),
+            )?),
+            None => None,
+        };
         let liveness = match waiter {
             Some(waiter) => Some(liveness::spawn(waiter, writer.handle())?),
             None => None,
@@ -499,8 +561,21 @@ impl Retention {
             )?),
             None => None,
         };
-        Ok((writer, retention, liveness))
+        Ok(Started {
+            writer,
+            retention,
+            liveness,
+            answering,
+        })
     }
+}
+
+/// The threads [`Retention::start`] started: the store thread, and those that write through it.
+struct Started {
+    writer: writer::Writer,
+    retention: Option<retention::RetentionThread>,
+    liveness: Option<liveness::LivenessThread>,
+    answering: Option<answered::AnsweringThread>,
 }
 
 impl fmt::Debug for Retention {
@@ -511,6 +586,8 @@ impl fmt::Debug for Retention {
             .field("on_removed", &self.on_removed.is_some())
             .field("ignore", &self.ignore)
             .field("liveness", &self.liveness)
+            .field("answer_unreminded", &self.answer_unreminded)
+            .field("reminders", &self.reminders)
             .finish_non_exhaustive()
     }
 }

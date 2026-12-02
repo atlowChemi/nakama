@@ -13,8 +13,9 @@
 //! - a request that names its call (`tool_use_id`) belongs to that call;
 //! - one that does not (Claude Code's `PermissionRequest`) belongs to the newest call of the same
 //!   prompt, agent, tool and input digest that started before it and had not finished by then,
-//!   else to the first such call that started after it: `PreToolUse` runs async, so its helper
-//!   can be stamped after the request's;
+//!   else to the first such call that started after it, within a few seconds
+//!   ([`LOOK_AHEAD_MICROS`]): `PreToolUse` runs async, so its helper can be stamped after the
+//!   request's, but a call much later is another one (the request's own `PreToolUse` was lost);
 //! - an MCP dialog belongs to its prompt and server;
 //! - a reminder (`Notification` `permission_prompt`) belongs to the wait of the newest other
 //!   request of its prompt that came before it, and adds nothing to it, unless that wait had
@@ -32,7 +33,9 @@
 //!
 //! - a session start or end;
 //! - its call finishing (never its own `tool.started`, which can be stamped after the request),
-//!   its call's `attention.resolved`, or its dialog's;
+//!   its call's `attention.resolved`, or its dialog's. Nakama's own `attention.resolved` for a
+//!   permission that got no reminder (`no_reminder`, HKH-9) closes it only while no reminder
+//!   joined it, whenever that reminder arrives;
 //! - a newer wait of the same agent: an agent asks for one thing at a time (HKH-P1b);
 //! - for the main agent: a new prompt, a failed turn, or an `attention.resolved` that names no
 //!   call and no dialog; unless it is an end-of-turn question, a
@@ -43,7 +46,10 @@
 //!   when the wait has no call; and the next main-agent prompt when the wait was asked inside a
 //!   main turn with no turn end since (a foreground sub-agent blocks its turn, and Esc at its
 //!   prompt fires no hook). A wait asked after the main turn ended (a background sub-agent, Q48),
-//!   or followed by one, stays open across the main agent's prompts and turn ends.
+//!   or followed by one, stays open across the main agent's prompts and turn ends. So does any
+//!   wait of a sub-agent known to run in the background (its `Agent` call answered
+//!   `async_launched`, or a turn end listed it): a prompt the user types while the main turn
+//!   runs fires `UserPromptSubmit` too, and must not close it.
 
 use std::collections::BTreeMap;
 
@@ -76,6 +82,12 @@ pub(super) const MAX_TURNS: usize = 32;
 
 /// How many settled MCP dialogs are kept, newest first.
 pub(super) const MAX_DIALOGS: usize = 16;
+
+/// How long after a request that cannot name its call that call's `tool.started` may be stamped,
+/// and still be tied to it. `PreToolUse` runs async, so its helper can be stamped after the
+/// `PermissionRequest` it came before, by milliseconds and, under load, up to about a second.
+/// A later call with the same input is another call: the request's own `PreToolUse` was lost.
+pub(super) const LOOK_AHEAD_MICROS: u64 = 5_000_000;
 
 /// The tool name Claude Code's question tool reports, whose requests are questions.
 pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
@@ -139,6 +151,11 @@ pub(super) struct AgentMarks {
     pub(super) stopped: Option<OrderKey>,
     /// Its newest `tool.*`.
     pub(super) tool: Option<OrderKey>,
+    /// It runs in the background (Q48): the call that started it said so, or a turn end listed
+    /// it. Its waits outlive the main agent's turns, and a prompt typed while the main turn runs
+    /// never closes them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) background: bool,
 }
 
 impl AgentMarks {
@@ -224,6 +241,20 @@ struct Group<'a> {
     first: &'a Asked,
     newest: OrderKey,
     members: Vec<&'a Asked>,
+    /// A reminder joined it: the prompt was still open when the reminder fired.
+    reminded: bool,
+}
+
+/// An open permission wait that no reminder joined, tied to its call ([`Marks::unreminded_permissions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnremindedPermission {
+    /// The call the permission is for.
+    pub tool_use_id: String,
+    /// The sub-agent that asked; `None` for the main agent.
+    pub agent_id: Option<String>,
+    /// When the newest request of the wait was asked: its reminder would have come about 6 s
+    /// later.
+    pub asked: nakama_schema::Timestamp,
 }
 
 /// Where a request sorts among the kept ones: by key, then by the fields that tell two requests
@@ -268,6 +299,7 @@ fn join<'a>(groups: &mut Vec<Group<'a>>, agent: Option<&'a str>, wait: Wait<'a>,
             first: asked,
             newest: asked.key,
             members: vec![asked],
+            reminded: false,
         }),
     }
 }
@@ -304,6 +336,37 @@ impl Marks {
             .collect()
     }
 
+    /// The open permission waits from `PermissionRequest`, tied to their call, that no reminder
+    /// joined: a permission request that cannot name its call is Claude Code's
+    /// `PermissionRequest`. Questions, MCP forms and end-of-turn questions are never among them.
+    pub(super) fn unreminded_permissions(&self) -> Vec<UnremindedPermission> {
+        let groups = self.groups();
+        groups
+            .iter()
+            .filter(|group| !group.reminded && !self.closed(group, &groups) && !self.pending(group))
+            .filter_map(|group| {
+                let Wait::Call(id) = group.wait else {
+                    return None;
+                };
+                let from_permission_request = group.members.iter().any(|member| {
+                    member.body.tool_use_id.is_none()
+                        && matches!(
+                            member.body.request,
+                            AttentionRequest::Permission {
+                                tool_name: Some(_),
+                                ..
+                            }
+                        )
+                });
+                from_permission_request.then(|| UnremindedPermission {
+                    tool_use_id: id.to_owned(),
+                    agent_id: group.agent.map(str::to_owned),
+                    asked: group.newest.timestamp(),
+                })
+            })
+            .collect()
+    }
+
     /// The kept requests, grouped by wait, oldest wait first.
     fn groups(&self) -> Vec<Group<'_>> {
         let mut groups: Vec<Group<'_>> = Vec::new();
@@ -329,11 +392,14 @@ impl Marks {
             };
             let reminded = groups[..requests]
                 .iter()
-                .filter(|group| earlier(group).is_some())
-                .max_by_key(|group| earlier(group));
-            if reminded
-                .is_some_and(|group| !self.closed_before(group, &groups[..requests], asked.key))
+                .enumerate()
+                .filter(|(_, group)| earlier(group).is_some())
+                .max_by_key(|(_, group)| earlier(group))
+                .map(|(index, _)| index);
+            if let Some(index) = reminded
+                && !self.closed_before(&groups[index], &groups[..requests], asked.key)
             {
+                groups[index].reminded = true;
                 continue;
             }
             join(&mut groups, None, Wait::Reminder(prompt_id), asked);
@@ -388,7 +454,8 @@ impl Marks {
     }
 
     /// The call of `asked`: of those with its prompt, agent, tool and digest, the newest that
-    /// started before it and had not finished by then, else the first that started after it.
+    /// started before it and had not finished by then, else the first that started after it,
+    /// within [`LOOK_AHEAD_MICROS`].
     ///
     /// Each hook is stamped when its helper starts, but `PreToolUse` runs async and
     /// `PermissionRequest` is waited for, so a request can be stamped before its own call.
@@ -413,10 +480,15 @@ impl Marks {
                 *at < asked.key && call.finished.is_none_or(|finished| finished > asked.key)
             })
             .max_by_key(|(at, id, _)| (*at, *id));
+        let latest = asked
+            .key
+            .timestamp()
+            .as_micros()
+            .saturating_add(LOOK_AHEAD_MICROS);
         let after = || {
             candidates
                 .clone()
-                .filter(|(at, _, _)| *at > asked.key)
+                .filter(|(at, _, _)| *at > asked.key && at.timestamp().as_micros() <= latest)
                 .min_by_key(|(at, id, _)| (*at, *id))
         };
         before.or_else(after).map(|(_, id, _)| id)
@@ -433,7 +505,12 @@ impl Marks {
             _ => None,
         };
         let resolved = match group.wait {
-            Wait::Call(_) => newer(call.and_then(|call| call.resolved)),
+            // Nakama's own resolution of a permission with no reminder (HKH-9) counts only while
+            // no reminder joined the wait, whenever that reminder arrives.
+            Wait::Call(_) => {
+                newer(call.and_then(|call| call.resolved))
+                    || (!group.reminded && newer(call.and_then(|call| call.answered)))
+            }
             Wait::Dialog(prompt_id, server) => self.dialogs.iter().any(|dialog| {
                 dialog.prompt_id.as_deref() == prompt_id
                     && dialog.server == server
@@ -494,12 +571,14 @@ impl Marks {
             }
             Some(agent) => {
                 let marks = self.agents.get(agent);
+                let background = marks.is_some_and(|marks| marks.background);
                 newer(marks.and_then(|marks| marks.stopped))
-                    || group
-                        .members
-                        .iter()
-                        .max_by_key(|member| member.key)
-                        .is_some_and(|newest| Self::interrupted_in_turn(newest))
+                    || (!background
+                        && group
+                            .members
+                            .iter()
+                            .max_by_key(|member| member.key)
+                            .is_some_and(|newest| Self::interrupted_in_turn(newest)))
                     || match group.wait {
                         // A sub-agent asks one call at a time: another of its calls starting
                         // means this one was answered.

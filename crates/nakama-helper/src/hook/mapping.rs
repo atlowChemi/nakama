@@ -6,7 +6,7 @@
 //! | `SessionStart` (`compact`) | `session.updated` | the same facts, without ending the turn                   |
 //! | `UserPromptSubmit`         | `turn.started`    | prompt id, prompt preview, title, permission mode, effort |
 //! | `PreToolUse`               | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
-//! | `PostToolUse`              | `tool.finished`   | tool call id, tool name, `succeeded`, started session     |
+//! | `PostToolUse`              | `tool.finished`   | tool call id, tool name, `succeeded`, started session or background sub-agent |
 //! | `PostToolUseFailure`       | `tool.finished`   | tool call id, tool name, `failed`                         |
 //! | `Stop`                     | `turn.finished`   | last message preview, sub-agents running in the background |
 //! | `StopFailure`              | `turn.failed`     | error type                                                |
@@ -220,6 +220,9 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
                 },
                 child_session,
                 agent_id,
+                background_agent: succeeded
+                    .then(|| tool_response.background_agent().map(str::to_owned))
+                    .flatten(),
             })
         }
         "Stop" => EventBody::TurnFinished(TurnFinished {

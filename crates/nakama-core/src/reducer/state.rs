@@ -16,7 +16,7 @@ use crate::launcher::Launcher;
 mod attention;
 pub(super) mod subagents;
 
-pub use attention::{ASK_USER_QUESTION, Attention};
+pub use attention::{ASK_USER_QUESTION, Attention, UnremindedPermission};
 use attention::{AgentMarks, Asked, Dialog, Signature, TurnEdge};
 pub use subagents::{RunningSubagent, Subagents};
 
@@ -307,6 +307,10 @@ struct Call {
     started: Option<OrderKey>,
     finished: Option<OrderKey>,
     resolved: Option<OrderKey>,
+    /// The newest of Nakama's own resolutions for a permission that got no reminder (HKH-9):
+    /// it settles the call's wait only while no reminder joined it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered: Option<OrderKey>,
     /// The sub-agent that made the call; `None` for the main agent.
     #[serde(default)]
     agent: Option<String>,
@@ -344,7 +348,12 @@ impl Call {
         let Some(boundary) = boundary else {
             return false;
         };
-        for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
+        for slot in [
+            &mut self.started,
+            &mut self.finished,
+            &mut self.resolved,
+            &mut self.answered,
+        ] {
             slot.take_if(|key| *key < boundary);
         }
         if self.started.is_none() {
@@ -354,6 +363,7 @@ impl Call {
         self.started.is_none()
             && self.finished.is_none()
             && self.resolved.is_none()
+            && self.answered.is_none()
             && self.signature.is_none()
     }
 
@@ -362,6 +372,7 @@ impl Call {
         self.started
             .max(self.finished)
             .max(self.resolved)
+            .max(self.answered)
             .max(self.signature.as_ref().map(|signature| signature.at))
     }
 
@@ -573,9 +584,12 @@ impl Marks {
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
-            EventBody::TurnFinished(_) => {
+            EventBody::TurnFinished(body) => {
                 self.turn_edge(TurnEdge::End, at);
                 bump(&mut self.turn_finished, at);
+                for agent in body.background_subagents.iter().flatten() {
+                    self.agent_mut(&agent.agent_id).background = true;
+                }
             }
             EventBody::TurnFailed(body) => {
                 self.turn_edge(TurnEdge::End, at);
@@ -591,6 +605,9 @@ impl Marks {
             EventBody::ToolFinished(body) => {
                 bump(&mut self.activity, at);
                 bump(&mut self.tool_finished_any, at);
+                if let Some(agent) = &body.background_agent {
+                    self.agent_mut(agent).background = true;
+                }
                 self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
                 match body.tool_use_id.as_deref() {
                     None => bump(&mut self.tool_finished_unknown, at),
@@ -618,6 +635,11 @@ impl Marks {
             }
             EventBody::AttentionResolved(body) => {
                 match (body.tool_use_id.as_deref(), body.mcp_server.as_deref()) {
+                    (Some(id), _) if body.no_reminder => {
+                        bump(&mut self.call_mut(id).answered, at);
+                    }
+                    // Only a call's wait can be answered this way.
+                    (None, _) if body.no_reminder => {}
                     (Some(id), _) => bump(&mut self.call_mut(id).resolved, at),
                     (None, Some(server)) => {
                         self.resolve_dialog(body.prompt_id.as_ref(), server, at);
@@ -859,6 +881,18 @@ impl SessionState {
     pub fn attentions(&self) -> Vec<Attention> {
         if self.status == Status::NeedsYou {
             self.marks.open_attentions()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The open permission waits that no reminder joined, each tied to its call: those the
+    /// backend closes once their reminder is overdue (HKH-9, [`crate::answered`]). Empty unless
+    /// it is [`Status::NeedsYou`].
+    #[must_use]
+    pub fn unreminded_permissions(&self) -> Vec<UnremindedPermission> {
+        if self.status == Status::NeedsYou {
+            self.marks.unreminded_permissions()
         } else {
             Vec::new()
         }

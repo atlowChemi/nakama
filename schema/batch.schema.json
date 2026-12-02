@@ -157,6 +157,10 @@
             "null"
           ]
         },
+        "no_reminder": {
+          "description": "Nakama's own resolution of a permission prompt that got no reminder (`Notification`\n`permission_prompt`) within its grace period after the request, so the user answered it\n(HKH-9). No hook sends it. It settles its call's permission only while no reminder joined\nthat wait, so a reminder that arrives after it keeps the wait open.",
+          "type": "boolean"
+        },
         "prompt_id": {
           "description": "The agent's id for the prompt the settled wait belongs to.",
           "type": [
@@ -849,6 +853,13 @@
       "properties": {
         "agent_id": {
           "description": "The sub-agent that made the call; absent for the session's main agent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background_agent": {
+          "description": "The sub-agent this call started in the background (Claude Code's `Agent` call answering\n`status: \"async_launched\"`), which outlives the call and the turn (spec question Q48).",
           "type": [
             "string",
             "null"

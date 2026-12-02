@@ -124,6 +124,28 @@ impl Health {
                 .all(|t| t.state == TargetState::Connected)
     }
 
+    /// Whether Claude Code reminds Nakama of permission prompts still open after 6 s: the hooks
+    /// target is connected, Nakama's `Notification` hook is in it (not removed by the user, not
+    /// taken out for an older Claude Code, not still to be added), and Claude Code would run
+    /// hooks. Only then does a prompt with no reminder count as answered (HKH-9,
+    /// [`crate::answered`]): without the reminder, every prompt would look answered.
+    #[must_use]
+    pub fn reminds_permissions(&self) -> bool {
+        const NOTIFICATION: &str = "Notification";
+        let runs = self.hooks_blocked.is_empty() && self.unreadable_policy.is_empty();
+        runs && self.targets.iter().any(|target| {
+            target.target == ClaudeHooksTarget::ID
+                && target.state == TargetState::Connected
+                && !target.findings.iter().any(|finding| match finding {
+                    Finding::RemovedByUser { entry, .. }
+                    | Finding::Retired { entry, .. }
+                    | Finding::Available { entry, .. } => entry == NOTIFICATION,
+                    Finding::NoHooks { .. } => true,
+                    _ => false,
+                })
+        })
+    }
+
     /// This health with [`reporting`](Self::reporting) checked against `input`
     /// ([`reporting::check`]). Only a connected integration whose hooks Claude Code would run is
     /// checked: blocked hooks and an unreadable policy are reported on their own, and anything
