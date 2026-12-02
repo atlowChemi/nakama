@@ -296,8 +296,30 @@ mod tests {
         );
     }
 
+    /// The child of `parent` running `exe`, once it runs it: `None` if none does by a deadline.
+    ///
+    /// A child forked to run a program is first a copy of its parent (named like it), and sets
+    /// up what it needs, such as its controlling terminal or its process group, before it
+    /// executes the program. Matching the executable's path finds the intended process, and only
+    /// once that setup is done.
+    fn child_running(parent: u32, exe: &str) -> Option<u32> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let child = pids().into_iter().find(|&pid| {
+                short_info(pid).is_some_and(|i| i.parent == parent)
+                    && path(pid).as_deref() == Some(exe)
+            });
+            if child.is_some() || Instant::now() >= deadline {
+                return child;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// `terminal` is set exactly when the process has a controlling terminal: this test process
     /// has one when `/dev/tty` opens, and a process `script` starts in a pseudo-terminal has one.
+    /// `script`'s child takes the terminal before it executes `sleep`, so it is read once it runs
+    /// `sleep`, not while it is still a copy of `script`.
     #[test]
     fn a_process_has_a_terminal_exactly_when_it_has_a_controlling_one() {
         let me = info(std::process::id()).expect("this process");
@@ -310,17 +332,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let script_pid = script.id();
-        let child = (0..500).find_map(|_| {
-            let child = pids()
-                .into_iter()
-                .find(|&pid| short_info(pid).is_some_and(|i| i.parent == script_pid));
-            if child.is_none() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            child
-        });
-        let sleeper = child.and_then(info);
+        let sleeper = child_running(script.id(), "/bin/sleep").and_then(info);
         let _ = script.kill();
         let _ = script.wait();
         let sleeper = sleeper.expect("script's child");
