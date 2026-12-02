@@ -14,9 +14,11 @@ use super::order::{Fact, OrderKey, Seen, StartFact};
 use crate::launcher::Launcher;
 
 mod attention;
+pub(super) mod subagents;
 
 pub use attention::{ASK_USER_QUESTION, Attention};
 use attention::{AgentMarks, Asked, Dialog, Signature, TurnEdge};
+pub use subagents::{RunningSubagent, Subagents};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,15 +61,6 @@ impl RunningTool {
     pub const fn since(&self) -> Timestamp {
         self.key.timestamp()
     }
-}
-
-/// A sub-agent of a session, as last reported.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subagent {
-    /// The sub-agent's type, as the agent names it.
-    pub agent_type: Option<String>,
-    /// Whether it is running.
-    pub running: bool,
 }
 
 /// A host app session that this session started (Claude Desktop's `start_session`), as the
@@ -165,8 +158,10 @@ pub struct SessionFacts {
     pub last_message_preview: Fact<String>,
     /// Why the session last ended.
     pub end_reason: Fact<String>,
-    /// Sub-agents by id.
-    pub subagents: BTreeMap<String, Fact<Subagent>>,
+    /// The session's sub-agents: which run, worked out with the session's boundaries
+    /// ([`SessionState::running_subagents`]).
+    #[serde(default)]
+    pub subagents: Subagents,
 }
 
 /// How many plan changes are kept: those since the newest full plan.
@@ -210,14 +205,6 @@ impl SessionFacts {
         self.plan_changes.drain(..excess);
     }
 
-    /// Ids of the sub-agents that are running.
-    pub fn running_subagents(&self) -> impl Iterator<Item = &str> {
-        self.subagents
-            .iter()
-            .filter(|(_, fact)| fact.get().is_some_and(|agent| agent.running))
-            .map(|(id, _)| id.as_str())
-    }
-
     fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
         self.tool.set(event.tool.clone(), at);
         self.pid.set_some(event.pid.as_ref(), at);
@@ -243,6 +230,7 @@ impl SessionFacts {
             *first = (*first).min(at);
         }
         self.inbox_socket.set_some(event.inbox_socket.as_ref(), at);
+        self.subagents.apply(event, at);
 
         match &event.body {
             EventBody::SessionStarted(body) => {
@@ -267,16 +255,6 @@ impl SessionFacts {
                     self.change_plan(change, at);
                 }
                 self.forget_old_plan_changes();
-                if let Some(activity) = &body.subagent {
-                    let agent = Subagent {
-                        agent_type: activity.agent_type.clone(),
-                        running: activity.state == SubagentState::Started,
-                    };
-                    self.subagents
-                        .entry(activity.agent_id.clone())
-                        .or_default()
-                        .set(agent, at);
-                }
             }
             EventBody::TurnStarted(body) => {
                 self.last_prompt_preview
@@ -493,6 +471,11 @@ impl Marks {
             .max(self.session_ended)
             .max(self.turn_started)
             .max(self.turn_failed_key)
+    }
+
+    /// Newest `session.started` or `session.ended`: nothing of a process outlives it.
+    fn session_boundary(&self) -> Option<OrderKey> {
+        self.session_started.max(self.session_ended)
     }
 
     /// Newest start of a turn the user started: [`Marks::turn_start`] without the turns Claude
@@ -901,6 +884,18 @@ impl SessionState {
         }
     }
 
+    /// The sub-agents running, by id: started and not stopped since, in the session's current
+    /// run, and listed by the newest turn end that listed background sub-agents if they started
+    /// before it (spec question Q48). Empty on an Ended session.
+    #[must_use]
+    pub fn running_subagents(&self) -> Vec<RunningSubagent> {
+        if self.status == Status::Ended {
+            Vec::new()
+        } else {
+            self.facts.subagents.running()
+        }
+    }
+
     /// The earliest timestamp among the events applied.
     #[must_use]
     pub const fn first_event_at(&self) -> Timestamp {
@@ -1191,6 +1186,9 @@ impl SessionState {
         }
         self.facts.apply(event, at);
         self.marks.apply(event, at);
+        self.facts
+            .subagents
+            .forget_before(self.marks.session_boundary());
 
         let status = self.marks.status();
         if status != self.status {

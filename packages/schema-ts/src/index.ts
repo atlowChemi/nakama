@@ -92,6 +92,14 @@ export type AttentionResolved = {
 	mcp_server?: string | null,
 };
 
+/**  A sub-agent running in the background when a turn ended. */
+export type BackgroundSubagent = {
+	/**  The sub-agent's id, as `SubagentStart` and `SubagentStop` name it. */
+	agent_id: string,
+	/**  The sub-agent's type, as the agent names it. */
+	agent_type?: string | null,
+};
+
 /**
  *  One or more messages a producer sends together, framed as one line (`framing`).
  * 
@@ -148,7 +156,7 @@ export type EventBody =
 {
 	kind: "attention.resolved",
 } & AttentionResolved | 
-/**  The turn ended (`Stop`, or a manual compaction). */
+/**  The turn ended (`Stop`). A compaction never ends one (HKH-P1b). */
 {
 	kind: "turn.finished",
 } & TurnFinished | 
@@ -440,6 +448,13 @@ export type TurnFinished = {
 	 *  `LAST_MESSAGE_PREVIEW_CHARS`. The full message is in the transcript.
 	 */
 	last_message_preview?: string | null,
+	/**
+	 *  The sub-agents still running in the background when the turn ended (Claude Code's
+	 *  `background_tasks` of type `subagent`), each listed once. Empty when none were running;
+	 *  absent when the agent did not say, so nothing can be told from it. A sub-agent started
+	 *  before the turn ended and not listed has stopped (spec question Q48).
+	 */
+	background_subagents?: BackgroundSubagent[] | null,
 };
 
 /**  Body of `turn.started`. */

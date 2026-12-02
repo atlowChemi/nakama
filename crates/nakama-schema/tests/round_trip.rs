@@ -126,6 +126,7 @@ fn body_is_nested_under_body_not_flattened() {
         "event-1",
         EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some("Done.".to_owned()),
+            ..TurnFinished::default()
         }),
     );
     let value = serde_json::to_value(&event).expect("serializes");

@@ -8,9 +8,11 @@
 //! | `PreToolUse`               | `tool.started`    | tool call id, tool name, one-line summary ([`summary`])   |
 //! | `PostToolUse`              | `tool.finished`   | tool call id, tool name, `succeeded`, started session     |
 //! | `PostToolUseFailure`       | `tool.finished`   | tool call id, tool name, `failed`                         |
-//! | `Stop`                     | `turn.finished`   | last message preview                                      |
+//! | `Stop`                     | `turn.finished`   | last message preview, sub-agents running in the background |
 //! | `StopFailure`              | `turn.failed`     | error type                                                |
 //! | `SessionEnd`               | `session.ended`   | reason                                                    |
+//! | `SubagentStart`            | `session.updated` | the sub-agent that started, with its type (HKH-6)         |
+//! | `SubagentStop`             | `session.updated` | the sub-agent that stopped, which also closes its waits   |
 //!
 //! Waits on the user ([`attention`], HKH-3):
 //!
@@ -22,7 +24,6 @@
 //! | `Notification` (`permission_prompt`)    | `attention.requested` | a reminder: Claude Code's message            |
 //! | `Elicitation` (not in Claude Desktop)    | `attention.requested` | question: the MCP server's message, choices  |
 //! | `ElicitationResult` (not in Desktop)     | `attention.resolved`  | the MCP server                               |
-//! | `SubagentStop` (not for a compaction)    | `session.updated`     | the sub-agent that stopped                   |
 //!
 //! Claude Desktop's turn tools ([`desktop`], HKH-4):
 //!
@@ -37,12 +38,21 @@
 //! same prompt, sub-agent, tool and digest (spec question Q4). Claude Desktop answers MCP forms
 //! itself, declining each about 20 ms after it opens with nobody asked (spec question Q47), so
 //! its `Elicitation` and `ElicitationResult` send nothing. Other `Notification` types, and
-//! `PostToolBatch`, `PreCompact`, `PostCompact` and `SubagentStart`, send nothing.
+//! `PostToolBatch`, `PreCompact` and `PostCompact`, send nothing.
 //!
 //! `SessionStart` also fires when Claude Code compacts the conversation (`source: "compact"`),
 //! which can happen in the middle of a turn. The backend treats `session.started` as ending any
-//! turn, so a compaction sends only the session's facts, as `session.updated`. HKH-P1 confirms
-//! when it fires.
+//! turn, so a compaction sends only the session's facts, as `session.updated`. A compaction never
+//! changes turn state (HKH-P1b): a manual `/compact` fires no `UserPromptSubmit` and no `Stop`, and
+//! an automatic one runs inside a turn that goes on, so `PreCompact` and `PostCompact` stay
+//! unmapped. Every compaction also fires a `SubagentStop` with a blank `agent_type`, which is no
+//! sub-agent and sends nothing.
+//!
+//! A sub-agent started in the background outlives its turn: `Stop` lists it in `background_tasks`
+//! (`type: "subagent"`), and only its `SubagentStop` ends it. `turn.finished` carries the
+//! sub-agents still running, so one whose `SubagentStop` was lost ends at the next `Stop` that no
+//! longer lists it (spec question Q48). Background shells, and a task's description and command,
+//! are never read.
 //!
 //! A `PostToolUse` of one of Desktop's start tools ([`desktop::START_SESSION_TOOLS`]) also carries
 //! the session it started: the one Desktop session id its response names and the title from its
@@ -52,21 +62,21 @@
 //! Every event also carries the session id, working directory, agent PID, and what
 //! [`super::guards`] decided from the environment: the tool that ran the hook, the project
 //! folder, host session id and title (Desktop's, [`desktop`]), the session that started it and
-//! the inbox socket. Other hooks send nothing until a later task maps them (lifecycle hooks in
-//! HKH-6). Desktop's placeholder title "New session" reads as no title ([`desktop`]). Which payload fields are read at all is decided in
+//! the inbox socket. Other hooks send nothing. Desktop's placeholder title "New session" reads as no title ([`desktop`]). Which payload fields are read at all is decided in
 //! [`HookPayload`].
 
 use nakama_schema::{
-    ChildSession, EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded, SessionEvent, SessionKey,
-    SessionStarted, SessionUpdated, Source, Timestamp, ToolFinished, ToolOutcome, ToolStarted,
-    TurnFailed, TurnFinished, TurnStarted,
+    BackgroundSubagent, ChildSession, EventBody, ReportingTool, SCHEMA_VERSION, SessionEnded,
+    SessionEvent, SessionKey, SessionStarted, SessionUpdated, Source, SubagentActivity,
+    SubagentState, Timestamp, ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished,
+    TurnStarted,
 };
 
 use super::attention;
 use super::desktop::{self, SessionIds};
 use super::guards::Origin;
 use super::lenient;
-use super::payload::HookPayload;
+use super::payload::{BackgroundTask, HookPayload, ToolInput};
 use super::summary::summary;
 
 /// Envelope fields that come from the helper's own process, not from the payload.
@@ -107,8 +117,9 @@ pub fn to_event(
     let session_id = payload.session_id.take()?;
     let cwd = payload.cwd.take();
     let body = match hook_name {
-        "PermissionRequest" | "Notification" | "Elicitation" | "ElicitationResult"
-        | "SubagentStop" => attention::body(hook_name, payload, envelope.in_desktop())?,
+        "PermissionRequest" | "Notification" | "Elicitation" | "ElicitationResult" => {
+            attention::body(hook_name, payload, envelope.in_desktop())?
+        }
         // The question is the wait; the call is named, so a `PermissionRequest` for it joins
         // this attention instead of adding one (HKH-P1b).
         "PreToolUse" if attention::asks_user(&payload) => {
@@ -136,14 +147,15 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
         tool_input,
         tool_response,
         agent_id,
+        agent_type,
         last_message_preview,
+        background_tasks,
         error,
         reason,
         // Taken by [`to_event`].
         session_id: _,
         cwd: _,
         // Read for the waits only ([`attention::body`]).
-        agent_type: _,
         notification_type: _,
         message: _,
         mcp_server_name: _,
@@ -195,19 +207,12 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
             })
         }
         "PostToolUse" | "PostToolUseFailure" => {
-            let tool_name = tool_name?;
             let succeeded = hook_name == "PostToolUse";
-            let child_session = (succeeded && desktop::starts_session(&tool_name))
-                .then(|| {
-                    child_session(
-                        tool_input.and_then(|input| input.title).as_deref(),
-                        &tool_response,
-                    )
-                })
-                .flatten();
+            let child_session =
+                child_session(succeeded, tool_name.as_deref()?, tool_input, &tool_response);
             EventBody::ToolFinished(ToolFinished {
                 tool_use_id,
-                tool_name,
+                tool_name: tool_name?,
                 outcome: if succeeded {
                     ToolOutcome::Succeeded
                 } else {
@@ -219,7 +224,10 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
         }
         "Stop" => EventBody::TurnFinished(TurnFinished {
             last_message_preview,
+            background_subagents: background_tasks.map(background_subagents),
         }),
+        "SubagentStart" => subagent(agent_id, agent_type, SubagentState::Started)?,
+        "SubagentStop" => subagent(agent_id, agent_type, SubagentState::Stopped)?,
         "StopFailure" => EventBody::TurnFailed(TurnFailed { error }),
         "SessionEnd" => EventBody::SessionEnded(SessionEnded { reason }),
         _ => return None,
@@ -269,9 +277,59 @@ fn event(
     }
 }
 
-/// The session a Desktop start tool started: the id its response names, read with the call's
-/// full `title`, and that title cut like a host title.
-fn child_session(title: Option<&str>, response: &SessionIds) -> Option<ChildSession> {
+/// A sub-agent starting or stopping. A compaction reports as a sub-agent with a blank type; it is
+/// none, and sends nothing (HKH-P1b).
+fn subagent(
+    agent_id: Option<String>,
+    agent_type: Option<String>,
+    state: SubagentState,
+) -> Option<EventBody> {
+    Some(EventBody::SessionUpdated(SessionUpdated {
+        subagent: Some(SubagentActivity {
+            agent_id: agent_id?,
+            agent_type: Some(agent_type?),
+            state,
+        }),
+        ..SessionUpdated::default()
+    }))
+}
+
+/// The sub-agents among `Stop`'s background tasks that still run, each once, in the order
+/// listed. A background shell is no sub-agent, and a task with another status has finished.
+fn background_subagents(tasks: Vec<BackgroundTask>) -> Vec<BackgroundSubagent> {
+    let mut subagents: Vec<BackgroundSubagent> = Vec::new();
+    for task in tasks {
+        let running = task
+            .status
+            .as_deref()
+            .is_none_or(|status| status == "running");
+        if task.kind.as_deref() != Some("subagent") || !running {
+            continue;
+        }
+        let Some(agent_id) = task.id else { continue };
+        if subagents.iter().all(|listed| listed.agent_id != agent_id) {
+            subagents.push(BackgroundSubagent {
+                agent_id,
+                agent_type: task.agent_type,
+            });
+        }
+    }
+    subagents
+}
+
+/// The session a Desktop start tool started, when a call of `tool_name` succeeded: the id its
+/// response names, read with the call's full `title`, and that title cut like a host title.
+fn child_session(
+    succeeded: bool,
+    tool_name: &str,
+    input: Option<ToolInput>,
+    response: &SessionIds,
+) -> Option<ChildSession> {
+    if !succeeded || !desktop::starts_session(tool_name) {
+        return None;
+    }
+    let title = input.and_then(|input| input.title);
+    let title = title.as_deref();
     let host_session_id = response.single(title)?;
     Some(ChildSession {
         host_session_id,

@@ -294,6 +294,18 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   - a background sub-agent shows as running after the turn's `Stop`, until its `SubagentStop`.
 - **Done when:** Compaction never moves a session out of the status its turn implies, and sub-agent
   activity, background included, shows on the session.
+- **As built:** `SubagentStart` and `SubagentStop` with a non-blank `agent_type` map to
+  `session.updated` (`subagent`) in `hook/mapping.rs`; a blank type (a compaction) sends nothing.
+  `Stop` adds `turn.finished.background_subagents`: the `background_tasks` of type `subagent`
+  still running, each once (absent when `Stop` has no list; a task's description and command are
+  never read). The reducer (`reducer/state/subagents.rs`) keeps each sub-agent's start, stop and
+  type, and the newest list, and works the running set out at read time, so it is the same in any
+  arrival order: started and not stopped, after the newest session start or end, and on the newest
+  list if it started before it. A listed sub-agent runs even without its start; a stop always ends
+  one. At most 256 sub-agents are kept per run. `SessionSummary.subagents` carries the running ones
+  (`agent_id`, `agent_type`); Home does not show them yet. `PreCompact` and `PostCompact` stay
+  unmapped, and the installer is unchanged: INS-8 already offers `SubagentStart` and
+  `SubagentStop`. `STATE_FORMAT` 9.
 
 ### HKH-7 · Retry connect when the socket backlog is full
 

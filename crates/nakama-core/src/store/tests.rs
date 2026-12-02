@@ -69,6 +69,7 @@ fn finished(id: &str, micros: u64) -> SessionEvent {
         micros,
         EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some("Done.".to_owned()),
+            ..TurnFinished::default()
         }),
     )
 }
@@ -256,7 +257,7 @@ fn fixture_day_ends_in_the_expected_states() {
         beta.attention()
             .is_some_and(|attention| attention.is_end_of_turn())
     );
-    assert_eq!(beta.facts().running_subagents().count(), 0);
+    assert_eq!(beta.running_subagents().len(), 0);
     assert_eq!(
         beta.facts().project_dir.get().map(String::as_str),
         Some("/work/beta")

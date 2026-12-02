@@ -27,7 +27,7 @@ use super::*;
 use crate::hook::parse_payload;
 
 /// Every hook the helper maps (PRD 04 AC-1: each has at least one fixture).
-const MAPPED_HOOKS: [&str; 13] = [
+const MAPPED_HOOKS: [&str; 14] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -40,6 +40,7 @@ const MAPPED_HOOKS: [&str; 13] = [
     "Notification",
     "Elicitation",
     "ElicitationResult",
+    "SubagentStart",
     "SubagentStop",
 ];
 
@@ -127,7 +128,7 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "request.multi_select",
         ],
         "attention.resolved" => &["prompt_id", "mcp_server"],
-        "turn.finished" => &["last_message_preview"],
+        "turn.finished" => &["last_message_preview", "background_subagents"],
         "turn.failed" => &["error"],
         "session.ended" => &["reason"],
         _ => &[],
@@ -1092,9 +1093,13 @@ fn mcp_forms_wait_in_the_terminal_and_never_in_claude_desktop() {
 #[test]
 fn a_compaction_is_no_sub_agent() {
     // Every compaction fires `SubagentStop` with a blank type and no `SubagentStart` (HKH-P1b).
-    for agent_type in [json!(""), json!("  "), json!(null)] {
-        let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": agent_type});
-        assert!(map_json("SubagentStop", &payload).is_none(), "{agent_type}");
+    for hook in ["SubagentStart", "SubagentStop"] {
+        for agent_type in [json!(""), json!("  "), json!(null)] {
+            let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": agent_type});
+            assert!(map_json(hook, &payload).is_none(), "{hook} {agent_type}");
+        }
+        let payload = json!({"session_id": "s", "agent_type": "general-purpose"});
+        assert!(map_json(hook, &payload).is_none(), "{hook} without an id");
     }
     let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": "general-purpose"});
     let EventBody::SessionUpdated(body) = map_json("SubagentStop", &payload).unwrap().body else {
@@ -1108,6 +1113,63 @@ fn a_compaction_is_no_sub_agent() {
             state: SubagentState::Stopped,
         })
     );
+}
+
+#[test]
+fn a_sub_agent_start_is_reported() {
+    let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": "Explore"});
+    let EventBody::SessionUpdated(body) = map_json("SubagentStart", &payload).unwrap().body else {
+        panic!("SubagentStart");
+    };
+    assert_eq!(
+        body.subagent,
+        Some(SubagentActivity {
+            agent_id: "a1".to_owned(),
+            agent_type: Some("Explore".to_owned()),
+            state: SubagentState::Started,
+        })
+    );
+}
+
+/// The background sub-agents a `Stop` with `background_tasks` reports.
+fn background(tasks: &Value) -> Option<Vec<(String, Option<String>)>> {
+    let payload = json!({"session_id": "s", "background_tasks": tasks});
+    let EventBody::TurnFinished(body) = map_json("Stop", &payload).unwrap().body else {
+        panic!("Stop");
+    };
+    body.background_subagents.map(|agents| {
+        agents
+            .into_iter()
+            .map(|agent| (agent.agent_id, agent.agent_type))
+            .collect()
+    })
+}
+
+#[test]
+fn stop_reports_the_sub_agents_still_running() {
+    let sub = |id: &str| (id.to_owned(), Some("general-purpose".to_owned()));
+    assert_eq!(background(&json!([])), Some(Vec::new()));
+    assert_eq!(
+        background(&json!([
+            {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+            {"id": "b1", "type": "shell", "status": "running", "command": "PRIVATE"},
+            {"id": "a2", "type": "subagent", "status": "completed", "agent_type": "Explore"},
+            {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+            {"type": "subagent", "status": "running"},
+            {"id": "a3", "type": "subagent", "agent_type": "general-purpose"},
+            "PRIVATE",
+        ])),
+        Some(vec![sub("a1"), sub("a3")]),
+        "shells, finished tasks, repeats and tasks without an id are skipped"
+    );
+    // Absent, or not a list: nothing can be told, so nothing is said.
+    assert_eq!(background(&Value::Null), None);
+    assert_eq!(background(&json!({"id": "a1"})), None);
+    let payload = json!({"session_id": "s"});
+    let EventBody::TurnFinished(body) = map_json("Stop", &payload).unwrap().body else {
+        panic!("Stop");
+    };
+    assert_eq!(body.background_subagents, None);
 }
 
 #[test]

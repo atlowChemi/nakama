@@ -10,6 +10,7 @@ import { describe, expectTypeOf, test } from 'vitest';
 import type {
   AttentionOption,
   AttentionRequest,
+  BackgroundSubagent,
   Batch,
   ChildSession,
   EventBody,
@@ -198,6 +199,7 @@ describe('event bodies', () => {
     expectTypeOf<Body<'turn.finished'>>().branded.toEqualTypeOf<{
       kind: 'turn.finished';
       last_message_preview?: string | null;
+      background_subagents?: BackgroundSubagent[] | null;
     }>();
   });
 
@@ -223,6 +225,13 @@ describe('types inside bodies', () => {
       state: SubagentState;
     }>();
     expectTypeOf<SubagentState>().toEqualTypeOf<'started' | 'stopped'>();
+  });
+
+  test('a turn end lists the sub-agents still running in the background', () => {
+    expectTypeOf<BackgroundSubagent>().toEqualTypeOf<{
+      agent_id: string;
+      agent_type?: string | null;
+    }>();
   });
 
   test('a tool call succeeds or fails', () => {
