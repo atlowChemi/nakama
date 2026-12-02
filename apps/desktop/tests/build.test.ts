@@ -72,6 +72,10 @@ describe('built app', () => {
     }
   });
 
+  it('builds the menu bar popover’s page beside the window’s', () => {
+    expect(files).toEqual(expect.arrayContaining(['index.html', 'popover.html']));
+  });
+
   it('ships the fonts’ OFL licence notices', async () => {
     const licenses = ['licenses/Inter-OFL.txt', 'licenses/JetBrainsMono-OFL.txt'];
     expect(files).toEqual(expect.arrayContaining(licenses));

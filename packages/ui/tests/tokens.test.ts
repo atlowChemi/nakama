@@ -77,7 +77,7 @@ function contrast(a: Rgba, b: Rgba): number {
 const tokens = readTokens(tokensCss);
 
 /** Opaque backgrounds text sits on directly. */
-const SURFACES = ['bg', 'side', 'surface', 'surface-2', 'code-bg', 'btn-bg'];
+const SURFACES = ['bg', 'side', 'surface', 'surface-2', 'code-bg', 'btn-bg', 'panel-foot'];
 /** Text colors used on those surfaces. */
 const TEXT = ['text', 'muted', 'subtle', 'amber', 'blue'];
 /**
@@ -136,6 +136,7 @@ describe('design tokens', () => {
       'border',
       'track',
       'code-bg',
+      'panel-foot',
       'text',
       'muted',
       'subtle',

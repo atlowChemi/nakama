@@ -214,20 +214,24 @@ fn a_request_reports_the_permission_after_it() {
 }
 
 #[test]
-fn a_click_keeps_the_session_for_the_webview_once() {
+fn a_click_opens_the_session_as_the_popover_does_once() {
+    use crate::destination::{Destination, DestinationRequested, Pending, take_destination};
+
     let app = tauri::test::mock_app();
-    // `clicked` emits `notification_opened`, which must be mounted.
+    // `clicked` emits `destination_requested`, which must be mounted.
     tauri_specta::Builder::<tauri::test::MockRuntime>::new()
-        .events(tauri_specta::collect_events![NotificationOpened])
+        .events(tauri_specta::collect_events![DestinationRequested])
         .mount_events(&app);
+    app.manage(Pending::default());
     app.manage(Notifications::new(Timestamp::from_micros(100), None));
+    let session = |id| Some(Destination::Session { session: key(id) });
     clicked(app.handle(), key("a"));
-    assert_eq!(take_opened_session(app.state()), Some(key("a")));
-    assert_eq!(take_opened_session(app.state()), None);
+    assert_eq!(take_destination(app.state()), session("a"));
+    assert_eq!(take_destination(app.state()), None);
     // The newest click wins.
     clicked(app.handle(), key("a"));
     clicked(app.handle(), key("b"));
-    assert_eq!(take_opened_session(app.state()), Some(key("b")));
+    assert_eq!(take_destination(app.state()), session("b"));
 }
 
 #[test]
