@@ -41,7 +41,16 @@ tasks:
     outputs: []
   format:rust:
     outputs: []
-  check:
+  # One task per tsconfig, so a type error in one project never hides another's. tsrs has no
+  # multi-project mode that works here: build mode (`-b`) ignores `--runExternalCode`, which the Vue
+  # content mapper needs.
+  check:app:
+    outputs: []
+  check:app-node:
+    outputs: []
+  check:ui:
+    outputs: []
+  check:ui-node:
     outputs: []
   test:js:
     outputs: []
@@ -63,11 +72,26 @@ concurrencyGroups:
 pipelines:
   lint: [lint:js, lint:rust]
   format: [format:js, format:rust]
+  check: [check:app, check:app-node, check:ui, check:ui-node]
   test: [test:js, test:stories, test:rust]
-  verify: [lint:js, lint:rust, format:js, format:rust, check, test:js, test:stories, test:rust]
+  verify:
+    [
+      lint:js,
+      lint:rust,
+      format:js,
+      format:rust,
+      check:app,
+      check:app-node,
+      check:ui,
+      check:ui-node,
+      test:js,
+      test:stories,
+      test:rust,
+    ]
   # `verify` in two halves, for CI's two jobs: JavaScript on Linux, Rust on macOS. Together they are
   # exactly `verify` (apps/desktop/tests/pipelines.test.ts).
-  verify:js: [lint:js, format:js, check, test:js, test:stories]
+  verify:js:
+    [lint:js, format:js, check:app, check:app-node, check:ui, check:ui-node, test:js, test:stories]
   verify:rust: [lint:rust, format:rust, test:rust]
 
 # Storybook brings esbuild; its install script only checks the binary its platform package already
