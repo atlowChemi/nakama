@@ -21,6 +21,13 @@ use crate::reducer::order::{Fact, OrderKey};
 
 /// How many sub-agents are kept per run of a session. Past this, those that stopped longest
 /// ago are dropped first, then those that started longest ago.
+///
+/// **Known limit:** past the bound, the result can depend on arrival order. Which sub-agent is
+/// dropped depends on what has arrived so far, and an event of a dropped one that arrives later
+/// starts it again (a late start without its stop reads as running until the next turn end that
+/// lists background sub-agents, or the next session start or end). It takes more than 256
+/// sub-agents in one run and such a delivery order. A floor that drops late events at or below
+/// the evicted keys would also drop late events of sub-agents still kept, so it is not used.
 pub(crate) const MAX_SUBAGENTS: usize = 256;
 
 /// How many sub-agents of one background list are kept, in the order listed.

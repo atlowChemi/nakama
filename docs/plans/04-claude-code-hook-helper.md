@@ -302,7 +302,7 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   type, and the newest list, and works the running set out at read time, so it is the same in any
   arrival order: started and not stopped, after the newest session start or end, and on the newest
   list if it started before it. A listed sub-agent runs even without its start; a stop always ends
-  one. At most 256 sub-agents are kept per run. `SessionSummary.subagents` carries the running ones
+  one. At most 256 sub-agents are kept per run; past that bound the result can depend on arrival order (a known limit). `SessionSummary.subagents` carries the running ones
   (`agent_id`, `agent_type`); Home does not show them yet. `PreCompact` and `PostCompact` stay
   unmapped, and the installer is unchanged: INS-8 already offers `SubagentStart` and
   `SubagentStop`. `STATE_FORMAT` 9.
