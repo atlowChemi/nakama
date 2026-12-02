@@ -1,5 +1,6 @@
 //! Sessions for the webview (ING-4, PRD 03 FR-19): the summary type the UI consumes, the typed
-//! `list_sessions` and `get_session` commands, and the `sessions_changed` event.
+//! `list_sessions` and `get_session` commands, the `sessions_changed` event, and
+//! `mark_session_read` (ING-8, FR-18b).
 //!
 //! # Threading
 //!
@@ -58,6 +59,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nakama_core::ignore::{Ignore, Matcher};
+use nakama_core::ingest::{MarkSeenError, SeenWriter};
 use nakama_core::launcher::{Launcher, LauncherKind};
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
 use nakama_core::store::{FolderMemory, PinnedProject, Store, StoreError};
@@ -279,6 +281,14 @@ pub struct SessionSummary {
     pub last_prompt_preview: Option<String>,
     /// The start of the agent's last message.
     pub last_message_preview: Option<String>,
+    /// When the agent last posted a message: its newest turn that finished with one.
+    pub last_message_at: Option<Timestamp>,
+    /// Unread (PRD 03 FR-18b): the session is Idle and its agent posted a message since your
+    /// last prompt that you have not seen. A presentation state layered on Idle, never set with
+    /// another status, and never part of the menu bar badge. It clears when you open the session's
+    /// conversation or mark it read through `last_message_at` (`mark_session_read`), or send it a
+    /// new prompt.
+    pub unread: bool,
     /// The earliest event's timestamp.
     pub first_event_at: Timestamp,
     /// The latest event's timestamp: when the session was last active.
@@ -327,6 +337,8 @@ impl From<&SessionState> for SessionSummary {
                 .flatten(),
             last_prompt_preview: facts.last_prompt_preview.get().cloned(),
             last_message_preview: facts.last_message_preview.get().cloned(),
+            last_message_at: state.last_message_at(),
+            unread: state.unread(),
             first_event_at: state.first_event_at(),
             last_event_at: state.last_event_at(),
             last_event_kind: state.last_event_kind(),
@@ -1239,6 +1251,67 @@ pub async fn get_session(
     key: SessionKey,
 ) -> Result<Option<SessionSummary>, SessionsError> {
     reader.get(key).await
+}
+
+/// Marks a session read (PRD 03 FR-18b) through `through`: the `last_message_at` of the summary
+/// you showed. Call it when the session's conversation opens, again whenever a newer message is
+/// shown while it stays open, and for Mark read. A message newer than `through` (still arriving,
+/// or not shown yet) stays Unread. Nothing is marked when `through` is `null`: there was no
+/// message to read.
+///
+/// The session's new summary comes in the next `sessions_changed` when this changed whether it is
+/// Unread, never otherwise, so calling it on every change cannot loop. Nothing changes for an
+/// unknown session. Rejects with a `SessionsError` when sessions are unavailable or saving fails.
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_session_read(
+    seen: State<'_, SeenSessions>,
+    key: SessionKey,
+    through: Option<Timestamp>,
+) -> Result<(), SessionsError> {
+    let Some(through) = through else {
+        return Ok(());
+    };
+    seen.mark(key, seen_through(through, Timestamp::now()))
+        .await
+}
+
+/// When a session counts as seen when you read it through the message at `through`, at `now`:
+/// never later than now, so a message dated ahead by its producer is not read early.
+fn seen_through(through: Timestamp, now: Timestamp) -> Timestamp {
+    through.min(now)
+}
+
+/// Where the commands record that you saw a session: the ingest server's store thread
+/// ([`SeenWriter`]), which owns the only writing connection. Kept in Tauri's state.
+#[derive(Debug, Clone)]
+pub struct SeenSessions(Option<SeenWriter>);
+
+impl SeenSessions {
+    /// Records through `writer`.
+    #[must_use]
+    pub const fn new(writer: SeenWriter) -> Self {
+        Self(Some(writer))
+    }
+
+    /// For an app running without the ingest server: every call fails with
+    /// [`SessionsError::Unavailable`].
+    #[must_use]
+    pub const fn unavailable() -> Self {
+        Self(None)
+    }
+
+    /// Records that the session `key` was seen at `at`.
+    async fn mark(&self, key: SessionKey, at: Timestamp) -> Result<(), SessionsError> {
+        let writer = self.0.as_ref().ok_or(SessionsError::Unavailable)?;
+        match writer.mark_seen(key, at).await {
+            Ok(_) => Ok(()),
+            Err(MarkSeenError::Closed) => Err(SessionsError::Unavailable),
+            Err(error @ MarkSeenError::Store) => Err(SessionsError::Storage {
+                message: error.to_string(),
+            }),
+        }
+    }
 }
 
 /// Sessions retention deleted from the store (ING-6). Drop each one by its `key`; it comes back

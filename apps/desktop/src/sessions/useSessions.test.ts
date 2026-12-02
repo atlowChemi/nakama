@@ -45,6 +45,8 @@ function summary(
     error: null,
     last_prompt_preview: null,
     last_message_preview: null,
+    last_message_at: null,
+    unread: false,
     end_reason: null,
     first_event_at: 1,
     last_event_at: lastEventAt,
