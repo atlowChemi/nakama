@@ -266,3 +266,78 @@ fn the_startup_tidy_withdraws_notifications_of_closed_waits() {
         ["withdraw claude-code:b//60", "withdraw claude-code:a//50"]
     );
 }
+
+/// One event of session `a`, at `micros`.
+fn event(micros: u64, body: nakama_schema::EventBody) -> nakama_schema::SessionEvent {
+    nakama_schema::SessionEvent {
+        schema_version: nakama_schema::SCHEMA_VERSION,
+        id: format!("e{micros}"),
+        timestamp: Timestamp::from_micros(micros),
+        session: key("a"),
+        tool: nakama_schema::ReportingTool::ClaudeCode,
+        pid: None,
+        cwd: Some("/work/app".to_owned()),
+        project_dir: Some("/work/app".to_owned()),
+        host_session_id: None,
+        host_title: None,
+        parent_session: None,
+        inbox_socket: None,
+        body,
+    }
+}
+
+#[test]
+fn a_prompt_answered_without_a_reminder_withdraws_its_notification() {
+    use nakama_schema::{
+        AttentionRequested, AttentionResolved, EventBody, SessionStarted, ToolStarted, TurnStarted,
+    };
+
+    // Through the store and the reducer, as the app runs: Nakama's own `attention.resolved`
+    // (`no_reminder`, HKH-9, Q54) closes the wait like any other close.
+    let center = Arc::new(FakeCenter::default());
+    let notifications = with_center(&center);
+    let mut store = nakama_core::store::Store::open_in_memory().unwrap();
+    let mut apply = |event: nakama_schema::SessionEvent| {
+        let sessions = store
+            .append(&event)
+            .unwrap()
+            .iter()
+            .map(SessionSummary::from)
+            .collect();
+        notifications.changed(&changed(sessions));
+    };
+    apply(event(
+        1_000,
+        EventBody::SessionStarted(SessionStarted::default()),
+    ));
+    apply(event(1_100, EventBody::TurnStarted(TurnStarted::default())));
+    apply(event(
+        1_200,
+        EventBody::ToolStarted(ToolStarted {
+            tool_use_id: Some("call-1".to_owned()),
+            tool_name: "Bash".to_owned(),
+            ..Default::default()
+        }),
+    ));
+    let request = AttentionRequested {
+        tool_use_id: Some("call-1".to_owned()),
+        ..AttentionRequested::new(AttentionRequest::Permission {
+            tool_name: Some("Bash".to_owned()),
+            summary: Some("make test".to_owned()),
+            message: None,
+        })
+    };
+    apply(event(1_300, EventBody::AttentionRequested(request)));
+    apply(event(
+        9_300,
+        EventBody::AttentionResolved(AttentionResolved {
+            tool_use_id: Some("call-1".to_owned()),
+            no_reminder: true,
+            ..Default::default()
+        }),
+    ));
+    assert_eq!(
+        center.calls(),
+        ["post claude-code:a//1300", "withdraw claude-code:a//1300"]
+    );
+}
