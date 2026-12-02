@@ -57,6 +57,7 @@ self_test() {
   expect false ''
   expect false 'apps/desktop/src/App.vue'
   expect false $'apps/desktop/src-tauri/src/lib.rs\ncrates/nakama-core/src/lib.rs'
+  expect false $'packages/ui/src/Button.vue\npackages/ui/src/theme.css\npackages/ui/vitest.stories.config.ts'
   expect false 'packages/ui/package.json'
   expect false 'pnpm-lock.yaml' '+  vue@3.6.0:'
   expect true 'pnpm-lock.yaml' '+  '\''@tauri-apps/cli@2.13.0'\'':'
