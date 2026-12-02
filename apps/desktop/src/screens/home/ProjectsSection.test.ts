@@ -1274,4 +1274,32 @@ describe('ProjectsSection pinned projects (HOM-6)', () => {
     );
     expect(names(view)).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
   });
+
+  it('clears a failure as soon as the next change starts', async () => {
+    let failing = true;
+    mockIPC(
+      (cmd) => {
+        if (cmd === 'list_sessions') return listed;
+        if (cmd === 'list_pinned_projects') return [];
+        if (cmd === 'pin_project') {
+          // oxlint-disable-next-line typescript/only-throw-error
+          if (failing) throw { kind: 'storage', message: 'disk full' };
+          // The retry never answers: only its start can clear the failure.
+          return new Promise<never>(() => {});
+        }
+        return undefined;
+      },
+      { shouldMockEvents: true },
+    );
+    const view = await render();
+    await pinButtonOf(view, 'gamma').trigger('click');
+    await flushPromises();
+    expect(view.find('[data-test="pin-error"]').text()).toBe(
+      'The project could not be pinned or unpinned: disk full',
+    );
+    failing = false;
+    await pinButtonOf(view, 'gamma').trigger('click');
+    await flushPromises();
+    expect(view.find('[data-test="pin-error"]').exists()).toBe(false);
+  });
 });

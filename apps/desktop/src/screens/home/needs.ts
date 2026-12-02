@@ -110,7 +110,7 @@ export function needOf(session: SessionSummary, wait: Attention, home: string | 
     sinceUs: wait.since,
     project: projectName(path),
     projectPath: path === null ? null : displayPath(path, home),
-    tool: toolLabel(session.tool),
+    tool: toolLabel(session),
     launcher: text(session.launcher?.name),
     title: sessionTitle(session),
     subAgent: wait.agent_id !== null,

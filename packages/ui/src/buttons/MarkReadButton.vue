@@ -26,15 +26,15 @@ const emit = defineEmits<{ mark: [] }>();
 </template>
 
 <style scoped>
-/* Drawn 28 px tall, as on the SHL-D2 board, with a 44 px hit area (Q31) from a transparent
-   ::before 8 px above and below its border (inset counts from inside the 1 px border). */
+/* Drawn 36 px tall, as every button (Q31, PRD 06 FR-15), with a 44 px hit area from a transparent
+   ::before 4 px above and below its border (inset counts from inside the 1 px border). */
 .mark-read {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex: none;
-  height: 28px;
+  height: 36px;
   padding: 0 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -48,7 +48,7 @@ const emit = defineEmits<{ mark: [] }>();
 .mark-read::before {
   content: '';
   position: absolute;
-  inset: -9px -1px;
+  inset: -5px -1px;
 }
 
 .mark-read:hover {

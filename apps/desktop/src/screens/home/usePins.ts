@@ -1,6 +1,7 @@
 import { type Ref, readonly, ref } from 'vue';
 
 import { commands, type PinnedProject } from '../../bindings';
+import { describeError } from './errors';
 
 export interface Pins {
   /** The pinned projects' keys, the first pinned first; empty until they are read. */
@@ -13,14 +14,6 @@ export interface Pins {
 
 function keys(pins: readonly PinnedProject[]): string[] {
   return pins.map((pin) => pin.project);
-}
-
-function describe(cause: unknown): string {
-  if (typeof cause === 'object' && cause !== null && 'kind' in cause) {
-    if (cause.kind === 'unavailable') return 'Nakama could not open its session database.';
-    if ('message' in cause && typeof cause.message === 'string') return cause.message;
-  }
-  return String(cause);
 }
 
 /**
@@ -38,19 +31,20 @@ export function usePins(): Pins {
       pinned.value = keys(await commands.listPinnedProjects());
       error.value = null;
     } catch (cause) {
-      error.value = `Pinned projects could not be read: ${describe(cause)}`;
+      error.value = `Pinned projects could not be read: ${describeError(cause)}`;
     }
   }
 
   async function change(project: string): Promise<void> {
+    // A new attempt: the last failure no longer applies.
+    error.value = null;
     try {
       const next = pinned.value.includes(project)
         ? await commands.unpinProject(project)
         : await commands.pinProject(project);
       pinned.value = keys(next);
-      error.value = null;
     } catch (cause) {
-      error.value = `The project could not be pinned or unpinned: ${describe(cause)}`;
+      error.value = `The project could not be pinned or unpinned: ${describeError(cause)}`;
     }
   }
 

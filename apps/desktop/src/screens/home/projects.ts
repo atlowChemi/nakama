@@ -3,10 +3,10 @@ import { type DisplayStatus, displayStatus } from '@nakama/ui/status/status';
 import type {
   AttentionRequest,
   EventKind,
-  ReportingTool,
   SessionKey,
   SessionsError,
   SessionSummary,
+  Source,
 } from '../../bindings';
 import { stripInjectedBlocks } from './promptPreview';
 
@@ -584,13 +584,26 @@ export interface ToolLabel {
 /** The tag of a tool Nakama did not recognize. */
 export const UNKNOWN_TOOL = 'Unknown tool';
 
+/** Each integration's name, for a session whose tool is not known yet. */
+const SOURCE_NAME: Readonly<Record<Source, string>> = {
+  'claude-code': 'Claude Code',
+  opencode: 'OpenCode',
+};
+
 /**
- * The tool tag of a session (PRD 07 FR-5a, PRD 03 FR-18a): null for Claude Code, the usual case,
- * and while the tool is not known; else the agent's name, "Background job" for a Claude Code job,
- * or "Unknown tool" with the process that ran the hook. Names are agent output: text only.
+ * The tool tag of a session (PRD 07 FR-5a, PRD 03 FR-18a): null for Claude Code, the usual case;
+ * else the agent's name, "Background job" for a Claude Code job, or "Unknown tool" with the
+ * process that ran the hook. While the tool is not known, the integration the session reports
+ * through stands in: none for Claude Code's hooks, its name for any other (such as OpenCode), so
+ * nothing that is not Claude Code goes untagged. Names are agent output: text only.
  */
-export function toolLabel(tool: ReportingTool | null): ToolLabel | null {
-  if (tool === null || tool.kind === 'claude_code') return null;
+export function toolLabel(session: Pick<SessionSummary, 'tool' | 'key'>): ToolLabel | null {
+  const { tool } = session;
+  if (tool === null) {
+    const { source } = session.key;
+    return source === 'claude-code' ? null : { name: SOURCE_NAME[source], description: null };
+  }
+  if (tool.kind === 'claude_code') return null;
   if (tool.kind === 'claude_code_background_job') {
     return { name: 'Background job', description: null };
   }

@@ -2,6 +2,7 @@ import { nextTick, type Ref, readonly, ref, shallowRef, watch } from 'vue';
 
 import { commands, type SessionSummary } from '../../bindings';
 import { sessionId } from '../../sessions/useSessions';
+import { describeError } from './errors';
 import { HOLD_MAX_MS } from './useExpiryHold';
 
 export interface MarkRead {
@@ -17,14 +18,6 @@ export interface MarkRead {
    * arrives meanwhile stays Unread (PRD 03 FR-18b).
    */
   readonly markRead: (session: SessionSummary) => Promise<void>;
-}
-
-function describe(cause: unknown): string {
-  if (typeof cause === 'object' && cause !== null && 'kind' in cause) {
-    if (cause.kind === 'unavailable') return 'Nakama could not open its session database.';
-    if ('message' in cause && typeof cause.message === 'string') return cause.message;
-  }
-  return String(cause);
 }
 
 /**
@@ -95,11 +88,12 @@ export function useMarkRead(
   );
 
   async function markRead(session: SessionSummary): Promise<void> {
+    // A new attempt: the last failure no longer applies.
+    error.value = null;
     try {
       await commands.markSessionRead(session.key, session.last_message_at);
-      error.value = null;
     } catch (cause) {
-      error.value = `The session could not be marked read: ${describe(cause)}`;
+      error.value = `The session could not be marked read: ${describeError(cause)}`;
     }
   }
 

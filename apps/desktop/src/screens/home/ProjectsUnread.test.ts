@@ -17,6 +17,8 @@ let listed: SessionSummary[] = [];
 /** The arguments of every `mark_session_read` call. */
 let marked: unknown[] = [];
 let markFails = false;
+/** `mark_session_read` never answers. */
+let markHangs = false;
 let wrapper: VueWrapper | null = null;
 
 function mockBackend(): void {
@@ -29,6 +31,7 @@ function mockBackend(): void {
         marked.push(args);
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         if (markFails) throw { kind: 'storage', message: 'disk full' };
+        if (markHangs) return new Promise<never>(() => {});
         return null;
       }
       return undefined;
@@ -108,6 +111,7 @@ beforeEach(() => {
   listed = card();
   marked = [];
   markFails = false;
+  markHangs = false;
   vi.useFakeTimers({ now: NOW_MS, toFake: ['Date', 'setInterval', 'clearInterval'] });
   mockBackend();
 });
@@ -189,6 +193,22 @@ describe('Unread rows', () => {
     const alert = view.find('[data-test="mark-error"]');
     expect(alert.attributes('role')).toBe('alert');
     expect(alert.text()).toBe('The session could not be marked read: disk full');
+
+    // Trying again clears it at once, before the backend answers.
+    markFails = false;
+    markHangs = true;
+    await markButtonOf(view, 'Unread newer').trigger('click');
+    await flushPromises();
+    expect(view.find('[data-test="mark-error"]').exists()).toBe(false);
+  });
+
+  it('shows how long ago the newest message came, the time it is sorted by', async () => {
+    listed = [unread('late', 600, { last_message_at: agoUs(20 * 60) })];
+    const view = await render();
+    const time = lineOf(view, 'Unread late').find(
+      '[data-test="session-time"] [aria-hidden="true"]',
+    );
+    expect(time.text()).toBe('20m');
   });
 
   it('moves focus to the row link when the button it was on goes', async () => {
@@ -311,6 +331,12 @@ describe('tool labels on rows', () => {
       withTool('job', { kind: 'claude_code_background_job' }),
       withTool('long', { kind: 'other_agent', name: 'Some Agent With A Long Name CLI' }),
       withTool('mystery', { kind: 'unknown', process_name: 'node' }),
+      summary('oc', {
+        ...folder(OMEGA),
+        key: { source: 'opencode', id: 'oc' },
+        title: 'Tool oc',
+        tool: null,
+      }),
     ];
   });
 
@@ -323,6 +349,8 @@ describe('tool labels on rows', () => {
       'Tool job': 'Background job',
       'Tool long': 'Some Agent With…',
       'Tool mystery': 'Unknown tool',
+      // Another integration, before it names its tool.
+      'Tool oc': 'OpenCode',
     });
   });
 

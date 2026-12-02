@@ -27,8 +27,8 @@ export const Default: Story = {
   play: async ({ canvasElement, args }) => {
     const mark = button(canvasElement);
     await expect(mark).toHaveAccessibleName('Mark as read: Rate-limit headers in the API docs');
-    // Drawn 28 px tall, as on the board; the 44 px hit area is checked after every story.
-    await expect(mark.getBoundingClientRect().height).toBe(28);
+    // Drawn 36 px tall, as every button (Q31); the 44 px hit area is checked after every story.
+    await expect(mark.getBoundingClientRect().height).toBe(36);
     await userEvent.click(mark);
     await expect(args.onMark).toHaveBeenCalledOnce();
   },

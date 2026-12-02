@@ -32,7 +32,7 @@ const title = computed(() => sessionTitle(session.value));
 const meta = computed(() => sessionMeta(session.value));
 const href = computed(() => sessionHref(session.value.key));
 const worktree = computed(() => worktreeLabel(session.value));
-const tool = computed(() => toolLabel(session.value.tool));
+const tool = computed(() => toolLabel(session.value));
 const unread = computed(() => rowStatus(session.value) === 'unread');
 /** The meta line as shown: the tool when it is not Claude Code, the worktree, then the activity. */
 const metaLine = computed(() =>
@@ -101,7 +101,12 @@ useFocusAfterRead(
         />
       </a>
       <span v-if="unread" class="row-end">
-        <RelativeTime class="row-time" :since-us="session.status_since" data-test="session-time" />
+        <!-- Unread rows sort by their newest message, so they show how long ago it came. -->
+        <RelativeTime
+          class="row-time"
+          :since-us="session.last_message_at ?? session.status_since"
+          data-test="session-time"
+        />
         <MarkReadButton
           ref="mark"
           class="row-mark"
@@ -151,8 +156,9 @@ useFocusAfterRead(
   align-items: center;
   gap: 10px;
   min-width: 0;
-  /* Q31 is open: 36 px targets, as FND-4's buttons. Two lines of text make rows taller anyway. */
-  min-height: 36px;
+  /* Q31: every control's hit area is at least 44 px. Two lines of text make a row that tall
+     anyway; the minimum holds it there. */
+  min-height: 44px;
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   color: var(--color-text);

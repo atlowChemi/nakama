@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { SessionStatus, SessionSummary } from '../../bindings';
+import type { SessionStatus, SessionSummary, Source } from '../../bindings';
 import { agoUs, fixture, folder, HOME, summary } from './fixtures';
 import {
   displayPath,
@@ -1057,37 +1057,54 @@ describe('Unread in Projects (HOM-5)', () => {
   });
 });
 
+/** A session's tool and source, as `toolLabel` reads them. */
+const reportedBy = (tool: SessionSummary['tool'], source: Source = 'claude-code') => ({
+  tool,
+  key: { source, id: 'tool' },
+});
+
 describe('toolLabel', () => {
-  it('shows nothing for Claude Code, or while the tool is not known', () => {
-    expect(toolLabel({ kind: 'claude_code' })).toBeNull();
-    expect(toolLabel(null)).toBeNull();
+  it('shows nothing for Claude Code, or while a Claude Code session has not named its tool', () => {
+    expect(toolLabel(reportedBy({ kind: 'claude_code' }))).toBeNull();
+    expect(toolLabel(reportedBy(null))).toBeNull();
+  });
+
+  it('names the integration while another source has not named its tool', () => {
+    expect(toolLabel(reportedBy(null, 'opencode'))).toEqual({
+      name: 'OpenCode',
+      description: null,
+    });
+    // A tool it names wins.
+    expect(toolLabel(reportedBy({ kind: 'other_agent', name: 'Cursor' }, 'opencode'))?.name).toBe(
+      'Cursor',
+    );
   });
 
   it('names another agent by its own name, and a Claude Code job as one', () => {
-    expect(toolLabel({ kind: 'other_agent', name: ' Cursor ' })).toEqual({
+    expect(toolLabel(reportedBy({ kind: 'other_agent', name: ' Cursor ' }))).toEqual({
       name: 'Cursor',
       description: null,
     });
-    expect(toolLabel({ kind: 'claude_code_background_job' })).toEqual({
+    expect(toolLabel(reportedBy({ kind: 'claude_code_background_job' }))).toEqual({
       name: 'Background job',
       description: null,
     });
-    expect(toolLabel({ kind: 'other_agent', name: '  ' })).toEqual({
+    expect(toolLabel(reportedBy({ kind: 'other_agent', name: '  ' }))).toEqual({
       name: UNKNOWN_TOOL,
       description: null,
     });
   });
 
   it('says which process reported an unknown tool, when it is known', () => {
-    expect(toolLabel({ kind: 'unknown', process_name: 'node' })).toEqual({
+    expect(toolLabel(reportedBy({ kind: 'unknown', process_name: 'node' }))).toEqual({
       name: 'Unknown tool',
       description: 'Reported by an unrecognized process named node. Not Claude Code.',
     });
-    expect(toolLabel({ kind: 'unknown', process_name: null })).toEqual({
+    expect(toolLabel(reportedBy({ kind: 'unknown', process_name: null }))).toEqual({
       name: 'Unknown tool',
       description: 'Reported by a process Nakama did not recognize. Not Claude Code.',
     });
-    expect(toolLabel({ kind: 'unknown' })?.description).toBe(
+    expect(toolLabel(reportedBy({ kind: 'unknown' }))?.description).toBe(
       'Reported by a process Nakama did not recognize. Not Claude Code.',
     );
   });

@@ -367,9 +367,18 @@ export const UnreadAndTools: Story = {
     const button = row.querySelector<HTMLButtonElement>('[data-test="mark-read"]')!;
     const time = row.querySelector<HTMLElement>('.row-end [data-test="session-time"]')!;
     await expect(getComputedStyle(button).opacity).toBe('0');
+    // The time and the button share one place: showing the button moves and resizes nothing.
+    const parts = [row, ...row.querySelectorAll('a, .pill, [data-test="session-title"]'), button];
+    const before = parts.map((part) => part.getBoundingClientRect().toJSON() as unknown);
     button.focus();
     await waitFor(() => expect(getComputedStyle(button).opacity).toBe('1'));
     await expect(getComputedStyle(time).visibility).toBe('hidden');
+    await expect(parts.map((part) => part.getBoundingClientRect().toJSON() as unknown)).toEqual(
+      before,
+    );
+    // Drawn 36 px tall inside the row, as every button (Q31).
+    await expect(button.getBoundingClientRect().height).toBe(36);
+    await expect(outside(row, [button])).toEqual([]);
     const { box } = hitBox(button);
     await expect(Math.round(box.height)).toBeGreaterThanOrEqual(MIN_HIT_PX);
     await expect(Math.round(box.width)).toBeGreaterThanOrEqual(MIN_HIT_PX);
