@@ -68,8 +68,7 @@ jobs:
   rust:
     name: Verify Rust (macOS)
     # macOS 26 on Apple Silicon: Nakama's minimum and only target (spec question Q20). Pinned to
-    # `macos-26`, not `macos-latest`, so the image moves only when this line does. A new image
-    # changes the Rust cache keys, so the first run on one starts cold.
+    # `macos-26`, not `macos-latest`, so the image moves only when this line does.
     runs-on: macos-26
     timeout-minutes: 30
     env:
