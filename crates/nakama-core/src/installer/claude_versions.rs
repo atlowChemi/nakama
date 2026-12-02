@@ -5,7 +5,7 @@
 //! older of the two ([`ClaudeCodeVersions::planned`]). Nothing here starts a process:
 //!
 //! - **The terminal's version** is the version of the `claude` the user runs ([`installed`],
-//!   spec question Q57). The native installer's `~/.local/bin/claude` decides when it exists.
+//!   spec question Q59). The native installer's `~/.local/bin/claude` decides when it exists.
 //!   Otherwise the newest version among every other install found decides: the version managers'
 //!   ([`Paths::claude_installs`]: nvm, fnm, mise, asdf, Volta), then `PATH` order, then
 //!   `~/.claude/local`, Homebrew's and `/usr/local`'s ([`Paths::claude_launchers`]). An app
@@ -153,7 +153,7 @@ impl ClaudeCodeVersions {
             .filter(|&version| version >= OLDEST_SUPPORTED)
     }
 
-    /// The version the hooks' form follows (Q57): the [`planned`](Self::planned) version, or the
+    /// The version the hooks' form follows (Q59): the [`planned`](Self::planned) version, or the
     /// oldest install found when that is older. The newest install may not be the one in use (a
     /// version manager's default may be older), and a reader without `args` cannot run exec form,
     /// so the form is exec only when every install found has it. Extra events are harmless to an
@@ -211,14 +211,14 @@ impl ClaudeCodeVersions {
     }
 }
 
-/// The terminal's installed `claude`, as a reader (Q57): the newest of [`installs`]. `None` when
+/// The terminal's installed `claude`, as a reader (Q59): the newest of [`installs`]. `None` when
 /// none names a version.
 #[must_use]
 pub fn installed(paths: &Paths) -> Option<Reader> {
     newest(&installs(paths)).cloned()
 }
 
-/// The terminal's installs that name a version (Q57), in order: the native installer's alone
+/// The terminal's installs that name a version (Q59), in order: the native installer's alone
 /// when it exists, whatever it names; otherwise the version managers' installs, then
 /// [`Paths::claude_launchers`]. Reads a few folders, one level deep, and runs nothing.
 #[must_use]
@@ -561,7 +561,7 @@ mod tests {
     }
 
     /// The native installer's `claude` decides when it exists, even next to newer installs and
-    /// when it names no version (Q57).
+    /// when it names no version (Q59).
     #[test]
     fn the_native_installer_decides_when_it_exists() {
         let (dir, paths) = home();
@@ -580,7 +580,7 @@ mod tests {
     }
 
     /// Without the native installer, the newest install found decides, whatever its order: an
-    /// install left behind stops updating, and does not hold the plan back (Q57).
+    /// install left behind stops updating, and does not hold the plan back (Q59).
     #[test]
     fn without_the_native_installer_the_newest_install_decides() {
         let (dir, paths) = home();
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(terminal(&paths), Some(v(2, 1, 300)));
     }
 
-    /// Without the native installer, the oldest install found is kept for the hooks' form (Q57),
+    /// Without the native installer, the oldest install found is kept for the hooks' form (Q59),
     /// and only when it is older than the newest.
     #[test]
     fn the_oldest_install_is_kept_for_the_form() {

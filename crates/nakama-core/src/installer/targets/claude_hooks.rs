@@ -506,7 +506,7 @@ pub struct ClaudeHooksTarget {
     /// The oldest supported reader's version; `None` when unknown or too old.
     version: Option<ClaudeCodeVersion>,
     /// The version the hooks' form follows, when older than [`version`](Self::version): the
-    /// oldest install found, which may be the one in use (Q57).
+    /// oldest install found, which may be the one in use (Q59).
     form_version: Option<ClaudeCodeVersion>,
     /// Also install [`PROBE_EXTRA_EVENTS`] (development builds only).
     #[cfg(debug_assertions)]
@@ -547,7 +547,7 @@ impl ClaudeHooksTarget {
     }
 
     /// This target, with the hooks' form following `form_version` when it is older than the
-    /// planned version ([`ClaudeCodeVersions::planned_form`], Q57): a shell command line unless
+    /// planned version ([`ClaudeCodeVersions::planned_form`], Q59): a shell command line unless
     /// every install found has exec form. The events still follow the planned version.
     ///
     /// [`ClaudeCodeVersions::planned_form`]: crate::installer::ClaudeCodeVersions::planned_form

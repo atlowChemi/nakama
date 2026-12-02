@@ -34,7 +34,7 @@ pub struct Paths {
     /// only the domain; these are where macOS keeps managed preferences. Read only.
     pub managed_preferences: Vec<PathBuf>,
     /// The native installer's `claude`, `~/.local/bin/claude`. When it exists, it is the `claude`
-    /// the user runs, and only its version is read (spec question Q57, [`claude_versions`]).
+    /// the user runs, and only its version is read (spec question Q59, [`claude_versions`]).
     ///
     /// [`claude_versions`]: super::claude_versions
     pub claude_native: PathBuf,
@@ -44,7 +44,7 @@ pub struct Paths {
     pub claude_launchers: Vec<PathBuf>,
     /// Where version managers keep installs that may hold `claude` ([`VERSION_MANAGERS`]), inside
     /// the home folder. Their folders are on a shell's `PATH` only, which an app started from the
-    /// Finder or at login does not have (Q57).
+    /// Finder or at login does not have (Q59).
     pub claude_installs: Vec<Installs>,
 }
 
@@ -57,7 +57,7 @@ pub struct Installs {
 }
 
 /// The version managers' install folders, relative to the home folder, and where `claude` is
-/// inside each install (Q57). Each is read one level deep: the install folders in it, then one
+/// inside each install (Q59). Each is read one level deep: the install folders in it, then one
 /// path in each. Their shims (`~/.volta/bin`, mise's and asdf's `shims`) lead to the version
 /// manager, not to Claude Code, so the installs behind them are read instead.
 pub const VERSION_MANAGERS: [(&str, &str); 8] = [

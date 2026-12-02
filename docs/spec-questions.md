@@ -976,7 +976,7 @@ All answered.
   order), or an older terminal agent still running; Desktop's comes from its running agents'
   executable paths. When Desktop runs no agent, the terminal's version decides alone. The review
   and the status name the version and where it was read.
-- **See also:** Q57 changes how the terminal's install is found. Without the native installer,
+- **See also:** Q59 changes how the terminal's install is found. Without the native installer,
   the newest install found decides, even when the app has the shell's `PATH` and `PATH` order
   would name another, and the hook form follows the oldest install found.
 
@@ -1150,7 +1150,7 @@ All answered.
 - **Affects:** SHL-4 (built as proposed).
 - **Answer (2026-12-02):** Accepted as proposed.
 
-### Q57 · Which `claude` the terminal runs, when the app cannot see the shell's `PATH`
+### Q59 · Which `claude` the terminal runs, when the app cannot see the shell's `PATH`
 
 - **Spec:** The installer reads "the installed Claude Code version" (PRD 05 FR-11a). Q45's answer
   takes the terminal's from the `claude` the user runs: `~/.local/bin/claude`, then `PATH` order.

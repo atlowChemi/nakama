@@ -636,7 +636,7 @@ fn npm_install(home: &Home, prefix: &str, version: &str) {
     std::os::unix::fs::symlink(package.join("cli.js"), prefix.join("bin/claude")).unwrap();
 }
 
-/// Q57, refined in review: nvm's default Node is v18 with Claude Code 2.1.110, the one the user
+/// Q59, refined in review: nvm's default Node is v18 with Claude Code 2.1.110, the one the user
 /// runs, and a v22 nobody uses has 2.1.330. The events follow the newest install, which an older
 /// reader ignores, but the form follows the oldest: 2.1.110 has no `args`, so exec form would
 /// start the guard with no event and the copy in use would report nothing.

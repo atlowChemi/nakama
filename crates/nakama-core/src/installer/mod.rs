@@ -283,7 +283,7 @@ impl Integration {
 
     /// [`claude_code`](Self::claude_code) for the readers in `versions`: the hooks follow the
     /// oldest reader ([`ClaudeCodeVersions::planned`]), and their form the oldest install found
-    /// too ([`ClaudeCodeVersions::planned_form`], Q57).
+    /// too ([`ClaudeCodeVersions::planned_form`], Q59).
     #[must_use]
     pub fn claude_code_for(paths: &Paths, versions: &ClaudeCodeVersions) -> Self {
         Self::new(
