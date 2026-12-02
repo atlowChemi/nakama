@@ -211,35 +211,20 @@ jobs:
           sed -i '/^cargo:$/{n;s/^  enabled: true$/  enabled: false/}' pnpm-workspace.yaml
           grep -A1 '^cargo:$' pnpm-workspace.yaml | grep -qx '  enabled: false'
 
-      # Restores the store Verify JS saves on `main` (same key); saves nothing.
-      - name: Set up pnpm (Linux)
-        if: runner.os == 'Linux'
-        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      # Restores, and never saves, the pnpm store the matching Verify job saves on `main`: on Linux
+      # Verify JS's (keyed by pnpm's lockfile), on macOS Verify Rust's (keyed by all three lockfiles,
+      # as that store also holds the crates and the toolchain). Same inputs, so the same key.
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: false
-          cache-dependency-path: pnpm-lock.yaml
+          cache-dependency-path: ${{ runner.os == 'macOS' && fromJSON('"pnpm-lock.yaml\nCargo.lock\nrust-toolchain.toml"') || 'pnpm-lock.yaml' }}
 
       - name: Build the frontend
         if: runner.os == 'Linux'
         run: pnpm --filter @nakama/desktop build
-
-      # Same setup as Verify Rust, but only restores the pnpm store; Verify Rust saves it, so the two
-      # jobs never race on one cache key.
-      - name: Set up pnpm (macOS)
-        if: runner.os == 'macOS'
-        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-        with:
-          runtime: node@24
-          require-lockfile: true
-          cache: true
-          save-cache: false
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            Cargo.lock
-            rust-toolchain.toml
 
       # Its own cache: the key holds the job id, so it never collides with Verify Rust's. Only
       # `main` saves it.
