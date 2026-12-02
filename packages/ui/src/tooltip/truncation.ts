@@ -1,6 +1,9 @@
-/** Whether `element` cuts its text off with an ellipsis: its content is wider than its box. */
+/**
+ * Whether `element` cuts its text off: its content is wider than its box (an ellipsis on one line)
+ * or taller (lines clamped with `line-clamp`).
+ */
 export function isTruncated(element: HTMLElement): boolean {
-  return element.scrollWidth > element.clientWidth;
+  return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
 
 /** The nearest link or button around `element`, whose focus can show its tooltip. */

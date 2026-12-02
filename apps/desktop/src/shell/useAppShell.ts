@@ -6,6 +6,7 @@ import { useConnection } from '../installer/connection';
 import { CONNECTED_NOTICE, DISCONNECTED_NOTICE, useNavigation } from '../navigation';
 import { useSessions } from '../sessions/useSessions';
 import { provideShell } from './context';
+import { useDestinations } from './destination';
 import { useMainFocus } from './mainFocus';
 import { rememberLastScreen } from './router';
 import { needsYouCount, sourceLines, useSidebarCollapsed } from './sidebar';
@@ -22,6 +23,8 @@ export function useAppShell() {
   const { sessions } = useSessions();
   const sidebar = useSidebarCollapsed();
 
+  // Where the menu bar popover sends the window (a session, Connect).
+  useDestinations(router, navigation);
   useMainFocus(router);
   const stopRemembering = rememberLastScreen(router);
   if (getCurrentScope()) onScopeDispose(stopRemembering);

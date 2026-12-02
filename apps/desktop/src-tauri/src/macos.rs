@@ -1,8 +1,9 @@
 //! The macOS calls Tauri does not wrap: where the app runs from, the Apple event that launched it,
-//! the end of a full screen exit, and the login item (`SMAppService`). The workspace denies
-//! `unsafe_code`; this module is the one place that allows it, because the `ServiceManagement` and
-//! notification observer bindings are `unsafe`. Keep it small: the decisions live in
-//! [`crate::login_item`] and [`crate::window`], which test them without macOS.
+//! the end of a full screen exit, the login item (`SMAppService`), and the popover's corners, the
+//! Control key and the app that was in front of it. The workspace denies `unsafe_code`; this module
+//! is the one place that allows it, because the `ServiceManagement` and notification observer
+//! bindings and `AppKit` messages are `unsafe`. Keep it small: the decisions live in
+//! [`crate::login_item`], [`crate::window`] and [`crate::popover`], which test them without macOS.
 
 #![allow(unsafe_code)]
 
@@ -12,9 +13,9 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{MainThreadMarker, class, msg_send};
 use objc2_foundation::{
     NSAppleEventManager, NSBundle, NSError, NSNotification, NSNotificationCenter, NSOperationQueue,
     NSString,
@@ -139,4 +140,93 @@ fn describe(error: &NSError) -> String {
         error.domain(),
         error.code()
     )
+}
+
+/// Rounds the corners of the window `ns_window` (an `NSWindow`, as Tauri's `ns_window()` hands it
+/// out) to the popover's 12 px, keeping its shadow: the window is made clear and its content view
+/// clips the webview to a rounded layer. Plain `AppKit`, so no private API is needed. False when
+/// the window or its content view is missing.
+pub fn round_corners(_main_thread: MainThreadMarker, ns_window: *mut c_void) -> bool {
+    /// The popover's corner radius, as on the board (`--radius-lg`).
+    const RADIUS: f64 = 12.0;
+    let Some(window) = NonNull::new(ns_window.cast::<AnyObject>()) else {
+        return false;
+    };
+    // SAFETY: Tauri hands out its live `NSWindow`, used on the main thread for these calls. Each
+    // message is a documented `NSWindow`, `NSView` or `CALayer` one with the argument types
+    // written here.
+    unsafe {
+        let window: &AnyObject = window.as_ref();
+        let Some(view): Option<Retained<AnyObject>> = msg_send![window, contentView] else {
+            return false;
+        };
+        let clear: Retained<AnyObject> = msg_send![class!(NSColor), clearColor];
+        let _: () = msg_send![window, setOpaque: false];
+        let _: () = msg_send![window, setBackgroundColor: &*clear];
+        let _: () = msg_send![&*view, setWantsLayer: true];
+        let Some(layer): Option<Retained<AnyObject>> = msg_send![&*view, layer] else {
+            return false;
+        };
+        let _: () = msg_send![&*layer, setCornerRadius: RADIUS];
+        let _: () = msg_send![&*layer, setMasksToBounds: true];
+        let _: () = msg_send![window, setHasShadow: true];
+        let _: () = msg_send![window, invalidateShadow];
+    }
+    true
+}
+
+/// Whether the Control key is held now (`NSEvent.modifierFlags`): a Control-click on the menu bar
+/// item shows its menu, as a right click does.
+#[must_use]
+pub fn control_key_down() -> bool {
+    /// `NSEventModifierFlagControl`.
+    const CONTROL: usize = 1 << 18;
+    // SAFETY: a class property returning a plain `NSUInteger`; it may be read from any thread.
+    let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+    flags & CONTROL != 0
+}
+
+thread_local! {
+    /// The app that was in front when the popover opened, when it was not Nakama. Only the main
+    /// thread touches it.
+    static FRONT_APP: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+/// Remembers the app in front (an `NSRunningApplication`), unless it is Nakama, so Esc in the
+/// popover can give it focus back.
+pub fn remember_front_app(_main_thread: MainThreadMarker) {
+    // SAFETY: `NSWorkspace.sharedWorkspace.frontmostApplication` and its `processIdentifier`, on
+    // the main thread.
+    let other = unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
+        front.filter(|app| {
+            let pid: i32 = msg_send![&**app, processIdentifier];
+            u32::try_from(pid).ok() != Some(std::process::id())
+        })
+    };
+    FRONT_APP.with_borrow_mut(|front| *front = other);
+}
+
+/// Forgets the app [`remember_front_app`] kept: the user went somewhere else.
+pub fn forget_front_app(_main_thread: MainThreadMarker) {
+    FRONT_APP.with_borrow_mut(|front| *front = None);
+}
+
+/// Gives focus back to the app [`remember_front_app`] kept, once: Nakama yields its activation to
+/// it (macOS 14's cooperative activation) and activates it. Does nothing when Nakama was in front.
+pub fn return_to_front_app(_main_thread: MainThreadMarker) {
+    let Some(app) = FRONT_APP.with_borrow_mut(Option::take) else {
+        return;
+    };
+    // SAFETY: `NSApplication.sharedApplication`, `yieldActivationToApplication:` (macOS 14) and
+    // `NSRunningApplication.activateWithOptions:`, on the main thread, with the retained app.
+    let activated: bool = unsafe {
+        let nakama: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&*nakama, yieldActivationToApplication: &*app];
+        msg_send![&*app, activateWithOptions: 0_usize]
+    };
+    if !activated {
+        tracing::debug!("the app in front before the popover did not take focus back");
+    }
 }

@@ -45,3 +45,29 @@ export const Notice: Story = {
     hint: 'Nothing has arrived from it for a few minutes.',
   },
 };
+
+/** The whole of a small surface (a popover with nothing in it): centred, no outline, a drawing. */
+export const Plain: Story = {
+  args: {
+    tone: 'plain',
+    title: 'Nothing here',
+    hint: 'Two sessions working, across one project.',
+  },
+  render: (args) => ({
+    setup: () => () =>
+      h(EmptyState, args, {
+        icon: () =>
+          h('svg', { width: 28, height: 28, viewBox: '0 0 24 24' }, [
+            h('circle', {
+              cx: 12,
+              cy: 12,
+              r: 8,
+              fill: 'none',
+              stroke: 'currentColor',
+              'stroke-width': 1.6,
+            }),
+          ]),
+        action: () => h('button', { type: 'button', class: 'btn btn-primary' }, 'Connect'),
+      }),
+  }),
+};

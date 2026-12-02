@@ -70,6 +70,14 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           return backend.confirm();
         case 'installer_cancel':
           return null;
+        // The popover's window: nothing to take, and its commands do nothing in a story.
+        case 'take_destination':
+          return null;
+        case 'popover_resize':
+        case 'popover_open':
+        case 'popover_close':
+        case 'popover_quit':
+          return null;
         default:
           // A command no story set up: fail loudly rather than answer with a made-up value.
           throw new Error(`fakeBackend: unexpected command ${cmd}`);
@@ -91,6 +99,7 @@ function shifted(session: SessionSummary, deltaUs: number): SessionSummary {
       ...session.attention,
       since: session.attention.since + deltaUs,
     },
+    attentions: session.attentions.map((wait) => ({ ...wait, since: wait.since + deltaUs })),
     running_tool: session.running_tool && {
       ...session.running_tool,
       since: session.running_tool.since + deltaUs,

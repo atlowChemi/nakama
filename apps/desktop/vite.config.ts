@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+
 import { nakamaVue } from '@nakama/ui/vue-plugin';
 import { configDefaults, defineConfig } from 'vitest/config';
 
@@ -16,6 +18,14 @@ export default defineConfig({
     target: 'safari26',
     // Never inline fonts as data: URIs: the app's CSP (`default-src 'self'`) refuses them.
     assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
+    rolldownOptions: {
+      // Two pages: the window, and the menu bar popover (its own window, `popover` in
+      // tauri.conf.json).
+      input: {
+        main: fileURLToPath(new URL('index.html', import.meta.url)),
+        popover: fileURLToPath(new URL('popover.html', import.meta.url)),
+      },
+    },
   },
   test: {
     name: 'desktop',

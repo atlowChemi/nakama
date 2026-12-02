@@ -18,6 +18,23 @@
         "minWidth": 800,
         "minHeight": 560,
         "visible": false
+      },
+      {
+        "label": "popover",
+        "title": "Nakama",
+        "url": "popover.html",
+        "width": 380,
+        "height": 200,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true,
+        "acceptFirstMouse": true,
+        "shadow": true
       }
     ],
     "security": {

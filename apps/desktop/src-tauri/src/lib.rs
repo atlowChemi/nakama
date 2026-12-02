@@ -2,12 +2,14 @@
 //! server that receives agent events.
 
 mod commands;
+mod destination;
 mod ignore;
 mod ingest;
 mod installer;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
+mod popover;
 mod sessions;
 mod tray;
 mod window;
@@ -35,12 +37,19 @@ fn specta_builder() -> Builder<tauri::Wry> {
             login_item::login_item_register,
             login_item::login_item_unregister,
             login_item::login_item_open_settings,
+            destination::take_destination,
+            popover::popover_close::<tauri::Wry>,
+            popover::popover_open::<tauri::Wry>,
+            popover::popover_quit::<tauri::Wry>,
+            popover::popover_resize::<tauri::Wry>,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
             sessions::SessionsRemoved,
             installer::ConnectionChanged,
             installer::ConnectionMenuPicked,
+            destination::DestinationRequested,
+            popover::PopoverShown,
         ])
 }
 
@@ -97,6 +106,10 @@ pub fn run() {
                     None => installer,
                 })
                 .map(std::sync::Arc::new);
+            // Where the popover opens the window (FR-11), and the popover itself (SHL-5), before
+            // the menu bar item that opens it.
+            app.manage(destination::Pending::default());
+            popover::install(app.handle());
             // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
             if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected)
             {
