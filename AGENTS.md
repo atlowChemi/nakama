@@ -1,5 +1,10 @@
 # Agent instructions
 
+**Never add a new dependency (npm, Cargo or any other kind) without the maintainer's explicit
+approval.** If one seems needed, stop and explain why, its size and what it pulls in, and the
+alternatives, including writing the code yourself. Upgrading an existing dependency is not covered
+by this rule.
+
 - Work is tracked on GitHub. Pick an open, unblocked issue from the current stage (`stage:M1`, then
   `stage:M2`, …), assign it, and comment there as you go. One issue is one pull request; its
   description says `Closes #<issue>`. The milestone names the plan in `docs/plans/` it comes from.
@@ -37,9 +42,10 @@
   themes, with axe (`region` on), Q31's hit-area checks after every story (exempt a known gap
   per story with `parameters.hitAreas.exempt` and its issue) and the play function's layout checks
   (`packages/ui/src/test-utils/layout.ts`); prefer a story over a happy-dom test for anything that needs
-  layout. It is Playwright's WebKit 27, not macOS 15's WKWebView: mind features newer than Safari 18. Install WebKit once with `pnpm install:webkit`. Storybook runs on port 6006
+  layout. It is Playwright's WebKit 27, not macOS 26's WKWebView: mind features newer than Safari 26.0. Install WebKit once with `pnpm install:webkit`. Storybook runs on port 6006
   (`pnpm storybook`); 1420 is `tauri dev`'s.
-- New dependencies must be at least two weeks old; pnpm's `minimumReleaseAge` enforces it.
+- An approved new dependency must also be at least two weeks old; pnpm's `minimumReleaseAge`
+  enforces it.
 - Generic UI (tokens, theme, base styles, status, time, tooltip, cards, empty states, masonry,
   sidebar parts) lives in `packages/ui` (`@nakama/ui`), consumed from source; screens, routing,
   the shell, Tauri bindings and backend composables stay in `apps/desktop` (ADR 0002). The package

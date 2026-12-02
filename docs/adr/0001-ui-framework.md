@@ -6,7 +6,7 @@
 ## Context
 
 The spec leaves the webview's UI framework open. It must run in WKWebView on the minimum supported
-macOS (macOS 15, so Safari 18-level WebKit), consume the TypeScript types and typed Tauri commands
+macOS (macOS 26, so Safari 26-level WebKit), consume the TypeScript types and typed Tauri commands
 generated from the Rust schema, work with plain CSS and design tokens, and suit a UI that updates
 many times a second (Home, the Agents list, live conversations) with long virtualized lists. The
 options and their tradeoffs are listed in [PRD 01](../prd/01-foundation.md).

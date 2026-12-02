@@ -93,14 +93,30 @@ function setTrigger(element: Element | ComponentPublicInstance | null): void {
 </template>
 
 <style scoped>
-/* A manual popover in the top layer, placed in fixed coordinates by useTooltip. */
+/*
+ * A manual popover in the top layer, tied to its trigger by CSS anchor positioning: useTooltip
+ * names the trigger and sets `position-anchor` and `data-placement` when it opens.
+ *
+ * - On the side asked for (`position-area`), centred on the trigger across the other axis.
+ * - The margin is both the gap to the trigger and the room kept free at the window's edges: the
+ *   margin box has to fit in the window, or the engine tries the next fallback.
+ * - No room on that side for it at its natural width (`width: max-content`): the opposite one
+ *   (`flip-block` for top and bottom, `flip-inline` for right and left); with room on neither,
+ *   it stays on the side asked for.
+ * - Too wide or too tall to sit centred: it slides along that side to stay in the window (the
+ *   area spans the whole window across that axis), and never onto the trigger, whose row or
+ *   column the area leaves out.
+ */
 .tooltip {
   position: fixed;
   inset: auto;
-  top: 0;
-  left: 0;
-  max-width: min(360px, calc(100vw - 16px));
-  margin: 0;
+  /* Its natural width, so a fallback is tried rather than the text squeezed into a narrow gap. */
+  width: max-content;
+  max-width: min(360px, calc(100vw - 2 * var(--tooltip-gap)));
+  margin: var(--tooltip-gap);
+  position-area: top span-all;
+  position-try-fallbacks: flip-block, flip-inline;
+  --tooltip-gap: 8px;
   padding: 5px 8px;
   border: 1px solid var(--color-tooltip-border);
   border-radius: var(--radius-xs);
@@ -114,6 +130,18 @@ function setTrigger(element: Element | ComponentPublicInstance | null): void {
   overflow-wrap: anywhere;
   white-space: normal;
   pointer-events: auto;
+}
+
+.tooltip[data-placement='bottom'] {
+  position-area: bottom span-all;
+}
+
+.tooltip[data-placement='right'] {
+  position-area: span-all right;
+}
+
+.tooltip[data-placement='left'] {
+  position-area: span-all left;
 }
 
 /* Closed: not shown, also where the Popover API's own styles are missing. */

@@ -46,7 +46,7 @@ export default mergeConfig(
         join(import.meta.dirname, 'src/**/*.{stories,webkit.test}.ts'),
         join(import.meta.dirname, '../../apps/desktop/src/**/*.stories.ts'),
       ],
-      include: ['vue', '@vue/test-utils', '@floating-ui/dom'],
+      include: ['vue', '@vue/test-utils'],
     },
     test: {
       // A story's waits each allow for a loaded runner (LOAD_MARGIN_MS in test-utils/layout.ts), so

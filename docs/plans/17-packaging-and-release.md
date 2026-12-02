@@ -49,7 +49,7 @@ Milestone: [17 Packaging and release](https://github.com/atlowChemi/nakama/miles
 - **Kind:** task
 - **Stage:** M5
 - **Blocked by:** PKG-1, PKG-P2
-- **Build:** A tag-triggered workflow that builds (Apple Silicon only, macOS 15 minimum), signs,
+- **Build:** A tag-triggered workflow that builds (Apple Silicon only, macOS 26 minimum), signs,
   notarizes, staples and publishes the `.dmg`
   with release notes; secrets only in GitHub Actions.
 - **Touches:** `.github/workflows/release.yml`

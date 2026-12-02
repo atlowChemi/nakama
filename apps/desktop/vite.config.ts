@@ -1,7 +1,7 @@
 import { nakamaVue } from '@nakama/ui/vue-plugin';
 import { configDefaults, defineConfig } from 'vitest/config';
 
-// Tauri expects a fixed dev port, and the webview is Safari 18-level WebKit (macOS 15).
+// Tauri expects a fixed dev port, and the webview is Safari 26-level WebKit (macOS 26).
 export default defineConfig({
   plugins: [nakamaVue()],
   clearScreen: false,
@@ -13,7 +13,7 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'safari18',
+    target: 'safari26',
     // Never inline fonts as data: URIs: the app's CSP (`default-src 'self'`) refuses them.
     assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
   },
