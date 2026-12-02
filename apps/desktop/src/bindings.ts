@@ -99,15 +99,30 @@ export const commands = {
 	notificationsRequest: (options?: InvokeOptions) => __TAURI_INVOKE<NotificationPermission>("notifications_request", undefined, options),
 	/**  Opens System Settings › Notifications. */
 	notificationsOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<void>("notifications_open_settings", undefined, options),
-	/**  The session a notification click asked to open, once; `null` when there is none. */
-	takeOpenedSession: (options?: InvokeOptions) => __TAURI_INVOKE<SessionKey | null>("take_opened_session", undefined, options),
+	/**  The destination waiting for the window's page, once; `None` when there is none. */
+	takeDestination: (options?: InvokeOptions) => __TAURI_INVOKE<Destination | null>("take_destination", undefined, options),
+	/**  Closes the popover and gives focus back to the app that was in front (Esc). */
+	popoverClose: (options?: InvokeOptions) => __TAURI_INVOKE<void>("popover_close", undefined, options),
+	/**
+	 *  Closes the popover and opens the window: on `destination` when one is given (a session,
+	 *  Connect), else as it was (Open Nakama, ⌘O).
+	 */
+	popoverOpen: (destination: Destination | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("popover_open", { destination }, options),
+	/**  Quits Nakama (the popover's Quit Nakama). */
+	popoverQuit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("popover_quit", undefined, options),
+	/**
+	 *  The page's height, in points: header, rows and footer at their natural size. The popover takes
+	 *  it, up to its limit (see [`place`]), keeping its top where it is.
+	 */
+	popoverResize: (height: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("popover_resize", { height }, options),
 };
 
 /** Events */
 export const events = {
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
-	notificationOpened: makeEvent<NotificationOpened, NotificationOpened>("notification-opened"),
+	destinationRequested: makeEvent<DestinationRequested, DestinationRequested>("destination-requested"),
+	popoverShown: makeEvent<PopoverShown, PopoverShown>("popover-shown"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
 	sessionsRemoved: makeEvent<SessionsRemoved, SessionsRemoved>("sessions-removed"),
 };
@@ -241,6 +256,16 @@ export type ConnectionStatus = {
 	 */
 	planned_for: PlannedFor | null,
 };
+
+/**  Where to open the main window. */
+export type Destination = 
+/**  A session's conversation. */
+{ kind: "session"; session: SessionKey } | 
+/**  The Connect review. */
+{ kind: "connect" };
+
+/**  A destination is waiting: the page takes it with [`take_destination`]. */
+export type DestinationRequested = null;
 
 /**
  *  Shown on a development build that edits the real home (no [`INSTALLER_HOME_ENV`]): what a
@@ -446,12 +471,6 @@ export type LoginItemStatus = {
 	note: string | null,
 };
 
-/**  A notification was clicked: the webview opens the session [`take_opened_session`] hands it. */
-export type NotificationOpened = {
-	/**  The session the notification was about. */
-	session: SessionKey,
-};
-
 /**  Whether Nakama may post notifications, for Settings. */
 export type NotificationPermission = 
 /**  Allowed (including macOS's provisional and ephemeral kinds). */
@@ -504,6 +523,9 @@ export type PlannedFor = {
 	 */
 	source: string,
 };
+
+/**  The popover was shown: its page moves focus to the first row. */
+export type PopoverShown = null;
 
 /**
  *  Shown on a Connect review from a development build started with [`PROBE_EXTRA_HOOKS_ENV`]:

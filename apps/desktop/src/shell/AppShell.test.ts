@@ -69,13 +69,14 @@ function mockBackend(
           return connectReview();
         case 'installer_confirm':
           return confirm();
-        case 'take_opened_session': {
+        // A notification click goes the way of the menu bar popover's: a destination.
+        case 'take_destination': {
           const session = opened;
           opened = null;
           const then = afterTake;
           afterTake = null;
           then?.();
-          return session;
+          return session ? { kind: 'session', session } : null;
         }
         default:
           return null;
@@ -291,8 +292,8 @@ describe('the window shell', () => {
   it('does not miss a click that lands right after its first look', async () => {
     mockBackend();
     // A real listener takes a round trip to register; the mock's is at once.
-    const listen = events.notificationOpened.listen;
-    vi.spyOn(events.notificationOpened, 'listen').mockImplementation(async (callback) => {
+    const listen = events.destinationRequested.listen;
+    vi.spyOn(events.destinationRequested, 'listen').mockImplementation(async (callback) => {
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -301,7 +302,7 @@ describe('the window shell', () => {
     // The click comes after the window looked (and found none): only its event tells.
     afterTake = () => {
       opened = { source: 'claude-code', id: 'raced' };
-      void events.notificationOpened.emit({ session: opened });
+      void events.destinationRequested.emit();
     };
     const { router } = await render('/');
     await flushPromises();
@@ -312,13 +313,13 @@ describe('the window shell', () => {
     mockBackend();
     const { wrapper: view, router } = await render('/');
     opened = { source: 'claude-code', id: 'later' };
-    await events.notificationOpened.emit({ session: opened });
+    await events.destinationRequested.emit();
     await flushPromises();
     expect(router.currentRoute.value.fullPath).toBe(sessionPath('claude-code', 'later'));
 
     // A second event for a click already handled leaves the screen as it is.
     await router.push('/');
-    await events.notificationOpened.emit({ session: { source: 'claude-code', id: 'later' } });
+    await events.destinationRequested.emit();
     await flushPromises();
     expect(router.currentRoute.value.fullPath).toBe('/');
     expect(heading(view)).toBe('Home');

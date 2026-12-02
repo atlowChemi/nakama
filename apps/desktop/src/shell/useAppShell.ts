@@ -6,15 +6,16 @@ import { useConnection } from '../installer/connection';
 import { CONNECTED_NOTICE, DISCONNECTED_NOTICE, useNavigation } from '../navigation';
 import { useSessions } from '../sessions/useSessions';
 import { provideShell } from './context';
+import { useDestinations } from './destination';
 import { useMainFocus } from './mainFocus';
-import { useOpenedSession } from './openedSession';
 import { rememberLastScreen } from './router';
 import { needsYouCount, sourceLines, useSidebarCollapsed } from './sidebar';
 
 /**
  * The window shell's state, for AppShell.vue: the connection, the Connect and Disconnect flows,
  * the sidebar (collapse, Home's badge, the "Connections" footer), focus on the main area, the
- * session a notification click opens, and the last screen remembered for the next launch. Shares the connection and flows with the screens below (`useShell()`).
+ * session a notification click or the menu bar popover opens, and the last screen remembered for
+ * the next launch. Shares the connection and flows with the screens below (`useShell()`).
  */
 export function useAppShell() {
   const router = useRouter();
@@ -23,8 +24,9 @@ export function useAppShell() {
   const { sessions } = useSessions();
   const sidebar = useSidebarCollapsed();
 
+  // Where a notification click or the menu bar popover sends the window (a session, Connect).
+  useDestinations(router, navigation);
   useMainFocus(router);
-  useOpenedSession(router);
   const stopRemembering = rememberLastScreen(router);
   if (getCurrentScope()) onScopeDispose(stopRemembering);
 

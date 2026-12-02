@@ -10,7 +10,7 @@ import {
   toValue,
 } from 'vue';
 
-import type { SessionsError } from '../../bindings';
+import type { SessionsError, SessionSummary } from '../../bindings';
 import {
   type ConnectionState,
   emptyState,
@@ -21,6 +21,7 @@ import {
 } from './projects';
 import { type ExpiryHold, useExpiryHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
+import { useMarkRead } from './useMarkRead';
 import { usePins } from './usePins';
 
 /**
@@ -58,6 +59,13 @@ export interface Projects {
   readonly hold: Pick<ExpiryHold, 'onPointer' | 'onFocus'>;
   /** Why the pinned projects could not be read or changed; null when nothing failed. */
   readonly pinError: Readonly<Ref<string | null>>;
+  /** Why marking a session read failed; null when nothing failed. */
+  readonly markError: Readonly<Ref<string | null>>;
+  /**
+   * Marks a session read through the message its row showed (PRD 07 FR-5a). Its row keeps its
+   * place while the pointer or focus is in Projects, at most 45 seconds (see `useMarkRead`).
+   */
+  readonly markRead: (session: SessionSummary) => Promise<void>;
   /**
    * Pins a project by its id when it is not pinned, else unpins it (PRD 07 FR-5b). Its card moves;
    * when its pin button had keyboard focus, the focus follows it.
@@ -91,8 +99,9 @@ export function useProjects(
   const { sessions, loading, error } = useHomeSessions();
   const home = useHomeDir();
   const now = useNow();
-  const { clock, onPointer, onFocus } = useExpiryHold(section, now);
+  const { clock, held, onPointer, onFocus } = useExpiryHold(section, now);
   const pins = usePins();
+  const { keptUnread, error: markError, markRead } = useMarkRead(sessions, held, now);
   // Ended sessions leave Home an hour after they end, live: the horizon is the last instant one
   // left, so the cards regroup when another leaves rather than on every tick of the clock.
   const horizon = computed(() => leftHomeHorizon(sessions.value, clock.value * 1000));
@@ -101,6 +110,7 @@ export function useProjects(
       home: home.value,
       nowUs: horizon.value,
       pins: pins.pinned.value,
+      keptUnread: keptUnread.value,
     }),
   );
   // Sessions may all have ended long ago: then there are sessions but no project to show.
@@ -128,6 +138,8 @@ export function useProjects(
     error,
     hold: { onPointer, onFocus },
     pinError: pins.error,
+    markError,
+    markRead,
     togglePin,
   };
 }

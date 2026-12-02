@@ -11,11 +11,11 @@
 //! - **Bundle only.** Outside an `.app` bundle with a bundle identifier (`pnpm tauri dev`) the
 //!   notification center aborts the process, so there is no center there, and
 //!   [`NotificationPermission::Unavailable`] says why.
-//! - **Clicks.** A click opens the window and keeps the session to open
-//!   ([`take_opened_session`]); [`NotificationOpened`] tells a running webview to take it, and a
-//!   webview that loads later (a click that launched Nakama) takes it as it starts. The delegate
-//!   is set in `setup()`, so a click that launches Nakama is delivered (SHL-P1: 0.26 s after
-//!   launch). macOS sends `Reopen` too; opening the window is idempotent.
+//! - **Clicks.** A click opens the window on the session the way the menu bar popover does
+//!   ([`crate::destination`]): the window opens, and its page takes the session as it runs or as
+//!   it starts (a click that launched Nakama). The delegate is set in `setup()`, so a click that
+//!   launches Nakama is delivered (SHL-P1: 0.26 s after launch). macOS sends `Reopen` too;
+//!   opening the window is idempotent.
 //! - **Permission** (FR-8, Q43). Nakama does not ask on its own until onboarding (M5) does:
 //!   Settings › Notifications shows [`notifications_status`], requests it
 //!   ([`notifications_request`]) and opens System Settings › Notifications
@@ -33,7 +33,6 @@ use nakama_schema::{SessionKey, Timestamp};
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, Manager, Runtime, State};
-use tauri_specta::Event;
 use tokio::sync::oneshot;
 
 use crate::sessions::{SessionReader, SessionsChanged};
@@ -71,13 +70,6 @@ pub trait Center: Send + Sync {
     fn open_settings(&self);
 }
 
-/// A notification was clicked: the webview opens the session [`take_opened_session`] hands it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type, tauri_specta::Event)]
-pub struct NotificationOpened {
-    /// The session the notification was about.
-    pub session: SessionKey,
-}
-
 /// The notifications' state, kept in Tauri's state.
 pub struct Notifications {
     rules: Mutex<Rules>,
@@ -86,8 +78,6 @@ pub struct Notifications {
     /// Set once, in [`install`], after this state is managed, so a click that arrives as the
     /// delegate is set finds it. Never set outside an `.app` bundle.
     center: OnceLock<Arc<dyn Center>>,
-    /// The session a click asked to open, until the webview takes it.
-    opened: Mutex<Option<SessionKey>>,
 }
 
 impl std::fmt::Debug for Notifications {
@@ -107,7 +97,6 @@ impl Notifications {
             rules: Mutex::new(Rules::new(started)),
             focused: AtomicBool::new(false),
             center: OnceLock::new(),
-            opened: Mutex::new(None),
         };
         if let Some(center) = center {
             notifications.set_center(center);
@@ -161,19 +150,6 @@ impl Notifications {
     pub fn set_focused(&self, focused: bool) {
         self.focused.store(focused, Ordering::Release);
     }
-
-    /// Keeps `session` for the webview to open.
-    pub fn open(&self, session: SessionKey) {
-        *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
-    }
-
-    /// Hands the session a click asked to open, once.
-    pub fn take_opened(&self) -> Option<SessionKey> {
-        self.opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
 }
 
 /// Sets up notifications: the center and its delegate when the app runs from an `.app` bundle.
@@ -196,15 +172,13 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
     tracing::info!("notifications are off: this build does not run from an app bundle");
 }
 
-/// A notification about `session` was clicked: opens the window on it.
+/// A notification about `session` was clicked: opens the window on it, as a row of the menu bar
+/// popover does.
 pub fn clicked<R: Runtime>(app: &AppHandle<R>, session: SessionKey) {
-    if let Some(notifications) = app.try_state::<Notifications>() {
-        notifications.open(session.clone());
-    }
-    crate::window::open(app);
-    if let Err(error) = (NotificationOpened { session }).emit(app) {
-        tracing::warn!(%error, "could not send notification_opened to the webview");
-    }
+    crate::destination::open(
+        app,
+        Some(crate::destination::Destination::Session { session }),
+    );
 }
 
 /// Applies a change event. Does nothing before [`install`].
@@ -312,17 +286,6 @@ pub fn notifications_open_settings(notifications: State<'_, Notifications>) {
     if let Some(center) = center(&notifications) {
         center.open_settings();
     }
-}
-
-/// The session a notification click asked to open, once; `null` when there is none.
-#[tauri::command]
-#[specta::specta]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Tauri hands commands their state by value"
-)]
-pub fn take_opened_session(notifications: State<'_, Notifications>) -> Option<SessionKey> {
-    notifications.take_opened()
 }
 
 #[cfg(test)]

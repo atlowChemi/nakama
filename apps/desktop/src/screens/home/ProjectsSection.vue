@@ -23,11 +23,12 @@ const emit = defineEmits<{
   connect: [];
 }>();
 
-const { projects, empty, loading, error, hold, pinError, togglePin } = useProjects(
-  () => props.connection,
-  useTemplateRef<HTMLElement>('section'),
-  useTemplateRef<HTMLElement>('heading'),
-);
+const { projects, empty, loading, error, hold, pinError, markError, markRead, togglePin } =
+  useProjects(
+    () => props.connection,
+    useTemplateRef<HTMLElement>('section'),
+    useTemplateRef<HTMLElement>('heading'),
+  );
 </script>
 
 <template>
@@ -46,6 +47,9 @@ const { projects, empty, loading, error, hold, pinError, togglePin } = useProjec
     <h2 id="projects-heading" ref="heading" tabindex="-1" class="projects-heading">Projects</h2>
     <p v-if="error" class="projects-error" role="alert">{{ sessionsErrorText(error) }}</p>
     <p v-if="pinError" class="projects-error" role="alert" data-test="pin-error">{{ pinError }}</p>
+    <p v-if="markError" class="projects-error" role="alert" data-test="mark-error">
+      {{ markError }}
+    </p>
     <!-- Temporary until Settings' Integrations section (INS-7a) shows the connection's health. -->
     <EmptyState
       v-if="connection === 'attention'"
@@ -73,6 +77,7 @@ const { projects, empty, loading, error, hold, pinError, togglePin } = useProjec
         :key="project.id"
         :project
         @toggle-pin="togglePin(project.id)"
+        @mark-read="markRead"
       />
     </MasonryGrid>
     <EmptyState

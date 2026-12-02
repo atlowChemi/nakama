@@ -188,6 +188,10 @@ pub const FULL_SCREEN_EXIT_WAIT: Duration = Duration::from_secs(3);
 /// Hides the main window instead of closing it: Nakama keeps running in the menu bar (PRD 06
 /// FR-1), and tells notifications whether it has focus. Tauri's window event handler.
 pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    // The popover's own rules: hide on blur, and closing hides it.
+    if crate::popover::on_window_event(window, event) {
+        return;
+    }
     match event {
         tauri::WindowEvent::CloseRequested { api, .. } => {
             close_requested(window, || api.prevent_close());
@@ -348,8 +352,8 @@ mod tests {
     fn closing_the_main_window_hides_it_and_leaves_full_screen_first() {
         assert_eq!(on_close(MAIN, false), Close::Hide);
         assert_eq!(on_close(MAIN, true), Close::LeaveFullScreenThenHide);
-        assert_eq!(on_close("popover", false), Close::Allow);
-        assert_eq!(on_close("popover", true), Close::Allow);
+        assert_eq!(on_close("other", false), Close::Allow);
+        assert_eq!(on_close("other", true), Close::Allow);
     }
 
     struct FakeWindow {
@@ -390,7 +394,7 @@ mod tests {
             close(MAIN, true),
             ["prevent", "leave full screen, then hide"]
         );
-        assert!(close("popover", false).is_empty());
+        assert!(close("other", false).is_empty());
     }
 
     fn event(id: [u8; 4], reason: Option<[u8; 4]>) -> LaunchEvent {

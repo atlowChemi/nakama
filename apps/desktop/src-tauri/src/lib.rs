@@ -2,6 +2,7 @@
 //! server that receives agent events.
 
 mod commands;
+mod destination;
 mod ignore;
 mod ingest;
 mod installer;
@@ -10,6 +11,7 @@ mod login_item;
 mod macos;
 mod notify;
 mod pins;
+mod popover;
 mod sessions;
 mod tray;
 mod window;
@@ -44,14 +46,19 @@ fn specta_builder() -> Builder<tauri::Wry> {
             notify::notifications_status,
             notify::notifications_request,
             notify::notifications_open_settings,
-            notify::take_opened_session,
+            destination::take_destination,
+            popover::popover_close::<tauri::Wry>,
+            popover::popover_open::<tauri::Wry>,
+            popover::popover_quit::<tauri::Wry>,
+            popover::popover_resize::<tauri::Wry>,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
             sessions::SessionsRemoved,
             installer::ConnectionChanged,
             installer::ConnectionMenuPicked,
-            notify::NotificationOpened,
+            destination::DestinationRequested,
+            popover::PopoverShown,
         ])
 }
 
@@ -113,24 +120,7 @@ pub fn run() {
                     _ => installer,
                 })
                 .map(std::sync::Arc::new);
-            // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
-            if let Err(error) =
-                tray::install(app.handle(), installer::ConnectionState::NotConnected)
-            {
-                tracing::warn!(%error, "could not add the menu bar item");
-            }
-            // Notifications (SHL-4): the delegate is set here, while the app launches, so a click
-            // that launched Nakama is delivered.
-            notify::install(app.handle());
-            // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
-            app.manage(login_item::LoginItem::for_this_app());
-            // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
-            // Disconnect item. It shows Connect until the launch check reports the state.
-            if let Err(error) =
-                installer::menu::install(app.handle(), installer::ConnectionState::NotConnected)
-            {
-                tracing::warn!(%error, "could not set the app menu");
-            }
+            install_shell(app);
             // The launch check (INS-4) and the reporting watch (INS-9), off the main thread.
             if let Some(installer) = &installer {
                 installer::start_checks(app.handle(), installer);
@@ -157,6 +147,31 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     app.run(on_run_event);
+}
+
+/// The parts of the app around its window: where the popover opens the window (FR-11), the
+/// popover (SHL-5), the menu bar item (SHL-3), notifications (SHL-4), the login item and the app
+/// menu.
+fn install_shell(app: &tauri::App) {
+    // The popover and its destinations before the menu bar item that opens it.
+    app.manage(destination::Pending::default());
+    popover::install(app.handle());
+    // The menu bar item, before the installer's menus: they update its menu too.
+    if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected) {
+        tracing::warn!(%error, "could not add the menu bar item");
+    }
+    // Notifications (SHL-4): the delegate is set here, while the app launches, so a click that
+    // launched Nakama is delivered.
+    notify::install(app.handle());
+    // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
+    app.manage(login_item::LoginItem::for_this_app());
+    // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or Disconnect
+    // item. It shows Connect until the launch check reports the state.
+    if let Err(error) =
+        installer::menu::install(app.handle(), installer::ConnectionState::NotConnected)
+    {
+        tracing::warn!(%error, "could not set the app menu");
+    }
 }
 
 /// Starts the sessions bridge on a bound ingest server whose database is at `database_path`: the

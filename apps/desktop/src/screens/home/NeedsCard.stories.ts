@@ -78,6 +78,15 @@ type Story = StoryObj<typeof meta>;
 /** Wants to run a command: Allow once and Deny. */
 export const Permission: Story = {};
 
+/** Reported by another agent: its tool tag sits beside the project (HOM-5). */
+export const OtherTool: Story = {
+  args: {
+    need: need(bash('./gradlew assembleRelease'), {
+      tool: { kind: 'other_agent', name: 'Cursor' },
+    }),
+  },
+};
+
 /** A long command wraps and, past eight lines, scrolls inside its block. */
 export const LongCommand: Story = {
   args: {
@@ -170,7 +179,17 @@ export const SubAgentLongTitle: Story = {
 };
 
 /** Answered while the pointer or focus kept it in place: no longer amber, and it says so. */
-export const Answered: Story = { args: { answered: true } };
+export const Answered: Story = {
+  args: { answered: true },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    // The wait is over: "Answered" in place of a running time.
+    await expect(canvasElement.querySelector('[data-test="need-time"]')).toBeNull();
+    await expect(canvasElement.querySelector('[data-test="need-answered"]')).toHaveTextContent(
+      'Answered',
+    );
+  },
+};
 
 /** Short options ("No", "OK"): each button is still at least 44 px wide (Q31). */
 export const ShortOptions: Story = {

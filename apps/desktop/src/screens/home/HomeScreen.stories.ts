@@ -1,4 +1,11 @@
-import { eachFrame, LOAD_MARGIN_MS, outside, overlaps } from '@nakama/ui/test-utils/layout';
+import {
+  eachFrame,
+  hitBox,
+  LOAD_MARGIN_MS,
+  MIN_HIT_PX,
+  outside,
+  overlaps,
+} from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, waitFor } from 'storybook/test';
 import { h } from 'vue';
@@ -258,3 +265,135 @@ export const CouldNotRead: Story = {
 
 /** Waiting for the first list. */
 export const Loading: Story = { beforeEach: () => fakeBackend({ pending: ['list_sessions'] }) };
+
+/** Sessions with Unread messages and tools other than Claude Code, in `~/work/omega` (HOM-5). */
+function unreadAndTools(): SessionSummary[] {
+  const omega = folder(`${HOME}/work/omega`);
+  const at = (id: string, overrides: Partial<SessionSummary>) =>
+    summary(id, { ...omega, last_event_at: agoUs(5), ...overrides });
+  return [
+    at('needs', { status: 'needs_you', status_since: agoUs(720), title: 'Add rate limiting' }),
+    at('working', {
+      status: 'working',
+      status_since: agoUs(180),
+      title: 'Fix the flaky login test',
+      tool: { kind: 'other_agent', name: 'Cursor' },
+    }),
+    at('newer', {
+      status_since: agoUs(480),
+      last_message_at: agoUs(480),
+      unread: true,
+      title: 'Rate-limit headers in the API docs',
+    }),
+    at('older', {
+      status_since: agoUs(1560),
+      last_message_at: agoUs(1560),
+      unread: true,
+      title: 'Tidy the Storybook stories',
+      tool: { kind: 'other_agent', name: 'OpenCode' },
+    }),
+    at('idle', {
+      status_since: agoUs(540),
+      title: 'Session refresh tokens',
+      tool: { kind: 'other_agent', name: 'Some Agent With A Long Name CLI' },
+      project: {
+        key: omega.project_dir ?? '',
+        path: omega.project_dir ?? '',
+        worktree: { name: 'omega-auth', branch: 'feat-auth' },
+      },
+    }),
+    at('job', {
+      status: 'working',
+      status_since: agoUs(240),
+      title: 'Run the end-to-end suite',
+      tool: { kind: 'claude_code_background_job' },
+      parent: { source: 'claude-code', id: 'idle' },
+    }),
+    at('ended', {
+      status: 'ended',
+      status_since: agoUs(2400),
+      title: 'Untitled session',
+      tool: { kind: 'unknown', process_name: 'node' },
+    }),
+  ];
+}
+
+/** The omega card's rows, top to bottom. */
+function omegaRows(canvas: HTMLElement): HTMLElement[] {
+  const card = cards(canvas).find(
+    (found) => found.querySelector('[data-test="project-name"]')?.textContent === 'omega',
+  );
+  return [...(card?.querySelectorAll<HTMLElement>('[data-test="session-line"]') ?? [])];
+}
+
+const titleOf = (row: HTMLElement) =>
+  row.querySelector('[data-test="session-title"]')?.textContent ?? '';
+
+/**
+ * Unread and tool labels (HOM-5, the SHL-D2 board): Unread rows after Working and before Idle,
+ * with a semibold title; Mark as read in place of the time on focus, with a 44 px hit area; filled
+ * tool tags only for tools other than Claude Code, apart from the outlined worktree tag.
+ */
+export const UnreadAndTools: Story = {
+  beforeEach: () =>
+    fakeBackend({ sessions: liveSessions([...fixture(), ...unreadAndTools()], NOW_MS) }),
+  play: async ({ canvasElement }) => {
+    await expectMasonrySettled(canvasElement, 'first layout');
+    // The background job, nested under the session that started it, lifts it to the Working
+    // rows: a tree sorts by its most urgent session (it has worked longest).
+    await expect(omegaRows(canvasElement).map(titleOf)).toEqual([
+      'Add rate limiting',
+      'Session refresh tokens',
+      'Run the end-to-end suite',
+      'Fix the flaky login test',
+      'Rate-limit headers in the API docs',
+      'Tidy the Storybook stories',
+      'Untitled session',
+    ]);
+    const count = canvasElement.querySelector('[data-test="count-idle"]');
+    await expect(count?.querySelector('[data-test="count-figure"]')).toHaveTextContent('6');
+    await expect(count?.querySelector('[data-test="count-unread"]')).toHaveTextContent('2 unread');
+
+    // The tool tag is filled, the worktree tag outlined: never alike.
+    const idle = omegaRows(canvasElement)[1]!;
+    const tag = idle.querySelector<HTMLElement>('[data-test="tool-tag"]')!;
+    const worktree = idle.querySelector<HTMLElement>('[data-test="session-worktree"]')!;
+    await expect(getComputedStyle(tag).backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+    await expect(getComputedStyle(tag).borderTopStyle).toBe('none');
+    await expect(getComputedStyle(worktree).borderTopStyle).toBe('solid');
+
+    // Focus shows Mark as read in place of the time, with a 44 px hit area.
+    const row = omegaRows(canvasElement)[4]!;
+    const button = row.querySelector<HTMLButtonElement>('[data-test="mark-read"]')!;
+    const time = row.querySelector<HTMLElement>('.row-end [data-test="session-time"]')!;
+    await expect(getComputedStyle(button).opacity).toBe('0');
+    // The time and the button share one place: showing the button moves and resizes nothing.
+    const parts = [row, ...row.querySelectorAll('a, .pill, [data-test="session-title"]'), button];
+    const before = parts.map((part) => part.getBoundingClientRect().toJSON() as unknown);
+    button.focus();
+    await waitFor(() => expect(getComputedStyle(button).opacity).toBe('1'));
+    await expect(getComputedStyle(time).visibility).toBe('hidden');
+    await expect(parts.map((part) => part.getBoundingClientRect().toJSON() as unknown)).toEqual(
+      before,
+    );
+    // Drawn 36 px tall inside the row, as every button (Q31).
+    await expect(button.getBoundingClientRect().height).toBe(36);
+    await expect(outside(row, [button])).toEqual([]);
+    const { box } = hitBox(button);
+    await expect(Math.round(box.height)).toBeGreaterThanOrEqual(MIN_HIT_PX);
+    await expect(Math.round(box.width)).toBeGreaterThanOrEqual(MIN_HIT_PX);
+
+    // Marked read: Idle now, and focus stays on its row.
+    button.click();
+    await waitFor(
+      () => {
+        const link = omegaRows(canvasElement)
+          .find((found) => titleOf(found) === 'Rate-limit headers in the API docs')
+          ?.querySelector('[data-test="session-row"]');
+        return expect(document.activeElement).toBe(link);
+      },
+      { timeout: LOAD_MARGIN_MS },
+    );
+    await expectMasonrySettled(canvasElement, 'after marking read');
+  },
+};

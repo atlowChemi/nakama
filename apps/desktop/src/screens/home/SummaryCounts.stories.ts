@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 
 import { liveSessions } from '../../test-utils/backend';
-import { fixture, NOW_MS } from './fixtures';
+import { agoUs, fixture, NOW_MS, summary } from './fixtures';
 import { dayStartUs, homeSummary } from './summary';
 import SummaryCounts from './SummaryCounts.vue';
 
@@ -31,6 +31,31 @@ export const Quiet: Story = {
         fixture().filter((session) => session.status === 'idle'),
         NOW_MS,
       ),
+    ),
+  },
+};
+
+/** Two Idle sessions are Unread: the figure counts them, and the sub-line says so first (HOM-5). */
+export const WithUnread: Story = {
+  args: {
+    summary: countsOf(
+      liveSessions(
+        [
+          ...fixture(),
+          summary('u1', { unread: true, last_message_at: agoUs(30) }),
+          summary('u2', { unread: true, last_message_at: agoUs(90) }),
+        ],
+        NOW_MS,
+      ),
+    ),
+  },
+};
+
+/** Unread, and nothing ended today. */
+export const UnreadNoneEnded: Story = {
+  args: {
+    summary: countsOf(
+      liveSessions([summary('u1', { unread: true, last_message_at: agoUs(30) })], NOW_MS),
     ),
   },
 };

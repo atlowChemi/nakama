@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import CodeBlock from '@nakama/ui/blocks/CodeBlock.vue';
 import AttentionCard from '@nakama/ui/cards/AttentionCard.vue';
+import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
 
 import {
   ANSWERED,
+  ANSWERED_LABEL,
   answerElsewhereText,
   KIND_LABEL,
   mcpFormText,
@@ -49,13 +51,22 @@ function describedBy(tooltip: string | undefined): string {
     :data-kind="need.kind"
     :data-answered="answered || undefined"
   >
-    <template #time
-      ><span class="visually-hidden">Waiting for </span
-      ><RelativeTime :since-us="need.sinceUs" data-test="need-time"
-    /></template>
+    <!-- Answered, the wait is over: its time stops counting and says so. -->
+    <template #time>
+      <span v-if="answered" data-test="need-answered">{{ ANSWERED_LABEL }}</span>
+      <template v-else
+        ><span class="visually-hidden">Waiting for </span
+        ><RelativeTime :since-us="need.sinceUs" data-test="need-time"
+      /></template>
+    </template>
     <template #context>
       <p class="need-where" data-test="need-where">
         <span data-test="need-project">{{ need.project }}</span>
+        <!-- Beside the project, as on the SHL-D2 board: only when the tool is not Claude Code. -->
+        <template v-if="need.tool"
+          ><span aria-hidden="true"> · </span><span class="visually-hidden">, </span
+          ><ToolTag :name="need.tool.name" :description="need.tool.description"
+        /></template>
         <template v-if="need.launcher"
           ><span aria-hidden="true"> · </span><span class="visually-hidden">, </span
           ><span data-test="need-launcher">{{ need.launcher }}</span></template
