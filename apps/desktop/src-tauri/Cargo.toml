@@ -38,9 +38,11 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # Writes log lines to stderr. Log files in the support directory (PRD 03 FR-4a) come later.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 
-# The AppKit, Foundation and ServiceManagement calls Tauri does not wrap (src/macos.rs): the login
-# item (`SMAppService`), the launch Apple event (`objc2-core-services` for its four-character
-# codes), and the end of a full screen exit (a notification observer, a `block2` block).
+# The AppKit, Foundation, ServiceManagement and UserNotifications calls Tauri does not wrap
+# (src/macos.rs, src/notify/center.rs): the login item (`SMAppService`), the launch Apple event
+# (`objc2-core-services` for its four-character codes), the end of a full screen exit (a
+# notification observer, a `block2` block), and notifications (`UNUserNotificationCenter`; SHL-P1
+# chose it over `tauri-plugin-notification`).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.5"
@@ -50,6 +52,19 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
   "SMAppService",
   "objc2",
   "objc2-foundation",
+] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "UNError",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSettings",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
 ] }
 
 [dev-dependencies]

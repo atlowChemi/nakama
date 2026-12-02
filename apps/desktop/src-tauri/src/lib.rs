@@ -8,6 +8,7 @@ mod installer;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
+mod notify;
 mod pins;
 mod sessions;
 mod tray;
@@ -40,12 +41,17 @@ fn specta_builder() -> Builder<tauri::Wry> {
             login_item::login_item_register,
             login_item::login_item_unregister,
             login_item::login_item_open_settings,
+            notify::notifications_status,
+            notify::notifications_request,
+            notify::notifications_open_settings,
+            notify::take_opened_session,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
             sessions::SessionsRemoved,
             installer::ConnectionChanged,
             installer::ConnectionMenuPicked,
+            notify::NotificationOpened,
         ])
 }
 
@@ -113,6 +119,9 @@ pub fn run() {
             {
                 tracing::warn!(%error, "could not add the menu bar item");
             }
+            // Notifications (SHL-4): the delegate is set here, while the app launches, so a click
+            // that launched Nakama is delivered.
+            notify::install(app.handle());
             // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
             app.manage(login_item::LoginItem::for_this_app());
             // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
@@ -151,8 +160,8 @@ pub fn run() {
 }
 
 /// Starts the sessions bridge on a bound ingest server whose database is at `database_path`: the
-/// reader the commands use, the change events, the menu bar count, where sessions are marked read,
-/// and the server itself.
+/// reader the commands use, the change events, the menu bar count, the notifications, where
+/// sessions are marked read, and the server itself.
 fn start_sessions(
     app: &tauri::App,
     server: nakama_core::ingest::IngestServer,
@@ -178,23 +187,38 @@ fn start_sessions(
     let removed_handle = app.handle().clone();
     let (on_change, on_removed) = sessions::changes(
         &reader,
-        move |changed: sessions::SessionsChanged| {
-            if let Err(error) = changed.emit(&handle) {
-                tracing::warn!(%error, "could not send sessions_changed to the webview");
-            }
-            tray::sessions_changed(&handle, &changed);
-        },
-        move |removed: sessions::SessionsRemoved| {
-            if let Err(error) = removed.emit(&removed_handle) {
-                tracing::warn!(%error, "could not send sessions_removed to the webview");
-            }
-            tray::sessions_removed(&removed_handle, &removed.sessions);
-        },
+        move |changed| sessions_changed(&handle, &changed),
+        move |removed| sessions_removed(&removed_handle, &removed),
     );
     tray::count_from(app.handle(), reader.clone());
+    notify::restore_from(app.handle(), reader.clone());
     app.manage(reader);
     app.manage(sessions::SeenSessions::new(server.seen_writer()));
     app.manage(ingest::start(server, on_change, on_removed));
+}
+
+/// Sends a change event to the webview, the menu bar count and the notifications.
+fn sessions_changed<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    changed: &sessions::SessionsChanged,
+) {
+    if let Err(error) = changed.emit(app) {
+        tracing::warn!(%error, "could not send sessions_changed to the webview");
+    }
+    tray::sessions_changed(app, changed);
+    notify::sessions_changed(app, changed);
+}
+
+/// Sends retention's deletes to the webview, the menu bar count and the notifications.
+fn sessions_removed<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    removed: &sessions::SessionsRemoved,
+) {
+    if let Err(error) = removed.emit(app) {
+        tracing::warn!(%error, "could not send sessions_removed to the webview");
+    }
+    tray::sessions_removed(app, &removed.sessions);
+    notify::sessions_removed(app, &removed.sessions);
 }
 
 /// What the app does on its run loop's events.

@@ -18,6 +18,7 @@ import {
   type ConfirmOutcome,
   type ConnectionStatus,
   events,
+  type SessionKey,
   type SessionSummary,
 } from '../bindings';
 import { connectReview, status } from '../screens/connect/fixtures';
@@ -28,6 +29,10 @@ import { startShell } from './startup';
 import { STORAGE_KEYS } from './storage';
 
 let wrapper: VueWrapper | null = null;
+/** The session a notification click left for the window to open; handed out once. */
+let opened: SessionKey | null = null;
+/** Runs once, right after the window's next look for a clicked session. */
+let afterTake: (() => void) | null = null;
 let confirm: () => ConfirmOutcome | Promise<ConfirmOutcome> = () => ({
   outcome: 'applied',
   status: status('connected'),
@@ -64,6 +69,14 @@ function mockBackend(
           return connectReview();
         case 'installer_confirm':
           return confirm();
+        case 'take_opened_session': {
+          const session = opened;
+          opened = null;
+          const then = afterTake;
+          afterTake = null;
+          then?.();
+          return session;
+        }
         default:
           return null;
       }
@@ -132,6 +145,9 @@ describe('the window shell', () => {
 
   afterEach(() => {
     resetTooltips();
+    vi.restoreAllMocks();
+    opened = null;
+    afterTake = null;
     vi.useRealTimers();
     confirm = () => ({ outcome: 'applied', status: status('connected') });
     wrapper?.unmount();
@@ -260,6 +276,52 @@ describe('the window shell', () => {
     expect(view.find('[data-test="placeholder-usage"]').text()).toContain(
       'API-equivalent cost estimate',
     );
+  });
+
+  it('opens the session a notification click launched Nakama for', async () => {
+    mockBackend();
+    opened = { source: 'claude-code', id: 'clicked' };
+    const { wrapper: view } = await render('/settings');
+    await flushPromises();
+
+    expect(view.find('[data-test="placeholder-session"] code').text()).toBe('clicked');
+    expect(current(view)).toEqual(['Agents']);
+  });
+
+  it('does not miss a click that lands right after its first look', async () => {
+    mockBackend();
+    // A real listener takes a round trip to register; the mock's is at once.
+    const listen = events.notificationOpened.listen;
+    vi.spyOn(events.notificationOpened, 'listen').mockImplementation(async (callback) => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      return listen(callback);
+    });
+    // The click comes after the window looked (and found none): only its event tells.
+    afterTake = () => {
+      opened = { source: 'claude-code', id: 'raced' };
+      void events.notificationOpened.emit({ session: opened });
+    };
+    const { router } = await render('/');
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe(sessionPath('claude-code', 'raced'));
+  });
+
+  it('opens the session of a notification clicked while it runs, once', async () => {
+    mockBackend();
+    const { wrapper: view, router } = await render('/');
+    opened = { source: 'claude-code', id: 'later' };
+    await events.notificationOpened.emit({ session: opened });
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe(sessionPath('claude-code', 'later'));
+
+    // A second event for a click already handled leaves the screen as it is.
+    await router.push('/');
+    await events.notificationOpened.emit({ session: { source: 'claude-code', id: 'later' } });
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/');
+    expect(heading(view)).toBe('Home');
   });
 
   it('opens a session route from a deep link, under Agents', async () => {

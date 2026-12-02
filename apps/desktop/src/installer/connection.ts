@@ -58,6 +58,14 @@ export function connectionFrom(status: ConnectionStatus | null): ConnectionState
  * scope it listens for good.
  */
 export function listenInScope(listen: () => Promise<UnlistenFn>): void {
+  void listenInScopeReady(listen);
+}
+
+/**
+ * {@link listenInScope}, settling once the listener is registered (or could not be), for callers
+ * that must not miss an event sent right after they look.
+ */
+export function listenInScopeReady(listen: () => Promise<UnlistenFn>): Promise<void> {
   let unlisten: UnlistenFn | null = null;
   let disposed = false;
   if (getCurrentScope()) {
@@ -67,7 +75,7 @@ export function listenInScope(listen: () => Promise<UnlistenFn>): void {
       unlisten = null;
     });
   }
-  void (async () => {
+  return (async () => {
     try {
       const stop = await listen();
       if (disposed) stop();
