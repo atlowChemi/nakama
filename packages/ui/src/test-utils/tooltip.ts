@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 
-import { SHOW_DELAY_MS } from '../components/tooltip/useTooltip';
+import { SHOW_DELAY_MS } from '../tooltip/useTooltip';
 
 /**
  * Fakes the timers tooltips use (and the clock), leaving promises alone so flushPromises works.

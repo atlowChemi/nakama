@@ -1,0 +1,14 @@
+{
+  "extends": ["@vue/tsconfig/tsconfig.json", "../../tsconfig.base.json"],
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "types": ["node"]
+  },
+  "include": [
+    "vite.config.ts",
+    "vue-plugin.ts",
+    "vitest.stories.config.ts",
+    ".storybook/main.ts",
+    "tests/**/*.ts"
+  ]
+}

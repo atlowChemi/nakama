@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 
-import { fakeTooltipTimers, openTooltipText } from '../../test-utils/tooltip';
+import { fakeTooltipTimers, openTooltipText } from '../test-utils/tooltip';
 import { resetTooltips } from './controller';
 import Tooltip from './Tooltip.vue';
 import { HIDE_GRACE_MS, SHOW_DELAY_MS, type TooltipSlotProps } from './useTooltip';

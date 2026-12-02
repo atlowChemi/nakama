@@ -209,15 +209,9 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@floating-ui/dom':
-        specifier: 1.8.0
-        version: 1.8.0
-      '@fontsource-variable/inter':
-        specifier: 5.3.0
-        version: 5.3.0
-      '@fontsource-variable/jetbrains-mono':
-        specifier: 5.3.0
-        version: 5.3.0
+      '@nakama/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@tauri-apps/api':
         specifier: 2.12.5
         version: 2.12.5
@@ -227,6 +221,67 @@ importers:
       vue-router:
         specifier: 4.6.5
         version: 4.6.5(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+    devDependencies:
+      '@storybook/vue3-vite':
+        specifier: 10.6.7
+        version: 10.6.7(storybook@10.6.7(react@19.3.1))(tsrs@7.1.0-beta.tsrs5)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      '@tauri-apps/cli':
+        specifier: 2.12.6
+        version: 2.12.6
+      '@types/node':
+        specifier: 24.19.4
+        version: 24.19.4
+      '@vitejs/plugin-vue':
+        specifier: 6.0.11
+        version: 6.0.11(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      '@vue/content-mapper':
+        specifier: 4.0.0-alpha.3
+        version: 4.0.0-alpha.3(tsrs@7.1.0-beta.tsrs5)
+      '@vue/test-utils':
+        specifier: 2.6.0
+        version: 2.6.0(@vue/compiler-dom@3.5.46)(@vue/server-renderer@3.5.46)(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      '@vue/tsconfig':
+        specifier: 0.9.1
+        version: 0.9.1(tsrs@7.1.0-beta.tsrs5)(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      axe-core:
+        specifier: 4.14.1
+        version: 4.14.1
+      dom-accessibility-api:
+        specifier: 0.7.1
+        version: 0.7.1
+      happy-dom:
+        specifier: 21.0.4
+        version: 21.0.4
+      storybook:
+        specifier: 10.6.7
+        version: 10.6.7(react@19.3.1)
+      typescript:
+        specifier: 'catalog:'
+        version: tsrs@7.1.0-beta.tsrs5
+      vite:
+        specifier: 8.4.0
+        version: 8.4.0(@types/node@24.19.4)(esbuild@0.28.2)
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))
+
+  packages/schema-ts:
+    devDependencies:
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))
+
+  packages/ui:
+    dependencies:
+      '@floating-ui/dom':
+        specifier: 1.8.0
+        version: 1.8.0
+      '@fontsource-variable/inter':
+        specifier: 5.3.0
+        version: 5.3.0
+      '@fontsource-variable/jetbrains-mono':
+        specifier: 5.3.0
+        version: 5.3.0
     devDependencies:
       '@blazediff/core':
         specifier: 1.10.0
@@ -240,9 +295,6 @@ importers:
       '@storybook/vue3-vite':
         specifier: 10.6.7
         version: 10.6.7(storybook@10.6.7(react@19.3.1))(tsrs@7.1.0-beta.tsrs5)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
-      '@tauri-apps/cli':
-        specifier: 2.12.6
-        version: 2.12.6
       '@types/node':
         specifier: 24.19.4
         version: 24.19.4
@@ -285,12 +337,9 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))
-
-  packages/schema-ts:
-    devDependencies:
-      vitest:
-        specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))
+      vue:
+        specifier: 3.5.46
+        version: 3.5.46(tsrs@7.1.0-beta.tsrs5)
 
 packages:
 

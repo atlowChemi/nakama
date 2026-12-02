@@ -1,5 +1,6 @@
+import { setTheme } from '@nakama/ui/styles/theme';
+
 import { savedAppearance } from '../screens/settings/appearance';
-import { setTheme } from '../styles/theme';
 import { startRoute } from './router';
 
 /**

@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import StatusPill from '@nakama/ui/status/StatusPill.vue';
+import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
+import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed } from 'vue';
 
-import StatusPill from '../../components/status/StatusPill.vue';
-import RelativeTime from '../../components/time/RelativeTime.vue';
-import Tooltip from '../../components/tooltip/Tooltip.vue';
 import { sessionId } from '../../sessions/useSessions';
 import {
   childrenLabel,

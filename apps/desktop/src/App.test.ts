@@ -1,3 +1,4 @@
+import { AXE_TIMEOUT_MS, axeViolations } from '@nakama/ui/test-utils/axe';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +7,6 @@ import { type ConfirmOutcome, type ConnectionStatus, events } from './bindings';
 import { CONNECTED_NOTICE } from './navigation';
 import { connectReview, disconnectReview, status } from './screens/connect/fixtures';
 import { mountApp } from './test-utils/app';
-import { AXE_TIMEOUT_MS, axeViolations } from './test-utils/axe';
 
 let wrapper: VueWrapper | null = null;
 let cancelled: unknown[] = [];

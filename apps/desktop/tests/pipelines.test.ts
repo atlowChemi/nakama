@@ -12,15 +12,26 @@ const repoRoot = join(fileURLToPath(new URL('..', import.meta.url)), '../..');
 const workspace = readFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8');
 const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
 
-/** The `pipelines:` section's one-line lists, by name. */
+/** The `pipelines:` section's lists, by name (on one line, or wrapped by oxfmt over several). */
 function pipelines(): Map<string, string[]> {
   const section = /^pipelines:\n((?:[ #].*\n|\n)*)/mu.exec(workspace)?.[1] ?? '';
   return new Map(
-    [...section.matchAll(/^ {2}([\w:-]+): \[(.*)\]$/gmu)].map(([, name, tasks]) => [
+    [...section.matchAll(/^ {2}([\w:-]+):\s*\[([^\]]*)\]/gmu)].map(([, name, tasks]) => [
       name!,
-      tasks!.split(',').map((task) => task.trim()),
+      tasks!
+        .split(',')
+        .map((task) => task.trim())
+        .filter(Boolean),
     ]),
   );
+}
+
+/** The root package.json's script names. */
+function scripts(): string[] {
+  const manifest: unknown = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+  if (typeof manifest !== 'object' || manifest === null || !('scripts' in manifest)) return [];
+  const { scripts: all } = manifest;
+  return typeof all === 'object' && all !== null ? Object.keys(all) : [];
 }
 
 describe('the verify pipelines', () => {
@@ -33,6 +44,19 @@ describe('the verify pipelines', () => {
     expect(whole.length).toBeGreaterThan(0);
     expect(js.filter((task) => rust.includes(task))).toEqual([]);
     expect([...js, ...rust].toSorted()).toEqual(whole.toSorted());
+  });
+
+  // `pnpm check` runs one task per tsconfig, so a type error in one project never hides another's;
+  // `verify` lists the same tasks itself, so they run alongside the other JavaScript tasks.
+  it('type-check every project: `check` is the `check:*` scripts, all of them in `verify`', () => {
+    const all = pipelines();
+    const checks = scripts().filter((name) => name.startsWith('check:'));
+
+    expect(checks.length).toBeGreaterThan(1);
+    expect(all.get('check')?.toSorted()).toEqual(checks.toSorted());
+    expect((all.get('verify') ?? []).filter((task) => task.startsWith('check'))).toEqual(
+      all.get('check'),
+    );
   });
 
   it('are each run by a CI job', () => {

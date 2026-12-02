@@ -2,7 +2,7 @@ import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 
-import { rootElement } from '../../test-utils/axe';
+import { rootElement } from '../test-utils/axe';
 import RelativeTime from './RelativeTime.vue';
 import { TICK_MS } from './useNow';
 import { useRelativeTime } from './useRelativeTime';

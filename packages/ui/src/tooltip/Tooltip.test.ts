@@ -3,7 +3,7 @@ import { computeAccessibleDescription, computeAccessibleName } from 'dom-accessi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 
-import { fakeTooltipTimers, openTooltipText, setTruncated } from '../../test-utils/tooltip';
+import { fakeTooltipTimers, openTooltipText, setTruncated } from '../test-utils/tooltip';
 import { resetTooltips, WARM_MS } from './controller';
 import Tooltip from './Tooltip.vue';
 import { HIDE_GRACE_MS, SHOW_DELAY_MS, type TooltipSlotProps } from './useTooltip';

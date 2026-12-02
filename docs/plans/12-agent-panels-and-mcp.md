@@ -64,7 +64,7 @@ Milestone: [12 Agent panels and MCP](https://github.com/atlowChemi/nakama/milest
 - **Blocked by:** MCP-1, HOM-2, CNV-D1
 - **Build:** Components for table (typed columns), kv, progress, log and markdown; the Home Agent
   panels section with "drawn by <session> · <age>" and the stale state.
-- **Touches:** `apps/desktop/src/components/panels/**`, `apps/desktop/src/screens/home/panels*`
+- **Touches:** `packages/ui/src/panels/**` (generic panel parts, ADR 0002), `apps/desktop/src/screens/home/panels*`
 - **Tests:** PRD 12 AC-2; stale rendering; link cells only for https.
 - **Done when:** Panels render live on Home.
 

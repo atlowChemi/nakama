@@ -1,3 +1,11 @@
+import {
+  boxes,
+  eachFrame,
+  LOAD_MARGIN_MS,
+  movedVertically,
+  outside,
+  overlaps,
+} from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { h } from 'vue';
@@ -6,14 +14,6 @@ import type { ConnectionStatus, InstallerError, SessionSummary } from '../bindin
 import { status } from '../screens/connect/fixtures';
 import { fixture, NOW_MS, summary } from '../screens/home/fixtures';
 import { type FakeBackend, fakeBackend, liveSessions } from '../test-utils/backend';
-import {
-  boxes,
-  eachFrame,
-  LOAD_MARGIN_MS,
-  movedVertically,
-  outside,
-  overlaps,
-} from '../test-utils/layout';
 import AppShell from './AppShell.vue';
 import { STORAGE_KEYS } from './storage';
 
@@ -98,7 +98,8 @@ function frameProblems(sidebar: HTMLElement): string[] {
 const meta = {
   title: 'Shell/AppShell',
   component: AppShell,
-  parameters: { landmark: false, padded: false },
+  // The sidebar links through the app's routes (installed by apps/desktop/.storybook/preview.ts).
+  parameters: { landmark: false, padded: false, appRouter: true },
   beforeEach: () => windowState({ status: status('connected') }),
   render: () => ({
     setup: () => () => h('div', { style: { height: '100vh' } }, [h(AppShell)]),

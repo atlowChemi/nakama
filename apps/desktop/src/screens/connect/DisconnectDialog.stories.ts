@@ -1,9 +1,9 @@
+import { LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import type { Review } from '../../bindings';
 import { fakeBackend } from '../../test-utils/backend';
-import { LOAD_MARGIN_MS } from '../../test-utils/layout';
 import DisconnectDialog from './DisconnectDialog.vue';
 import { DEV_WARNING, disconnectReview, status } from './fixtures';
 
