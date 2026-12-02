@@ -99,7 +99,11 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 7: attention as a set of open waits, tied to their calls (HKH-3): the kept requests, each
 ///   call's sub-agent and signature, sub-agents' marks and MCP dialogs.
 /// - 8: the `plan_changes` fact (HKH-4).
-pub const STATE_FORMAT: i64 = 8;
+/// - 9: the `subagents` fact as each sub-agent's start and stop and the newest background list
+///   (HKH-6).
+/// - 10: each call's `answered` (HKH-9) and sub-agents' `background` mark; requests tied to a
+///   later call only within the look-ahead.
+pub const STATE_FORMAT: i64 = 10;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

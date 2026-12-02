@@ -68,11 +68,12 @@ pub struct HookPayload {
     /// or Desktop's enrichment is built from, and a digest of the whole input.
     #[serde(deserialize_with = "tool_input")]
     pub tool_input: Option<ToolInput>,
-    /// Tool hooks and `PermissionRequest` inside a sub-agent: the sub-agent's id. `SubagentStop`:
-    /// the sub-agent that stopped.
+    /// Tool hooks and `PermissionRequest` inside a sub-agent: the sub-agent's id.
+    /// `SubagentStart` and `SubagentStop`: the sub-agent that started or stopped.
     #[serde(deserialize_with = "lenient::text")]
     pub agent_id: Option<String>,
-    /// `SubagentStop`: the sub-agent's type. Blank for a compaction, which is no sub-agent.
+    /// `SubagentStart` and `SubagentStop`: the sub-agent's type. Blank for a compaction, which is
+    /// no sub-agent.
     #[serde(deserialize_with = "lenient::text")]
     pub agent_type: Option<String>,
     /// `Notification`: its type (`permission_prompt`, `idle_prompt`, …).
@@ -87,9 +88,10 @@ pub struct HookPayload {
     /// `Elicitation`: the form's fields, for their titles and choices only.
     #[serde(deserialize_with = "lenient::object")]
     pub requested_schema: Option<FormSchema>,
-    /// `PostToolUse`: the Desktop session ids in the tool's response, and nothing else of it
-    /// ([`SessionIds`]). Used only for Desktop's start tools ([`super::desktop`]), whose response
-    /// names the session they started.
+    /// `PostToolUse`: the Desktop session ids in the tool's response, and the sub-agent an `Agent`
+    /// call started in the background, and nothing else of it ([`SessionIds`]). The ids are used
+    /// only for Desktop's start tools ([`super::desktop`]), whose response names the session they
+    /// started.
     pub tool_response: SessionIds,
     /// `Stop`: the agent's last message, already cut to the preview length while parsing.
     #[serde(
@@ -97,6 +99,11 @@ pub struct HookPayload {
         deserialize_with = "lenient::message_preview"
     )]
     pub last_message_preview: Option<String>,
+    /// `Stop`: the tasks still running in the background, for the sub-agents among them
+    /// ([`BackgroundTask`]). Nothing else of a task is read: its description and command never
+    /// leave.
+    #[serde(deserialize_with = "lenient::list")]
+    pub background_tasks: Option<Vec<BackgroundTask>>,
     /// `StopFailure`: the error's type, as Claude Code names it (for example `rate_limit`). Read
     /// for `StopFailure` only; `PostToolUseFailure`'s error text is tool output and never leaves.
     #[serde(deserialize_with = "lenient::first_line")]
@@ -210,6 +217,25 @@ pub struct AskedQuestion {
     /// The options offered.
     #[serde(deserialize_with = "lenient::list")]
     pub options: Option<Vec<Choice>>,
+}
+
+/// One of `Stop`'s `background_tasks`: a sub-agent (`type: "subagent"`) or a background shell
+/// (`"shell"`), with its status (`"running"`, HKH-P1b).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct BackgroundTask {
+    /// The task's id: a sub-agent's `agent_id`.
+    #[serde(deserialize_with = "lenient::text")]
+    pub id: Option<String>,
+    /// The kind of task.
+    #[serde(rename = "type", deserialize_with = "lenient::text")]
+    pub kind: Option<String>,
+    /// Whether it still runs.
+    #[serde(deserialize_with = "lenient::text")]
+    pub status: Option<String>,
+    /// A sub-agent's type.
+    #[serde(deserialize_with = "lenient::text")]
+    pub agent_type: Option<String>,
 }
 
 /// One step of Desktop's `update_plan`.

@@ -85,7 +85,7 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
 | ---------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `Elicitation`, `ElicitationResult` | `attention.requested` (question), `attention.resolved` | An MCP server's dialog blocks on the user: another Needs you source. Not from Claude Desktop, which declines every form itself (Q47) |
 | `PostToolBatch`                    | not mapped                                             | The only calls it settles alone are ones a rule refused, which never asked (HKH-P1b, spec Q7)                                        |
-| `PostCompact`                      | `turn.finished` when a manual compaction ends a turn   | A manual `/compact` may not fire `Stop`; `PreCompact` can fire on abort, so it is not mapped                                         |
+| `PreCompact`, `PostCompact`        | not mapped                                             | A compaction never changes turn state: a manual `/compact` opens no turn, an automatic one runs mid-turn (HKH-P1b)                   |
 | `SubagentStart`, `SubagentStop`    | `session.updated` (running sub-agents)                 | Shows background work and keeps sub-agent activity from looking like the main turn                                                   |
 
 - **FR-7** Fields carried where present: `session_id`, `cwd`, `transcript_path`, `session_title`,

@@ -107,6 +107,7 @@ fn session(id: &str, since: Option<u64>) -> SessionSummary {
         launcher: None,
         parent: None,
         running_tool: None,
+        subagents: Vec::new(),
         attention: attentions.first().cloned(),
         attentions,
         plan: None,

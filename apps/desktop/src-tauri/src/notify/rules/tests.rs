@@ -67,6 +67,7 @@ fn session(id: &str, status: SessionStatus, attentions: Vec<Attention>) -> Sessi
         launcher: None,
         parent: None,
         running_tool: None,
+        subagents: Vec::new(),
         attention: attentions.first().cloned(),
         attentions,
         plan: None,

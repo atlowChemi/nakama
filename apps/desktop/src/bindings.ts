@@ -766,6 +766,11 @@ export type SessionSummary = {
 	 */
 	plan: Plan | null,
 	/**
+	 *  The sub-agents the session is running, by id. A background sub-agent stays here after
+	 *  the turn that started it ended, until it stops. Empty on an Ended session.
+	 */
+	subagents: Subagent[],
+	/**
 	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
 	 *  while the status is Ended, and only when the agent gave a reason.
 	 */
@@ -827,6 +832,17 @@ export type Source =
 "claude-code" | 
 /**  The OpenCode plugin (PRD 11). */
 "opencode";
+
+/**
+ *  A sub-agent a session is running (HKH-6): started and not stopped, in the foreground or in
+ *  the background after the turn that started it ended.
+ */
+export type Subagent = {
+	/**  The agent's id for the sub-agent, as a sub-agent's wait names it (`Attention.agent_id`). */
+	agent_id: string,
+	/**  The sub-agent's type, as the agent names it (Claude Code's `general-purpose`, `Explore`). */
+	agent_type: string | null,
+};
 
 /**
  *  A point in time with microsecond precision: microseconds since the Unix epoch.

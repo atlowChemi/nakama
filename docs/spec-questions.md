@@ -486,6 +486,10 @@ All answered.
 - **HKH-4 (2026-12-01):** proposal 3 is built for questions: `turn.started` carries
   `task_notification` for a prompt that begins with `<task-notification>`, which then has no
   preview; such a turn, and its calls, leave a question that ended the previous turn open.
+- **HKH-6 (2026-12-02):** proposal 2 is built for sub-agents: `turn.finished` carries `Stop`'s
+  background sub-agents, and the session's running sub-agents come from `SubagentStart`,
+  `SubagentStop` and the newest such list, which ends one that started before it and is not on it.
+  Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ### Q50 · Are an ignored session's events stored?
@@ -991,6 +995,49 @@ All answered.
 - **Affects:** HOM-3, RPL tasks that answer from Home.
 - **Answer (2026-12-02):** Option 2, as proposed: one card per wait, a sub-agent's tagged
   "Sub-agent"; the Needs you count still counts sessions.
+
+### Q54 · Closing a permission prompt nobody reported answering
+
+- **Spec:** A permission's attention closes on its call's events, a new prompt or a turn end
+  (Q7). Claude Code fires no hook when the user answers a prompt: Allow shows only as the call's
+  `PostToolUse`, when the tool finishes, and Deny or Esc show nothing (HKH-P1).
+- **Issue:** After Allow on a long command the session stays Needs you for as long as the command
+  runs. `Notification` (`permission_prompt`) fires 6.0 to 6.2 s after `PermissionRequest`, and
+  only while the prompt is still open (HKH-P1, HKH-P1b), so a prompt with no reminder well after
+  6 s was answered. Several things are not settled by the probes:
+  1. A prompt answered after its reminder (the user took longer than 6 s) still has no signal
+     before the tool finishes.
+  2. The reminder carries only `prompt_id`, so it joins the newest open request of its prompt. A
+     main agent and a background sub-agent each with a prompt open at once (never captured) could
+     leave the other one looking unreminded.
+  3. `AskUserQuestion` gets the same reminder, but whether every question still open at 6 s gets
+     one was not checked, and a question is often open for minutes.
+  4. Whether the reminder hook is installed and runs is known from the installer, not per
+     session: a project's `disableAllHooks` stops every hook, so no prompt is seen there either.
+  5. After Deny or Esc the turn stops with no hook at all, and an answer cannot tell Deny from
+     Allow. So a denied or dismissed prompt reads Working once answered, not Idle, until the next
+     prompt or turn end; if the user walks away, it stays Working (seen on the HKH-P1 `cli-esc`,
+     `desktop-deny` and `desktop-esc` timelines). Before, it stayed Needs you instead.
+- **Proposal:**
+  1. The backend writes `attention.resolved` with `no_reminder` for a permission from
+     `PermissionRequest` tied to its call, 8 s after the request, when no reminder joined it; the
+     reducer lets it close the wait only while no reminder joined it, so a late reminder reopens
+     it in any arrival order.
+  2. Only while the installer's health says Nakama's `Notification` hook is installed and hooks
+     are not blocked. Off until the app has checked.
+  3. Leave `AskUserQuestion`, MCP forms (no reminder at all) and end-of-turn questions out.
+  4. Accept points 1, 2 and 5 of the issue as limits: point 1 is today's behavior, point 2 needs
+     a capture first, and point 5 has no signal to tell Deny from Allow (Working is closer to the
+     truth than Needs you for a prompt nobody is looking at).
+  5. SHL-4 (notifications, Q47's grace): a wait closed this way opened at least 8 s earlier, so a
+     grace shorter than that has already notified for it, which is right: the prompt was real.
+     Its closing only withdraws that notification, like any closed wait; `no_reminder` marks it
+     if SHL-4 needs to tell.
+- **HKH-9 (2026-12-02):** proposals 1 to 3 are built (`crate::answered`); 4 and 5 stand. The
+  answer is scheduled whether or not the switch is on yet, and written only while it is, so a
+  prompt waiting at launch, or arriving before the app's first check, is answered once it turns on.
+- **Answer (2026-12-02):** accepted as proposed.
+- **Affects:** HKH-9, SHL-4, Q7.
 
 ### Q55 · What a notification says
 

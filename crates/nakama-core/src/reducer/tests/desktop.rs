@@ -328,3 +328,54 @@ fn a_desktop_question_is_the_same_in_any_arrival_order() {
         }
     }
 }
+
+/// [`question_through_task_notifications`], with the first recap call started and finished
+/// without a call id: the path that records, for the newest such call, its nearest turn and
+/// whether it started after older turns were trimmed.
+fn unnamed_recap_through_task_notifications(later: u64) -> Vec<nakama_schema::SessionEvent> {
+    let mut events = question_through_task_notifications(later);
+    events[6] = at(5_100, tool_started(None));
+    events[7] = at(5_101, tool_finished(None));
+    events
+}
+
+#[test]
+fn a_late_task_notification_turn_with_an_unnamed_call_still_leaves_the_question_open() {
+    // R2 with a recap call that names no call: kept before the later turns, its turn's start and
+    // end arriving after them all.
+    for later in [5, 17, 20, 40] {
+        let events = unnamed_recap_through_task_notifications(later);
+        assert_eq!(run(&events).status(), Status::NeedsYou, "{later} in order");
+        let (first, rest) = events.split_at(9);
+        let mut arrival: Vec<_> = first[..5].to_vec();
+        arrival.extend([first[6].clone(), first[7].clone()]);
+        arrival.extend(rest.iter().cloned());
+        arrival.extend([first[5].clone(), first[8].clone()]);
+        assert_eq!(
+            run(&arrival).status(),
+            Status::NeedsYou,
+            "{later} late turn"
+        );
+
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64 ^ later;
+        for _ in 0..300 {
+            let mut shuffled = events.clone();
+            for i in (1..shuffled.len()).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                shuffled.swap(i, usize::try_from(seed % (i as u64 + 1)).unwrap());
+            }
+            assert_eq!(
+                run(&shuffled).status(),
+                Status::NeedsYou,
+                "{later} shuffled"
+            );
+        }
+    }
+
+    // An unnamed call of the user's next turn still closes it.
+    let mut answered = unnamed_recap_through_task_notifications(5);
+    answered.extend([at(900_000, prompt()), at(900_100, tool_started(None))]);
+    assert_eq!(run(&answered).status(), Status::Working);
+}

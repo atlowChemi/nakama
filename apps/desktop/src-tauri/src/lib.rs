@@ -90,10 +90,13 @@ pub fn run() {
     // When the last batch arrived, for the installer's "not reporting" check (INS-9). Only for a
     // server that runs (it starts below only with a database): without one, nothing can arrive,
     // so whether sessions report is not checked.
-    let activity = server
+    // Also whether permission prompts are reminded, which the installer sets from each status
+    // check: the server answers a prompt with no reminder only then (HKH-9).
+    let (activity, reminders) = server
         .as_ref()
         .filter(|_| database_path.is_some())
-        .map(nakama_core::ingest::IngestServer::activity);
+        .map(|server| (server.activity(), server.reminders()))
+        .unzip();
 
     let builder = specta_builder();
     let app = tauri::Builder::default()
@@ -102,9 +105,11 @@ pub fn run() {
             // Events first: emitting one that is not mounted panics.
             builder.mount_events(app);
             let installer = installer::Installer::from_env()
-                .map(|installer| match activity {
-                    Some(activity) => installer.with_activity(activity),
-                    None => installer,
+                .map(|installer| match (activity, reminders) {
+                    (Some(activity), Some(reminders)) => {
+                        installer.with_activity(activity).with_reminders(reminders)
+                    }
+                    _ => installer,
                 })
                 .map(std::sync::Arc::new);
             // The menu bar item (SHL-3), before the installer's menus: they update its menu too.

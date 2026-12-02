@@ -106,6 +106,16 @@ pub struct RunningTool {
     pub since: Timestamp,
 }
 
+/// A sub-agent a session is running (HKH-6): started and not stopped, in the foreground or in
+/// the background after the turn that started it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Subagent {
+    /// The agent's id for the sub-agent, as a sub-agent's wait names it (`Attention.agent_id`).
+    pub agent_id: String,
+    /// The sub-agent's type, as the agent names it (Claude Code's `general-purpose`, `Explore`).
+    pub agent_type: Option<String>,
+}
+
 /// Why a session needs the user, and since when (PRD 03 FR-13): one wait. Its kind is the
 /// request's `type`: a permission (tool and one-line summary) or a question (the ask, its options
 /// and where it came from).
@@ -259,6 +269,9 @@ pub struct SessionSummary {
     /// The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
     /// one.
     pub plan: Option<Plan>,
+    /// The sub-agents the session is running, by id. A background sub-agent stays here after
+    /// the turn that started it ended, until it stops. Empty on an Ended session.
+    pub subagents: Vec<Subagent>,
     /// Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
     /// while the status is Ended, and only when the agent gave a reason.
     pub end_reason: Option<String>,
@@ -297,6 +310,14 @@ impl From<&SessionState> for SessionSummary {
             attention: state.attention().as_ref().map(Attention::from),
             attentions: state.attentions().iter().map(Attention::from).collect(),
             plan: facts.current_plan(),
+            subagents: state
+                .running_subagents()
+                .into_iter()
+                .map(|agent| Subagent {
+                    agent_id: agent.agent_id,
+                    agent_type: agent.agent_type,
+                })
+                .collect(),
             error: state.error().map(|error| TurnError {
                 message: error.message.clone(),
                 at: error.at,
