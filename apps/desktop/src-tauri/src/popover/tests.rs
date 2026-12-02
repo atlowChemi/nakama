@@ -245,3 +245,26 @@ fn the_icon_click_that_took_its_focus_does_not_open_it_again() {
         Toggle::Show
     );
 }
+
+#[test]
+fn only_the_icon_closing_it_gives_focus_back() {
+    let start = Instant::now();
+    let mut visibility = Visibility::default();
+    let opened = visibility.toggle(start);
+    assert!(!opened.gives_focus_back());
+    visibility.focus(true, start);
+    // A click elsewhere (another app, or Nakama's own window) closes it: focus stays where the
+    // click put it; the blur path gives nothing back.
+    assert!(visibility.focus(false, start));
+    // Opened again and closed by the icon: focus goes back.
+    let later = start + BLUR_CLICK * 2;
+    visibility.toggle(later);
+    assert!(visibility.toggle(later).gives_focus_back());
+    // Closed through its focus by the icon click: the same.
+    visibility.toggle(later);
+    visibility.focus(true, later);
+    visibility.focus(false, later);
+    let stay = visibility.toggle(later + Duration::from_millis(50));
+    assert_eq!(stay, Toggle::Stay);
+    assert!(stay.gives_focus_back());
+}

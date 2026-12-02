@@ -218,16 +218,6 @@ pub fn remember_front_app(_main_thread: MainThreadMarker) {
     FRONT_APP.with_borrow_mut(|front| *front = other);
 }
 
-/// Whether Nakama is the active app (`NSApp.isActive`).
-#[must_use]
-pub fn nakama_is_active(_main_thread: MainThreadMarker) -> bool {
-    // SAFETY: `NSApplication.sharedApplication.isActive`, on the main thread.
-    unsafe {
-        let nakama: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-        msg_send![&*nakama, isActive]
-    }
-}
-
 /// Forgets the app [`remember_front_app`] kept: the user went somewhere else.
 pub fn forget_front_app(_main_thread: MainThreadMarker) {
     FRONT_APP.with_borrow_mut(|front| *front = None);

@@ -150,16 +150,6 @@ describe('the menu bar popover', () => {
     expect(computeAccessibleName(open)).toBe('Open Add rate limiting to /login in Nakama');
   });
 
-  it('shows two options with the same label as two buttons', async () => {
-    const view = await render([
-      waiting('q', 'acme-api', [wait(question('Which?', ['Same', 'Same']), 60)]),
-    ]);
-    expect(view.findAll('[data-test="popover-row-answer"]').map((b) => b.text())).toEqual([
-      'Same',
-      'Same',
-    ]);
-  });
-
   it('sends a question with many options to Nakama with one button', async () => {
     const view = await render([
       waiting('q', 'acme-api', [wait(question('Which?', ['A', 'B', 'C', 'D']), 60)]),

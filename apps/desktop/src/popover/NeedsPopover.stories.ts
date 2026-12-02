@@ -205,6 +205,63 @@ export const LongText: Story = {
   render: () => inWindow(manySessions(0), 'auto'),
 };
 
+/** Waits for the open tooltip to say `text`. */
+async function expectTooltip(text: string): Promise<void> {
+  await waitFor(
+    () => {
+      const tip = openTooltip();
+      if (!tip) throw new Error('no tooltip');
+      return expect(tip).toHaveTextContent(text);
+    },
+    { timeout: SHOW_DELAY_MS + LOAD_MARGIN_MS },
+  );
+}
+
+const LONG_MESSAGE =
+  'Claude needs your permission to use a tool it has not used in this project before. It will read the files under the config folder and write a new settings file next to them.';
+
+/**
+ * Text cut to two lines (a question, or a permission's own words when it has no summary) shows in
+ * full in a tooltip on hover.
+ */
+export const ClampedText: Story = {
+  render: () =>
+    inWindow(
+      [
+        waiting(
+          'm',
+          'acme-api',
+          [
+            wait(
+              { type: 'permission', tool_name: 'Write', summary: null, message: LONG_MESSAGE },
+              120,
+            ),
+          ],
+          { title: 'Write the settings' },
+        ),
+        waiting('q', 'web-app', [wait(question(LONG_MESSAGE, ['Yes', 'No']), 60)], {
+          title: 'Ask about the settings',
+        }),
+      ],
+      'auto',
+    ),
+  play: async ({ canvasElement }) => {
+    for (const test of ['popover-row-message', 'popover-row-question']) {
+      const text = canvasElement.querySelector<HTMLElement>(`[data-test="${test}"]`)!;
+      // oxlint-disable-next-line no-await-in-loop -- one tooltip after the other
+      await expect(text.scrollHeight).toBeGreaterThan(text.clientHeight);
+      // oxlint-disable-next-line no-await-in-loop -- one tooltip after the other
+      await userEvent.hover(text);
+      // oxlint-disable-next-line no-await-in-loop -- one tooltip after the other
+      await expectTooltip(LONG_MESSAGE);
+      // oxlint-disable-next-line no-await-in-loop -- one tooltip after the other
+      await userEvent.unhover(text);
+      // oxlint-disable-next-line no-await-in-loop -- one tooltip after the other
+      await waitFor(() => expect(openTooltip()).toBeNull(), { timeout: LOAD_MARGIN_MS });
+    }
+  },
+};
+
 /** Three short options fit on one line beside Open: they show as buttons. */
 export const OptionsThatFit: Story = {
   render: () =>

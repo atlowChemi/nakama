@@ -209,8 +209,19 @@ pub fn route_click(button: MouseButton, state: MouseButtonState, control: bool) 
 pub enum Toggle {
     Show,
     Hide,
-    /// The click that closed it, through its focus: it stays closed.
+    /// The click that closed it, through its focus: it stays closed, and the app that was in
+    /// front gets focus back, as for [`Toggle::Hide`].
     Stay,
+}
+
+impl Toggle {
+    /// Whether the popover closes, giving focus back to the app that was in front when it opened:
+    /// the icon closed it, directly or through its focus. A blur alone never gives focus back:
+    /// focus went where the user clicked (another app, or Nakama's own window).
+    #[must_use]
+    pub fn gives_focus_back(self) -> bool {
+        matches!(self, Self::Hide | Self::Stay)
+    }
 }
 
 /// Whether the popover is shown, and what the focus rule needs.
@@ -398,9 +409,10 @@ fn toggle<R: Runtime>(app: &AppHandle<R>, icon: tauri::Rect) {
     };
     let toggled = state.visibility().toggle(Instant::now());
     match toggled {
-        Toggle::Stay => {}
-        // As Esc does: the app that was in front gets focus back.
-        Toggle::Hide => hide(app, true),
+        // The icon closed it, directly or through its focus (the click made no app active, so
+        // Nakama stays active with no window): as Esc does, the app that was in front gets focus
+        // back.
+        Toggle::Stay | Toggle::Hide => hide(app, toggled.gives_focus_back()),
         Toggle::Show => {
             let displays = displays(app);
             #[cfg(target_os = "macos")]
@@ -480,29 +492,11 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Win
             let blurred = app
                 .try_state::<Popover>()
                 .is_some_and(|state| state.visibility().focus(*focused, Instant::now()));
-            if blurred {
-                if let Err(error) = window.hide() {
-                    tracing::warn!(%error, "could not hide the popover");
-                }
-                // A click in another app made it active: focus stays there. A click that made no
-                // app active (on the menu bar icon itself) leaves Nakama active with no window:
-                // the app that was in front gets focus back, as with Esc. Queued, so the click's
-                // activation has happened by then.
-                #[cfg(target_os = "macos")]
-                {
-                    let queued = app.run_on_main_thread(|| {
-                        if let Some(main_thread) = objc2::MainThreadMarker::new() {
-                            if crate::macos::nakama_is_active(main_thread) {
-                                crate::macos::return_to_front_app(main_thread);
-                            } else {
-                                crate::macos::forget_front_app(main_thread);
-                            }
-                        }
-                    });
-                    if let Err(error) = queued {
-                        tracing::warn!(%error, "could not queue giving focus back");
-                    }
-                }
+            // Focus went where the click went (another app, or Nakama's own window): it is not
+            // moved, and the app that was in front stays remembered. When the click was on the
+            // menu bar icon, focus goes nowhere; `toggle` gives it back then (`Toggle::Stay`).
+            if blurred && let Err(error) = window.hide() {
+                tracing::warn!(%error, "could not hide the popover");
             }
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
