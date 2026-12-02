@@ -7,6 +7,7 @@ import {
   dayStartUs,
   endedTodayText,
   homeSummary,
+  idleSubline,
   summaryLine,
 } from './summary';
 
@@ -20,6 +21,9 @@ const running = (id: string, tool: string | null, detail: string | null = null) 
 const ended = (id: string, at: number) => summary(id, { status: 'ended', status_since: at });
 
 const today = { dayStartUs: dayStartUs(NOW_MS) };
+
+/** An Idle session with a message you have not seen. */
+const unread = (id: string) => summary(id, { unread: true, last_message_at: agoUs(30) });
 
 describe('activityOf', () => {
   it.each([
@@ -122,7 +126,7 @@ describe('homeSummary', () => {
       needsYou: { count: 2, longestSinceUs: agoUs(720) },
       working: { count: 3, activities: ['1 session running tests', '1 session editing'] },
       // b-ended ended 30 minutes ago, after midnight.
-      idle: { count: 3, endedToday: 1 },
+      idle: { count: 3, unread: 0, endedToday: 1 },
       // alpha, beta, gamma and the sessions without a project folder.
       projects: 4,
       line: '2 sessions need you · 3 working · 3 idle, across 4 projects',
@@ -189,4 +193,37 @@ it('writes ended today as on the boards', () => {
   expect(endedTodayText(7)).toBe('7 ended today');
   expect(endedTodayText(1)).toBe('1 ended today');
   expect(endedTodayText(0)).toBe('None ended today');
+});
+
+describe('the Idle card with Unread sessions (HOM-5)', () => {
+  it('counts Unread sessions in the figure and says how many', () => {
+    const sessions = [unread('u1'), unread('u2'), summary('i1'), ended('e1', agoUs(60))];
+    const { idle, line } = homeSummary(sessions, today);
+    expect(idle).toEqual({ count: 3, unread: 2, endedToday: 1 });
+    expect(line).toBe('Nothing needs you · 3 idle, across 1 project');
+  });
+
+  it('never counts Unread on a session that is not Idle', () => {
+    const working = summary('w', { status: 'working', unread: true });
+    expect(homeSummary([working], today).idle.unread).toBe(0);
+  });
+
+  it('starts the sub-line with "N unread" when any session is Unread', () => {
+    expect(idleSubline({ count: 5, unread: 2, endedToday: 7 })).toEqual({
+      unread: '2 unread',
+      ended: '7 ended today',
+    });
+    expect(idleSubline({ count: 2, unread: 2, endedToday: 0 })).toEqual({
+      unread: '2 unread',
+      ended: 'none ended today',
+    });
+  });
+
+  it('leaves the sub-line as it was with nothing unread', () => {
+    expect(idleSubline({ count: 3, unread: 0, endedToday: 7 })).toEqual({
+      unread: null,
+      ended: '7 ended today',
+    });
+    expect(idleSubline({ count: 3, unread: 0, endedToday: 0 }).ended).toBe('None ended today');
+  });
 });

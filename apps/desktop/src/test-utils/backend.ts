@@ -1,11 +1,12 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 
-import type {
-  ConfirmOutcome,
-  ConnectionStatus,
-  InstallerError,
-  Review,
-  SessionSummary,
+import {
+  type ConfirmOutcome,
+  type ConnectionStatus,
+  events,
+  type InstallerError,
+  type Review,
+  type SessionSummary,
 } from '../bindings';
 
 /** A made-up home folder: paths under it show as `~/…`. */
@@ -40,6 +41,7 @@ export interface FakeBackend {
  */
 export function fakeBackend(backend: FakeBackend = {}): () => void {
   let pins = [...(backend.pins ?? [])];
+  const sessions = [...(backend.sessions ?? [])];
   const pinned = () => pins.map((project) => ({ project, pinned_at: 0 }));
   mockIPC(
     (cmd, args) => {
@@ -50,7 +52,7 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
             throw backend.sessionsError;
           }
-          return backend.sessions ?? [];
+          return sessions;
         case 'plugin:path|resolve_directory':
           return STORY_HOME;
         case 'list_pinned_projects':
@@ -62,6 +64,9 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           else if (!pins.includes(project)) pins.push(project);
           return pinned();
         }
+        case 'mark_session_read':
+          markRead(sessions, args);
+          return null;
         case 'installer_status':
           if (backend.statusError) {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
@@ -91,6 +96,44 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
     { shouldMockEvents: true },
   );
   return clearMocks;
+}
+
+/**
+ * Marks a session read as the backend does: when `through` reaches its last message, it is no
+ * longer Unread, and `sessions_changed` says so.
+ */
+function markRead(sessions: SessionSummary[], args: unknown): void {
+  const { key, through } = markArgs(args);
+  const index = sessions.findIndex(
+    (session) => session.key.source === key.source && session.key.id === key.id,
+  );
+  const session = sessions[index];
+  if (!session?.unread || through === null || (session.last_message_at ?? 0) > through) return;
+  const read = { ...session, unread: false };
+  sessions[index] = read;
+  void events.sessionsChanged.emit({ sessions: [read] });
+}
+
+/** The arguments of `mark_session_read`. */
+function markArgs(args: unknown): {
+  key: { source: string; id: string };
+  through: number | null;
+} {
+  if (typeof args === 'object' && args !== null && 'key' in args && 'through' in args) {
+    const { key, through } = args;
+    if (
+      typeof key === 'object' &&
+      key !== null &&
+      'source' in key &&
+      'id' in key &&
+      typeof key.source === 'string' &&
+      typeof key.id === 'string' &&
+      (through === null || typeof through === 'number')
+    ) {
+      return { key: { source: key.source, id: key.id }, through };
+    }
+  }
+  throw new Error('fakeBackend: mark_session_read needs a key and through');
 }
 
 /** The `project` argument of a pin command. */

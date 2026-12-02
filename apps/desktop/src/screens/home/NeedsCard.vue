@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CodeBlock from '@nakama/ui/blocks/CodeBlock.vue';
 import AttentionCard from '@nakama/ui/cards/AttentionCard.vue';
+import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
@@ -56,6 +57,11 @@ function describedBy(tooltip: string | undefined): string {
     <template #context>
       <p class="need-where" data-test="need-where">
         <span data-test="need-project">{{ need.project }}</span>
+        <!-- Beside the project, as on the SHL-D2 board: only when the tool is not Claude Code. -->
+        <template v-if="need.tool"
+          ><span aria-hidden="true"> · </span><span class="visually-hidden">, </span
+          ><ToolTag :name="need.tool.name" :description="need.tool.description"
+        /></template>
         <template v-if="need.launcher"
           ><span aria-hidden="true"> · </span><span class="visually-hidden">, </span
           ><span data-test="need-launcher">{{ need.launcher }}</span></template

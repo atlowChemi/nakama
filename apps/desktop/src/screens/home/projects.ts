@@ -1,10 +1,12 @@
+import { type DisplayStatus, displayStatus } from '@nakama/ui/status/status';
+
 import type {
   AttentionRequest,
   EventKind,
   SessionKey,
   SessionsError,
-  SessionStatus,
   SessionSummary,
+  Source,
 } from '../../bindings';
 import { stripInjectedBlocks } from './promptPreview';
 
@@ -16,20 +18,31 @@ import { stripInjectedBlocks } from './promptPreview';
  * agent output, so it is rendered as text only, never as HTML.
  */
 
-/** Statuses from most to least urgent: the order of rows, projects and summary counts. */
-export const STATUS_ORDER: readonly SessionStatus[] = ['needs_you', 'working', 'idle', 'ended'];
+/**
+ * Statuses as rows show them, from most to least urgent: the order of rows and summary counts.
+ * Unread (an Idle session with a message you have not seen, PRD 07 FR-5a) comes before Idle.
+ */
+export const STATUS_ORDER: readonly DisplayStatus[] = [
+  'needs_you',
+  'working',
+  'unread',
+  'idle',
+  'ended',
+];
 
-const STATUS_RANK: Readonly<Record<SessionStatus, number>> = {
+const STATUS_RANK: Readonly<Record<DisplayStatus, number>> = {
   needs_you: 0,
   working: 1,
-  idle: 2,
-  ended: 3,
+  unread: 2,
+  idle: 3,
+  ended: 4,
 };
 
 /** How a count reads in a project's summary, as on the design boards: "1 needs you · 2 working". */
-const SUMMARY_LABEL: Readonly<Record<SessionStatus, string>> = {
+const SUMMARY_LABEL: Readonly<Record<DisplayStatus, string>> = {
   needs_you: 'needs you',
   working: 'working',
+  unread: 'unread',
   idle: 'idle',
   ended: 'ended',
 };
@@ -89,7 +102,8 @@ export function hiddenEndedText(count: number): string {
   return `${count} more ended`;
 }
 
-export type StatusCounts = Readonly<Record<SessionStatus, number>>;
+/** Counts per status as rows show it: Unread apart from Idle. */
+export type StatusCounts = Readonly<Record<DisplayStatus, number>>;
 
 /**
  * A row and the rows nested under it: the sessions it started that are in the same card (PRD 07
@@ -229,24 +243,60 @@ function keyId(key: SessionKey): string {
   return `${key.source}:${key.id}`;
 }
 
-/**
- * Most urgent status first. Within Needs you and Working, the session that has been in it longest
- * comes first (as Needs you cards are oldest first); within Idle and Ended, the most recent. Ties
- * go by key, so the order is stable. Ordering by status time rather than last activity keeps rows
- * from jumping on every tool call.
- */
-export function compareSessions(a: SessionSummary, b: SessionSummary): number {
-  const byStatus = STATUS_RANK[a.status] - STATUS_RANK[b.status];
-  if (byStatus !== 0) return byStatus;
-  const longestFirst = a.status === 'needs_you' || a.status === 'working';
-  const byTime = longestFirst ? a.status_since - b.status_since : b.status_since - a.status_since;
-  return byTime || compareKeys(a.key, b.key);
+/** How a session's row shows its status: Unread on an Idle session with an unseen message. */
+export function rowStatus(session: SessionSummary): DisplayStatus {
+  return displayStatus(session.status, session.unread);
 }
 
-/** Counts per status, every status present. */
+/** Orders a card's rows ({@link sessionOrder}). */
+export type CompareSessions = (a: SessionSummary, b: SessionSummary) => number;
+
+/**
+ * Most urgent status first, Unread before Idle (PRD 07 FR-5a). Within Needs you and Working, the
+ * session that has been in it longest comes first (as Needs you cards are oldest first); within
+ * Unread, the newest message; within Idle and Ended, the most recent. Ties go by key, so the order
+ * is stable. Ordering by status time rather than last activity keeps rows from jumping on every
+ * tool call.
+ *
+ * Sessions in `keptUnread` (by {@link sessionId}) still sort as Unread: rows just read while the
+ * user works in Projects stay in place for a while (PRD 07 FR-8).
+ */
+export function sessionOrder(keptUnread: ReadonlySet<string> = new Set()): CompareSessions {
+  const rank = (session: SessionSummary): number =>
+    STATUS_RANK[
+      session.status === 'idle' && keptUnread.has(keyId(session.key))
+        ? 'unread'
+        : rowStatus(session)
+    ];
+  return (a, b) => {
+    const byStatus = rank(a) - rank(b);
+    if (byStatus !== 0) return byStatus;
+    return byTime(a, b, rank(a)) || compareKeys(a.key, b.key);
+  };
+}
+
+/** Two sessions of one rank, by time: see {@link sessionOrder}. */
+function byTime(a: SessionSummary, b: SessionSummary, rank: number): number {
+  if (rank <= STATUS_RANK.working) return a.status_since - b.status_since;
+  if (rank === STATUS_RANK.unread) {
+    return (b.last_message_at ?? b.status_since) - (a.last_message_at ?? a.status_since);
+  }
+  return b.status_since - a.status_since;
+}
+
+/** {@link sessionOrder} with no row kept in place. */
+export const compareSessions: CompareSessions = sessionOrder();
+
+/** Counts per status as rows show it, every status present: Unread apart from Idle. */
 export function countStatuses(sessions: readonly SessionSummary[]): StatusCounts {
-  const counts: Record<SessionStatus, number> = { needs_you: 0, working: 0, idle: 0, ended: 0 };
-  for (const session of sessions) counts[session.status] += 1;
+  const counts: Record<DisplayStatus, number> = {
+    needs_you: 0,
+    working: 0,
+    unread: 0,
+    idle: 0,
+    ended: 0,
+  };
+  for (const session of sessions) counts[rowStatus(session)] += 1;
   return counts;
 }
 
@@ -289,14 +339,19 @@ export interface GroupOptions {
    * project keeps its card when it has no session on Home, even none at all.
    */
   readonly pins?: readonly string[];
+  /**
+   * Sessions that still sort as Unread though they were just read, by {@link sessionId}: kept in
+   * place while the user works in Projects (PRD 07 FR-8).
+   */
+  readonly keptUnread?: ReadonlySet<string>;
 }
 
-/** The session in `node`'s tree that sorts first: its most urgent. */
-function leadOf(node: SessionNode): SessionSummary {
+/** The session in `node`'s tree that sorts first by `compare`: its most urgent. */
+function leadOf(node: SessionNode, compare: CompareSessions): SessionSummary {
   let lead = node.session;
   for (const child of node.children) {
-    const childLead = leadOf(child);
-    if (compareSessions(childLead, lead) < 0) lead = childLead;
+    const childLead = leadOf(child, compare);
+    if (compare(childLead, lead) < 0) lead = childLead;
   }
   return lead;
 }
@@ -316,7 +371,9 @@ function flatten(node: SessionNode, into: SessionSummary[]): SessionSummary[] {
 function nest(
   members: readonly SessionSummary[],
   all: ReadonlyMap<string, SessionSummary>,
+  compare: CompareSessions,
 ): SessionNode[] {
+  const compareTrees = treeOrder(compare);
   const inCard = new Set(members.map((member) => keyId(member.key)));
   const childrenOf = new Map<string, SessionSummary[]>();
   const tops: SessionSummary[] = [];
@@ -337,7 +394,7 @@ function nest(
     placed.add(id);
     const title = sessionTitle(session);
     const built: SessionNode[] = [];
-    for (const child of (childrenOf.get(id) ?? []).toSorted(compareSessions)) {
+    for (const child of (childrenOf.get(id) ?? []).toSorted(compare)) {
       if (!placed.has(keyId(child.key))) built.push(build(child, title));
     }
     const { shown, hidden } = capEnded(built.toSorted(compareTrees));
@@ -351,17 +408,18 @@ function nest(
     };
   };
 
-  const trees = tops.toSorted(compareSessions).map((top) => build(top, null));
+  const trees = tops.toSorted(compare).map((top) => build(top, null));
   // Sessions whose parents start each other (a cycle) are not reached from a top-level row.
-  for (const member of members.toSorted(compareSessions)) {
+  for (const member of members.toSorted(compare)) {
     if (!placed.has(keyId(member.key))) trees.push(build(member, null));
   }
   return trees.toSorted(compareTrees);
 }
 
 /** Trees by their most urgent session, then by their top session's key. */
-function compareTrees(a: SessionNode, b: SessionNode): number {
-  return compareSessions(leadOf(a), leadOf(b)) || compareKeys(a.session.key, b.session.key);
+function treeOrder(compare: CompareSessions): (a: SessionNode, b: SessionNode) => number {
+  return (a, b) =>
+    compare(leadOf(a, compare), leadOf(b, compare)) || compareKeys(a.session.key, b.session.key);
 }
 
 /** The ended sessions a tree's rows already leave out, at every depth. */
@@ -405,8 +463,14 @@ function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden
  */
 export function groupProjects(
   sessions: readonly SessionSummary[],
-  { home = null, nowUs = Number.NEGATIVE_INFINITY, pins = [] }: GroupOptions = {},
+  {
+    home = null,
+    nowUs = Number.NEGATIVE_INFINITY,
+    pins = [],
+    keptUnread = new Set<string>(),
+  }: GroupOptions = {},
 ): Project[] {
+  const compare = keptUnread.size === 0 ? compareSessions : sessionOrder(keptUnread);
   const groups = new Map<string, SessionSummary[]>();
   const all = new Map<string, SessionSummary>();
   // Every session of each project, those that have left Home included: a pinned project with
@@ -431,7 +495,7 @@ export function groupProjects(
   for (const [key, members] of groups) {
     const counts = countStatuses(members);
     // A tree is ended when every session in it is; those beyond the most recent few are counted.
-    const { shown: rows, hidden: hiddenEnded } = capEnded(nest(members, all));
+    const { shown: rows, hidden: hiddenEnded } = capEnded(nest(members, all, compare));
     const path = key === '' ? null : cardPath(members, home);
     projects.push({
       id: key,
@@ -507,6 +571,52 @@ export function worktreeLabel(session: SessionSummary): WorktreeLabel | null {
   // A blank branch counts as none.
   if (branch) return { text: branch, description: `Worktree ${name}, branch ${branch}` };
   return { text: name, description: `Worktree ${name}` };
+}
+
+/** What a session's tool tag shows: the tool that reports it, when that is not Claude Code. */
+export interface ToolLabel {
+  /** The tool's name: an agent's own, "Background job" or "Unknown tool". */
+  readonly name: string;
+  /** More about it, for the tag's tooltip: which process reported an unknown tool. */
+  readonly description: string | null;
+}
+
+/** The tag of a tool Nakama did not recognize. */
+export const UNKNOWN_TOOL = 'Unknown tool';
+
+/** Each integration's name, for a session whose tool is not known yet. */
+const SOURCE_NAME: Readonly<Record<Source, string>> = {
+  'claude-code': 'Claude Code',
+  opencode: 'OpenCode',
+};
+
+/**
+ * The tool tag of a session (PRD 07 FR-5a, PRD 03 FR-18a): null for Claude Code, the usual case;
+ * else the agent's name, "Background job" for a Claude Code job, or "Unknown tool" with the
+ * process that ran the hook. While the tool is not known, the integration the session reports
+ * through stands in: none for Claude Code's hooks, its name for any other (such as OpenCode), so
+ * nothing that is not Claude Code goes untagged. Names are agent output: text only.
+ */
+export function toolLabel(session: Pick<SessionSummary, 'tool' | 'key'>): ToolLabel | null {
+  const { tool } = session;
+  if (tool === null) {
+    const { source } = session.key;
+    return source === 'claude-code' ? null : { name: SOURCE_NAME[source], description: null };
+  }
+  if (tool.kind === 'claude_code') return null;
+  if (tool.kind === 'claude_code_background_job') {
+    return { name: 'Background job', description: null };
+  }
+  if (tool.kind === 'other_agent') {
+    return { name: tool.name.trim() || UNKNOWN_TOOL, description: null };
+  }
+  const process = tool.process_name?.trim();
+  return {
+    name: UNKNOWN_TOOL,
+    description: process
+      ? `Reported by an unrecognized process named ${process}. Not Claude Code.`
+      : 'Reported by a process Nakama did not recognize. Not Claude Code.',
+  };
 }
 
 /**

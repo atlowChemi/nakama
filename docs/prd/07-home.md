@@ -86,8 +86,10 @@ workstreams and agent panels.
   - **Rows.** Each row: status pill, title (FR-5d), meta (launching app and current tool or last
     event, such as "Terminal · Edit · src/state.rs"), and time in status. Rows open the conversation.
 - **FR-5a Unread.** Unread sessions are marked in Projects, sort before other idle sessions, and the
-  Idle card shows how many are unread ("3 idle · 2 unread"). Rows show the tool when it is not
-  Claude Code (PRD 03, FR-18a and FR-18b).
+  Idle card's figure counts them with the other idle sessions while its sub-line says how many are
+  unread ("2 unread · 7 ended today", as approved on the SHL-D2 board). An Unread row offers Mark as
+  read in place of its time while hovered or focused. Rows show the tool when it is not Claude Code
+  (PRD 03, FR-18a and FR-18b).
 - **FR-5b Pinned projects.** A project card can be pinned. Pinned projects come first, in the order
   they were pinned, then the rest alphabetically. Pins persist across restarts.
 - **FR-5c Started sessions.** A session started from another one (PRD 03 FR-13b) is nested under

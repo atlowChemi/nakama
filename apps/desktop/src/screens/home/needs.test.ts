@@ -93,6 +93,7 @@ describe('needsOf', () => {
       sinceUs: agoUs(240),
       project: 'alpha',
       projectPath: '~/work/alpha',
+      tool: null,
       launcher: 'Terminal',
       title: 'Hook helper',
       subAgent: false,
@@ -174,6 +175,19 @@ describe('needsOf', () => {
   it('names a session with no project folder as Projects does', () => {
     const [need] = needsOf([waiting('x', [wait(bash('a'), 20)], folder(null))]);
     expect(need).toMatchObject({ project: 'No project folder', projectPath: null });
+  });
+});
+
+/** A session in alpha asking to run `ls`, reported by `tool`. */
+const asking = (tool: SessionSummary['tool']) =>
+  waiting('tool', [wait(bash('ls'), 60)], { ...folder(`${HOME}/work/alpha`), tool });
+
+describe('the tool on a Needs you card (HOM-5)', () => {
+  it('names the tool only when it is not Claude Code', () => {
+    expect(needsOf([asking({ kind: 'claude_code' })], { home: HOME })[0]?.tool).toBeNull();
+    expect(
+      needsOf([asking({ kind: 'other_agent', name: 'Cursor' })], { home: HOME })[0]?.tool,
+    ).toEqual({ name: 'Cursor', description: null });
   });
 });
 
