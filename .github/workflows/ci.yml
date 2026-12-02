@@ -116,15 +116,20 @@ jobs:
       # The helper's probe capture (HKH-P1, HKH-P2, ING-P1) must exist only in debug builds: build
       # the release helper and check none of the capture's strings is in it. `--workspace --tests`
       # selects the targets `verify:rust` built, with the same features, so no test is rebuilt.
+      # Exactly one test must pass, so a renamed test cannot make the filter match nothing.
       - name: Check the release helper has no probe capture
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --tests -- --ignored release_binary_has_no_capture
+        run: |
+          cargo test --workspace --locked --tests -- --ignored --exact release_binary_has_no_capture | tee "$RUNNER_TEMP/probe.log"
+          [ "$(grep -c '^test result: ok\. 1 passed' "$RUNNER_TEMP/probe.log")" -eq 1 ]
 
       # The installer's probe switch is compiled out of release builds: build the release app and
-      # check it has no probe switch (HKH-P1b). Same target selection as above.
+      # check it has no probe switch (HKH-P1b). Same target selection and test count as above.
       - name: Check the release app has no probe switch
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --tests -- --ignored release_app_has_no_probe_switch
+        run: |
+          cargo test --workspace --locked --tests -- --ignored --exact installer::tests::release_app_has_no_probe_switch | tee "$RUNNER_TEMP/switch.log"
+          [ "$(grep -c '^test result: ok\. 1 passed' "$RUNNER_TEMP/switch.log")" -eq 1 ]
 
       # Development-only code (the installer's fake home and probe switch, the helper's capture) is
       # compiled out of release builds: lint those builds too, so code used only in debug builds
@@ -152,9 +157,10 @@ jobs:
           fi
 
   # Decides where `Tauri build` runs. A pull request that changes none of the app's build or bundle
-  # inputs gets the frontend build on Linux; one that does, and every `main` or manual run, gets the
-  # full .dmg on macOS. Free accounts run few macOS jobs at once, so most pull requests then take one
-  # macOS runner instead of two.
+  # inputs (listed in .github/scripts/app-bundle-inputs.sh) gets the frontend build on Linux; one that
+  # does, and every `main` or manual run, gets the full .dmg on macOS. Free accounts run few macOS
+  # jobs at once, so most pull requests then take one macOS runner instead of two. Any failure here
+  # leaves the output empty, which `Tauri build` treats as macOS.
   app-inputs:
     name: Check app bundle inputs
     runs-on: ubuntu-latest
@@ -164,29 +170,22 @@ jobs:
     steps:
       # A pull request's checkout is its merge commit, whose first parent is the base branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
+
+      - name: Test the decision
+        run: .github/scripts/app-bundle-inputs.sh --self-test
 
       - name: Check the changed files
         id: check
         env:
           EVENT: ${{ github.event_name }}
-          # Toolchain, crates, the app's manifest, build script and bundle config, the Tauri CLI's
-          # version, and this workflow.
-          INPUTS: '^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/|apps/desktop/package\.json|apps/desktop/src-tauri/(Cargo\.toml|build\.rs|tauri\.conf\.json|Info\.plist|capabilities/|icons/)|\.github/workflows/ci\.yml$)'
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # A failed diff fails the step, which sends Tauri build down the macOS path.
-          changed=$(git diff --name-only HEAD^1 HEAD)
-          if grep -E "$INPUTS" <<< "$changed"; then
-            echo "macos=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No app bundle input changed"
-            echo "macos=false" >> "$GITHUB_OUTPUT"
+            macos=$(.github/scripts/app-bundle-inputs.sh HEAD^1 HEAD)
+            echo "macos=$macos" >> "$GITHUB_OUTPUT"
           fi
 
   tauri-build:
