@@ -1462,3 +1462,104 @@ fn waits_rebuild_to_the_stored_state_in_any_arrival_order() {
         }
     }
 }
+
+// --- Pinned projects (PRD 07 FR-5b) ---
+
+fn pinned_names(pins: &[super::PinnedProject]) -> Vec<&str> {
+    pins.iter().map(|pin| pin.project.as_str()).collect()
+}
+
+#[test]
+fn projects_are_pinned_in_order_and_unpinned() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.set_clock(std::sync::Arc::new(|| Timestamp::from_micros(5_000)));
+    assert!(store.pinned_projects().expect("pins").is_empty());
+
+    store.pin_project("/repos/beta").expect("pin");
+    let pins = store.pin_project("/repos/alpha").expect("pin");
+    assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
+    assert_eq!(pins[0].pinned_at, Timestamp::from_micros(5_000));
+
+    // Pinning again keeps its place, written another way too.
+    store.pin_project("/repos/beta").expect("pin again");
+    let pins = store
+        .pin_project(" /repos/beta// ")
+        .expect("pin as written");
+    assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
+
+    // Unpinned and pinned again, it goes last.
+    let pins = store.unpin_project("/repos/beta").expect("unpin");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha"]);
+    let pins = store.pin_project("/repos/beta").expect("pin");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha", "/repos/beta"]);
+    // Unpinning a project that is not pinned changes nothing.
+    let pins = store.unpin_project("/repos/gamma").expect("unpin other");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha", "/repos/beta"]);
+}
+
+#[test]
+fn pins_survive_a_reopen_and_a_rebuild() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store.append(&prompt("e1", 1_000)).expect("append");
+    store.pin_project("/repos/alpha").expect("pin");
+    store.pin_project("/repos/beta").expect("pin");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha", "/repos/beta"]
+    );
+    store.rebuild().expect("rebuild");
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha", "/repos/beta"]
+    );
+}
+
+#[test]
+fn project_keys_are_absolute_trimmed_folders() {
+    use super::pins::{MAX_PROJECT_BYTES, project_key};
+
+    assert_eq!(project_key("/repos/app").as_deref(), Some("/repos/app"));
+    assert_eq!(
+        project_key("  /repos/app/  ").as_deref(),
+        Some("/repos/app")
+    );
+    assert_eq!(project_key("/repos/app///").as_deref(), Some("/repos/app"));
+    assert_eq!(project_key("/").as_deref(), Some("/"));
+    assert_eq!(project_key("//").as_deref(), Some("/"));
+    for invalid in ["", "   ", "repos/app", "./app", "~/app", "/repos/a\0pp"] {
+        assert_eq!(project_key(invalid), None, "{invalid:?}");
+    }
+    let longest = format!("/{}", "a".repeat(MAX_PROJECT_BYTES - 1));
+    assert_eq!(project_key(&longest).as_deref(), Some(longest.as_str()));
+    assert_eq!(project_key(&format!("{longest}b")), None);
+}
+
+#[test]
+fn an_invalid_project_is_refused_and_changes_nothing() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.pin_project("/repos/alpha").expect("pin");
+    for invalid in ["", "  ", "relative/path", "/a\0b"] {
+        assert!(
+            matches!(store.pin_project(invalid), Err(StoreError::InvalidProject(given)) if given == invalid),
+            "pin {invalid:?}"
+        );
+        assert!(
+            matches!(
+                store.unpin_project(invalid),
+                Err(StoreError::InvalidProject(_))
+            ),
+            "unpin {invalid:?}"
+        );
+    }
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha"]
+    );
+    // Unpinning takes the key as written too.
+    let pins = store.unpin_project("/repos/alpha/").expect("unpin");
+    assert!(pins.is_empty());
+}

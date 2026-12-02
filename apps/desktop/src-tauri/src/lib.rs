@@ -8,6 +8,7 @@ mod installer;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
+mod pins;
 mod sessions;
 mod tray;
 mod window;
@@ -27,6 +28,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sessions::get_session,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
+            pins::list_pinned_projects,
+            pins::pin_project,
+            pins::unpin_project,
             installer::installer_status,
             installer::installer_preview,
             installer::installer_confirm::<tauri::Wry>,

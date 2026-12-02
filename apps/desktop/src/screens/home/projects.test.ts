@@ -12,6 +12,7 @@ import {
   leftHomeHorizon,
   MAX_ENDED_ROWS,
   NO_DIRECTORY_NAME,
+  pinLabel,
   projectFolder,
   projectKey,
   projectPath,
@@ -834,5 +835,121 @@ describe('ended sessions leave Home after an hour (HOM-7)', () => {
         Number.NEGATIVE_INFINITY,
       );
     });
+  });
+});
+
+describe('pinned projects (HOM-6)', () => {
+  const MINUTE_US = 60 * 1_000_000;
+  const NOW_US = 100 * ENDED_ON_HOME_US;
+  const at = (dir: string, id = dir) =>
+    summary(id, { ...folder(`/w/${dir}`), status: 'idle', status_since: NOW_US - MINUTE_US });
+  const sessions = [
+    at('delta'),
+    at('alpha'),
+    at('charlie'),
+    at('bravo'),
+    summary('none', folder(null)),
+  ];
+  const order = (pins: readonly string[]) =>
+    groupProjects(sessions, { nowUs: NOW_US, pins }).map((project) => [project.name, project.pin]);
+
+  it('puts pinned projects first, in pin order, then the rest alphabetically', () => {
+    expect(order(['/w/charlie', '/w/alpha'])).toEqual([
+      ['charlie', 0],
+      ['alpha', 1],
+      ['bravo', null],
+      ['delta', null],
+      [NO_DIRECTORY_NAME, null],
+    ]);
+  });
+
+  it('returns an unpinned project to its alphabetical place', () => {
+    expect(order(['/w/delta', '/w/bravo']).map(([name]) => name)).toEqual([
+      'delta',
+      'bravo',
+      'alpha',
+      'charlie',
+      NO_DIRECTORY_NAME,
+    ]);
+    expect(order(['/w/bravo']).map(([name]) => name)).toEqual([
+      'bravo',
+      'alpha',
+      'charlie',
+      'delta',
+      NO_DIRECTORY_NAME,
+    ]);
+    expect(order([]).map(([name]) => name)).toEqual([
+      'alpha',
+      'bravo',
+      'charlie',
+      'delta',
+      NO_DIRECTORY_NAME,
+    ]);
+  });
+
+  it('matches a pin to the card’s key, trailing slash or not; skips blanks and repeats', () => {
+    expect(order(['  ', '/w/delta/', '/w/delta', '/w/alpha']).slice(0, 2)).toEqual([
+      ['delta', 0],
+      ['alpha', 1],
+    ]);
+  });
+
+  it('never reorders the rows inside a pinned card', () => {
+    const rows = [
+      summary('w', {
+        ...folder('/w/alpha'),
+        status: 'working',
+        status_since: NOW_US - 5 * MINUTE_US,
+      }),
+      summary('n', {
+        ...folder('/w/alpha'),
+        status: 'needs_you',
+        status_since: NOW_US - MINUTE_US,
+      }),
+      summary('i', { ...folder('/w/alpha'), status: 'idle', status_since: NOW_US - MINUTE_US }),
+    ];
+    const unpinned = groupProjects(rows, { nowUs: NOW_US });
+    const pinned = groupProjects(rows, { nowUs: NOW_US, pins: ['/w/alpha'] });
+    expect(ids(pinned[0]!.sessions)).toEqual(ids(unpinned[0]!.sessions));
+    expect(ids(pinned[0]!.sessions)).toEqual(['n', 'w', 'i']);
+  });
+
+  it('keeps a pinned project whose sessions have all left Home, as an empty card', () => {
+    const gone = summary('gone', {
+      ...folder('/Users/dev/work/gone'),
+      project: { key: '/Volumes/Data/gone', path: '/Users/dev/work/gone', worktree: null },
+      status: 'ended',
+      status_since: NOW_US - 2 * ENDED_ON_HOME_US,
+    });
+    const unpinned = groupProjects([gone, at('alpha')], { nowUs: NOW_US, home: HOME });
+    expect(unpinned.map((project) => project.name)).toEqual(['alpha']);
+
+    const [card, other] = groupProjects([gone, at('alpha')], {
+      nowUs: NOW_US,
+      home: HOME,
+      pins: ['/Volumes/Data/gone'],
+    });
+    expect(card).toMatchObject({
+      id: '/Volumes/Data/gone',
+      name: 'gone',
+      // The path as its sessions wrote it, not the resolved key.
+      path: '~/work/gone',
+      rows: [],
+      sessions: [],
+      summary: '',
+      pin: 0,
+    });
+    expect(other?.name).toBe('alpha');
+  });
+
+  it('keeps a pinned project with no session at all, named from its folder', () => {
+    const [card] = groupProjects([], { home: HOME, pins: [`${HOME}/work/quiet`] });
+    expect(card).toMatchObject({ name: 'quiet', path: '~/work/quiet', rows: [], pin: 0 });
+    expect(card?.counts).toEqual({ needs_you: 0, working: 0, idle: 0, ended: 0 });
+  });
+
+  it('labels the pin button with what it does', () => {
+    expect(pinLabel({ name: 'alpha', pin: null })).toBe('Pin alpha');
+    expect(pinLabel({ name: 'alpha', pin: 2 })).toBe('Unpin alpha');
   });
 });
