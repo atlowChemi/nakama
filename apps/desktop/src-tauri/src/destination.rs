@@ -47,9 +47,10 @@ pub struct DestinationRequested;
 /// Opens the main window, on `destination` when one is given.
 pub fn open<R: Runtime>(app: &AppHandle<R>, destination: Option<Destination>) {
     if let Some(destination) = destination {
-        match app.try_state::<Pending>() {
-            Some(pending) => pending.set(destination),
-            None => tracing::warn!("no place to keep the destination: it is not opened"),
+        if let Some(pending) = app.try_state::<Pending>() {
+            pending.set(destination);
+        } else {
+            tracing::warn!("no place to keep the destination: it is not opened");
         }
     }
     crate::window::open(app);

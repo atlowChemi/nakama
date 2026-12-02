@@ -467,6 +467,10 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Win
 /// Closes the popover and gives focus back to the app that was in front (Esc).
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands commands their arguments by value"
+)]
 pub fn popover_close<R: Runtime>(app: AppHandle<R>) {
     hide(&app, true);
 }

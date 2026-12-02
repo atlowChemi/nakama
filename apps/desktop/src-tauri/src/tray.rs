@@ -318,6 +318,10 @@ pub fn show_menu<R: Runtime>(app: &AppHandle<R>) {
     let Some(icon) = app.tray_by_id(TRAY_ID) else {
         return;
     };
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "tray-icon is Tauri's dependency, not this crate's, so its method cannot be named"
+    )]
     let queued = app.run_on_main_thread(move || {
         if let Err(error) = icon.with_inner_tray_icon(|inner| inner.show_menu()) {
             tracing::warn!(%error, "could not show the menu bar menu");

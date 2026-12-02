@@ -127,15 +127,19 @@ describe('the menu bar popover', () => {
     expect(sent('popover_open')).toEqual([]);
   });
 
-  it('opens a row’s session in the window from its title, Open, or Return', async () => {
+  it('opens a row’s session in the window from its title, Open, the row itself, or Return', async () => {
     const view = await render(boardSessions());
     const session = { kind: 'session', session: { source: 'claude-code', id: 'login' } };
     await view.get('[data-test="attention-row-title"]').trigger('click');
     await view.get('[data-test="attention-row-open"]').trigger('click');
+    // Anywhere on the row but a button.
+    await view.get('[data-test="popover-row-ask"]').trigger('click');
+    await view.get('[data-test="popover-row-answer"]').trigger('click');
     rows(view)[0]!.focus();
     key({ key: 'Enter' });
     await flushPromises();
     expect(sent('popover_open')).toEqual([
+      { destination: session },
       { destination: session },
       { destination: session },
       { destination: session },
