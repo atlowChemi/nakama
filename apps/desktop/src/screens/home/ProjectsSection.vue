@@ -23,7 +23,7 @@ const emit = defineEmits<{
   connect: [];
 }>();
 
-const { projects, empty, loading, error, hold } = useProjects(
+const { projects, empty, loading, error, hold, pinError, togglePin } = useProjects(
   () => props.connection,
   useTemplateRef<HTMLElement>('section'),
 );
@@ -44,6 +44,7 @@ const { projects, empty, loading, error, hold } = useProjects(
     <!-- Sessions that end leave an hour later; while the pointer or focus is here, they wait. -->
     <h2 id="projects-heading">Projects</h2>
     <p v-if="error" class="projects-error" role="alert">{{ sessionsErrorText(error) }}</p>
+    <p v-if="pinError" class="projects-error" role="alert" data-test="pin-error">{{ pinError }}</p>
     <!-- Temporary until Settings' Integrations section (INS-7a) shows the connection's health. -->
     <EmptyState
       v-if="connection === 'attention'"
@@ -66,7 +67,12 @@ const { projects, empty, loading, error, hold } = useProjects(
       role="status"
     />
     <MasonryGrid v-if="projects.length > 0" data-test="projects-grid">
-      <ProjectCard v-for="project in projects" :key="project.id" :project />
+      <ProjectCard
+        v-for="project in projects"
+        :key="project.id"
+        :project
+        @toggle-pin="togglePin(project.id)"
+      />
     </MasonryGrid>
     <EmptyState
       v-else-if="!loading && !error"

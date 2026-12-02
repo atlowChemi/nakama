@@ -22,6 +22,7 @@ function mockBackend(): void {
         return listed;
       }
       if (cmd === 'plugin:path|resolve_directory') return HOME;
+      if (cmd === 'list_pinned_projects') return [];
       return undefined;
     },
     { shouldMockEvents: true },

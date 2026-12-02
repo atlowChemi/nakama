@@ -1,6 +1,14 @@
 import { useNow } from '@nakama/ui/time/useNow';
 import { homeDir } from '@tauri-apps/api/path';
-import { computed, type ComputedRef, type MaybeRefOrGetter, type Ref, ref, toValue } from 'vue';
+import {
+  computed,
+  type ComputedRef,
+  type MaybeRefOrGetter,
+  nextTick,
+  type Ref,
+  ref,
+  toValue,
+} from 'vue';
 
 import type { SessionsError } from '../../bindings';
 import {
@@ -13,6 +21,7 @@ import {
 } from './projects';
 import { type ExpiryHold, useExpiryHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
+import { usePins } from './usePins';
 
 /**
  * The user's home directory, for writing paths as `~/…`. Null until it is known, and for good if
@@ -47,6 +56,23 @@ export interface Projects {
    * sessions, status changes) still show at once.
    */
   readonly hold: Pick<ExpiryHold, 'onPointer' | 'onFocus'>;
+  /** Why the pinned projects could not be read or changed; null when nothing failed. */
+  readonly pinError: Readonly<Ref<string | null>>;
+  /**
+   * Pins a project by its id when it is not pinned, else unpins it (PRD 07 FR-5b). Its card moves;
+   * when its pin button had keyboard focus, the focus follows it.
+   */
+  togglePin(id: string): Promise<void>;
+}
+
+/** The pin button of the card for project `id` in `section`, if it is shown. */
+function pinButton(section: HTMLElement | null, id: string): HTMLElement | null {
+  for (const card of section?.querySelectorAll<HTMLElement>('[data-test="project"]') ?? []) {
+    if (card.dataset['projectId'] === id) {
+      return card.querySelector<HTMLElement>('[data-test="pin-button"]');
+    }
+  }
+  return null;
 }
 
 /**
@@ -64,19 +90,35 @@ export function useProjects(
   const home = useHomeDir();
   const now = useNow();
   const { clock, onPointer, onFocus } = useExpiryHold(section, now);
+  const pins = usePins();
   // Ended sessions leave Home an hour after they end, live: the horizon is the last instant one
   // left, so the cards regroup when another leaves rather than on every tick of the clock.
   const horizon = computed(() => leftHomeHorizon(sessions.value, clock.value * 1000));
   const projects = computed(() =>
-    groupProjects(sessions.value, { home: home.value, nowUs: horizon.value }),
+    groupProjects(sessions.value, {
+      home: home.value,
+      nowUs: horizon.value,
+      pins: pins.pinned.value,
+    }),
   );
   // Sessions may all have ended long ago: then there are sessions but no project to show.
   const empty = computed(() => emptyState(sessions.value.length > 0, toValue(connection)));
+  async function togglePin(id: string): Promise<void> {
+    const before = pinButton(section.value, id);
+    const focused = before !== null && before === before.ownerDocument.activeElement;
+    await pins.toggle(id);
+    if (!focused) return;
+    // Moving the card in the DOM drops the focus inside it.
+    await nextTick();
+    pinButton(section.value, id)?.focus();
+  }
   return {
     projects,
     empty,
     loading,
     error,
     hold: { onPointer, onFocus },
+    pinError: pins.error,
+    togglePin,
   };
 }

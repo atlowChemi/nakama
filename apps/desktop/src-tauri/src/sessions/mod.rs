@@ -30,6 +30,12 @@
 //! with the next event: visible ones as summaries, ignored ones under `hidden`. The menu bar and
 //! notifications must take their sessions from here, so they never see an ignored one either.
 //!
+//! # Pinned projects
+//!
+//! The commands write one thing: the projects pinned on Home (PRD 07 FR-5b, `crate::pins`), a
+//! small table of the same database. The reader's connection writes them, waiting for the
+//! ingest server's write lock like any other writer; a pin is one short transaction.
+//!
 //! # Retention
 //!
 //! When retention (ING-6) deletes sessions, the ingest server hands their keys to [`changes`]'s
@@ -52,7 +58,7 @@ use std::time::Duration;
 use nakama_core::ignore::{Ignore, Matcher};
 use nakama_core::launcher::{Launcher, LauncherKind};
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
-use nakama_core::store::{FolderMemory, Store, StoreError};
+use nakama_core::store::{FolderMemory, PinnedProject, Store, StoreError};
 use nakama_core::worktree::{Look, Resolution, Worktrees};
 use nakama_schema::{AttentionRequest, EventKind, Plan, ReportingTool, SessionKey, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -1042,6 +1048,45 @@ impl SessionReader {
             message: format!("the read failed: {error}"),
         })?
         .map_err(SessionsError::from)
+    }
+
+    /// Runs `write` on Tauri's blocking pool, with the connection to itself: for the pinned
+    /// projects only (module docs).
+    async fn write<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, SessionsError> {
+        let store = Arc::clone(self.store.as_ref().ok_or(SessionsError::Unavailable)?);
+        async_runtime::spawn_blocking(move || {
+            // A write runs in one transaction: a panic in it leaves the database as it was.
+            let mut store = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            write(&mut store)
+        })
+        .await
+        .map_err(|error| SessionsError::Storage {
+            message: format!("the write failed: {error}"),
+        })?
+        .map_err(SessionsError::from)
+    }
+
+    /// The projects pinned on Home, the first pinned first.
+    pub async fn pinned_projects(&self) -> Result<Vec<PinnedProject>, SessionsError> {
+        self.read(Store::pinned_projects).await
+    }
+
+    /// Pins `project` after the others; returns every pinned project.
+    pub async fn pin_project(&self, project: String) -> Result<Vec<PinnedProject>, SessionsError> {
+        self.write(move |store| store.pin_project(&project)).await
+    }
+
+    /// Unpins `project`; returns every pinned project.
+    pub async fn unpin_project(
+        &self,
+        project: String,
+    ) -> Result<Vec<PinnedProject>, SessionsError> {
+        self.write(move |store| store.unpin_project(&project)).await
     }
 
     /// Every session's state, most recently active first.

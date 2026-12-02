@@ -1462,3 +1462,56 @@ fn waits_rebuild_to_the_stored_state_in_any_arrival_order() {
         }
     }
 }
+
+// --- Pinned projects (PRD 07 FR-5b) ---
+
+fn pinned_names(pins: &[super::PinnedProject]) -> Vec<&str> {
+    pins.iter().map(|pin| pin.project.as_str()).collect()
+}
+
+#[test]
+fn projects_are_pinned_in_order_and_unpinned() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.set_clock(std::sync::Arc::new(|| Timestamp::from_micros(5_000)));
+    assert!(store.pinned_projects().expect("pins").is_empty());
+
+    store.pin_project("/repos/beta").expect("pin");
+    let pins = store.pin_project("/repos/alpha").expect("pin");
+    assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
+    assert_eq!(pins[0].pinned_at, Timestamp::from_micros(5_000));
+
+    // Pinning again keeps its place; a blank project is never pinned.
+    store.pin_project("/repos/beta").expect("pin again");
+    let pins = store.pin_project("  ").expect("blank");
+    assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
+
+    // Unpinned and pinned again, it goes last.
+    let pins = store.unpin_project("/repos/beta").expect("unpin");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha"]);
+    let pins = store.pin_project("/repos/beta").expect("pin");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha", "/repos/beta"]);
+    // Unpinning a project that is not pinned changes nothing.
+    let pins = store.unpin_project("/repos/gamma").expect("unpin other");
+    assert_eq!(pinned_names(&pins), ["/repos/alpha", "/repos/beta"]);
+}
+
+#[test]
+fn pins_survive_a_reopen_and_a_rebuild() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store.append(&prompt("e1", 1_000)).expect("append");
+    store.pin_project("/repos/alpha").expect("pin");
+    store.pin_project("/repos/beta").expect("pin");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha", "/repos/beta"]
+    );
+    store.rebuild().expect("rebuild");
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha", "/repos/beta"]
+    );
+}

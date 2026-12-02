@@ -45,6 +45,7 @@ mod folders;
 mod intake;
 mod links;
 mod migrations;
+mod pins;
 mod prune;
 
 #[cfg(test)]
@@ -53,6 +54,7 @@ mod tests;
 pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use intake::{Intake, NoIntake};
 pub use migrations::latest_version;
+pub use pins::PinnedProject;
 pub use prune::VacuumStep;
 
 /// The SQL that limits retention to the sources this build knows, for a test that checks it

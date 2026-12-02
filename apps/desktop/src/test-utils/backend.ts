@@ -26,6 +26,8 @@ export interface FakeBackend {
   readonly previewError?: InstallerError;
   /** What `installer_confirm` returns. */
   readonly confirm?: () => ConfirmOutcome;
+  /** The pinned projects' keys, the first pinned first; pin and unpin change a copy. */
+  readonly pins?: readonly string[];
   /** Commands that never answer, to show a screen while it loads. */
   readonly pending?: readonly string[];
 }
@@ -37,8 +39,10 @@ export interface FakeBackend {
  * Returns the cleanup Storybook runs after the story.
  */
 export function fakeBackend(backend: FakeBackend = {}): () => void {
+  let pins = [...(backend.pins ?? [])];
+  const pinned = () => pins.map((project) => ({ project, pinned_at: 0 }));
   mockIPC(
-    (cmd) => {
+    (cmd, args) => {
       if (backend.pending?.includes(cmd)) return new Promise<never>(() => {});
       switch (cmd) {
         case 'list_sessions':
@@ -49,6 +53,15 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           return backend.sessions ?? [];
         case 'plugin:path|resolve_directory':
           return STORY_HOME;
+        case 'list_pinned_projects':
+          return pinned();
+        case 'pin_project':
+        case 'unpin_project': {
+          const project = projectArg(args);
+          if (cmd === 'unpin_project') pins = pins.filter((pin) => pin !== project);
+          else if (!pins.includes(project)) pins.push(project);
+          return pinned();
+        }
         case 'installer_status':
           if (backend.statusError) {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
@@ -78,6 +91,15 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
     { shouldMockEvents: true },
   );
   return clearMocks;
+}
+
+/** The `project` argument of a pin command. */
+function projectArg(args: unknown): string {
+  if (typeof args === 'object' && args !== null && 'project' in args) {
+    const { project } = args;
+    if (typeof project === 'string') return project;
+  }
+  throw new Error('fakeBackend: no project given');
 }
 
 /** `session` with every instant in it moved by `deltaUs`. */

@@ -9,7 +9,7 @@ import {
 import { resetTooltips } from '@nakama/ui/tooltip/controller';
 import { SHOW_DELAY_MS } from '@nakama/ui/tooltip/useTooltip';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { type DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -35,6 +35,7 @@ function mockBackend(list: () => SessionSummary[] = () => listed): void {
         return list();
       }
       if (cmd === 'plugin:path|resolve_directory') return HOME;
+      if (cmd === 'list_pinned_projects') return [];
       return undefined;
     },
     { shouldMockEvents: true },
@@ -456,13 +457,28 @@ describe('ProjectsSection', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]'),
     ];
-    // Nothing reorders Tab with a positive tabindex, and the rows are the only stops.
+    // Nothing reorders Tab with a positive tabindex. Each card's pin button (HOM-6) comes before
+    // its rows, and the rows are the only other stops; the no-directory group has no pin.
     expect(focusable.every((element) => element.tabIndex <= 0)).toBe(true);
-    expect(focusable.map((element) => element.dataset.test)).toEqual(
-      Array.from({ length: 9 }, () => 'session-row'),
-    );
+    const row = 'session-row';
+    const pin = 'pin-button';
+    expect(focusable.map((element) => element.dataset.test)).toEqual([
+      pin,
+      row,
+      row,
+      row,
+      row,
+      row,
+      pin,
+      row,
+      row,
+      pin,
+      row,
+      row,
+    ]);
+    const rows = focusable.filter((element) => element.dataset.test === row);
     expect(
-      focusable.map((element) => element.querySelector('[data-test="session-title"]')?.textContent),
+      rows.map((element) => element.querySelector('[data-test="session-title"]')?.textContent),
     ).toEqual([
       'Stream review',
       'Hook helper',
@@ -1087,5 +1103,147 @@ describe('ProjectsSection', () => {
       await flushPromises();
       expect(rowTitles(view)).not.toContain('Ended expired');
     });
+  });
+});
+
+/** The project cards' names, in order. */
+const names = (view: VueWrapper) =>
+  view.findAll('[data-test="project-name"]').map((name) => name.text());
+const pinButtonOf = (view: VueWrapper, name: string) => {
+  const card = view
+    .findAll('[data-test="project"]')
+    .find((found) => found.find('[data-test="project-name"]').text() === name);
+  if (!card) throw new Error(`no card ${name}`);
+  return card.find<HTMLButtonElement>('[data-test="pin-button"]');
+};
+/** A button's accessible name: the text of what aria-labelledby points to. */
+const nameOf = (button: DOMWrapper<HTMLButtonElement>) => {
+  const id = button.attributes('aria-labelledby');
+  return id ? (document.getElementById(id)?.textContent ?? '') : '';
+};
+
+describe('ProjectsSection pinned projects (HOM-6)', () => {
+  let pins: string[] = [];
+  let calls: string[] = [];
+
+  const result = () => pins.map((pin) => ({ project: pin, pinned_at: 0 }));
+
+  function mockPins(): void {
+    mockIPC(
+      (cmd, args) => {
+        if (cmd === 'list_sessions') return listed;
+        if (cmd === 'plugin:path|resolve_directory') return HOME;
+        const project =
+          typeof args === 'object' && args !== null && 'project' in args
+            ? String(args.project)
+            : '';
+        if (cmd === 'list_pinned_projects') return result();
+        if (cmd === 'pin_project') {
+          calls.push(`pin ${project}`);
+          if (!pins.includes(project)) pins.push(project);
+          return result();
+        }
+        if (cmd === 'unpin_project') {
+          calls.push(`unpin ${project}`);
+          pins = pins.filter((pin) => pin !== project);
+          return result();
+        }
+        return undefined;
+      },
+      { shouldMockEvents: true },
+    );
+  }
+
+  beforeEach(() => {
+    listed = fixture();
+    pins = [];
+    calls = [];
+    vi.useFakeTimers({ now: NOW_MS, toFake: ['Date', 'setInterval', 'clearInterval'] });
+  });
+
+  afterEach(() => {
+    resetTooltips();
+    wrapper?.unmount();
+    wrapper = null;
+    clearMocks();
+    vi.useRealTimers();
+  });
+
+  it('starts with the stored pins first', async () => {
+    pins = [`${HOME}/work/beta`];
+    mockPins();
+    const view = await render();
+    expect(names(view)).toEqual(['beta', 'alpha', 'gamma', 'No project folder']);
+  });
+
+  it('pins and unpins a card from its labelled button, moving it and back', async () => {
+    mockPins();
+    const view = await render();
+    expect(names(view)).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
+    const gamma = pinButtonOf(view, 'gamma');
+    expect(gamma.element.tagName).toBe('BUTTON');
+    expect(gamma.attributes('type')).toBe('button');
+    expect(nameOf(gamma)).toBe('Pin gamma');
+    // The no-directory group is not a folder: no pin.
+    expect(pinButtonOf(view, 'No project folder').exists()).toBe(false);
+
+    await gamma.trigger('click');
+    await flushPromises();
+    expect(calls).toEqual(['pin /srv/gamma']);
+    expect(names(view)).toEqual(['gamma', 'alpha', 'beta', 'No project folder']);
+    expect(nameOf(pinButtonOf(view, 'gamma'))).toBe('Unpin gamma');
+
+    await pinButtonOf(view, 'beta').trigger('click');
+    await flushPromises();
+    expect(names(view)).toEqual(['gamma', 'beta', 'alpha', 'No project folder']);
+
+    await pinButtonOf(view, 'gamma').trigger('click');
+    await flushPromises();
+    expect(calls).toEqual(['pin /srv/gamma', `pin ${HOME}/work/beta`, 'unpin /srv/gamma']);
+    expect(names(view)).toEqual(['beta', 'alpha', 'gamma', 'No project folder']);
+  });
+
+  it('keeps keyboard focus on the pin button as its card moves', async () => {
+    mockPins();
+    const view = await render();
+    const button = pinButtonOf(view, 'gamma');
+    button.element.focus();
+    expect(document.activeElement).toBe(button.element);
+    await button.trigger('click');
+    await flushPromises();
+    expect(names(view)[0]).toBe('gamma');
+    expect(document.activeElement).toBe(pinButtonOf(view, 'gamma').element);
+  });
+
+  it('keeps a pinned card when its sessions have all left Home', async () => {
+    pins = [`${HOME}/work/beta`];
+    listed = fixture().filter((session) => session.key.id !== 'b-work');
+    mockPins();
+    const view = await render();
+    expect(names(view)[0]).toBe('beta');
+    // Its ended session leaves an hour after it ended (30 minutes ago in the fixture).
+    vi.advanceTimersByTime(31 * 60_000);
+    await flushPromises();
+    const card = view.findAll('[data-test="project"]')[0]!;
+    expect(card.find('[data-test="project-name"]').text()).toBe('beta');
+    expect(card.findAll('[data-test="session-row"]')).toHaveLength(0);
+    expect(card.find('[data-test="project-none"]').text()).toBe('No recent sessions');
+  });
+
+  it('says so when the pins cannot be read, and shows the cards unpinned', async () => {
+    mockIPC(
+      (cmd) => {
+        if (cmd === 'list_sessions') return listed;
+        // oxlint-disable-next-line typescript/only-throw-error
+        if (cmd === 'list_pinned_projects') throw { kind: 'storage', message: 'disk I/O error' };
+        return undefined;
+      },
+      { shouldMockEvents: true },
+    );
+    const view = await render();
+    expect(view.find('[data-test="pin-error"]').text()).toBe(
+      'Pinned projects could not be read: disk I/O error',
+    );
+    expect(names(view)).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
   });
 });
