@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
-import { intersects, LOAD_MARGIN_MS, transitionMs } from '../../test-utils/layout';
+import { intersects, LOAD_MARGIN_MS, transitionMs } from '../test-utils/layout';
 import Tooltip from './Tooltip.vue';
 import { HIDE_GRACE_MS, SHOW_DELAY_MS, type TooltipSlotProps } from './useTooltip';
 

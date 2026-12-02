@@ -10,11 +10,11 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const UI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'packages', 'ui', 'src');
 const SOURCES = {
   sidebar: readFileSync(join(SRC, 'shell', 'AppSidebar.vue'), 'utf8'),
-  tooltip: readFileSync(join(SRC, 'components', 'tooltip', 'Tooltip.vue'), 'utf8'),
+  tooltip: readFileSync(join(UI, 'tooltip', 'Tooltip.vue'), 'utf8'),
   appearance: readFileSync(join(SRC, 'screens', 'settings', 'AppearanceSetting.vue'), 'utf8'),
   base: readFileSync(join(UI, 'styles', 'base.css'), 'utf8'),
   shell: readFileSync(join(SRC, 'shell', 'AppShell.vue'), 'utf8'),
-  dot: readFileSync(join(SRC, 'shell', 'ConnectionDot.vue'), 'utf8'),
+  dot: readFileSync(join(UI, 'sidebar', 'ConnectionDot.vue'), 'utf8'),
 };
 
 /** The declarations of the first rule for exactly `selector` in `css`, without whitespace. */

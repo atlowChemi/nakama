@@ -1,3 +1,4 @@
+import type { SourceShape, SourceTone } from '@nakama/ui/sidebar/connection';
 import { type Ref, ref, watch } from 'vue';
 
 import type { ConnectionStatus, InstallerError, SessionSummary } from '../bindings';
@@ -69,12 +70,7 @@ export function badgeText(count: number): string {
   return count > BADGE_MAX ? `${BADGE_MAX}+` : String(count);
 }
 
-/**
- * How a source's connection looks: a tone (color) and a shape, so the state never rests on color
- * alone, in the language of the session status dots (solid, ring, hollow).
- */
-export type SourceTone = 'connected' | 'attention' | 'off';
-export type SourceShape = 'solid' | 'ring-dot' | 'ring' | 'dash';
+export type { SourceShape, SourceTone };
 
 /** One line of the sidebar's "Connections" footer: one source and its connection. */
 export interface SourceLine {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import RelativeTime from '../../components/time/RelativeTime.vue';
-import CountCard from './CountCard.vue';
+import CountCard from '@nakama/ui/cards/CountCard.vue';
+import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
+
 import { activityText, endedTodayText, type HomeSummary } from './summary';
 
 defineProps<{ summary: HomeSummary }>();

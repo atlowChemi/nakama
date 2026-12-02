@@ -1,12 +1,12 @@
 <script setup lang="ts">
+import ConnectionDot from '@nakama/ui/sidebar/ConnectionDot.vue';
+import NakamaLogo from '@nakama/ui/sidebar/NakamaLogo.vue';
+import ShellIcon from '@nakama/ui/sidebar/ShellIcon.vue';
+import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 
-import Tooltip from '../components/tooltip/Tooltip.vue';
-import ConnectionDot from './ConnectionDot.vue';
-import NakamaLogo from './NakamaLogo.vue';
 import { ROUTES } from './router';
-import ShellIcon from './ShellIcon.vue';
 import {
   badgeText,
   homeLabel,

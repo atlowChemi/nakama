@@ -8,6 +8,7 @@
 //
 // `pnpm check` type-checks this file, so it fails if the two copies ever differ.
 
+import type * as ui from '@nakama/ui/status/status';
 import { expectTypeOf, it } from 'vitest';
 
 import type * as wire from '../../../packages/schema-ts/src/index';
@@ -21,4 +22,10 @@ it('generates the shared wire types identically in bindings.ts and @nakama/schem
   expectTypeOf<bindings.AttentionRequest>().toEqualTypeOf<wire.AttentionRequest>();
   expectTypeOf<bindings.AttentionOption>().toEqualTypeOf<wire.AttentionOption>();
   expectTypeOf<bindings.QuestionOrigin>().toEqualTypeOf<wire.QuestionOrigin>();
+});
+
+// `@nakama/ui` declares the types its components show, since it never imports the app (ADR 0002).
+// They must stay the backend's.
+it('matches the session status @nakama/ui shows to the one the backend sends', () => {
+  expectTypeOf<ui.SessionStatus>().toEqualTypeOf<bindings.SessionStatus>();
 });

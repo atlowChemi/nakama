@@ -1,9 +1,9 @@
+import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '@nakama/ui/test-utils/axe';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ConfirmOutcome, InstallerError, Review } from '../../bindings';
-import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '../../test-utils/axe';
 import ConnectScreen from './ConnectScreen.vue';
 import { connectReview, DEV_WARNING, status } from './fixtures';
 import { BLOCKED_HINT, BLOCKED_TITLE, countsText, TEMPORARY_HINT, TEMPORARY_TITLE } from './review';

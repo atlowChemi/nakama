@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import Tooltip from '../../components/tooltip/Tooltip.vue';
+import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
+
 import { sessionId } from '../../sessions/useSessions';
 import { hiddenEndedText, type Project } from './projects';
 import SessionRow from './SessionRow.vue';

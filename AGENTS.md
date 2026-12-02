@@ -36,7 +36,7 @@
   only) covering its states. `pnpm test:stories` runs each story in Playwright's WebKit in both
   themes, with axe (`region` on), Q31's hit-area checks after every story (exempt a known gap
   per story with `parameters.hitAreas.exempt` and its issue) and the play function's layout checks
-  (`src/test-utils/layout.ts`); prefer a story over a happy-dom test for anything that needs
+  (`packages/ui/src/test-utils/layout.ts`); prefer a story over a happy-dom test for anything that needs
   layout. It is Playwright's WebKit 27, not macOS 15's WKWebView: mind features newer than Safari 18. Install WebKit once with `pnpm install:webkit`. Storybook runs on port 6006
   (`pnpm storybook`); 1420 is `tauri dev`'s.
 - New dependencies must be at least two weeks old; pnpm's `minimumReleaseAge` enforces it.

@@ -142,7 +142,7 @@ concurrency group in `pnpm-workspace.yaml`). A story fails when:
   `parameters: { hitAreas: { exempt: ['<selector>'] } }` and a comment naming its issue; an
   exemption that no longer matches a too-small control fails, so it is removed with the fix.
   `hitAreas: false` turns the check off for a story with nothing to settle on;
-- a layout check in its `play` function fails. `apps/desktop/src/test-utils/layout.ts` has the ones
+- a layout check in its `play` function fails. `packages/ui/src/test-utils/layout.ts` has the ones
   happy-dom cannot do, such as overlapping boxes checked in every frame of a change, and rows that
   must not move.
 

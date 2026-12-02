@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SourceShape, SourceTone } from './sidebar';
+import type { SourceShape, SourceTone } from './connection';
 
 defineProps<{ tone: SourceTone; shape: SourceShape }>();
 </script>

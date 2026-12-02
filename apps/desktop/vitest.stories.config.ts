@@ -67,7 +67,7 @@ export default mergeConfig(
           extends: true,
           test: {
             name: 'webkit',
-            include: ['src/**/*.webkit.test.ts'],
+            include: ['src/**/*.webkit.test.ts', '../../packages/ui/src/**/*.webkit.test.ts'],
             // Real styles: component CSS is what these tests look at.
             css: true,
             browser: webkit(),

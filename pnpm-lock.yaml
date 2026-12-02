@@ -209,9 +209,6 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@floating-ui/dom':
-        specifier: 1.8.0
-        version: 1.8.0
       '@nakama/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -225,9 +222,6 @@ importers:
         specifier: 4.6.5
         version: 4.6.5(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
     devDependencies:
-      '@blazediff/core':
-        specifier: 1.10.0
-        version: 1.10.0
       '@storybook/addon-a11y':
         specifier: 10.6.7
         version: 10.6.7(storybook@10.6.7(react@19.3.1))
@@ -291,6 +285,9 @@ importers:
 
   packages/ui:
     dependencies:
+      '@floating-ui/dom':
+        specifier: 1.8.0
+        version: 1.8.0
       '@fontsource-variable/inter':
         specifier: 5.3.0
         version: 5.3.0
@@ -298,6 +295,12 @@ importers:
         specifier: 5.3.0
         version: 5.3.0
     devDependencies:
+      '@blazediff/core':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@storybook/vue3-vite':
+        specifier: 10.6.7
+        version: 10.6.7(storybook@10.6.7(react@19.3.1))(tsrs@7.1.0-beta.tsrs5)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2))(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
       '@types/node':
         specifier: 24.19.4
         version: 24.19.4
@@ -313,9 +316,18 @@ importers:
       '@vue/tsconfig':
         specifier: 0.9.1
         version: 0.9.1(tsrs@7.1.0-beta.tsrs5)(vue@3.5.46(tsrs@7.1.0-beta.tsrs5))
+      axe-core:
+        specifier: 4.14.1
+        version: 4.14.1
+      dom-accessibility-api:
+        specifier: 0.7.1
+        version: 0.7.1
       happy-dom:
         specifier: 21.0.4
         version: 21.0.4
+      storybook:
+        specifier: 10.6.7
+        version: 10.6.7(react@19.3.1)
       typescript:
         specifier: 'catalog:'
         version: tsrs@7.1.0-beta.tsrs5

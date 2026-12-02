@@ -1,14 +1,12 @@
 import { computed, type ComputedRef, type MaybeRefOrGetter, toValue } from 'vue';
 
-import type { SessionStatus } from '../../bindings';
-
 /**
  * A session's status, as the reducer in `crates/nakama-core` derives it (spec: Data model and
- * schema › Session status). Generated into `bindings.ts` from the Rust type the session commands
- * return. UI code takes backend types from `bindings.ts`, not from `@nakama/schema-ts`, which is
- * the wire contract (see `tests/shared-types.test.ts`).
+ * schema › Session status). The package never imports the app's generated bindings (ADR 0002), so
+ * it declares the type itself; the app checks that its `bindings.ts` type is the same one
+ * (`apps/desktop/tests/shared-types.test.ts`), so a new status fails there until it is added here.
  */
-export type { SessionStatus };
+export type SessionStatus = 'needs_you' | 'working' | 'idle' | 'ended';
 
 /**
  * What a status pill or dot shows: the session's status, or Unread, a presentation state layered on
