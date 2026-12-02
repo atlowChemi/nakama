@@ -116,25 +116,7 @@ pub fn run() {
                     _ => installer,
                 })
                 .map(std::sync::Arc::new);
-            // Where the popover opens the window (FR-11), and the popover itself (SHL-5), before
-            // the menu bar item that opens it.
-            app.manage(destination::Pending::default());
-            popover::install(app.handle());
-            // The menu bar item (SHL-3), before the installer's menus: they update its menu too.
-            if let Err(error) =
-                tray::install(app.handle(), installer::ConnectionState::NotConnected)
-            {
-                tracing::warn!(%error, "could not add the menu bar item");
-            }
-            // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
-            app.manage(login_item::LoginItem::for_this_app());
-            // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or
-            // Disconnect item. It shows Connect until the launch check reports the state.
-            if let Err(error) =
-                installer::menu::install(app.handle(), installer::ConnectionState::NotConnected)
-            {
-                tracing::warn!(%error, "could not set the app menu");
-            }
+            install_shell(app);
             // The launch check (INS-4) and the reporting watch (INS-9), off the main thread.
             if let Some(installer) = &installer {
                 installer::start_checks(app.handle(), installer);
@@ -161,6 +143,27 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     app.run(on_run_event);
+}
+
+/// The parts of the app around its window: where the popover opens the window (FR-11), the
+/// popover (SHL-5), the menu bar item (SHL-3), the login item and the app menu.
+fn install_shell(app: &tauri::App) {
+    // The popover and its destinations before the menu bar item that opens it.
+    app.manage(destination::Pending::default());
+    popover::install(app.handle());
+    // The menu bar item, before the installer's menus: they update its menu too.
+    if let Err(error) = tray::install(app.handle(), installer::ConnectionState::NotConnected) {
+        tracing::warn!(%error, "could not add the menu bar item");
+    }
+    // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
+    app.manage(login_item::LoginItem::for_this_app());
+    // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or Disconnect
+    // item. It shows Connect until the launch check reports the state.
+    if let Err(error) =
+        installer::menu::install(app.handle(), installer::ConnectionState::NotConnected)
+    {
+        tracing::warn!(%error, "could not set the app menu");
+    }
 }
 
 /// Starts the sessions bridge on a bound ingest server whose database is at `database_path`: the
