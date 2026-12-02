@@ -1,6 +1,14 @@
 import { useNow } from '@nakama/ui/time/useNow';
 import { homeDir } from '@tauri-apps/api/path';
-import { computed, type ComputedRef, type MaybeRefOrGetter, type Ref, ref, toValue } from 'vue';
+import {
+  computed,
+  type ComputedRef,
+  type MaybeRefOrGetter,
+  nextTick,
+  type Ref,
+  ref,
+  toValue,
+} from 'vue';
 
 import type { SessionsError } from '../../bindings';
 import {
@@ -13,6 +21,7 @@ import {
 } from './projects';
 import { type ExpiryHold, useExpiryHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
+import { usePins } from './usePins';
 
 /**
  * The user's home directory, for writing paths as `~/…`. Null until it is known, and for good if
@@ -47,6 +56,23 @@ export interface Projects {
    * sessions, status changes) still show at once.
    */
   readonly hold: Pick<ExpiryHold, 'onPointer' | 'onFocus'>;
+  /** Why the pinned projects could not be read or changed; null when nothing failed. */
+  readonly pinError: Readonly<Ref<string | null>>;
+  /**
+   * Pins a project by its id when it is not pinned, else unpins it (PRD 07 FR-5b). Its card moves;
+   * when its pin button had keyboard focus, the focus follows it.
+   */
+  togglePin(id: string): Promise<void>;
+}
+
+/** The cards in `section`, in order. */
+function cardsIn(section: HTMLElement | null): HTMLElement[] {
+  return [...(section?.querySelectorAll<HTMLElement>('[data-test="project"]') ?? [])];
+}
+
+/** The pin button of `card`, if it has one. */
+function pinOf(card: HTMLElement | undefined): HTMLElement | null {
+  return card?.querySelector<HTMLElement>('[data-test="pin-button"]') ?? null;
 }
 
 /**
@@ -54,29 +80,54 @@ export interface Projects {
  * ({@link useHomeSessions}).
  * Call it in a component's setup: it stops listening when the component unmounts. `connection`
  * says whether Claude Code is connected, for the empty state; unknown until INS-3. `section` is
- * the section's element, for the hold ({@link useExpiryHold}).
+ * the section's element, for the hold ({@link useExpiryHold}); `heading` its heading, which takes
+ * focus when unpinning removes the focused card.
  */
 export function useProjects(
   connection: MaybeRefOrGetter<ConnectionState> = 'unknown',
   section: Readonly<Ref<HTMLElement | null>> = ref(null),
+  heading: Readonly<Ref<HTMLElement | null>> = ref(null),
 ): Projects {
   const { sessions, loading, error } = useHomeSessions();
   const home = useHomeDir();
   const now = useNow();
   const { clock, onPointer, onFocus } = useExpiryHold(section, now);
+  const pins = usePins();
   // Ended sessions leave Home an hour after they end, live: the horizon is the last instant one
   // left, so the cards regroup when another leaves rather than on every tick of the clock.
   const horizon = computed(() => leftHomeHorizon(sessions.value, clock.value * 1000));
   const projects = computed(() =>
-    groupProjects(sessions.value, { home: home.value, nowUs: horizon.value }),
+    groupProjects(sessions.value, {
+      home: home.value,
+      nowUs: horizon.value,
+      pins: pins.pinned.value,
+    }),
   );
   // Sessions may all have ended long ago: then there are sessions but no project to show.
   const empty = computed(() => emptyState(sessions.value.length > 0, toValue(connection)));
+  async function togglePin(id: string): Promise<void> {
+    const cards = cardsIn(section.value);
+    const index = cards.findIndex((card) => card.dataset['projectId'] === id);
+    const button = pinOf(cards[index]);
+    const focused = button !== null && button === button.ownerDocument.activeElement;
+    await pins.toggle(id);
+    if (!focused) return;
+    // Moving the card in the DOM drops the focus inside it; follow it. Unpinned with no session
+    // on Home, the card is gone: the pin button of the card now in its place, else of the one
+    // before, else the section's heading.
+    await nextTick();
+    const after = cardsIn(section.value);
+    const moved = after.find((card) => card.dataset['projectId'] === id);
+    const target = moved ? pinOf(moved) : (pinOf(after[Math.min(index, after.length - 1)]) ?? null);
+    (target ?? heading.value)?.focus();
+  }
   return {
     projects,
     empty,
     loading,
     error,
     hold: { onPointer, onFocus },
+    pinError: pins.error,
+    togglePin,
   };
 }

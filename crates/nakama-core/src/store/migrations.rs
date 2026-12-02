@@ -138,8 +138,20 @@ CREATE TABLE deleted_host_reports (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Version 4: projects pinned on Home (PRD 07 FR-5b, `store::pins`).
+const V4: &str = "
+-- The first pinned first: seq orders them, and a project pinned again after an unpin goes last.
+-- Keyed by the project folder as Home groups sessions by it. Set by the user, not derived from
+-- events, so a rebuild keeps them, and retention never deletes them.
+CREATE TABLE pinned_projects (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project      TEXT    NOT NULL UNIQUE,
+    pinned_at_us INTEGER NOT NULL
+) STRICT;
+";
+
 /// The store's migrations, oldest first.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 /// The database version this build writes: the number of migrations.
 #[must_use]

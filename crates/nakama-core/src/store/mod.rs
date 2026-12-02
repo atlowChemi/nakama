@@ -45,6 +45,7 @@ mod folders;
 mod intake;
 mod links;
 mod migrations;
+mod pins;
 mod prune;
 
 #[cfg(test)]
@@ -53,6 +54,7 @@ mod tests;
 pub use folders::{FOLDERS_FILE, FolderMemory};
 pub use intake::{Intake, NoIntake};
 pub use migrations::latest_version;
+pub use pins::PinnedProject;
 pub use prune::VacuumStep;
 
 /// The SQL that limits retention to the sources this build knows, for a test that checks it
@@ -636,6 +638,9 @@ pub enum StoreError {
         /// The newest version this build knows.
         supported: u32,
     },
+    /// A project to pin is not an absolute folder path of a sane length (`pins::project_key`);
+    /// the value as given.
+    InvalidProject(String),
 }
 
 impl fmt::Display for StoreError {
@@ -649,6 +654,9 @@ impl fmt::Display for StoreError {
                 f,
                 "the database is version {found}, newer than this build supports ({supported})"
             ),
+            Self::InvalidProject(project) => {
+                write!(f, "not a project folder: {}", project.escape_debug())
+            }
         }
     }
 }
@@ -659,7 +667,7 @@ impl std::error::Error for StoreError {
             Self::Sqlite(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Io(error) => Some(error),
-            Self::JournalMode(_) | Self::NewerDatabase { .. } => None,
+            Self::JournalMode(_) | Self::NewerDatabase { .. } | Self::InvalidProject(_) => None,
         }
     }
 }

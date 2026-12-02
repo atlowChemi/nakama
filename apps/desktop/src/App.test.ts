@@ -23,6 +23,8 @@ function mockBackend(state: () => ConnectionStatus): void {
         case 'installer_cancel':
           cancelled.push(args);
           return null;
+        case 'list_pinned_projects':
+          return [];
         case 'list_sessions':
           return [];
         case 'installer_status':

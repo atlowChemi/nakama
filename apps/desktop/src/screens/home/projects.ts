@@ -134,6 +134,11 @@ export interface Project {
   readonly counts: StatusCounts;
   /** The counts as one line, most urgent first, such as "1 needs you · 2 working". */
   readonly summary: string;
+  /**
+   * Its place among the pinned projects (0 for the first pinned), or null when it is not pinned
+   * (PRD 07 FR-5b).
+   */
+  readonly pin: number | null;
 }
 
 /** `/a/b/` and `/a/b` are one directory. The root stays `/`. */
@@ -253,11 +258,17 @@ export function summarize(counts: StatusCounts): string {
 }
 
 /**
- * Projects in a stable order: by name, then by path, with the no-directory group last. Status
- * never moves a card, so a card does not jump under the pointer at every turn boundary or
- * permission prompt (PRD 07 FR-8); its rows and summary show that it needs you.
+ * Projects in a stable order: pinned projects first, in the order they were pinned (PRD 07
+ * FR-5b); then the rest by name, then by path, with the no-directory group last. Status never
+ * moves a card, so a card does not jump under the pointer at every turn boundary or permission
+ * prompt (PRD 07 FR-8); its rows and summary show that it needs you.
  */
 export function compareProjects(a: Project, b: Project): number {
+  if (a.pin !== null || b.pin !== null) {
+    if (a.pin === null) return 1;
+    if (b.pin === null) return -1;
+    return a.pin - b.pin;
+  }
   if ((a.id === '') !== (b.id === '')) return a.id === '' ? 1 : -1;
   return (
     a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) ||
@@ -273,6 +284,11 @@ export interface GroupOptions {
    * ({@link hasLeftHome}). Without it no session is left out.
    */
   readonly nowUs?: number;
+  /**
+   * The pinned projects, by {@link projectKey}, the first pinned first (PRD 07 FR-5b). A pinned
+   * project keeps its card when it has no session on Home, even none at all.
+   */
+  readonly pins?: readonly string[];
 }
 
 /** The session in `node`'s tree that sorts first: its most urgent. */
@@ -389,14 +405,23 @@ function capEnded(trees: readonly SessionNode[]): { shown: SessionNode[]; hidden
  */
 export function groupProjects(
   sessions: readonly SessionSummary[],
-  { home = null, nowUs = Number.NEGATIVE_INFINITY }: GroupOptions = {},
+  { home = null, nowUs = Number.NEGATIVE_INFINITY, pins = [] }: GroupOptions = {},
 ): Project[] {
   const groups = new Map<string, SessionSummary[]>();
   const all = new Map<string, SessionSummary>();
+  // Every session of each project, those that have left Home included: a pinned project with
+  // none on Home still shows its path as they wrote it.
+  const everyByKey = new Map<string, SessionSummary[]>();
+  const pinOrder = pinIndex(pins);
   for (const session of sessions) {
     all.set(keyId(session.key), session);
-    if (hasLeftHome(session, nowUs)) continue;
     const key = projectKey(session) ?? '';
+    if (pinOrder.has(key)) {
+      const every = everyByKey.get(key);
+      if (every) every.push(session);
+      else everyByKey.set(key, [session]);
+    }
+    if (hasLeftHome(session, nowUs)) continue;
     const group = groups.get(key);
     if (group) group.push(session);
     else groups.set(key, [session]);
@@ -417,10 +442,49 @@ export function groupProjects(
       hiddenEnded,
       counts,
       summary: summarize(counts),
+      pin: pinOrder.get(key) ?? null,
+    });
+  }
+
+  // Pinned projects with no session on Home keep their card, empty.
+  for (const [key, pin] of pinOrder) {
+    if (groups.has(key)) continue;
+    const path = cardPath(everyByKey.get(key) ?? [], home) ?? key;
+    projects.push({
+      id: key,
+      name: projectName(path),
+      path: displayPath(path, home),
+      rows: [],
+      sessions: [],
+      hiddenEnded: 0,
+      counts: countStatuses([]),
+      summary: '',
+      pin,
     });
   }
 
   return projects.toSorted(compareProjects);
+}
+
+/**
+ * Each pinned project's place in the pin order, by key. Blank keys (the no-directory group) and
+ * repeats are passed over, so the places run 0, 1, 2, … in pin order.
+ */
+function pinIndex(pins: readonly string[]): Map<string, number> {
+  const order = new Map<string, number>();
+  for (const pin of pins) {
+    const key = firstFolder([pin]);
+    if (key !== null && !order.has(key)) order.set(key, order.size);
+  }
+  return order;
+}
+
+/** What a pinned card with no session on Home says. */
+export const NO_SESSIONS_ON_HOME = 'No recent sessions';
+
+/** The pin button's label: what it does to the project. */
+export function pinLabel(project: Pick<Project, 'name' | 'pin'>): string {
+  return `${project.pin === null ? 'Pin' : 'Unpin'} ${project.name}`;
 }
 
 /** What tells a row's worktree apart within its repository's card. */
