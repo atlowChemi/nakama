@@ -413,14 +413,20 @@ fn the_hooks_target_refuses_a_change_to_the_users_settings() {
     );
     let plan = integration.plan(Action::Repair).unwrap();
     let mut change = plan.changes[0].clone();
+    let update = plan
+        .markers
+        .iter()
+        .find(|update| update.target == ClaudeHooksTarget::ID)
+        .unwrap();
+    let (old, new) = (&update.old, &update.new);
     let target = ClaudeHooksTarget::new(&home.paths, None);
-    assert_eq!(target.check_repair(&change), Ok(()));
+    assert_eq!(target.check_repair(&change, old, new), Ok(()));
 
     let mut value: Value = serde_json::from_str(change.after.as_deref().unwrap()).unwrap();
     value["model"] = Value::from("changed");
     change.after = Some(serde_json::to_string_pretty(&value).unwrap());
     assert!(matches!(
-        target.check_repair(&change),
+        target.check_repair(&change, old, new),
         Err(InstallError::Unexpected { .. })
     ));
 }

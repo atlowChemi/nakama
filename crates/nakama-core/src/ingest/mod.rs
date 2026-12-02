@@ -103,7 +103,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -298,7 +298,26 @@ impl IngestServer {
     ///
     /// When the listener cannot be registered with the runtime or the store thread cannot be
     /// started. Errors on single connections are logged, never returned.
-    pub async fn run<F>(
+    ///
+    /// Once the future returns, or is dropped, even before it first ran, [`Activity::stopped`]
+    /// says so.
+    pub fn run<F>(
+        self,
+        on_change: F,
+        shutdown: impl Future<Output = ()>,
+    ) -> impl Future<Output = io::Result<IngestStats>>
+    where
+        F: FnMut(Vec<SessionState>) + Send + 'static,
+    {
+        let stopped = StopOnDrop(self.activity.clone());
+        async move {
+            let _stopped = stopped;
+            self.serve(on_change, shutdown).await
+        }
+    }
+
+    /// [`run`](Self::run)'s work.
+    async fn serve<F>(
         self,
         on_change: F,
         shutdown: impl Future<Output = ()>,
@@ -624,19 +643,39 @@ struct Counters {
     activity: Activity,
 }
 
-/// When an [`IngestServer`] last received a valid batch, in microseconds since the Unix epoch
-/// (0 for never). Touched as the batch arrives, before the store sees it, so a batch of an ignored
-/// session's events counts too: it arrived, even though the store drops it. A cheap handle to
-/// clone and read from any thread.
+/// When an [`IngestServer`] last received a valid batch, and whether it has stopped. Touched as
+/// the batch arrives, before the store sees it, so a batch of an ignored session's events counts
+/// too: it arrived, even though the store drops it. A cheap handle to clone and read from any
+/// thread.
 #[derive(Debug, Clone, Default)]
-pub struct Activity(Arc<AtomicU64>);
+pub struct Activity(Arc<ActivityState>);
+
+#[derive(Debug, Default)]
+struct ActivityState {
+    /// Microseconds since the Unix epoch; 0 for never.
+    last_batch: AtomicU64,
+    stopped: AtomicBool,
+}
 
 impl Activity {
     /// When the last valid batch arrived; `None` before the first.
     #[must_use]
     pub fn last_batch(&self) -> Option<Timestamp> {
-        let micros = self.0.load(Ordering::Relaxed);
+        let micros = self.0.last_batch.load(Ordering::Relaxed);
         (micros > 0).then(|| Timestamp::from_micros(micros))
+    }
+
+    /// Whether the server has stopped: [`IngestServer::run`] returned, on an error or a shutdown,
+    /// or was dropped. No batch arrives after that, so the silence says nothing about whether
+    /// sessions report.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Records that the server stopped. The server records its own; tests record theirs.
+    pub fn stop(&self) {
+        self.0.stopped.store(true, Ordering::Relaxed);
     }
 
     /// Records a batch that arrived now.
@@ -647,7 +686,19 @@ impl Activity {
     /// Records a batch that arrived `at`; an earlier time than the last one recorded is ignored.
     /// The server records its own; tests record theirs.
     pub fn record(&self, at: Timestamp) {
-        self.0.fetch_max(at.as_micros(), Ordering::Relaxed);
+        self.0
+            .last_batch
+            .fetch_max(at.as_micros(), Ordering::Relaxed);
+    }
+}
+
+/// Records on [`Activity`] that the server stopped when dropped: as [`IngestServer::run`] returns,
+/// whatever it returns, or when its future is dropped.
+struct StopOnDrop(Activity);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 
