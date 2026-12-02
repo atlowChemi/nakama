@@ -59,6 +59,8 @@ function mockBackend(
   mockIPC(
     (cmd) => {
       switch (cmd) {
+        case 'list_pinned_projects':
+          return [];
         case 'list_sessions':
           return sessions;
         case 'installer_status':

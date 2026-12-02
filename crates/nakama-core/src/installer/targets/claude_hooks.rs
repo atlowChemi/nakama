@@ -487,16 +487,13 @@ fn without_nakama_on(mut settings: Value, events: &BTreeSet<String>) -> Value {
 }
 
 /// What a repair from `before` to `after` must leave unchanged: everything but the
-/// [`OWNED_FIELDS`] of Nakama's handlers, and, on the events a repair retired (Nakama's handlers
-/// there before and none after), Nakama's handlers and the empty keys they leave. A repair adds
-/// no group (INS-8), so nothing else may differ.
+/// [`OWNED_FIELDS`] of Nakama's handlers, and, on the events the repair's plan retired
+/// (`retired`), Nakama's handlers and the empty keys they leave. A repair adds no group (INS-8),
+/// so nothing else may differ. The retired events come from the plan, not from comparing
+/// `before` and `after`: a change that takes Nakama's group off any other event differs.
 #[must_use]
-pub fn users_part(before: Value, after: Value) -> (Value, Value) {
-    let retired: BTreeSet<String> = nakama_events(&before)
-        .difference(&nakama_events(&after))
-        .cloned()
-        .collect();
-    let users = |settings| without_owned_fields(without_nakama_on(settings, &retired));
+pub fn users_part(before: Value, after: Value, retired: &BTreeSet<String>) -> (Value, Value) {
+    let users = |settings| without_owned_fields(without_nakama_on(settings, retired));
     (users(before), users(after))
 }
 
@@ -950,14 +947,20 @@ impl Target for ClaudeHooksTarget {
     /// A repair of `settings.json` may change only what is Nakama's: the [`OWNED_FIELDS`] of its
     /// handlers, and, on the events it retires for an older reader, Nakama's handlers and the
     /// empty keys they leave (INS-8). It adds no group. With those taken out ([`users_part`]), the
-    /// file before and after must hold the same JSON.
+    /// file before and after must hold the same JSON. The events it retires are the ones the plan
+    /// added to the marker's `retired`.
     ///
     /// The repair plan already edits only those, so this is a last guard against a planning bug,
     /// not a detector of outside changes: it compares the plan's own before and after. What
     /// protects the user's edits to the file is the plan itself (Nakama's entries only, entries
     /// the user removed left out), the strict JSON parse, and the check right before the rename
     /// that the file is still as the plan read it.
-    fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
+    fn check_repair(
+        &self,
+        change: &FileChange,
+        old: &TargetMarker,
+        new: &TargetMarker,
+    ) -> Result<(), InstallError> {
         if change.path != self.settings {
             return Ok(());
         }
@@ -970,9 +973,11 @@ impl Target for ClaudeHooksTarget {
                 serde_json::from_str(text).map_err(|_| unexpected("it is not JSON"))
             })
         };
+        let retired: BTreeSet<String> = new.retired.difference(&old.retired).cloned().collect();
         let (before, after) = users_part(
             parse(change.before.as_deref())?,
             parse(change.after.as_deref())?,
+            &retired,
         );
         if before == after {
             Ok(())

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
+import NeedsSection from './NeedsSection.vue';
 import type { ConnectionState } from './projects';
 import ProjectsSection from './ProjectsSection.vue';
 import SummaryCounts from './SummaryCounts.vue';
@@ -46,6 +47,9 @@ const counted = computed(() => !loading.value && error.value === null && list.va
       </div>
     </div>
     <SummaryCounts v-if="counted" :summary />
+    <!-- Like the counts, absent until there are sessions; then it shows every wait, or says
+         nothing needs you. -->
+    <NeedsSection v-if="counted" />
     <ProjectsSection :connection @connect="emit('connect')" />
   </div>
 </template>

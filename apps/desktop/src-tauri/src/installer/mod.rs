@@ -51,7 +51,9 @@
 //! `settings.json` stops every hook) is reported in the status's `reporting`, with a hint to run
 //! `/doctor` (INS-9, [`nakama_core::installer::reporting`]). The status reads the running agents
 //! and the ingest server's last batch ([`Activity`]) each time, and [`spawn_reporting_watch`]
-//! announces it when it changes, so the sidebar and Home follow without a reload.
+//! announces it when it changes, so the sidebar and Home follow without a reload. Without a
+//! running ingest server (no database, or a server that failed after it started), it is not
+//! checked.
 //!
 //! # Not here yet
 //!
@@ -557,8 +559,8 @@ pub struct Installer {
     processes: Source<Vec<ClaudeProcess>>,
     /// The time: the system clock in the app, a fake one in tests.
     clock: Source<Timestamp>,
-    /// When the ingest server last received a batch; `None` without a server, and then whether
-    /// sessions report is not checked.
+    /// When the ingest server last received a batch; `None` without a server, and then, as once
+    /// the server has stopped, whether sessions report is not checked.
     activity: Option<Activity>,
     /// Since when every new Claude Code session should report: the app's start, or the last time
     /// Nakama wrote the hooks (a Connect or a launch repair), whichever is later.
@@ -623,7 +625,7 @@ impl Installer {
     }
 
     /// Checks whether Claude Code's sessions report against the ingest server's `activity`
-    /// (Q40). Without it, that is never checked.
+    /// (Q40). Without it, or once the server has stopped, that is not checked.
     #[must_use]
     pub fn with_activity(mut self, activity: Activity) -> Self {
         self.activity = Some(activity);
@@ -812,7 +814,13 @@ impl Installer {
         let installed = integration.detect().installed;
         let now = (self.clock.0)();
         let health = integration.verify();
-        let health = match &self.activity {
+        // A server that stopped (it failed after it started) hears nothing: every new session
+        // would read as not reporting, so whether they report is not checked.
+        let health = match self
+            .activity
+            .as_ref()
+            .filter(|activity| !activity.stopped())
+        {
             Some(activity) => health.with_reporting(&ReportingInput {
                 now,
                 since: *self.since.lock().unwrap_or_else(PoisonError::into_inner),

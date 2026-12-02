@@ -27,6 +27,22 @@ export const commands = {
 	 *  Rejects with an `IgnoreListError` when an entry is invalid or the list cannot be saved.
 	 */
 	setIgnoreList: (list: IgnoreList, options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("set_ignore_list", { list }, options),
+	/**
+	 *  Lists the pinned projects, the first pinned first. Rejects with a `SessionsError` when the
+	 *  database is unavailable or cannot be read.
+	 */
+	listPinnedProjects: (options?: InvokeOptions) => __TAURI_INVOKE<PinnedProject[]>("list_pinned_projects", undefined, options),
+	/**
+	 *  Pins a project, after every project already pinned (one already pinned keeps its place), and
+	 *  returns every pinned project. Rejects with a `SessionsError` when the database is unavailable
+	 *  or cannot be written.
+	 */
+	pinProject: (project: string, options?: InvokeOptions) => __TAURI_INVOKE<PinnedProject[]>("pin_project", { project }, options),
+	/**
+	 *  Unpins a project and returns every pinned project. Rejects with a `SessionsError` when the
+	 *  database is unavailable or cannot be written.
+	 */
+	unpinProject: (project: string, options?: InvokeOptions) => __TAURI_INVOKE<PinnedProject[]>("unpin_project", { project }, options),
 	/**  Whether Claude Code is connected to Nakama. Reads the files; writes nothing. */
 	installerStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionStatus>("installer_status", undefined, options),
 	/**
@@ -434,6 +450,14 @@ export type NotificationPermission =
 "not_determined" | 
 /**  This build has no notification center: it does not run from an `.app` bundle. */
 "unavailable";
+
+/**  A project pinned on Home. */
+export type PinnedProject = {
+	/**  The project's folder, as Home keys its card (`ProjectLocation.key`, else the project folder). */
+	project: string,
+	/**  When it was pinned, in microseconds since 1970. */
+	pinned_at: Timestamp,
+};
 
 /**  An agent's plan: its steps in order, each with a status. */
 export type Plan = {
