@@ -1,6 +1,7 @@
 //! Pinned projects for the webview (PRD 07 FR-5b, HOM-6): the typed commands that read, pin and
 //! unpin Home's project cards. The pins live in the session database
-//! ([`nakama_core::store::PinnedProject`]), written through the [`SessionReader`]'s connection.
+//! ([`nakama_core::store::PinnedProject`]), written through a connection of the [`SessionReader`]'s
+//! own, apart from its reads. The store checks each key (`project_key`): an absolute folder path.
 
 use nakama_schema::Timestamp;
 use serde::Serialize;
@@ -62,4 +63,71 @@ pub async fn unpin_project(
     project: String,
 ) -> Result<Vec<PinnedProject>, SessionsError> {
     reader.unpin_project(project).await.map(convert)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use nakama_core::store::{DATABASE_FILE, Store};
+    use tauri::async_runtime;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn reader(dir: &TempDir) -> SessionReader {
+        let path = dir.path().join(DATABASE_FILE);
+        // The ingest server opens and migrates the database first.
+        drop(Store::open(&path).unwrap());
+        SessionReader::open(&path, Arc::default())
+    }
+
+    fn names(pins: &[PinnedProject]) -> Vec<&str> {
+        pins.iter().map(|pin| pin.project.as_str()).collect()
+    }
+
+    #[test]
+    fn pins_are_stored_by_their_key_as_written_once() {
+        let dir = TempDir::new().unwrap();
+        let reader = reader(&dir);
+
+        let pins = async_runtime::block_on(reader.pin_project(" /repos/app/ ".to_owned()))
+            .unwrap()
+            .into_iter()
+            .map(PinnedProject::from)
+            .collect::<Vec<_>>();
+        assert_eq!(names(&pins), ["/repos/app"]);
+        let listed = async_runtime::block_on(reader.pinned_projects()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let left = async_runtime::block_on(reader.unpin_project("/repos/app".to_owned())).unwrap();
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn an_invalid_project_is_refused_with_a_message() {
+        let dir = TempDir::new().unwrap();
+        let reader = reader(&dir);
+        for invalid in ["", "relative/app", "~/app"] {
+            let error =
+                async_runtime::block_on(reader.pin_project(invalid.to_owned())).unwrap_err();
+            assert!(
+                matches!(&error, SessionsError::Storage { message } if message.starts_with("not a project folder")),
+                "{invalid:?}: {error:?}"
+            );
+        }
+        assert!(
+            async_runtime::block_on(reader.pinned_projects())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn without_a_database_pins_are_unavailable() {
+        let reader = SessionReader::unavailable();
+        assert!(matches!(
+            async_runtime::block_on(reader.pin_project("/repos/app".to_owned())),
+            Err(SessionsError::Unavailable)
+        ));
+    }
 }

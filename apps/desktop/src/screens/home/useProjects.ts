@@ -65,14 +65,14 @@ export interface Projects {
   togglePin(id: string): Promise<void>;
 }
 
-/** The pin button of the card for project `id` in `section`, if it is shown. */
-function pinButton(section: HTMLElement | null, id: string): HTMLElement | null {
-  for (const card of section?.querySelectorAll<HTMLElement>('[data-test="project"]') ?? []) {
-    if (card.dataset['projectId'] === id) {
-      return card.querySelector<HTMLElement>('[data-test="pin-button"]');
-    }
-  }
-  return null;
+/** The cards in `section`, in order. */
+function cardsIn(section: HTMLElement | null): HTMLElement[] {
+  return [...(section?.querySelectorAll<HTMLElement>('[data-test="project"]') ?? [])];
+}
+
+/** The pin button of `card`, if it has one. */
+function pinOf(card: HTMLElement | undefined): HTMLElement | null {
+  return card?.querySelector<HTMLElement>('[data-test="pin-button"]') ?? null;
 }
 
 /**
@@ -80,11 +80,13 @@ function pinButton(section: HTMLElement | null, id: string): HTMLElement | null 
  * ({@link useHomeSessions}).
  * Call it in a component's setup: it stops listening when the component unmounts. `connection`
  * says whether Claude Code is connected, for the empty state; unknown until INS-3. `section` is
- * the section's element, for the hold ({@link useExpiryHold}).
+ * the section's element, for the hold ({@link useExpiryHold}); `heading` its heading, which takes
+ * focus when unpinning removes the focused card.
  */
 export function useProjects(
   connection: MaybeRefOrGetter<ConnectionState> = 'unknown',
   section: Readonly<Ref<HTMLElement | null>> = ref(null),
+  heading: Readonly<Ref<HTMLElement | null>> = ref(null),
 ): Projects {
   const { sessions, loading, error } = useHomeSessions();
   const home = useHomeDir();
@@ -104,13 +106,20 @@ export function useProjects(
   // Sessions may all have ended long ago: then there are sessions but no project to show.
   const empty = computed(() => emptyState(sessions.value.length > 0, toValue(connection)));
   async function togglePin(id: string): Promise<void> {
-    const before = pinButton(section.value, id);
-    const focused = before !== null && before === before.ownerDocument.activeElement;
+    const cards = cardsIn(section.value);
+    const index = cards.findIndex((card) => card.dataset['projectId'] === id);
+    const button = pinOf(cards[index]);
+    const focused = button !== null && button === button.ownerDocument.activeElement;
     await pins.toggle(id);
     if (!focused) return;
-    // Moving the card in the DOM drops the focus inside it.
+    // Moving the card in the DOM drops the focus inside it; follow it. Unpinned with no session
+    // on Home, the card is gone: the pin button of the card now in its place, else of the one
+    // before, else the section's heading.
     await nextTick();
-    pinButton(section.value, id)?.focus();
+    const after = cardsIn(section.value);
+    const moved = after.find((card) => card.dataset['projectId'] === id);
+    const target = moved ? pinOf(moved) : (pinOf(after[Math.min(index, after.length - 1)]) ?? null);
+    (target ?? heading.value)?.focus();
   }
   return {
     projects,

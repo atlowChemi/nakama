@@ -34,14 +34,15 @@ const emit = defineEmits<{ toggle: [] }>();
 </template>
 
 <style scoped>
-/* A small icon button: 28 px drawn, with a 44 px hit area (Q31) from a transparent ::before. */
+/* An icon button drawn 36 px square, as the design's buttons are, with a 44 px hit area (Q31)
+   from a transparent ::before 4 px past each edge. */
 .pin-button {
   position: relative;
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -52,7 +53,7 @@ const emit = defineEmits<{ toggle: [] }>();
 .pin-button::before {
   content: '';
   position: absolute;
-  inset: -8px;
+  inset: -4px;
 }
 
 .pin-button:hover {

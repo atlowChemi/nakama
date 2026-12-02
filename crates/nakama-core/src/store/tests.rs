@@ -1480,9 +1480,11 @@ fn projects_are_pinned_in_order_and_unpinned() {
     assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
     assert_eq!(pins[0].pinned_at, Timestamp::from_micros(5_000));
 
-    // Pinning again keeps its place; a blank project is never pinned.
+    // Pinning again keeps its place, written another way too.
     store.pin_project("/repos/beta").expect("pin again");
-    let pins = store.pin_project("  ").expect("blank");
+    let pins = store
+        .pin_project(" /repos/beta// ")
+        .expect("pin as written");
     assert_eq!(pinned_names(&pins), ["/repos/beta", "/repos/alpha"]);
 
     // Unpinned and pinned again, it goes last.
@@ -1514,4 +1516,50 @@ fn pins_survive_a_reopen_and_a_rebuild() {
         pinned_names(&store.pinned_projects().expect("pins")),
         ["/repos/alpha", "/repos/beta"]
     );
+}
+
+#[test]
+fn project_keys_are_absolute_trimmed_folders() {
+    use super::pins::{MAX_PROJECT_BYTES, project_key};
+
+    assert_eq!(project_key("/repos/app").as_deref(), Some("/repos/app"));
+    assert_eq!(
+        project_key("  /repos/app/  ").as_deref(),
+        Some("/repos/app")
+    );
+    assert_eq!(project_key("/repos/app///").as_deref(), Some("/repos/app"));
+    assert_eq!(project_key("/").as_deref(), Some("/"));
+    assert_eq!(project_key("//").as_deref(), Some("/"));
+    for invalid in ["", "   ", "repos/app", "./app", "~/app", "/repos/a\0pp"] {
+        assert_eq!(project_key(invalid), None, "{invalid:?}");
+    }
+    let longest = format!("/{}", "a".repeat(MAX_PROJECT_BYTES - 1));
+    assert_eq!(project_key(&longest).as_deref(), Some(longest.as_str()));
+    assert_eq!(project_key(&format!("{longest}b")), None);
+}
+
+#[test]
+fn an_invalid_project_is_refused_and_changes_nothing() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.pin_project("/repos/alpha").expect("pin");
+    for invalid in ["", "  ", "relative/path", "/a\0b"] {
+        assert!(
+            matches!(store.pin_project(invalid), Err(StoreError::InvalidProject(given)) if given == invalid),
+            "pin {invalid:?}"
+        );
+        assert!(
+            matches!(
+                store.unpin_project(invalid),
+                Err(StoreError::InvalidProject(_))
+            ),
+            "unpin {invalid:?}"
+        );
+    }
+    assert_eq!(
+        pinned_names(&store.pinned_projects().expect("pins")),
+        ["/repos/alpha"]
+    );
+    // Unpinning takes the key as written too.
+    let pins = store.unpin_project("/repos/alpha/").expect("unpin");
+    assert!(pins.is_empty());
 }

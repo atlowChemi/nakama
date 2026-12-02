@@ -89,6 +89,10 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
   pinned; the rest follow alphabetically (name, then path, as `compareProjects` sorts them today).
   A pin is keyed by the project folder, persists in the session database, and keeps an ended-only
   project's card on Home after its sessions have left it (HOM-7). Status never moves a card (PRD 07 FR-8).
+  Known limit: a pin names the card's id when it was pinned. If that folder later belongs to
+  another card (a Claude Desktop session joining a repository's card, a plain folder that becomes
+  a git repository), the pin stays as an empty card, which the user unpins; pins are not moved
+  or pruned on their own, since a folder that has not resolved yet looks the same.
 - **Touches:** `apps/desktop/src/screens/home/**`, `apps/desktop/src-tauri/src/**`,
   `crates/nakama-core/src/store/**`
 - **Tests:** Pinned first in pin order, the rest alphabetical; unpinning returns a card to its

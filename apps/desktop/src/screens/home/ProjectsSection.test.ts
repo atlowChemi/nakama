@@ -454,9 +454,10 @@ describe('ProjectsSection', () => {
     const view = await render();
     const root = rootElement(view);
 
+    // Tab stops only: the heading takes focus from code (tabindex -1), never from Tab.
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]'),
-    ];
+    ].filter((element) => element.tabIndex >= 0);
     // Nothing reorders Tab with a positive tabindex. Each card's pin button (HOM-6) comes before
     // its rows, and the rows are the only other stops; the no-directory group has no pin.
     expect(focusable.every((element) => element.tabIndex <= 0)).toBe(true);
@@ -1213,6 +1214,33 @@ describe('ProjectsSection pinned projects (HOM-6)', () => {
     await flushPromises();
     expect(names(view)[0]).toBe('gamma');
     expect(document.activeElement).toBe(pinButtonOf(view, 'gamma').element);
+  });
+
+  it('moves focus on when unpinning removes the focused card', async () => {
+    pins = [`${HOME}/work/quiet`];
+    mockPins();
+    const view = await render();
+    expect(names(view)).toEqual(['quiet', 'alpha', 'beta', 'gamma', 'No project folder']);
+    const quiet = pinButtonOf(view, 'quiet');
+    quiet.element.focus();
+    await quiet.trigger('click');
+    await flushPromises();
+    // Gone (no session on Home): the pin of the card now in its place has focus.
+    expect(names(view)).toEqual(['alpha', 'beta', 'gamma', 'No project folder']);
+    expect(document.activeElement).toBe(pinButtonOf(view, 'alpha').element);
+  });
+
+  it('moves focus to the Projects heading when the last card goes', async () => {
+    listed = [];
+    pins = [`${HOME}/work/quiet`];
+    mockPins();
+    const view = await render();
+    const quiet = pinButtonOf(view, 'quiet');
+    quiet.element.focus();
+    await quiet.trigger('click');
+    await flushPromises();
+    expect(names(view)).toEqual([]);
+    expect(document.activeElement).toBe(view.find('#projects-heading').element);
   });
 
   it('keeps a pinned card when its sessions have all left Home', async () => {

@@ -11,6 +11,27 @@ use rusqlite::{Connection, params};
 
 use super::{Store, StoreError, micros};
 
+/// The longest project key kept, in bytes: far past any real path (macOS's own limit is 1,024),
+/// so only a value that is not a folder is refused.
+pub const MAX_PROJECT_BYTES: usize = 4096;
+
+/// A project's key as stored: trimmed, without trailing slashes (the root stays `/`), as Home
+/// writes a card's id. `None` when it is not an absolute folder path: blank, relative, with a NUL,
+/// or longer than [`MAX_PROJECT_BYTES`].
+#[must_use]
+pub fn project_key(project: &str) -> Option<String> {
+    let trimmed = project.trim();
+    if !trimmed.starts_with('/') || trimmed.contains('\0') || trimmed.len() > MAX_PROJECT_BYTES {
+        return None;
+    }
+    let key = trimmed.trim_end_matches('/');
+    Some(if key.is_empty() {
+        "/".to_owned()
+    } else {
+        key.to_owned()
+    })
+}
+
 /// One pinned project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedProject {
@@ -30,37 +51,42 @@ impl Store {
         pinned_in(&self.conn)
     }
 
-    /// Pins `project` after every project already pinned, and returns every pinned project. A
-    /// project already pinned keeps its place; a blank one is not pinned.
+    /// Pins `project` ([`project_key`]) after every project already pinned, and returns every
+    /// pinned project. A project already pinned keeps its place.
     ///
     /// # Errors
     ///
-    /// On a database error. Nothing changes then.
+    /// [`StoreError::InvalidProject`] when `project` is not an absolute folder path; on a
+    /// database error. Nothing changes then.
     pub fn pin_project(&mut self, project: &str) -> Result<Vec<PinnedProject>, StoreError> {
+        let key =
+            project_key(project).ok_or_else(|| StoreError::InvalidProject(project.to_owned()))?;
         let now = self.now();
         let tx = self.write()?;
-        if !project.trim().is_empty() {
-            tx.execute(
-                "INSERT INTO pinned_projects (project, pinned_at_us) VALUES (?1, ?2)
-                 ON CONFLICT (project) DO NOTHING",
-                params![project, micros(now)],
-            )?;
-        }
+        tx.execute(
+            "INSERT INTO pinned_projects (project, pinned_at_us) VALUES (?1, ?2)
+             ON CONFLICT (project) DO NOTHING",
+            params![key, micros(now)],
+        )?;
         let pinned = pinned_in(&tx)?;
         tx.commit()?;
         Ok(pinned)
     }
 
-    /// Unpins `project`, and returns every pinned project. Pinned again later, it goes last.
+    /// Unpins `project` ([`project_key`]), and returns every pinned project. Pinned again
+    /// later, it goes last.
     ///
     /// # Errors
     ///
-    /// On a database error. Nothing changes then.
+    /// [`StoreError::InvalidProject`] when `project` is not an absolute folder path; on a
+    /// database error. Nothing changes then.
     pub fn unpin_project(&mut self, project: &str) -> Result<Vec<PinnedProject>, StoreError> {
+        let key =
+            project_key(project).ok_or_else(|| StoreError::InvalidProject(project.to_owned()))?;
         let tx = self.write()?;
         tx.execute(
             "DELETE FROM pinned_projects WHERE project = ?1",
-            params![project],
+            params![key],
         )?;
         let pinned = pinned_in(&tx)?;
         tx.commit()?;

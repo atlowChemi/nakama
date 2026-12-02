@@ -100,8 +100,8 @@ const emit = defineEmits<{ togglePin: [] }>();
   white-space: nowrap;
 }
 
-/* The summary, then the pin button. The header's bottom padding keeps the button's 44 px hit
-   area (Q31), 8 px past its edge, off the first row. */
+/* The summary, then the pin button. The header's 10 px bottom padding keeps the button's 44 px
+   hit area (Q31), 4 px past its edge, off the first row. */
 .project-end {
   display: flex;
   align-items: center;

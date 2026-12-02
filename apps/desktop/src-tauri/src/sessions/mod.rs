@@ -33,8 +33,10 @@
 //! # Pinned projects
 //!
 //! The commands write one thing: the projects pinned on Home (PRD 07 FR-5b, `crate::pins`), a
-//! small table of the same database. The reader's connection writes them, waiting for the
-//! ingest server's write lock like any other writer; a pin is one short transaction.
+//! small table of the same database. A third connection of the reader's own writes them, waiting
+//! for the ingest server's write lock like any other writer (up to the store's busy timeout); a
+//! pin is one short transaction. It is apart from the reading connection, so reads never queue
+//! behind a pin that waits for the lock.
 //!
 //! # Retention
 //!
@@ -969,6 +971,8 @@ impl From<StoreError> for SessionsError {
 #[derive(Debug, Clone)]
 pub struct SessionReader {
     store: Option<Arc<Mutex<Store>>>,
+    /// The connection that writes the pinned projects (module docs), apart from `store`.
+    pins: Option<Arc<Mutex<Store>>>,
     places: Arc<Places>,
     /// The ignore list in effect, read for every summary.
     ignore: Arc<Ignore>,
@@ -995,6 +999,12 @@ impl SessionReader {
         match Store::open(path) {
             Ok(store) => Self {
                 store: Some(Arc::new(Mutex::new(store))),
+                pins: Store::open(path)
+                    .inspect_err(|error| {
+                        tracing::error!(%error, "the session database could not be opened for pins");
+                    })
+                    .ok()
+                    .map(|pins| Arc::new(Mutex::new(pins))),
                 places,
                 ignore: Arc::default(),
                 seen: Arc::default(),
@@ -1011,6 +1021,7 @@ impl SessionReader {
     pub fn unavailable() -> Self {
         Self {
             store: None,
+            pins: None,
             places: Arc::default(),
             ignore: Arc::default(),
             seen: Arc::default(),
@@ -1050,13 +1061,14 @@ impl SessionReader {
         .map_err(SessionsError::from)
     }
 
-    /// Runs `write` on Tauri's blocking pool, with the connection to itself: for the pinned
-    /// projects only (module docs).
+    /// Runs `write` on Tauri's blocking pool, with the pins' connection to itself (module docs).
+    /// It may wait for the ingest server's write lock, up to the store's busy timeout; only other
+    /// pin writes wait for it meanwhile, never reads.
     async fn write<T: Send + 'static>(
         &self,
         write: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, SessionsError> {
-        let store = Arc::clone(self.store.as_ref().ok_or(SessionsError::Unavailable)?);
+        let store = Arc::clone(self.pins.as_ref().ok_or(SessionsError::Unavailable)?);
         async_runtime::spawn_blocking(move || {
             // A write runs in one transaction: a panic in it leaves the database as it was.
             let mut store = store

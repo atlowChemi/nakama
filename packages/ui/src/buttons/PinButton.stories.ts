@@ -33,6 +33,9 @@ export const Unpinned: Story = {
   play: async ({ canvasElement, args }) => {
     const pin = button(canvasElement);
     await expect(nameOf(pin)).toBe('Pin alpha');
+    // Drawn 36 px square, as the design's buttons; the 44 px hit area is checked after every story.
+    const { width, height } = pin.getBoundingClientRect();
+    await expect([width, height]).toEqual([36, 36]);
     await userEvent.click(pin);
     await expect(args.onToggle).toHaveBeenCalledOnce();
   },
