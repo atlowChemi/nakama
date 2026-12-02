@@ -763,12 +763,12 @@ impl Installer {
     }
 
     fn integration(&self) -> Integration {
-        let version = self.versions().planned();
+        let versions = self.versions();
         #[cfg(debug_assertions)]
         if self.probe_extra_hooks {
-            return Integration::claude_code_with_probe_hooks(&self.paths, version, true);
+            return Integration::claude_code_with_probe_hooks(&self.paths, &versions, true);
         }
-        Integration::claude_code(&self.paths, version)
+        Integration::claude_code_for(&self.paths, &versions)
     }
 
     /// The launch check: repairs what is Nakama's, records it, and returns the new status

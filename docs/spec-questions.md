@@ -915,6 +915,17 @@ All answered.
   `claude` subcommand typed at a prompt, or a session left at its trust prompt, can still look
   silent, so the status says Claude Code _may_ not be reporting and names what to check (`/doctor`,
   and `disableAllHooks` in a project's settings) rather than a cause.
+- **Follow-up (2026-12-02):** A script's `claude` is told apart by its process group. A shell at
+  a prompt has job control, so it starts each command line as a process group of its own, led by
+  its first process. A script's commands join the script's group. A terminal `claude` is judged
+  only when its parent is a shell and it leads its own group. Checked with zsh and bash at a
+  prompt: `claude`, `claude | cat` and an `exec` wrapper lead their group. `bash script.sh`,
+  `./script.sh`, `sh -c 'claude …; …'`, `echo … | claude -p` and a wrapper script without `exec`
+  do not. `sh -c 'claude …'` with a lone command still looks typed, because `sh` runs it in its
+  own place. A wrapper script without `exec` is indistinguishable from any other script, so its
+  sessions are no longer judged: the check errs toward saying nothing. Only zsh, bash, sh, dash,
+  ksh and tcsh were checked. Other shells on the list (pwsh, nu, elvish) may not start a job in a
+  group of its own; a `claude` typed there is then not judged, the same safe direction.
 
 ### Q49 · How long before a silent session is stale, and is a stale end final
 
@@ -965,6 +976,9 @@ All answered.
   order), or an older terminal agent still running; Desktop's comes from its running agents'
   executable paths. When Desktop runs no agent, the terminal's version decides alone. The review
   and the status name the version and where it was read.
+- **See also:** Q59 changes how the terminal's install is found. Without the native installer,
+  the newest install found decides, even when the app has the shell's `PATH` and `PATH` order
+  would name another, and the hook form follows the oldest install found.
 
 ### Q51 · What the launch check changes when Claude Code's version changes
 
@@ -1135,3 +1149,52 @@ All answered.
   - A notification is never repeated while its wait stays open: no timed reminders.
 - **Affects:** SHL-4 (built as proposed).
 - **Answer (2026-12-02):** Accepted as proposed.
+
+### Q59 · Which `claude` the terminal runs, when the app cannot see the shell's `PATH`
+
+- **Spec:** The installer reads "the installed Claude Code version" (PRD 05 FR-11a). Q45's answer
+  takes the terminal's from the `claude` the user runs: `~/.local/bin/claude`, then `PATH` order.
+- **Issue:** An app started from the Finder or at login gets launchd's minimal `PATH`
+  (`/usr/bin:/bin:/usr/sbin:/sbin`), not the shell's. Version managers (nvm, fnm, mise, asdf,
+  Volta) put `claude` in folders that only the shell's startup files add to `PATH`. Without the
+  native installer, Nakama then found only Homebrew's or `/usr/local`'s `claude`, which may be a
+  stale npm install nobody runs, and the plan followed that stale version: it could retire hooks
+  the version in use has. Reading the login shell's `PATH` runs the user's startup files, which is
+  slow and can have side effects.
+- **Options:**
+  1. Start the login shell once and use its `PATH` order.
+  2. Recognise the version managers' layouts, read only, and take the first install found in a
+     fixed order.
+  3. Recognise the layouts, and take the newest version among all installs found.
+- **Proposal:** Option 3, after the native installer:
+  - The native installer's `~/.local/bin/claude`, when it exists, decides alone, as before. It is
+    Claude Code's own install, and it updates itself.
+  - Otherwise every other install found counts, and the newest version among them decides. The
+    order, used only to break ties, is the version managers' installs, then `PATH`,
+    `~/.claude/local`, Homebrew and `/usr/local`.
+  - The version managers' installs are read one level deep, with at most 64 installs each: nvm's
+    `~/.nvm/versions/node/*/bin/claude`, fnm's `node-versions/*/installation/bin/claude` (in
+    `~/Library/Application Support/fnm`, `~/.local/share/fnm` and `~/.fnm`), mise's
+    `installs/node/*` and `installs/npm-anthropic-ai-claude-code/*`, asdf's
+    `installs/nodejs/*`, and Volta's `tools/image/packages/@anthropic-ai/*`. Their shims lead to
+    the version manager, not to Claude Code, so they are not read. Their data folders are taken at
+    their defaults; an app started from the Finder sees no `MISE_DATA_DIR` or `ASDF_DATA_DIR`
+    either.
+  - The version is still read only from Claude Code's own layouts or its npm `package.json`, so a
+    Node version folder is never taken for Claude Code's.
+  - Why the newest: an install left behind stops updating, so the newest is the one most likely
+    in use. If it is not, the plan errs toward hooks the older copy lacks, which Claude Code
+    2.1.101 and later ignore, instead of retiring hooks the copy in use has. A running agent
+    still adds its version (Q45), so an older copy that does run holds the plan back while it
+    runs. The review and the status name the launcher that was read.
+- **Affects:** INS-8 (`claude_versions.rs`, `paths.rs`); refines Q45's answer. Built as proposed.
+- **Answer (2026-12-02):** Accepted as proposed.
+- **Refined in review (2026-12-02):** the hook form follows the oldest install found. The newest
+  install may not be the one in use: nvm's default Node may be an older one, with a Claude Code
+  before exec form (2.1.139), while a newer Node nobody uses has a newer one. A reader without
+  `args` cannot run exec form (Q51), so the copy in use would report nothing. So the events follow
+  the newest install, since an older reader ignores the extra ones, and the form is exec only when
+  every install found has it; otherwise it is a shell command line. Exec form written earlier
+  moves back to a shell command line on the launch repair. When the native installer exists, it
+  decides the form alone too. Version managers' own defaults (nvm's `alias/default`) are not
+  read.

@@ -50,11 +50,17 @@ impl Home {
             &self.paths.support_dir,
             &self.paths.helper,
             &self.paths.managed_dir,
+            &self.paths.claude_native,
         ]
         .into_iter()
         .chain(&self.paths.managed_preferences)
         .chain(&self.paths.claude_launchers)
-        {
+        .chain(
+            self.paths
+                .claude_installs
+                .iter()
+                .map(|installs| &installs.folder),
+        ) {
             assert!(
                 path.starts_with(root),
                 "{} escapes the test home",
@@ -83,7 +89,11 @@ impl Home {
     /// `NAKAMA_PROBE_EXTRA_HOOKS=1` plans it.
     #[cfg(debug_assertions)]
     fn claude_code_probe(&self) -> Integration {
-        Integration::claude_code_with_probe_hooks(&self.paths, None, true)
+        Integration::claude_code_with_probe_hooks(
+            &self.paths,
+            &super::ClaudeCodeVersions::default(),
+            true,
+        )
     }
 
     fn claude_code_at(&self, version: ClaudeCodeVersion) -> Integration {

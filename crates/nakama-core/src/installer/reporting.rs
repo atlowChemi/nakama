@@ -15,11 +15,14 @@
 //!   `SessionStart` before Nakama listened, or before the hooks were there, so its silence means
 //!   nothing. Right after launch or Connect nothing is judged, so nothing false-alarms then.
 //! - **A session, as far as the process table tells**: Claude Desktop's agents, which run only for
-//!   sessions, and a terminal's `claude` with a controlling terminal whose parent is a shell: one
-//!   the user started from a prompt. A `claude` another tool started (`claude mcp serve` from an
-//!   editor, a script's `claude -p`) fires no `SessionStart` or skips hooks, so it is left out.
+//!   sessions, and a terminal's `claude` with a controlling terminal that the user started at a
+//!   shell's prompt (its parent is a shell and it leads its own process group,
+//!   [`ClaudeProcess::at_prompt`]). A `claude` another tool or a script started (`claude mcp
+//!   serve` from an editor, `bash script.sh` running `claude --bare -p`) fires no `SessionStart`
+//!   or skips hooks, so it is left out.
 //!   What the process table cannot tell apart stays possible: a `claude` subcommand typed at a
-//!   prompt that runs for minutes, or a session left at its trust prompt. So the status says the
+//!   prompt that runs for minutes, `sh -c 'claude -p …'` (`sh` runs a lone command in its own
+//!   place), or a session left at its trust prompt. So the status says the
 //!   integration *may* not be reporting, and what to check, without naming a cause.
 //!
 //! Any batch counts, not only that agent's: hooks stop for every session at once when the file is
@@ -78,7 +81,7 @@ pub fn check(input: &ReportingInput<'_>) -> Reporting {
     let judged = input.processes.iter().filter_map(|process| {
         let started = process.started?;
         let session =
-            process.kind == ClaudeKind::Desktop || (process.terminal && process.from_shell);
+            process.kind == ClaudeKind::Desktop || (process.terminal && process.at_prompt);
         (session && started >= input.since).then_some(started)
     });
     let mut silent: Vec<Timestamp> = Vec::new();
@@ -120,7 +123,7 @@ mod tests {
             version: None,
             started: Some(at(started_minute)),
             terminal,
-            from_shell: terminal,
+            at_prompt: terminal,
         }
     }
 
@@ -210,16 +213,16 @@ mod tests {
         let server = agent(ClaudeKind::Terminal, 101, false);
         assert_eq!(check_at(200, None, &[server]), Reporting::NotChecked);
         let from_a_tool = ClaudeProcess {
-            from_shell: false,
+            at_prompt: false,
             ..terminal(101)
         };
         assert_eq!(check_at(200, None, &[from_a_tool]), Reporting::NotChecked);
-        let detached_from_shell = ClaudeProcess {
+        let detached_at_prompt = ClaudeProcess {
             terminal: false,
             ..terminal(101)
         };
         assert_eq!(
-            check_at(200, None, &[detached_from_shell]),
+            check_at(200, None, &[detached_at_prompt]),
             Reporting::NotChecked
         );
         let unknown = ClaudeProcess {

@@ -505,6 +505,9 @@ pub struct ClaudeHooksTarget {
     guard: PathBuf,
     /// The oldest supported reader's version; `None` when unknown or too old.
     version: Option<ClaudeCodeVersion>,
+    /// The version the hooks' form follows, when older than [`version`](Self::version): the
+    /// oldest install found, which may be the one in use (Q59).
+    form_version: Option<ClaudeCodeVersion>,
     /// Also install [`PROBE_EXTRA_EVENTS`] (development builds only).
     #[cfg(debug_assertions)]
     probe_extra_hooks: bool,
@@ -537,9 +540,21 @@ impl ClaudeHooksTarget {
             settings: paths.claude_settings(),
             guard: paths.guard(),
             version: version.filter(|&version| version >= OLDEST_SUPPORTED),
+            form_version: None,
             #[cfg(debug_assertions)]
             probe_extra_hooks: false,
         }
+    }
+
+    /// This target, with the hooks' form following `form_version` when it is older than the
+    /// planned version ([`ClaudeCodeVersions::planned_form`], Q59): a shell command line unless
+    /// every install found has exec form. The events still follow the planned version.
+    ///
+    /// [`ClaudeCodeVersions::planned_form`]: crate::installer::ClaudeCodeVersions::planned_form
+    #[must_use]
+    pub const fn with_form_version(mut self, form_version: Option<ClaudeCodeVersion>) -> Self {
+        self.form_version = form_version;
+        self
     }
 
     /// This target, also installing [`PROBE_EXTRA_EVENTS`] when `on` (HKH-P1b). Development
@@ -584,9 +599,15 @@ impl ClaudeHooksTarget {
         events
     }
 
-    /// The form the version calls for; `None` when the version is unknown.
+    /// The form the version calls for, or the older form version's ([`with_form_version`]);
+    /// `None` when the version is unknown.
+    ///
+    /// [`with_form_version`]: Self::with_form_version
     fn known_form(&self) -> Option<HookForm> {
-        self.version.map(|version| hook_form(Some(version)))
+        self.version.map(|version| {
+            let form = self.form_version.map_or(version, |form| form.min(version));
+            hook_form(Some(form))
+        })
     }
 
     /// The form for an installed handler now in `current`, and what that changes. A Connect

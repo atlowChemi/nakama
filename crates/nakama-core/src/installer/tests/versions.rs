@@ -613,3 +613,67 @@ fn the_repair_guard_checks_the_plans_own_retirements() {
         Err(InstallError::Unexpected { .. })
     ));
 }
+
+/// An npm install of Claude Code `version` under `prefix` in `home`, as a Node version manager
+/// keeps it: `prefix/bin/claude` linked to the package's `cli.js`.
+fn npm_install(home: &Home, prefix: &str, version: &str) {
+    let prefix = home
+        .paths
+        .claude_native
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join(prefix);
+    let package = prefix.join("lib/node_modules/@anthropic-ai/claude-code");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("cli.js"), "").unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        format!(r#"{{ "name": "@anthropic-ai/claude-code", "version": "{version}" }}"#),
+    )
+    .unwrap();
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    std::os::unix::fs::symlink(package.join("cli.js"), prefix.join("bin/claude")).unwrap();
+}
+
+/// Q59, refined in review: nvm's default Node is v18 with Claude Code 2.1.110, the one the user
+/// runs, and a v22 nobody uses has 2.1.330. The events follow the newest install, which an older
+/// reader ignores, but the form follows the oldest: 2.1.110 has no `args`, so exec form would
+/// start the guard with no event and the copy in use would report nothing.
+#[test]
+fn the_hook_form_follows_the_oldest_install_found() {
+    let home = Home::new();
+    home.write_settings("{}\n");
+    npm_install(&home, ".nvm/versions/node/v18.20.0", "2.1.110");
+    npm_install(&home, ".nvm/versions/node/v22.11.0", "2.1.330");
+    let versions = super::super::ClaudeCodeVersions::detect(&home.paths, &[]);
+    assert_eq!(versions.planned(), Some(v(2, 1, 330)));
+    assert_eq!(versions.planned_form(), Some(OLD));
+
+    let integration = Integration::claude_code_for(&home.paths, &versions);
+    run(&integration, Action::Connect);
+    assert_eq!(installed(&home), set(&planned_events(Some(v(2, 1, 330)))));
+    every_handler_is_exec(&home, false);
+
+    // Every install has exec form: exec form.
+    let home = Home::new();
+    home.write_settings("{}\n");
+    npm_install(&home, ".nvm/versions/node/v20.18.0", "2.1.200");
+    npm_install(&home, ".nvm/versions/node/v22.11.0", "2.1.330");
+    let versions = super::super::ClaudeCodeVersions::detect(&home.paths, &[]);
+    assert_eq!(versions.planned_form(), Some(v(2, 1, 200)));
+    run(
+        &Integration::claude_code_for(&home.paths, &versions),
+        Action::Connect,
+    );
+    every_handler_is_exec(&home, true);
+
+    // Exec form written before the older install appeared is moved back on the launch repair.
+    npm_install(&home, ".nvm/versions/node/v18.20.0", "2.1.110");
+    let versions = super::super::ClaudeCodeVersions::detect(&home.paths, &[]);
+    run(
+        &Integration::claude_code_for(&home.paths, &versions),
+        Action::Repair,
+    );
+    every_handler_is_exec(&home, false);
+}
