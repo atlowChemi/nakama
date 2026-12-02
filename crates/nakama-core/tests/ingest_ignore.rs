@@ -321,3 +321,36 @@ fn activity_counts_valid_batches_even_when_their_events_are_ignored() {
     let last = activity.last_batch().expect("the ignored batch arrived");
     assert!(last >= before, "{last:?} < {before:?}");
 }
+
+/// INS-9 (#211): the activity says when the server stopped, however `run` ended (it returned, or
+/// its task was dropped), so the installer stops reading the silence that follows as sessions
+/// that do not report.
+#[test]
+fn activity_says_when_the_server_stopped() {
+    let dir = TempDir::new().unwrap();
+    let returned = config(dir.path());
+    let server = IngestServer::bind(&returned).unwrap();
+    let activity = server.activity();
+    let server = start_server(server, &returned, |_| {});
+    drop(UnixStream::connect(&server.socket).unwrap());
+    assert!(!activity.stopped());
+    let _ = server.stop();
+    assert!(activity.stopped());
+
+    // A server whose task ends without returning.
+    let dir = TempDir::new().unwrap();
+    let dropped = config(dir.path());
+    let server = IngestServer::bind(&dropped).unwrap();
+    let activity = server.activity();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let task = runtime.spawn(server.run(|_| {}, std::future::pending()));
+    drop(UnixStream::connect(&dropped.socket_path).unwrap());
+    assert!(!activity.stopped());
+    task.abort();
+    assert!(runtime.block_on(task).unwrap_err().is_cancelled());
+    assert!(activity.stopped());
+}

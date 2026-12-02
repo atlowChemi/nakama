@@ -494,13 +494,21 @@ impl Integration {
         hook: &mut dyn FnMut(&Path) -> io::Result<()>,
     ) -> Result<Plan, InstallError> {
         let plan = self.plan(Action::Repair)?;
+        let unchanged = TargetMarker::default();
         for change in &plan.changes {
             for target in self
                 .targets
                 .iter()
                 .filter(|t| change.targets.contains(&t.id()))
             {
-                target.check_repair(change)?;
+                let (old, new) = plan
+                    .markers
+                    .iter()
+                    .find(|update| update.target == target.id())
+                    .map_or((&unchanged, &unchanged), |update| {
+                        (&update.old, &update.new)
+                    });
+                target.check_repair(change, old, new)?;
             }
             if previous.contains(&repairs::Written::of(change)) {
                 return Err(InstallError::Recurring {

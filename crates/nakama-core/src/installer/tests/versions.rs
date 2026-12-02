@@ -532,26 +532,84 @@ fn the_repair_guard_allows_only_retiring_and_owned_fields() {
             "Notification": [user.clone()],
         }
     });
+    let plan_retired = set(&["PostToolUseFailure"]);
     let same = |(a, b): (Value, Value)| a == b;
     // Retire one hook (its key goes) and update the other's command: allowed.
     let retired = json!({
         "model": "x",
         "hooks": { "Stop": [nakama("Stop", guard)], "Notification": [user] }
     });
-    assert!(same(users_part(before.clone(), retired.clone())));
+    assert!(same(users_part(
+        before.clone(),
+        retired.clone(),
+        &plan_retired
+    )));
+    // The same change, with the plan retiring nothing: refused.
+    assert!(!same(users_part(
+        before.clone(),
+        retired.clone(),
+        &set(&[])
+    )));
+    // Nakama's group taken off an event the plan did not retire too: refused.
+    let mut stripped = retired.clone();
+    stripped["hooks"].as_object_mut().unwrap().remove("Stop");
+    assert!(!same(users_part(before.clone(), stripped, &plan_retired)));
     // A user's key removed with it: refused.
     let mut lost = retired;
     lost["hooks"]
         .as_object_mut()
         .unwrap()
         .remove("Notification");
-    assert!(!same(users_part(before.clone(), lost)));
+    assert!(!same(users_part(before.clone(), lost, &plan_retired)));
     // A group added: refused.
     let mut added = before.clone();
     added["hooks"]["Elicitation"] = json!([nakama("Elicitation", guard)]);
-    assert!(!same(users_part(before.clone(), added)));
+    assert!(!same(users_part(before.clone(), added, &plan_retired)));
     // An empty key of the user's taken out: refused.
     let mut with_empty = before.clone();
     with_empty["hooks"]["SessionEnd"] = json!([]);
-    assert!(!same(users_part(with_empty, before)));
+    assert!(!same(users_part(with_empty, before, &plan_retired)));
+}
+
+/// The repair guard takes the retired events from the plan's marker, not from the change: a
+/// downgrade's own change passes, the same change with Nakama's group also gone from another
+/// event (what a planning bug could do) is refused.
+#[test]
+fn the_repair_guard_checks_the_plans_own_retirements() {
+    use super::super::{InstallError, Target};
+
+    let home = Home::new();
+    run(&home.claude_code_at(TERMINAL), Action::Connect);
+    let downgraded = home.claude_code_at(OLD);
+    let plan = downgraded.plan(Action::Repair).unwrap();
+    let update = plan.markers.iter().find(|u| u.target == HOOKS).unwrap();
+    assert_eq!(
+        update
+            .new
+            .retired
+            .difference(&update.old.retired)
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        set(&["PostToolUseFailure"])
+    );
+    let mut change = plan
+        .changes
+        .iter()
+        .find(|change| change.path == home.settings())
+        .unwrap()
+        .clone();
+    let target = ClaudeHooksTarget::new(&home.paths, Some(OLD));
+    assert_eq!(
+        target.check_repair(&change, &update.old, &update.new),
+        Ok(())
+    );
+
+    let mut after: Value = serde_json::from_str(change.after.as_deref().unwrap()).unwrap();
+    assert_eq!(nakama_groups(&after, "Stop"), 1);
+    after["hooks"].as_object_mut().unwrap().remove("Stop");
+    change.after = Some(serde_json::to_string_pretty(&after).unwrap());
+    assert!(matches!(
+        target.check_repair(&change, &update.old, &update.new),
+        Err(InstallError::Unexpected { .. })
+    ));
 }

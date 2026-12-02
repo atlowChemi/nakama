@@ -207,7 +207,12 @@ impl Target for GuardTarget {
 
     /// A repair rewrites the guard script only while it is still Nakama's (for any helper path):
     /// a script the user replaced with their own is theirs until a Connect they review.
-    fn check_repair(&self, change: &FileChange) -> Result<(), InstallError> {
+    fn check_repair(
+        &self,
+        change: &FileChange,
+        _old: &TargetMarker,
+        _new: &TargetMarker,
+    ) -> Result<(), InstallError> {
         match change.before.as_deref() {
             Some(text) if change.path == self.path && !text.starts_with(HEADER) => {
                 Err(InstallError::Unexpected {
