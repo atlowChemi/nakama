@@ -110,6 +110,7 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "child_session.host_session_id",
             "child_session.title",
             "agent_id",
+            "background_agent",
         ],
         "attention.requested" => &[
             "tool_use_id",
@@ -1074,6 +1075,7 @@ fn mcp_forms_wait_in_the_terminal_and_never_in_claude_desktop() {
             tool_use_id: None,
             prompt_id: Some("p".to_owned()),
             mcp_server: Some("colors".to_owned()),
+            no_reminder: false,
         })
     );
     assert_only_allowlisted(&resolved, "ElicitationResult");

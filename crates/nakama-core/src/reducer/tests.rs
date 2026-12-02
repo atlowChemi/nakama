@@ -10,6 +10,7 @@ use nakama_schema::{
 
 use super::{RunningSubagent, SessionState, Status, reduce, replay};
 
+mod answered;
 mod attention;
 mod desktop;
 mod subagents;
@@ -1031,6 +1032,27 @@ impl Trace<'_> {
         })
     }
 
+    /// `Notification` (`permission_prompt`): the prompt only.
+    fn reminder(&self) -> EventBody {
+        let mut reminder = AttentionRequested::new(AttentionRequest::Permission {
+            tool_name: None,
+            summary: None,
+            message: Some("Claude needs your permission".to_owned()),
+        });
+        reminder.prompt_id = self.prompt_id();
+        reminder.reminder = true;
+        EventBody::AttentionRequested(reminder)
+    }
+
+    /// Nakama's own resolution of call `id`'s permission, which got no reminder (HKH-9).
+    fn no_reminder(id: &str) -> EventBody {
+        EventBody::AttentionResolved(AttentionResolved {
+            tool_use_id: Some(id.to_owned()),
+            no_reminder: true,
+            ..AttentionResolved::default()
+        })
+    }
+
     fn bash_permission() -> AttentionRequest {
         AttentionRequest::Permission {
             tool_name: Some("Bash".to_owned()),
@@ -1133,14 +1155,11 @@ impl Trace<'_> {
                     self.push(self.started(&call, None, &digest));
                 }
                 if self.rng.below(2) == 0 {
-                    let mut reminder = AttentionRequested::new(AttentionRequest::Permission {
-                        tool_name: None,
-                        summary: None,
-                        message: Some("Claude needs your permission".to_owned()),
-                    });
-                    reminder.prompt_id = self.prompt_id();
-                    reminder.reminder = true;
-                    self.push(EventBody::AttentionRequested(reminder));
+                    self.push(self.reminder());
+                }
+                // Nakama's own answer when no reminder came (HKH-9), or racing a late one.
+                if self.rng.below(2) == 0 {
+                    self.push(Self::no_reminder(&call));
                 }
                 self.push(Self::finished(&call, None));
             }
@@ -1255,7 +1274,7 @@ impl Trace<'_> {
             })),
             _ => {}
         }
-        match self.rng.below(10) {
+        match self.rng.below(11) {
             0..=4 => {
                 // A sub-agent started in the background outlives the turn (Q48).
                 let background = (self.rng.below(3) == 0).then(|| self.start_subagent());
@@ -1276,12 +1295,30 @@ impl Trace<'_> {
                 self.push(turn_failed());
                 self.expected = Some(Status::Idle);
             }
-            _ => {
+            9 => {
                 // Still mid-turn, waiting on a permission.
                 let id = self.new_call();
                 self.push(tool_started(Some(&id)));
                 self.push(permission(Some(&id)));
                 self.expected = Some(Status::NeedsYou);
+            }
+            _ => {
+                // A long command asked for permission through `PermissionRequest`: answered with
+                // no reminder, it runs on (Working); reminded, it still waits (HKH-9).
+                let id = self.new_call();
+                let digest = format!("digest-{id}");
+                self.push(self.started(&id, None, &digest));
+                self.push(self.asks(Self::bash_permission(), None, &digest));
+                let reminded = self.rng.below(2) == 0;
+                if reminded {
+                    self.push(self.reminder());
+                }
+                self.push(Self::no_reminder(&id));
+                self.expected = Some(if reminded {
+                    Status::NeedsYou
+                } else {
+                    Status::Working
+                });
             }
         }
     }

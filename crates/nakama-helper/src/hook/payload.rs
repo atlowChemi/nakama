@@ -88,9 +88,10 @@ pub struct HookPayload {
     /// `Elicitation`: the form's fields, for their titles and choices only.
     #[serde(deserialize_with = "lenient::object")]
     pub requested_schema: Option<FormSchema>,
-    /// `PostToolUse`: the Desktop session ids in the tool's response, and nothing else of it
-    /// ([`SessionIds`]). Used only for Desktop's start tools ([`super::desktop`]), whose response
-    /// names the session they started.
+    /// `PostToolUse`: the Desktop session ids in the tool's response, and the sub-agent an `Agent`
+    /// call started in the background, and nothing else of it ([`SessionIds`]). The ids are used
+    /// only for Desktop's start tools ([`super::desktop`]), whose response names the session they
+    /// started.
     pub tool_response: SessionIds,
     /// `Stop`: the agent's last message, already cut to the preview length while parsing.
     #[serde(

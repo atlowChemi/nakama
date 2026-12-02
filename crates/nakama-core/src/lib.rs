@@ -4,6 +4,7 @@
 //!
 //! See `docs/prd/03-session-ingest-and-status.md`.
 
+pub mod answered;
 pub mod ignore;
 pub mod ingest;
 pub mod installer;

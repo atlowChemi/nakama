@@ -1332,6 +1332,24 @@ mod reporting {
     }
 
     #[test]
+    fn each_status_check_tells_ingest_whether_prompts_are_reminded() {
+        // HKH-9: the server answers a prompt with no reminder only while this is on.
+        let home = Home::new();
+        let world = World::new();
+        let reminders = nakama_core::answered::Reminders::default();
+        let installer = world.installer(&home).with_reminders(reminders.clone());
+        let _ = installer.status();
+        assert!(!reminders.on(), "not connected");
+        let review = installer.preview(ReviewAction::Connect).unwrap();
+        assert!(matches!(
+            installer.confirm(&review.id).unwrap(),
+            ConfirmOutcome::Applied { .. }
+        ));
+        let _ = installer.status();
+        assert!(reminders.on(), "connected");
+    }
+
+    #[test]
     fn a_session_that_reported_is_reporting() {
         let home = Home::new();
         let world = World::new();

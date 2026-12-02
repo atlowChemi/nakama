@@ -13,6 +13,7 @@ use nakama_schema::{SessionEvent, SessionKey, Timestamp};
 use tokio::sync::{mpsc, oneshot};
 
 use super::Counters;
+use crate::answered::{self, Reminders, Schedule};
 use crate::liveness::{self, LivenessError, Tracker};
 use crate::reducer::{SessionState, Status};
 use crate::retention::{self, RetentionError};
@@ -65,6 +66,22 @@ enum Job {
         pids: Vec<u32>,
         done: oneshot::Sender<()>,
     },
+    /// Writes the synthetic answers of these sessions due by `now` ([`crate::answered`]), and
+    /// reports those left unanswered because prompts are not known to be reminded.
+    Answer {
+        keys: Vec<SessionKey>,
+        now: Timestamp,
+        done: oneshot::Sender<Vec<SessionKey>>,
+    },
+}
+
+/// Answering permissions that got no reminder ([`crate::answered`]): the grace, whether prompts
+/// are reminded, and where to send what is due.
+#[derive(Debug)]
+pub(super) struct Answering {
+    pub(super) grace: std::time::Duration,
+    pub(super) reminders: Reminders,
+    pub(super) schedule: Schedule,
 }
 
 /// The running store thread.
@@ -98,6 +115,7 @@ pub(super) fn spawn(
     callbacks: Callbacks,
     counters: Arc<Counters>,
     tracker: Option<Tracker>,
+    answering: Option<Answering>,
 ) -> io::Result<Writer> {
     let (queue, mut jobs) = mpsc::channel::<Job>(QUEUE_BATCHES);
     let mut thread = StoreThread {
@@ -106,13 +124,17 @@ pub(super) fn spawn(
         callbacks,
         counters,
         tracker,
+        answering,
     };
     let thread = std::thread::Builder::new()
         .name("nakama-ingest-store".to_owned())
         .spawn(move || {
             // Panics in `on_change` are caught below, so reaching this means the store itself
             // panicked. Say so at once: every later batch is lost until the app restarts.
-            let run = panic::catch_unwind(AssertUnwindSafe(|| thread.apply_all(&mut jobs)));
+            let run = panic::catch_unwind(AssertUnwindSafe(|| {
+                thread.schedule_stored();
+                thread.apply_all(&mut jobs);
+            }));
             if let Err(payload) = run {
                 tracing::error!(
                     panic = panic_message(payload.as_ref()),
@@ -133,6 +155,7 @@ struct StoreThread {
     callbacks: Callbacks,
     counters: Arc<Counters>,
     tracker: Option<Tracker>,
+    answering: Option<Answering>,
 }
 
 impl StoreThread {
@@ -163,6 +186,9 @@ impl StoreThread {
                     self.exited(&pids);
                     let _ = done.send(());
                 }
+                Job::Answer { keys, now, done } => {
+                    let _ = done.send(self.answer(&keys, now));
+                }
             }
         }
     }
@@ -188,6 +214,7 @@ impl StoreThread {
                     .as_mut()
                     .map(|tracker| tracker.observe(&changed))
                     .unwrap_or_default();
+                self.schedule(&changed);
                 if !changed.is_empty() {
                     let sessions = changed.len();
                     let on_change = &mut self.callbacks.on_change;
@@ -206,6 +233,79 @@ impl StoreThread {
                 Err(())
             }
         }
+    }
+
+    /// Sends the answering thread when each of `states` has a synthetic answer due, whether or
+    /// not prompts are reminded yet: that is checked when the answer is written.
+    fn schedule(&self, states: &[SessionState]) {
+        let Some(answering) = &self.answering else {
+            return;
+        };
+        for state in states {
+            if let Some(at) = answered::due(state, answering.grace) {
+                // Fails only once the answering thread is gone, at shutdown.
+                let _ = answering
+                    .schedule
+                    .send(answered::Due::At(state.key().clone(), at));
+            }
+        }
+    }
+
+    /// At startup: schedules the stored sessions still waiting on a permission.
+    fn schedule_stored(&self) {
+        if self.answering.is_none() {
+            return;
+        }
+        match self.store.sessions() {
+            Ok(states) => {
+                let waiting: Vec<SessionState> = states
+                    .into_iter()
+                    .filter(|state| state.status() == Status::NeedsYou)
+                    .collect();
+                self.schedule(&waiting);
+            }
+            Err(error) => tracing::warn!(%error, "reading the waiting sessions failed"),
+        }
+    }
+
+    /// Writes the synthetic answers of `keys` due by `now`, as one of Nakama's own batches, while
+    /// prompts are reminded. While they are not, writes nothing and returns the sessions that
+    /// had an answer due, to try again.
+    fn answer(&mut self, keys: &[SessionKey], now: Timestamp) -> Vec<SessionKey> {
+        let Some(answering) = &self.answering else {
+            return Vec::new();
+        };
+        let grace = answering.grace;
+        let reminded = answering.reminders.on();
+        let mut deferred = Vec::new();
+        let mut events: Vec<SessionEvent> = Vec::new();
+        for key in keys {
+            let Some(state) = self
+                .store
+                .session(key)
+                .inspect_err(|error| tracing::warn!(%error, "reading a session failed"))
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            let due = answered::answers(&state, now, grace);
+            if due.is_empty() {
+                continue;
+            }
+            if reminded {
+                events.extend(due);
+            } else {
+                deferred.push(key.clone());
+            }
+        }
+        if !events.is_empty() && self.apply_batch(&events, true).is_err() {
+            tracing::warn!(
+                events = events.len(),
+                "closing answered permission prompts failed"
+            );
+        }
+        deferred
     }
 
     /// Retention's final delete of ended sessions; reports the sessions deleted.
@@ -381,6 +481,21 @@ impl retention::Writer for WriterHandle {
             Ok(Ok(deleted)) => Ok(deleted),
             Ok(Err(())) | Err(_) => Err(RetentionError::Writer),
         }
+    }
+}
+
+/// The answering thread's jobs: each waits until the store thread has done it.
+impl answered::Jobs for WriterHandle {
+    fn answer(
+        &mut self,
+        keys: Vec<SessionKey>,
+        now: Timestamp,
+    ) -> Result<Vec<SessionKey>, answered::Closed> {
+        let (done, answered) = oneshot::channel();
+        self.queue
+            .blocking_send(Job::Answer { keys, now, done })
+            .map_err(|_| answered::Closed)?;
+        answered.blocking_recv().map_err(|_| answered::Closed)
     }
 }
 

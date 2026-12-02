@@ -170,6 +170,7 @@ describe('event bodies', () => {
       outcome: ToolOutcome;
       child_session?: ChildSession | null;
       agent_id?: string | null;
+      background_agent?: string | null;
     }>();
   });
 
@@ -192,6 +193,7 @@ describe('event bodies', () => {
       tool_use_id?: string | null;
       prompt_id?: string | null;
       mcp_server?: string | null;
+      no_reminder?: boolean;
     }>();
   });
 

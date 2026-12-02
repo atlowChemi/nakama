@@ -342,3 +342,49 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
 - **Tests:** A 16 MiB `PostToolUse` through a pipe, 50 runs under load, 50 of 50 delivered; a sync
   hook still gives up at 150 ms; installer and helper agree on every hook name.
 - **Done when:** No event is lost to a stdin budget on async hooks, and sync hooks are no slower.
+
+### HKH-9 · Clear an answered permission that got no reminder
+
+- **Issue:** [#208](https://github.com/atlowChemi/nakama/issues/208)
+- **Kind:** task
+- **Stage:** M2
+- **Blocked by:** HKH-3
+- **Build:** Claude Code fires no hook when the user answers a permission prompt, so after Allow
+  on a long command the session stayed Needs you until the command finished. `Notification`
+  (`permission_prompt`) fires 6.0 to 6.2 s after `PermissionRequest` while the prompt is still
+  open, and only then (HKH-P1, HKH-P1b), so a permission wait with no reminder well after that
+  has been answered. The backend closes it (spec question Q54), and three follow-ups from the
+  issue's review close other waits the hooks never report on.
+- **Touches:** `crates/nakama-core/src/answered.rs`, `crates/nakama-core/src/ingest/**`,
+  `crates/nakama-core/src/reducer/state/attention.rs`, the installer's health, the app's
+  installer status, `crates/nakama-helper/src/hook/desktop.rs` (the `Agent` response).
+- **Tests:** an allowed long command is Needs you until 8 s after the request, then Working; a
+  prompt with its reminder stays Needs you; a denied prompt closes after the grace (also from the
+  HKH-P1 timelines whose Deny or Esc left a prompt open 13 to 75 s); nothing is answered while
+  the switch is off; a late reminder gives the same result in any arrival order (reducer tests,
+  shuffle and property tests, and an ingest test over the socket).
+- **Done when:** Allowing a long-running command shows the session as Working within about 8 s,
+  and an unanswered prompt still shows Needs you.
+- **As built:**
+  - `crate::answered`: `GRACE` is 8 s. The store thread asks, after each batch it commits (and at
+    startup, for stored sessions still waiting), when an answer is due; a thread of its own wakes
+    then and has the store thread write the synthetic `attention.resolved` (`no_reminder: true`,
+    the call's id, dated the request's time plus the grace, its id from the session, the call and
+    that time, so it is stored once) as Nakama's own event, like retention's synthetic ends.
+  - The reducer keeps it per call (`Call::answered`) and lets it close the wait only while no
+    reminder joined the wait, worked out at read time, so a reminder that arrives after it keeps
+    the wait open. Only permissions from `PermissionRequest` tied to their call are answered:
+    not `AskUserQuestion`, MCP forms, end-of-turn questions, nor a request whose call is unknown.
+  - The switch (`answered::Reminders`, `IngestServer::reminders`) is off until the app's
+    installer turns it on, on each status check, from `Health::reminds_permissions`: the hooks
+    target connected with Nakama's `Notification` hook in it, and hooks not blocked. Answers
+    are scheduled whether or not it is on, and written only while it is; a session whose answer
+    was due while it was off is tried again every 2 s (`answered::RETRY`), so a prompt waiting at
+    launch, or arriving before the app's first check, is answered once it turns on.
+  - Follow-ups from #208: a request is tied to a call that starts after it only within 5 s
+    (`LOOK_AHEAD_MICROS`), so a request whose own `PreToolUse` was lost never ties to a much
+    later call with the same input; a sub-agent known to run in the background (`tool.finished`
+    of its `Agent` call gains `background_agent` from `status: "async_launched"`, or a turn end's
+    `background_subagents` lists it) keeps its wait open across a prompt typed mid-turn; and the
+    path for a main-agent call with no call id has a test of its own.
+  - `STATE_FORMAT` 10.
