@@ -294,8 +294,16 @@ export const NaturalHeight: Story = {
     const frame = canvasElement.querySelector<HTMLElement>('[data-test="window"]')!;
     const natural = frame.getBoundingClientRect().height;
     await expect(Math.abs(naturalHeight(frame) - natural)).toBeLessThanOrEqual(1);
-    frame.style.height = '240px';
-    await expect(Math.abs(naturalHeight(frame) - natural)).toBeLessThanOrEqual(1);
+    // A window cut down to its limit, and one taller than the rows (after rows went away): both
+    // still ask for the rows' own height.
+    for (const height of ['240px', '900px']) {
+      frame.style.height = height;
+      // oxlint-disable-next-line no-await-in-loop -- one window size after the other
+      await expect({ height, natural: Math.round(naturalHeight(frame)) }).toEqual({
+        height,
+        natural: Math.round(natural),
+      });
+    }
     frame.style.height = 'auto';
   },
 };

@@ -2,13 +2,19 @@ import { getCurrentScope, onScopeDispose, type ShallowRef, watch } from 'vue';
 
 /**
  * The natural height of a panel that fills its window (see PopoverPanel): its header, notice and
- * footer as they are, plus the whole of its scrolling body's content, which the window cuts down to
- * what fits (`data-panel-body`).
+ * footer as they are, plus the whole of its scrolling body's content (`data-panel-body`), which the
+ * window may cut down to what fits, or leave room under. The content's own height, not the body's
+ * `scrollHeight`, which never reads less than the body itself, so a window taller than its rows
+ * would never shrink.
  */
 export function naturalHeight(panel: HTMLElement): number {
   const body = panel.querySelector<HTMLElement>('[data-panel-body]');
   if (!body) return panel.offsetHeight;
-  return panel.offsetHeight - body.clientHeight + body.scrollHeight;
+  let content = 0;
+  for (const child of body.children) {
+    if (child instanceof HTMLElement) content += child.offsetHeight;
+  }
+  return panel.offsetHeight - body.clientHeight + content;
 }
 
 /**
