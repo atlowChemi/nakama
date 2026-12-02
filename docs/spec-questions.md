@@ -504,7 +504,7 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
-### Q52 · One Needs you card per session, or per wait
+### Q53 · One Needs you card per session, or per wait
 
 - **Spec:** "Needs you cards, oldest first. Each shows the kind (Permission or Question) and wait
   time, project, launching app, session title" (PRD 07 FR-3). The Needs you count is a count of
