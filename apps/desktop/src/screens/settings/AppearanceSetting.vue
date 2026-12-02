@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { ThemeChoice } from '../../styles/theme';
+import type { ThemeChoice } from '@nakama/ui/styles/theme';
+
 import { APPEARANCE_OPTIONS, systemText, useAppearance } from './appearance';
 
 const { choice, system, choose } = useAppearance();

@@ -1,6 +1,6 @@
 import { createApp } from 'vue';
 
-import './styles/index.css';
+import '@nakama/ui/styles/index.css';
 import App from './App.vue';
 import { createAppRouter } from './shell/router';
 import { startShell } from './shell/startup';

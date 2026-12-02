@@ -1,0 +1,35 @@
+{
+  "name": "@nakama/ui",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Nakama's design system: tokens, theme and the generic Vue components the app's screens are built from. Consumed from source; never imports the app or Tauri (ADR 0002).",
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    "./vue-plugin": "./vue-plugin.ts",
+    "./*.css": "./src/*.css",
+    "./*.vue": "./src/*.vue",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@vitejs/plugin-vue": "6.0.11",
+    "@vue/content-mapper": "4.0.0-alpha.3",
+    "@vue/test-utils": "2.6.0",
+    "@vue/tsconfig": "0.9.1",
+    "happy-dom": "21.0.4",
+    "typescript": "catalog:",
+    "vite": "8.4.0",
+    "vitest": "5.1.2",
+    "vue": "3.5.46"
+  },
+  "peerDependencies": {
+    "vue": "3.5.46"
+  }
+}

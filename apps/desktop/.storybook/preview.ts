@@ -1,11 +1,11 @@
-import '../src/styles/index.css';
+import '@nakama/ui/styles/index.css';
 import './preview.css';
+import { applyTheme, type Theme } from '@nakama/ui/styles/theme';
 import { type Decorator, type Preview, setup } from '@storybook/vue3-vite';
 import { defineComponent, h } from 'vue';
 import { createMemoryHistory } from 'vue-router';
 
 import { createAppRouter } from '../src/shell/router';
-import { applyTheme, type Theme } from '../src/styles/theme';
 import { hitAreaProblems, settled } from '../src/test-utils/layout';
 
 // The app's routes, in memory: the sidebar and the session rows link through them.
