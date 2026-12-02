@@ -21,9 +21,18 @@ withDefaults(
 );
 
 const emit = defineEmits<{
-  /** The title or the Open link was followed. The row's owner decides whether to navigate. */
+  /**
+   * The title or the Open link was followed, or the row clicked outside its controls. The row's
+   * owner decides whether to navigate.
+   */
   open: [event: MouseEvent];
 }>();
+
+/** A click anywhere on the row but its own buttons and links opens it. */
+function onClick(event: MouseEvent): void {
+  if (event.target instanceof Element && event.target.closest('a, button')) return;
+  emit('open', event);
+}
 </script>
 
 <template>
@@ -31,7 +40,7 @@ const emit = defineEmits<{
        from (`time`, `meta`), the title, the ask (default slot), its answers (`actions`) and Open.
        Compact, for a narrow list such as the menu bar popover; AttentionCard is the card. Other
        attributes (data-test, tabindex) go to the row itself. -->
-  <article class="attention-row">
+  <article class="attention-row" @click="onClick">
     <div class="attention-row-head">
       <span class="attention-row-kind" data-test="attention-row-kind">
         <StatusDot status="needs_you" decorative />{{ kind
@@ -84,6 +93,7 @@ const emit = defineEmits<{
 
 <style scoped>
 .attention-row {
+  cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 8px;

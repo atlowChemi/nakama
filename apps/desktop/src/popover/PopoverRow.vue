@@ -50,12 +50,6 @@ function onOpen(event: MouseEvent): void {
   event.preventDefault();
   emit('open');
 }
-
-/** A click anywhere on the row but its buttons and links opens it too. */
-function onRowClick(event: MouseEvent): void {
-  if (event.target instanceof Element && event.target.closest('a, button')) return;
-  emit('open');
-}
 </script>
 
 <template>
@@ -71,9 +65,7 @@ function onRowClick(event: MouseEvent): void {
     data-row
     data-test="popover-row"
     :data-kind="row.kind"
-    class="popover-row"
     @open="onOpen"
-    @click="onRowClick"
   >
     <template #time><RelativeTime :since-us="row.sinceUs" data-test="popover-row-time" /></template>
     <template #meta>
@@ -149,10 +141,6 @@ function onRowClick(event: MouseEvent): void {
 </template>
 
 <style scoped>
-.popover-row {
-  cursor: pointer;
-}
-
 .row-project {
   overflow: hidden;
   text-overflow: ellipsis;

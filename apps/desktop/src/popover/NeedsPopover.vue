@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import PopoverPanel from '@nakama/ui/panels/PopoverPanel.vue';
+import CollapseList from '@nakama/ui/rows/CollapseList.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import { useId, useTemplateRef } from 'vue';
 
@@ -95,22 +96,19 @@ defineExpose({
         <p v-if="error" class="popover-error" role="alert" data-test="popover-error">
           {{ sessionsErrorText(error) }}
         </p>
-        <ul
+        <div
           v-else-if="rows.length > 0"
           ref="list"
-          class="popover-rows"
-          aria-label="Sessions that need you"
-          data-test="popover-rows"
           @keydown="onKeydown"
           @focusin="onFocusin"
           @focusout="onFocusout"
         >
-          <TransitionGroup name="popover-row">
-            <li v-for="row in rows" :key="row.id" class="popover-row-item">
+          <CollapseList label="Sessions that need you" data-test="popover-rows">
+            <li v-for="row in rows" :key="row.id">
               <PopoverRow :row :note-id="noteId" @open="emit('open', row)" />
             </li>
-          </TransitionGroup>
-        </ul>
+          </CollapseList>
+        </div>
         <EmptyState
           v-else-if="!loading && connection === 'none'"
           tone="plain"
@@ -185,16 +183,6 @@ defineExpose({
   margin-top: 2px;
 }
 
-.popover-rows {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.popover-row-item + .popover-row-item {
-  border-top: 1px solid var(--color-border);
-}
-
 .popover-error {
   padding: 16px 14px;
   color: var(--color-muted);
@@ -231,28 +219,5 @@ defineExpose({
 
 .popover-foot-button kbd {
   color: var(--color-subtle);
-}
-
-/* An answered or resolved row collapses out; none with reduced motion. */
-.popover-row-leave-active {
-  overflow: hidden;
-  transition:
-    opacity var(--duration-fast) var(--ease-standard),
-    max-height var(--duration-fast) var(--ease-standard);
-}
-
-.popover-row-leave-from {
-  max-height: 400px;
-}
-
-.popover-row-leave-to {
-  max-height: 0;
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .popover-row-leave-active {
-    transition: none;
-  }
 }
 </style>
