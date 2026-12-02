@@ -318,17 +318,24 @@ fn seen_and_the_message_survive_the_stored_form() {
 }
 
 #[test]
-fn a_session_rebuilt_from_its_facts_keeps_a_last_message() {
-    // Its newest event is the turn end that left the message.
-    let base = run(&finished_turn()).base();
-    let rebuilt = SessionState::from_base(&base);
+fn a_session_rebuilt_from_its_facts_gets_its_last_message_back_from_the_store() {
+    // The base keeps the preview, not when the message came: none is guessed from it.
+    let state = run(&finished_turn());
+    let mut rebuilt = SessionState::from_base(&state.base());
+    assert_eq!(rebuilt.last_message_at(), None);
+    assert!(!rebuilt.unread());
+
+    // The store restores the stored one; an older one never replaces it.
+    let message = crate::reducer::OrderKey::new(
+        Timestamp::from_micros(40),
+        nakama_schema::EventKind::TurnFinished,
+    );
+    rebuilt.restore_last_message(message);
+    rebuilt.restore_last_message(crate::reducer::OrderKey::new(
+        Timestamp::from_micros(30),
+        nakama_schema::EventKind::TurnFinished,
+    ));
+    assert_eq!(rebuilt.last_message_at(), Some(Timestamp::from_micros(40)));
     assert_eq!(rebuilt.status(), Status::Idle);
     assert!(rebuilt.unread());
-    assert_eq!(rebuilt.last_message_at(), Some(Timestamp::from_micros(40)));
-
-    // Anything newer than the turn end: the base cannot tell when the message came, so none.
-    let mut events = finished_turn();
-    events.push(at(50, prompt()));
-    let base = run(&events).base();
-    assert_eq!(SessionState::from_base(&base).last_message_at(), None);
 }

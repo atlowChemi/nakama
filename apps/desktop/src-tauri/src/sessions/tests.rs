@@ -2554,44 +2554,78 @@ fn marking_a_session_read_reaches_the_ui() {
         body,
         ..scripted(0)
     };
-    let mut stream = UnixStream::connect(&config.socket_path).unwrap();
-    for event in [
-        event(1, EventBody::TurnStarted(TurnStarted::default())),
+    let send = |events: [SessionEvent; 2]| {
+        let mut stream = UnixStream::connect(&config.socket_path).unwrap();
+        for event in events {
+            stream
+                .write_all(&encode_batch(&Batch::from(event)).unwrap())
+                .unwrap();
+        }
+    };
+    let finished = |index: u64| {
         event(
-            2,
+            index,
             EventBody::TurnFinished(TurnFinished {
                 last_message_preview: Some("Done.".to_owned()),
             }),
-        ),
-    ] {
-        stream
-            .write_all(&encode_batch(&Batch::from(event)).unwrap())
-            .unwrap();
-    }
-    drop(stream);
+        )
+    };
+    let read = |through: Option<u64>| {
+        async_runtime::block_on(mark_session_read(
+            app.state(),
+            key(0),
+            through.map(Timestamp::from_micros),
+        ))
+    };
+
+    send([
+        event(1, EventBody::TurnStarted(TurnStarted::default())),
+        finished(2),
+    ]);
     let unread = next(true);
     assert_eq!(unread.status, SessionStatus::Idle);
     assert_eq!(unread.last_message_at, Some(Timestamp::from_micros(2_000)));
 
-    async_runtime::block_on(mark_session_read(app.state(), key(0))).unwrap();
-    let read = next(false);
-    assert_eq!(read.last_message_at, Some(Timestamp::from_micros(2_000)));
+    // Read through an older message: still Unread (and nothing is sent for it).
+    read(Some(1_500)).unwrap();
+    read(Some(2_000)).unwrap();
+    let shown = next(false);
+    assert_eq!(shown.last_message_at, Some(Timestamp::from_micros(2_000)));
+
+    // A newer message arrives before the UI shows it: reading through the one it showed leaves
+    // the newer one Unread.
+    send([
+        event(3, EventBody::TurnStarted(TurnStarted::default())),
+        finished(4),
+    ]);
+    let newer = next(true);
+    assert_eq!(newer.last_message_at, Some(Timestamp::from_micros(4_000)));
+    read(Some(2_000)).unwrap();
+    // No message shown: nothing to mark.
+    read(None).unwrap();
+    read(Some(4_000)).unwrap();
+    assert_eq!(
+        next(false).last_message_at,
+        Some(Timestamp::from_micros(4_000))
+    );
     // An unknown session changes nothing.
-    async_runtime::block_on(mark_session_read(app.state(), key(99))).unwrap();
+    async_runtime::block_on(mark_session_read(
+        app.state(),
+        key(99),
+        Some(Timestamp::from_micros(4_000)),
+    ))
+    .unwrap();
     running.stop();
 
     // The server has stopped: there is nowhere to record it.
-    assert_eq!(
-        async_runtime::block_on(mark_session_read(app.state(), key(0))),
-        Err(SessionsError::Unavailable)
-    );
+    assert_eq!(read(Some(5_000)), Err(SessionsError::Unavailable));
     let stored = Store::open(&config.database_path)
         .unwrap()
         .session(&key(0))
         .unwrap()
         .unwrap();
     assert!(!stored.unread());
-    assert!(stored.seen_at().is_some());
+    assert_eq!(stored.seen_at(), Some(Timestamp::from_micros(4_000)));
 }
 
 #[test]
@@ -2599,7 +2633,20 @@ fn marking_read_without_a_database_is_unavailable() {
     let app = mock_app();
     app.manage(SeenSessions::unavailable());
     assert_eq!(
-        async_runtime::block_on(mark_session_read(app.state(), key(0))),
+        async_runtime::block_on(mark_session_read(
+            app.state(),
+            key(0),
+            Some(Timestamp::from_micros(1))
+        )),
         Err(SessionsError::Unavailable)
     );
+}
+
+/// A message dated ahead of now by its producer is not read early: the session counts as seen
+/// no later than now.
+#[test]
+fn reading_through_a_message_never_counts_past_now() {
+    let (early, late) = (Timestamp::from_micros(10), Timestamp::from_micros(20));
+    assert_eq!(seen_through(early, late), early);
+    assert_eq!(seen_through(late, early), early);
 }

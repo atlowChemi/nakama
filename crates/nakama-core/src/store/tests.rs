@@ -1535,17 +1535,20 @@ fn a_finished_turn_is_unread_until_the_session_is_seen() {
     assert!(state.unread());
     assert_eq!(state.last_message_at(), Some(us(2_000)));
 
-    // Seen before the message: still unread, but recorded.
-    let early = store.mark_seen(&key("s1"), us(1_500)).expect("mark");
-    assert!(early.expect("changed").unread());
+    // Seen before the message: still unread, so nothing to report, but recorded.
+    assert_eq!(store.mark_seen(&key("s1"), us(1_500)).expect("mark"), None);
+    assert_eq!(stored_state(&store, "s1").seen_at(), Some(us(1_500)));
     let seen = store.mark_seen(&key("s1"), us(2_500)).expect("mark");
     let seen = seen.expect("changed");
     assert!(!seen.unread());
     assert_eq!(seen.seen_at(), Some(us(2_500)));
     assert_eq!(stored_state(&store, "s1"), seen);
 
-    // Nothing to change: seen as late already, or no such session.
+    // Nothing to report: seen as late already, read already (only the time moves, and is saved),
+    // or no such session.
     assert_eq!(store.mark_seen(&key("s1"), us(2_500)).expect("mark"), None);
+    assert_eq!(store.mark_seen(&key("s1"), us(2_600)).expect("mark"), None);
+    assert_eq!(stored_state(&store, "s1").seen_at(), Some(us(2_600)));
     assert_eq!(store.mark_seen(&key("s1"), us(2_000)).expect("mark"), None);
     assert_eq!(
         store.mark_seen(&key("nope"), us(3_000)).expect("mark"),
@@ -1558,7 +1561,7 @@ fn a_finished_turn_is_unread_until_the_session_is_seen() {
         .append_all(&[prompt("e3", 3_000), finished_without_message("e4", 4_000)])
         .expect("append");
     let answered = stored_state(&store, "s1");
-    assert_eq!(answered.seen_at(), Some(us(2_500)));
+    assert_eq!(answered.seen_at(), Some(us(2_600)));
     assert!(!answered.unread());
     store.append(&finished("e5", 5_000)).expect("append");
     assert!(stored_state(&store, "s1").unread());
@@ -1591,8 +1594,11 @@ fn seeing_an_ended_session_keeps_when_its_end_was_stored() {
     };
     assert_eq!(ended_seen(&store), Some(10_000));
     store.set_clock(std::sync::Arc::new(|| Timestamp::from_micros(90_000)));
-    let state = store.mark_seen(&key("s1"), us(80_000)).expect("mark");
-    assert_eq!(state.expect("changed").status(), Status::Ended);
+    // Ended is never Unread, so nothing to report; the time is saved.
+    assert_eq!(store.mark_seen(&key("s1"), us(80_000)).expect("mark"), None);
+    let state = stored_state(&store, "s1");
+    assert_eq!(state.status(), Status::Ended);
+    assert_eq!(state.seen_at(), Some(us(80_000)));
     assert_eq!(
         ended_seen(&store),
         Some(10_000),
@@ -1629,6 +1635,64 @@ fn a_trimmed_session_keeps_its_message_and_when_it_was_seen() {
     store.rebuild().expect("rebuild");
     let state = stored_state(&store, "s1");
     assert_eq!(state.seen_at(), Some(us(1_500)));
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+    assert!(state.unread());
+}
+
+fn task_notification(id: &str, micros: u64) -> SessionEvent {
+    event(
+        id,
+        micros,
+        EventBody::TurnStarted(TurnStarted {
+            task_notification: true,
+            ..TurnStarted::default()
+        }),
+    )
+}
+
+/// A later turn ended without a message, so the stored preview is the older turn's: a rebuild
+/// from the trimmed session's facts must not date the message at that later turn end.
+#[test]
+fn a_trimmed_session_does_not_date_its_message_at_a_later_turn_end() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append_all(&[
+            prompt("e1", 1_000),
+            finished("e2", 2_000),
+            task_notification("e3", 3_000),
+            finished_without_message("e4", 4_000),
+        ])
+        .expect("append");
+    store.mark_seen(&key("s1"), us(2_500)).expect("mark");
+    let before = stored_state(&store, "s1");
+    assert!(!before.unread());
+    assert_eq!(store.delete_events_before(us(3_500), 10).expect("trim"), 3);
+    store.rebuild().expect("rebuild");
+    let state = stored_state(&store, "s1");
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+    assert!(!state.unread());
+}
+
+/// The newest event is not a turn end at all: a rebuild must still find the message.
+#[test]
+fn a_trimmed_session_keeps_a_message_older_than_its_newest_event() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append_all(&[
+            prompt("e1", 1_000),
+            finished("e2", 2_000),
+            task_notification("e3", 3_000),
+            event(
+                "e4",
+                4_000,
+                EventBody::TurnFailed(nakama_schema::TurnFailed::default()),
+            ),
+        ])
+        .expect("append");
+    assert!(stored_state(&store, "s1").unread());
+    assert_eq!(store.delete_events_before(us(3_500), 10).expect("trim"), 3);
+    store.rebuild().expect("rebuild");
+    let state = stored_state(&store, "s1");
     assert_eq!(state.last_message_at(), Some(us(2_000)));
     assert!(state.unread());
 }

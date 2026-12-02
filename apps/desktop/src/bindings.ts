@@ -19,12 +19,17 @@ export const commands = {
 	 */
 	getSession: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary | null>("get_session", { key }, options),
 	/**
-	 *  Marks a session read (PRD 03 FR-18b): you saw it now. Call it when the session's conversation
-	 *  opens, again whenever a message arrives while it stays open, and for Mark read. The session's
-	 *  new summary comes in the next `sessions_changed` when this changed it; nothing changes for an
+	 *  Marks a session read (PRD 03 FR-18b) through `through`: the `last_message_at` of the summary
+	 *  you showed. Call it when the session's conversation opens, again whenever a newer message is
+	 *  shown while it stays open, and for Mark read. A message newer than `through` (still arriving,
+	 *  or not shown yet) stays Unread. Nothing is marked when `through` is `null`: there was no
+	 *  message to read.
+	 * 
+	 *  The session's new summary comes in the next `sessions_changed` when this changed whether it is
+	 *  Unread, never otherwise, so calling it on every change cannot loop. Nothing changes for an
 	 *  unknown session. Rejects with a `SessionsError` when sessions are unavailable or saving fails.
 	 */
-	markSessionRead: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_session_read", { key }, options),
+	markSessionRead: (key: SessionKey, through: Timestamp | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_session_read", { key, through }, options),
 	/**  The ignore list in effect. Empty until the user adds something. */
 	getIgnoreList: (options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("get_ignore_list", undefined, options),
 	/**
@@ -734,7 +739,8 @@ export type SessionSummary = {
 	 *  Unread (PRD 03 FR-18b): the session is Idle and its agent posted a message since your
 	 *  last prompt that you have not seen. A presentation state layered on Idle, never set with
 	 *  another status, and never part of the menu bar badge. It clears when you open the session's
-	 *  conversation or mark it read (`mark_session_read`), or send it a new prompt.
+	 *  conversation or mark it read through `last_message_at` (`mark_session_read`), or send it a
+	 *  new prompt.
 	 */
 	unread: boolean,
 	/**  The earliest event's timestamp. */

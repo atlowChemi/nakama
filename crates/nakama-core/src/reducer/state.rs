@@ -944,6 +944,13 @@ impl SessionState {
                 .is_some_and(|message| self.seen.is_none_or(|seen| message.timestamp() > seen))
     }
 
+    /// Restores the agent's last message (`at`, the key of the `turn.finished` that carried it)
+    /// from the stored state, when the events that set it were deleted: the base keeps the
+    /// message's preview, not when it came ([`SessionState::from_base`]). Kept only if newer.
+    pub fn restore_last_message(&mut self, at: OrderKey) {
+        bump(&mut self.marks.message, at);
+    }
+
     /// Records that the user saw the session at `at`: opened its conversation in Nakama or marked
     /// it read. Only ever moves forward. Whether it changed the state.
     pub fn mark_seen(&mut self, at: Timestamp) -> bool {
@@ -1205,13 +1212,6 @@ impl SessionState {
                 );
         }
         let mut marks = Marks::default();
-        // The session's newest event is a turn end that left the agent's message: the base keeps
-        // no key for the message itself, but this is when it came.
-        if base.last_event_kind == EventKind::TurnFinished
-            && non_blank(base.last_message_preview.as_ref()).is_some()
-        {
-            marks.message = Some(OrderKey::new(base.last_event_at, EventKind::TurnFinished));
-        }
         if let Some(ended_at) = base.ended_at {
             let ended = OrderKey::new(ended_at, EventKind::SessionEnded);
             marks.session_ended = Some(ended);

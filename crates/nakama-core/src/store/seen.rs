@@ -8,7 +8,7 @@ use nakama_schema::{SessionKey, Timestamp};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{STATE_FORMAT, Store, StoreError, load_session, source_from_name, source_name};
-use crate::reducer::SessionState;
+use crate::reducer::{OrderKey, SessionState};
 
 /// The first [`STATE_FORMAT`] that records when the user saw a session. A database written in an
 /// older one never tracked it: its sessions count as seen when it is rebuilt, so upgrading does
@@ -21,8 +21,10 @@ impl Store {
     /// Records that the user saw the session `key` at `at`: opened its conversation in Nakama or
     /// marked it read ([`SessionState::mark_seen`]). Only ever moves forward.
     ///
-    /// Returns the session's new state when it changed; `None` when no such session is stored, or
-    /// it was already seen at `at` or later.
+    /// Returns the session's new state when that changed whether it is Unread, the only part of it
+    /// the user sees; `None` otherwise: no such session is stored, it was already seen at `at` or
+    /// later, or only the time it was seen moved (it is saved all the same). A caller that marks a
+    /// session read whenever it changes therefore never loops.
     ///
     /// # Errors
     ///
@@ -49,6 +51,7 @@ fn mark_seen_in(
     let Some(mut state) = load_session(tx, key)? else {
         return Ok(None);
     };
+    let unread = state.unread();
     if !state.mark_seen(at) {
         return Ok(None);
     }
@@ -60,7 +63,33 @@ fn mark_seen_in(
             serde_json::to_string(&state)?
         ],
     )?;
-    Ok(Some(state))
+    Ok((state.unread() != unread).then_some(state))
+}
+
+/// The agent's last message of each session whose events were trimmed, by source name and session
+/// id: the key of the `turn.finished` that carried it, so a replay keeps it although the event is
+/// gone ([`SessionState::restore_last_message`]).
+pub(super) fn stored_messages(
+    conn: &Connection,
+) -> Result<HashMap<(&'static str, String), OrderKey>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT source, session_id, json_extract(state, '$.marks.message') FROM sessions
+         WHERE events_trimmed = 1 AND json_extract(state, '$.marks.message') IS NOT NULL",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut messages = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let source: String = row.get(0)?;
+        let Some(source) = source_from_name(&source) else {
+            continue;
+        };
+        // Written in another format: the rebuild goes on without it.
+        let Ok(at) = serde_json::from_str::<OrderKey>(&row.get::<_, String>(2)?) else {
+            continue;
+        };
+        messages.insert((source_name(source), row.get(1)?), at);
+    }
+    Ok(messages)
 }
 
 /// When the user last saw each stored session, by source name and session id, so a replay keeps

@@ -65,7 +65,8 @@ enum Job {
         pids: Vec<u32>,
         done: oneshot::Sender<()>,
     },
-    /// The user saw a session ([`Store::mark_seen`]); reports whether that changed it.
+    /// The user saw a session ([`Store::mark_seen`]); reports whether that changed whether it is
+    /// Unread.
     MarkSeen {
         key: SessionKey,
         at: Timestamp,
@@ -95,8 +96,8 @@ impl Queue {
 }
 
 /// Records when the user saw a session (PRD 03 FR-18b: opened its conversation in Nakama, or
-/// marked it read), through the store thread, in order with the batches. A changed session is
-/// reported through `on_change` like any other change.
+/// marked it read), through the store thread, in order with the batches. A session whose Unread
+/// changed is reported through `on_change` like any other change.
 ///
 /// It does not keep the store thread alive: once the server has shut down, every call fails with
 /// [`MarkSeenError::Closed`]. Calls made while the server is bound but not yet running wait for
@@ -127,9 +128,10 @@ impl std::fmt::Display for MarkSeenError {
 impl std::error::Error for MarkSeenError {}
 
 impl SeenWriter {
-    /// Records that the user saw session `key` at `at`, and waits until it is saved. Whether it
-    /// changed the session: `false` when no such session is stored, or it was seen at `at` or
-    /// later already.
+    /// Records that the user saw session `key` at `at`, and waits until it is saved. Whether that
+    /// changed whether the session is Unread, in which case `on_change` reports it: `false` when
+    /// no such session is stored, it was seen at `at` or later already, or only the time it was
+    /// seen moved.
     ///
     /// # Errors
     ///
@@ -301,7 +303,7 @@ impl StoreThread {
         }
     }
 
-    /// Records when the user saw a session, and reports it when that changed it.
+    /// Records when the user saw a session, and reports it when that changed whether it is Unread.
     fn mark_seen(&mut self, key: &SessionKey, at: Timestamp) -> Result<bool, ()> {
         match self.store.mark_seen(key, at) {
             Ok(Some(state)) => {

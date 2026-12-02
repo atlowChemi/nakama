@@ -265,7 +265,8 @@ pub struct SessionSummary {
     /// Unread (PRD 03 FR-18b): the session is Idle and its agent posted a message since your
     /// last prompt that you have not seen. A presentation state layered on Idle, never set with
     /// another status, and never part of the menu bar badge. It clears when you open the session's
-    /// conversation or mark it read (`mark_session_read`), or send it a new prompt.
+    /// conversation or mark it read through `last_message_at` (`mark_session_read`), or send it a
+    /// new prompt.
     pub unread: bool,
     /// The earliest event's timestamp.
     pub first_event_at: Timestamp,
@@ -1174,17 +1175,33 @@ pub async fn get_session(
     reader.get(key).await
 }
 
-/// Marks a session read (PRD 03 FR-18b): you saw it now. Call it when the session's conversation
-/// opens, again whenever a message arrives while it stays open, and for Mark read. The session's
-/// new summary comes in the next `sessions_changed` when this changed it; nothing changes for an
+/// Marks a session read (PRD 03 FR-18b) through `through`: the `last_message_at` of the summary
+/// you showed. Call it when the session's conversation opens, again whenever a newer message is
+/// shown while it stays open, and for Mark read. A message newer than `through` (still arriving,
+/// or not shown yet) stays Unread. Nothing is marked when `through` is `null`: there was no
+/// message to read.
+///
+/// The session's new summary comes in the next `sessions_changed` when this changed whether it is
+/// Unread, never otherwise, so calling it on every change cannot loop. Nothing changes for an
 /// unknown session. Rejects with a `SessionsError` when sessions are unavailable or saving fails.
 #[tauri::command]
 #[specta::specta]
 pub async fn mark_session_read(
     seen: State<'_, SeenSessions>,
     key: SessionKey,
+    through: Option<Timestamp>,
 ) -> Result<(), SessionsError> {
-    seen.mark(key, Timestamp::now()).await
+    let Some(through) = through else {
+        return Ok(());
+    };
+    seen.mark(key, seen_through(through, Timestamp::now()))
+        .await
+}
+
+/// When a session counts as seen when you read it through the message at `through`, at `now`:
+/// never later than now, so a message dated ahead by its producer is not read early.
+fn seen_through(through: Timestamp, now: Timestamp) -> Timestamp {
+    through.min(now)
 }
 
 /// Where the commands record that you saw a session: the ingest server's store thread

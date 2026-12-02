@@ -66,13 +66,18 @@ fn seeing_a_session_is_saved_and_reported() {
         .expect("stored");
     assert!(unread.unread());
 
+    // Seen before the message came: still Unread, so nothing is reported.
+    assert!(!mark(&running.runtime, &writer, "s1", 1_500));
     assert!(mark(&running.runtime, &writer, "s1", 2_500));
     let reported = changes.recv_timeout(LIMIT).expect("reported");
     assert!(!reported.unread());
     assert_eq!(reported.seen_at(), Some(Timestamp::from_micros(2_500)));
 
-    // Nothing changes: seen at that time already, or no such session. Nothing is reported.
+    // Nothing visible changes: seen at that time already, read already (the later time is
+    // saved), or no such session. Nothing is reported, so marking read on every change cannot
+    // loop.
     assert!(!mark(&running.runtime, &writer, "s1", 2_500));
+    assert!(!mark(&running.runtime, &writer, "s1", 2_600));
     assert!(!mark(&running.runtime, &writer, "nope", 2_500));
 
     let (stats, _) = running.stop();
@@ -83,7 +88,8 @@ fn seeing_a_session_is_saved_and_reported() {
         .session(&key("s1"))
         .expect("read")
         .expect("stored");
-    assert_eq!(stored, reported);
+    assert_eq!(stored.seen_at(), Some(Timestamp::from_micros(2_600)));
+    assert!(!stored.unread());
 }
 
 #[test]

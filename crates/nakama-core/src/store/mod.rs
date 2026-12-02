@@ -32,7 +32,8 @@
 //! ([`crate::ignore`]). [`Store::append`] and [`Store::append_all`] use none ([`NoIntake`]); the
 //! ingest server passes its own to [`Store::append_all_with`]. The launch is not in the events, so
 //! a replay or rebuild carries each session's over from its stored row. So does when the user last
-//! saw each session ([`Store::mark_seen`], PRD 03 FR-18b).
+//! saw each session ([`Store::mark_seen`], PRD 03 FR-18b), and, for a session whose events were
+//! trimmed, when its agent last posted a message.
 //!
 //! Sessions started from another one are linked to it through the host app's session ids
 //! ([`links`]): the link is part of the same transaction as the event that completes it, and
@@ -412,6 +413,7 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
     let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
     let mut launches = intake::stored_launches(conn)?;
     let mut seen = seen::stored_seen(conn)?;
+    let mut messages = seen::stored_messages(conn)?;
     for state in &mut sessions {
         let key = (source_name(state.key().source), state.key().id.clone());
         if let Some(launch) = launches.remove(&key) {
@@ -419,6 +421,9 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
         }
         if let Some(at) = seen.remove(&key) {
             state.mark_seen(at);
+        }
+        if let Some(at) = messages.remove(&key) {
+            state.restore_last_message(at);
         }
     }
     sessions.sort_by(|a, b| {
