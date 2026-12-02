@@ -85,6 +85,15 @@
 //! is a reminder that joins it). A main-agent wait closes on a new prompt or turn end, a
 //! sub-agent's only on its own call's events or its stop. The rules are in `state/attention.rs`;
 //! [`SessionState::attention`] is the wait the session has waited on longest.
+//!
+//! # Unread (FR-18b, spec questions Q29 and Q52)
+//!
+//! An Idle session is Unread when its agent posted a message the user has not seen: the newest
+//! `turn.finished` that carried a message (a mark like the others) is newer than the user's last
+//! prompt, session start or end, and later than when the user last saw the session. When the user
+//! saw it is not an event: the store records it ([`SessionState::mark_seen`]) and keeps it with the
+//! session. Unread is derived, so it is never set while the session needs the user, works or has
+//! ended.
 
 mod order;
 mod state;

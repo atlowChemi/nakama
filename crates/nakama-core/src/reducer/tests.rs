@@ -12,6 +12,7 @@ use super::{SessionState, Status, reduce, replay};
 
 mod attention;
 mod desktop;
+mod unread;
 
 fn key() -> SessionKey {
     SessionKey {
@@ -960,6 +961,12 @@ struct Trace<'r> {
     events: Vec<SessionEvent>,
     /// The status the trace should end in, when it is clear from how it ends.
     expected: Option<Status>,
+    /// The tool whose hooks report the current process: a resume can come back under another
+    /// (FR-18a).
+    tool: ReportingTool,
+    /// When the agent last posted a message the user's prompt has not answered since: what
+    /// Unread is judged by when the trace ends Idle (FR-18b).
+    message: Option<u64>,
 }
 
 impl Trace<'_> {
@@ -975,10 +982,39 @@ impl Trace<'_> {
             0 => project.clone(),
             n => format!("{project}/sub-{n}"),
         };
+        match &body {
+            EventBody::SessionStarted(_) => {
+                self.tool = match self.rng.below(4) {
+                    0 => ReportingTool::ClaudeCodeBackgroundJob,
+                    1 => ReportingTool::OtherAgent {
+                        name: format!("agent-{}", self.process),
+                    },
+                    _ => ReportingTool::ClaudeCode,
+                };
+                self.message = None;
+            }
+            EventBody::SessionEnded(_) => self.message = None,
+            EventBody::TurnStarted(body) if !body.task_notification => self.message = None,
+            EventBody::TurnFinished(body) if body.last_message_preview.is_some() => {
+                self.message = Some(self.now);
+            }
+            _ => {}
+        }
         let mut event = at(self.now, body);
         event.project_dir = Some(project);
         event.cwd = Some(cwd);
+        event.tool = self.tool.clone();
         self.events.push(event);
+    }
+
+    /// The turn's end: with the agent's last message, or without one (an interrupted turn, or
+    /// another agent that reports none).
+    fn finish_turn(&mut self) {
+        if self.rng.below(4) == 0 {
+            self.push(EventBody::TurnFinished(TurnFinished::default()));
+        } else {
+            self.push(turn_finished());
+        }
     }
 
     fn new_call(&mut self) -> String {
@@ -1165,8 +1201,13 @@ impl Trace<'_> {
 
     fn turn(&mut self) {
         self.prompts += 1;
+        // Sometimes Claude Code's own turn reporting background work (Q48): it is not the
+        // user's prompt, so it leaves an unseen message unread (Q52).
+        // Only when no question waits: a question that ended the turn stays open through it.
+        let task_notification = self.expected != Some(Status::NeedsYou) && self.rng.below(6) == 0;
         self.push(EventBody::TurnStarted(TurnStarted {
             prompt_id: self.prompt_id(),
+            task_notification,
             ..TurnStarted::default()
         }));
         for _ in 0..self.rng.below(4) {
@@ -1202,7 +1243,7 @@ impl Trace<'_> {
         }
         match self.rng.below(10) {
             0..=4 => {
-                self.push(turn_finished());
+                self.finish_turn();
                 self.expected = Some(Status::Idle);
                 if self.rng.below(3) == 0 {
                     self.subagent();
@@ -1212,7 +1253,7 @@ impl Trace<'_> {
                 self.push(tool_started(Some("wrap")));
                 self.push(end_of_turn_question());
                 self.push(tool_finished(Some("wrap")));
-                self.push(turn_finished());
+                self.finish_turn();
                 self.expected = Some(Status::NeedsYou);
             }
             7 | 8 => {
@@ -1229,7 +1270,7 @@ impl Trace<'_> {
         }
     }
 
-    fn session(rng: &mut Rng) -> (Vec<SessionEvent>, Option<Status>) {
+    fn session(rng: &mut Rng) -> Traced {
         let mut trace = Trace {
             rng,
             now: 0,
@@ -1240,6 +1281,8 @@ impl Trace<'_> {
             process: 0,
             events: Vec::new(),
             expected: None,
+            tool: ReportingTool::ClaudeCode,
+            message: None,
         };
         if trace.rng.below(5) != 0 {
             trace.push(session_started());
@@ -1261,8 +1304,25 @@ impl Trace<'_> {
         if trace.open_subagent && trace.expected != Some(Status::Ended) {
             trace.expected = Some(Status::NeedsYou);
         }
-        (trace.events, trace.expected)
+        Traced {
+            events: trace.events,
+            expected: trace.expected,
+            tool: trace.tool,
+            message: trace.message,
+        }
     }
+}
+
+/// A trace, with what it should end in.
+struct Traced {
+    events: Vec<SessionEvent>,
+    /// The status, when it is clear from how the trace ends.
+    expected: Option<Status>,
+    /// The tool whose hooks report the newest process.
+    tool: ReportingTool,
+    /// When the agent's newest message came, unless the user's prompt (or a session start or
+    /// end) came after it.
+    message: Option<u64>,
 }
 
 /// Everything about a session that must not depend on the order its events arrive in: all of
@@ -1277,7 +1337,21 @@ fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
         state.facts().current_plan(),
         state.first_event_at(),
         state.last_event_at(),
+        state.unread(),
+        state.last_message_at(),
     )
+}
+
+/// Whether the session reads Unread once the user saw it at each of these times, with when its
+/// newest message came: what must not depend on the arrival order (FR-18b).
+fn unread_timeline(state: &SessionState, seen: &[u64]) -> Vec<(bool, Option<Timestamp>)> {
+    seen.iter()
+        .map(|&micros| {
+            let mut state = state.clone();
+            state.mark_seen(Timestamp::from_micros(micros));
+            (state.unread(), state.last_message_at())
+        })
+        .collect()
 }
 
 /// The state as the store keeps it, without [`SessionState::status_since`], which depends on the
@@ -1302,11 +1376,34 @@ fn delivery_order_does_not_change_the_state() {
     let mut failures = Vec::new();
     let mut first = String::new();
     for case in 0..3_000 {
-        let (events, expected) = Trace::session(&mut rng);
+        let Traced {
+            events,
+            expected,
+            tool,
+            message,
+        } = Trace::session(&mut rng);
         let in_order = run(&events);
         if let Some(expected) = expected {
             assert_eq!(in_order.status(), expected, "case {case}: {events:#?}");
         }
+        // FR-18a: the newest process's tool. FR-18b: Unread exactly when Idle with a message
+        // since the user's last prompt, until the user sees it.
+        assert_eq!(in_order.facts().tool.get(), Some(&tool), "case {case}");
+        assert_eq!(
+            in_order.unread(),
+            in_order.status() == Status::Idle && message.is_some(),
+            "case {case}: {events:#?}"
+        );
+        if let Some(message) = message {
+            assert!(
+                !unread_timeline(&in_order, &[message])[0].0,
+                "case {case}: seen when the message came"
+            );
+        }
+        let last = events.last().map_or(0, |event| {
+            usize::try_from(event.timestamp.as_micros()).expect("small")
+        });
+        let seen: Vec<u64> = (0..4).map(|_| rng.below(last + 2) as u64).collect();
 
         let mut delivery = events.clone();
         for _ in 0..rng.below(4) {
@@ -1319,6 +1416,7 @@ fn delivery_order_does_not_change_the_state() {
         let shuffled = run(&delivery);
         if observable(&shuffled) != observable(&in_order)
             || stored_form(&shuffled) != stored_form(&in_order)
+            || unread_timeline(&shuffled, &seen) != unread_timeline(&in_order, &seen)
         {
             if failures.is_empty() {
                 first = format!(

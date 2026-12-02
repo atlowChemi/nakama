@@ -483,6 +483,23 @@ All answered.
   preview; such a turn, and its calls, leave a question that ended the previous turn open.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
+### Q52 · Which turns clear Unread
+
+- **Spec:** Unread "clears when you send the session a new prompt (from anywhere, through
+  `UserPromptSubmit`)" (PRD 03, FR-18b). The plan's ING-8 says "clear on the next
+  `turn.started`".
+- **Issue:** Not every `turn.started` is your prompt. When background work finishes after a turn
+  ended, Claude Code starts a turn of its own, whose `UserPromptSubmit` prompt is a
+  `<task-notification>` block (Q48). If that turn clears Unread and then ends without a message of
+  its own (or fails), the reply you never saw stops showing as Unread, though you did nothing.
+- **Proposal:** Only your prompt clears it: a `turn.started` that is not a `<task-notification>`
+  turn, or a session start (a resume) or end. A `<task-notification>` turn shows Working while it
+  runs, as any turn does, so the session is not Unread meanwhile; when it ends with a message, that
+  newer message is Unread; when it ends without one, or fails, the earlier unseen message is Unread
+  again. A turn counts as "finished with a message" only when `turn.finished` carries a non-blank
+  last message. Built this way in ING-8.
+- **Affects:** ING-8, HOM-5.
+
 ### Q50 · Are an ignored session's events stored?
 
 - **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from

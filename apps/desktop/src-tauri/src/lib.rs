@@ -25,6 +25,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::app_info::<tauri::Wry>,
             sessions::list_sessions,
             sessions::get_session,
+            sessions::mark_session_read,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
             installer::installer_status,
@@ -154,9 +155,11 @@ pub fn run() {
                 );
                 tray::count_from(app.handle(), reader.clone());
                 app.manage(reader);
+                app.manage(sessions::SeenSessions::new(server.seen_writer()));
                 app.manage(ingest::start(server, on_change, on_removed));
             } else {
                 app.manage(sessions::SessionReader::unavailable());
+                app.manage(sessions::SeenSessions::unavailable());
             }
             // The window is created hidden; a login launch leaves it so (Q42).
             window::at_launch(app.handle());

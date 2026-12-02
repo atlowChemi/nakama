@@ -483,6 +483,10 @@ struct Marks {
     /// The newest event other than `session.ended`.
     #[serde(default)]
     alive: Option<OrderKey>,
+    /// The newest `turn.finished` that carried the agent's last message: when the agent last
+    /// posted one (PRD 03 FR-18b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<OrderKey>,
 }
 
 impl Marks {
@@ -522,6 +526,18 @@ impl Marks {
 
     fn running(&self) -> bool {
         self.activity > self.turn_end()
+    }
+
+    /// The agent's newest message, unless the user started a turn, or the session started or
+    /// ended, since (FR-18b). A turn Claude Code started itself to report background work
+    /// (`<task-notification>`, Q48) is not the user's prompt, so neither it nor its failure
+    /// clears it (Q52).
+    fn message_since_prompt(&self) -> Option<OrderKey> {
+        let answered = self
+            .session_started
+            .max(self.session_ended)
+            .max(self.user_turn_started);
+        self.message.filter(|&message| Some(message) > answered)
     }
 
     fn call(&self, id: Option<&str>) -> Option<&Call> {
@@ -590,9 +606,12 @@ impl Marks {
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
-            EventBody::TurnFinished(_) => {
+            EventBody::TurnFinished(body) => {
                 self.turn_edge(TurnEdge::End, at);
                 bump(&mut self.turn_finished, at);
+                if non_blank(body.last_message_preview.as_ref()).is_some() {
+                    bump(&mut self.message, at);
+                }
             }
             EventBody::TurnFailed(body) => {
                 self.turn_edge(TurnEdge::End, at);
@@ -825,6 +844,11 @@ pub struct SessionState {
     /// store rebuilds it from its events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch: Option<Launch>,
+    /// When the user last saw the session (PRD 03 FR-18b): opened its conversation in Nakama or
+    /// marked it read ([`SessionState::mark_seen`]). Not set by events: kept with the stored
+    /// session, and carried over when the store rebuilds it from its events, like the launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<Timestamp>,
 }
 
 /// The launching app of a session's process (PRD 03 FR-17), as the store resolved it when it first
@@ -889,6 +913,45 @@ impl SessionState {
         } else {
             self.marks.error()
         }
+    }
+
+    /// When the agent last posted a message: the newest `turn.finished` that carried one,
+    /// whatever happened since.
+    #[must_use]
+    pub fn last_message_at(&self) -> Option<Timestamp> {
+        self.marks.message.map(OrderKey::timestamp)
+    }
+
+    /// When the user last saw the session ([`SessionState::mark_seen`]); `None` if never.
+    #[must_use]
+    pub const fn seen_at(&self) -> Option<Timestamp> {
+        self.seen
+    }
+
+    /// Whether the session is Unread (PRD 03 FR-18b, spec question Q29): it is Idle, and its
+    /// newest turn finished with a message after the user last saw it, with no prompt from the
+    /// user (or session start or end) since. A presentation state layered on Idle: never set while
+    /// the session needs the user, works or has ended, and never part of the menu bar badge.
+    ///
+    /// The message is judged by the newest `turn.finished` that carried one, so it does not
+    /// depend on the order events arrive in; when the user saw it is not an event.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.status == Status::Idle
+            && self
+                .marks
+                .message_since_prompt()
+                .is_some_and(|message| self.seen.is_none_or(|seen| message.timestamp() > seen))
+    }
+
+    /// Records that the user saw the session at `at`: opened its conversation in Nakama or marked
+    /// it read. Only ever moves forward. Whether it changed the state.
+    pub fn mark_seen(&mut self, at: Timestamp) -> bool {
+        if self.seen.is_some_and(|seen| seen >= at) {
+            return false;
+        }
+        self.seen = Some(at);
+        true
     }
 
     /// The newest tool call, while it runs.
@@ -1142,6 +1205,13 @@ impl SessionState {
                 );
         }
         let mut marks = Marks::default();
+        // The session's newest event is a turn end that left the agent's message: the base keeps
+        // no key for the message itself, but this is when it came.
+        if base.last_event_kind == EventKind::TurnFinished
+            && non_blank(base.last_message_preview.as_ref()).is_some()
+        {
+            marks.message = Some(OrderKey::new(base.last_event_at, EventKind::TurnFinished));
+        }
         if let Some(ended_at) = base.ended_at {
             let ended = OrderKey::new(ended_at, EventKind::SessionEnded);
             marks.session_ended = Some(ended);
@@ -1161,6 +1231,7 @@ impl SessionState {
             facts,
             marks,
             launch: None,
+            seen: None,
         }
     }
 
@@ -1176,6 +1247,7 @@ impl SessionState {
             facts: SessionFacts::default(),
             marks: Marks::default(),
             launch: None,
+            seen: None,
         }
     }
 

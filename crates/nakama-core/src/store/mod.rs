@@ -31,7 +31,8 @@
 //! the ignore list, whose sessions' events are dropped before they are stored
 //! ([`crate::ignore`]). [`Store::append`] and [`Store::append_all`] use none ([`NoIntake`]); the
 //! ingest server passes its own to [`Store::append_all_with`]. The launch is not in the events, so
-//! a replay or rebuild carries each session's over from its stored row.
+//! a replay or rebuild carries each session's over from its stored row. So does when the user last
+//! saw each session ([`Store::mark_seen`], PRD 03 FR-18b).
 //!
 //! Sessions started from another one are linked to it through the host app's session ids
 //! ([`links`]): the link is part of the same transaction as the event that completes it, and
@@ -46,6 +47,7 @@ mod intake;
 mod links;
 mod migrations;
 mod prune;
+mod seen;
 
 #[cfg(test)]
 mod tests;
@@ -97,7 +99,9 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 7: attention as a set of open waits, tied to their calls (HKH-3): the kept requests, each
 ///   call's sub-agent and signature, sub-agents' marks and MCP dialogs.
 /// - 8: the `plan_changes` fact (HKH-4).
-pub const STATE_FORMAT: i64 = 8;
+/// - 9: when the agent last posted a message and when the user last saw the session (ING-8,
+///   PRD 03 FR-18b). A rebuild from an older format counts every session as seen then.
+pub const STATE_FORMAT: i64 = 9;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -217,8 +221,13 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if state_format(&tx)? != Some(STATE_FORMAT) {
-            rebuild_in(&tx, now)?;
+        let format = state_format(&tx)?;
+        if format != Some(STATE_FORMAT) {
+            // Written before Nakama recorded when the user saw a session: all count as seen now.
+            let seen = format
+                .is_none_or(|format| format < seen::SEEN_SINCE_FORMAT)
+                .then_some(now);
+            rebuild_in(&tx, now, seen)?;
         }
         tx.commit()?;
         Ok(())
@@ -348,7 +357,7 @@ impl Store {
     pub fn rebuild(&mut self) -> Result<(), StoreError> {
         let now = self.now();
         let tx = self.write()?;
-        rebuild_in(&tx, now)?;
+        rebuild_in(&tx, now, None)?;
         tx.commit()?;
         Ok(())
     }
@@ -402,10 +411,14 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
     }
     let mut sessions: Vec<_> = std::mem::take(&mut index.sessions).into_values().collect();
     let mut launches = intake::stored_launches(conn)?;
+    let mut seen = seen::stored_seen(conn)?;
     for state in &mut sessions {
         let key = (source_name(state.key().source), state.key().id.clone());
         if let Some(launch) = launches.remove(&key) {
             state.set_launch(Some(launch));
+        }
+        if let Some(at) = seen.remove(&key) {
+            state.mark_seen(at);
         }
     }
     sessions.sort_by(|a, b| {
@@ -423,12 +436,22 @@ fn replay_in(conn: &Connection) -> Result<Replayed, StoreError> {
 
 /// Rewrites `sessions` from the events and records the current [`STATE_FORMAT`]. A session still
 /// Ended keeps when its end was stored; one ended before that was recorded counts from `now`.
-fn rebuild_in(tx: &Transaction<'_>, now: Timestamp) -> Result<(), StoreError> {
+/// With `seen`, every session counts as seen by the user then, unless it was seen later.
+fn rebuild_in(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    seen: Option<Timestamp>,
+) -> Result<(), StoreError> {
     let Replayed {
-        sessions,
+        mut sessions,
         index,
         trimmed,
     } = replay_in(tx)?;
+    if let Some(seen) = seen {
+        for state in &mut sessions {
+            state.mark_seen(seen);
+        }
+    }
     let seen: Vec<(String, String, i64)> = {
         let mut statement = tx.prepare(
             "SELECT source, session_id, ended_seen_us FROM sessions

@@ -1,7 +1,7 @@
 //! The store thread: the one owner of the [`Store`], applying batches in arrival order, the
-//! retention writes that must be ordered with them ([`crate::retention::Writer`]), and liveness:
-//! it follows each session's process as it commits, and ends the sessions of processes that exit
-//! ([`crate::liveness`]).
+//! retention writes that must be ordered with them ([`crate::retention::Writer`]), when the user
+//! saw a session ([`SeenWriter`]), and liveness: it follows each session's process as it commits,
+//! and ends the sessions of processes that exit ([`crate::liveness`]).
 
 use std::any::Any;
 use std::io;
@@ -65,6 +65,92 @@ enum Job {
         pids: Vec<u32>,
         done: oneshot::Sender<()>,
     },
+    /// The user saw a session ([`Store::mark_seen`]); reports whether that changed it.
+    MarkSeen {
+        key: SessionKey,
+        at: Timestamp,
+        done: oneshot::Sender<Result<bool, ()>>,
+    },
+}
+
+/// The store thread's queue, made before the thread starts, so a [`SeenWriter`] can be handed out
+/// while the server is only bound.
+#[derive(Debug)]
+pub(super) struct Queue {
+    sender: mpsc::Sender<Job>,
+    jobs: mpsc::Receiver<Job>,
+}
+
+impl Queue {
+    pub(super) fn new() -> Self {
+        let (sender, jobs) = mpsc::channel::<Job>(QUEUE_BATCHES);
+        Self { sender, jobs }
+    }
+
+    pub(super) fn seen_writer(&self) -> SeenWriter {
+        SeenWriter {
+            queue: self.sender.downgrade(),
+        }
+    }
+}
+
+/// Records when the user saw a session (PRD 03 FR-18b: opened its conversation in Nakama, or
+/// marked it read), through the store thread, in order with the batches. A changed session is
+/// reported through `on_change` like any other change.
+///
+/// It does not keep the store thread alive: once the server has shut down, every call fails with
+/// [`MarkSeenError::Closed`]. Calls made while the server is bound but not yet running wait for
+/// it to start.
+#[derive(Debug, Clone)]
+pub struct SeenWriter {
+    queue: mpsc::WeakSender<Job>,
+}
+
+/// Why [`SeenWriter::mark_seen`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkSeenError {
+    /// The store failed to save it. The store thread has logged why.
+    Store,
+    /// The server has stopped, or never started.
+    Closed,
+}
+
+impl std::fmt::Display for MarkSeenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store => f.write_str("the store could not save it"),
+            Self::Closed => f.write_str("the ingest server is not running"),
+        }
+    }
+}
+
+impl std::error::Error for MarkSeenError {}
+
+impl SeenWriter {
+    /// Records that the user saw session `key` at `at`, and waits until it is saved. Whether it
+    /// changed the session: `false` when no such session is stored, or it was seen at `at` or
+    /// later already.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkSeenError::Closed`] once the server has stopped; [`MarkSeenError::Store`] when the
+    /// store failed to save it.
+    pub async fn mark_seen(&self, key: SessionKey, at: Timestamp) -> Result<bool, MarkSeenError> {
+        let (done, saved) = oneshot::channel();
+        // The strong handle lives only while the job is queued, so it never holds the store
+        // thread open at shutdown.
+        let queue = self.queue.upgrade().ok_or(MarkSeenError::Closed)?;
+        queue
+            .send(Job::MarkSeen { key, at, done })
+            .await
+            .map_err(|_| MarkSeenError::Closed)?;
+        drop(queue);
+        match saved.await {
+            Ok(Ok(changed)) => Ok(changed),
+            Ok(Err(())) => Err(MarkSeenError::Store),
+            Err(_) => Err(MarkSeenError::Closed),
+        }
+    }
 }
 
 /// The running store thread.
@@ -98,8 +184,12 @@ pub(super) fn spawn(
     callbacks: Callbacks,
     counters: Arc<Counters>,
     tracker: Option<Tracker>,
+    queue: Queue,
 ) -> io::Result<Writer> {
-    let (queue, mut jobs) = mpsc::channel::<Job>(QUEUE_BATCHES);
+    let Queue {
+        sender: queue,
+        mut jobs,
+    } = queue;
     let mut thread = StoreThread {
         store,
         intake,
@@ -163,6 +253,9 @@ impl StoreThread {
                     self.exited(&pids);
                     let _ = done.send(());
                 }
+                Job::MarkSeen { key, at, done } => {
+                    let _ = done.send(self.mark_seen(&key, at));
+                }
             }
         }
     }
@@ -203,6 +296,22 @@ impl StoreThread {
                     events = events.len(),
                     "storing a batch failed: its events are lost"
                 );
+                Err(())
+            }
+        }
+    }
+
+    /// Records when the user saw a session, and reports it when that changed it.
+    fn mark_seen(&mut self, key: &SessionKey, at: Timestamp) -> Result<bool, ()> {
+        match self.store.mark_seen(key, at) {
+            Ok(Some(state)) => {
+                let on_change = &mut self.callbacks.on_change;
+                notify(|| on_change(vec![state]), 1, &self.counters);
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(error) => {
+                tracing::error!(%error, "recording when a session was seen failed");
                 Err(())
             }
         }

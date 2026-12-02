@@ -63,6 +63,10 @@
 //! anyway, it logs that at once, and each batch that arrives later is counted
 //! ([`IngestStats::batches_lost`]) and logged.
 //!
+//! The UI records when the user saw a session (PRD 03 FR-18b) through the same queue
+//! ([`SeenWriter`]), in order with the batches; a session that changes is reported through
+//! `on_change` too.
+//!
 //! # Retention
 //!
 //! When [`IngestConfig::retention`] is set, [`IngestServer::run`] also starts the retention thread
@@ -121,6 +125,7 @@ use crate::store::{self, Intake, NoIntake, Store, StoreError};
 
 pub use live::LiveIntake;
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
+pub use writer::{MarkSeenError, SeenWriter};
 
 /// How long [`IngestServer::run`] waits, by default, for open connections to finish after it is
 /// told to shut down.
@@ -233,6 +238,7 @@ impl IngestServer {
                 on_removed: None,
                 ignore: None,
                 liveness: config.liveness.clone(),
+                queue: writer::Queue::new(),
             }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
@@ -241,6 +247,14 @@ impl IngestServer {
             activity: Activity::default(),
             socket,
         })
+    }
+
+    /// Records when the user saw a session (PRD 03 FR-18b) through the store thread, for the UI's
+    /// commands. Usable before [`IngestServer::run`] (calls wait for it to start) and failing
+    /// once the server has stopped.
+    #[must_use]
+    pub fn seen_writer(&self) -> SeenWriter {
+        self.retention.queue.seen_writer()
     }
 
     /// When this server last received a valid batch, shared with the caller: the installer's
@@ -410,8 +424,9 @@ impl IngestServer {
     }
 }
 
-/// What the server needs to run retention and liveness: where the database is, the rules (`None`
-/// keeps everything, or watches nothing), the clock, and the removal callback.
+/// What the server needs to start the store thread and run retention and liveness: the thread's
+/// queue, where the database is, the rules (`None` keeps everything, or watches nothing), the
+/// clock, and the removal callback.
 struct Retention {
     database_path: PathBuf,
     config: Option<RetentionConfig>,
@@ -421,6 +436,9 @@ struct Retention {
     ignore: Option<Arc<Ignore>>,
     /// Liveness ([`IngestConfig::liveness`]).
     liveness: Option<LivenessConfig>,
+    /// The store thread's queue, made at bind so [`IngestServer::seen_writer`] works before
+    /// `run`.
+    queue: writer::Queue,
 }
 
 impl Retention {
@@ -445,6 +463,7 @@ impl Retention {
             on_removed,
             ignore,
             liveness,
+            queue,
         } = self;
         let callbacks = writer::Callbacks {
             on_change,
@@ -464,7 +483,14 @@ impl Retention {
                 (None, None, None)
             }
         };
-        let writer = writer::spawn(store, intake, callbacks, Arc::clone(counters), tracker)?;
+        let writer = writer::spawn(
+            store,
+            intake,
+            callbacks,
+            Arc::clone(counters),
+            tracker,
+            queue,
+        )?;
         let liveness = match waiter {
             Some(waiter) => Some(liveness::spawn(waiter, writer.handle())?),
             None => None,
