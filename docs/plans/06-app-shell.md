@@ -105,7 +105,13 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
     that opens System Settings › Notifications. The request comes when Q43 decides.
   - **Bundle only.** Without an `.app` bundle the notification center aborts the process, so it is
     skipped there.
-- **Touches:** `apps/desktop/src-tauri/src/notify*`
+  - **Built (SHL-4).** The rules follow Q55 and Q56's proposals: one notification per wait
+    (session, agent, start), none for waits older than the app or started while the window has
+    focus, and a closed wait's notification is withdrawn. Until onboarding (M5) asks (Q43),
+    Settings › Notifications shows the permission with Turn on notifications and Open System
+    Settings. The Allow once and Deny actions come with replies (PRD 09); until then a
+    notification has only the click.
+- **Touches:** `apps/desktop/src-tauri/src/notify*`, `apps/desktop/src/screens/settings/notifications*`
 - **Tests:** Unit test: one notification per attention id across repeated events; none for Idle or
   ignored sessions.
 - **Done when:** PRD 06 AC-4 passes.
@@ -158,7 +164,8 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
     reports (`popover_resize`), and hides it on blur once focused; the click on the icon that took
     its focus does not reopen it. Its corners are rounded through `AppKit` (`macos.rs`), not the
     private API. Opening a session or Connect goes through `destination.rs`: the window opens and
-    its page takes the destination (`take_destination`), on the event or as it starts. Rows reuse
+    its page takes the destination (`take_destination`), on the event or as it starts. A
+    notification click (SHL-4) opens its session the same way. Rows reuse
     HOM-3's `needOf`; generic parts are in `@nakama/ui` (`AttentionRow`, `PopoverPanel`, `Tag`,
     `CodeLine`, `useRovingFocus`, `useFitsOneLine`). The header counts sessions like the menu bar
     (Q57); a question without options has only Open (Q58).

@@ -186,14 +186,21 @@ pub fn on_close(label: &str, full_screen: bool) -> Close {
 pub const FULL_SCREEN_EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Hides the main window instead of closing it: Nakama keeps running in the menu bar (PRD 06
-/// FR-1). Tauri's window event handler.
+/// FR-1), and tells notifications whether it has focus. Tauri's window event handler.
 pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     // The popover's own rules: hide on blur, and closing hides it.
     if crate::popover::on_window_event(window, event) {
         return;
     }
-    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        close_requested(window, || api.prevent_close());
+    match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            close_requested(window, || api.prevent_close());
+        }
+        // Notifications stay quiet while the window has focus (SHL-4).
+        tauri::WindowEvent::Focused(focused) if window.label() == MAIN => {
+            crate::notify::focus_changed(window.app_handle(), *focused);
+        }
+        _ => {}
     }
 }
 

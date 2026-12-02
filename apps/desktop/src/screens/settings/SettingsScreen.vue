@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppearanceSetting from './AppearanceSetting.vue';
+import NotificationsSetting from './NotificationsSetting.vue';
 </script>
 
 <template>
@@ -10,9 +11,12 @@ import AppearanceSetting from './AppearanceSetting.vue';
     <section class="settings-card" aria-label="Appearance">
       <AppearanceSetting />
     </section>
+    <section class="settings-card" aria-labelledby="notifications-heading">
+      <NotificationsSetting />
+    </section>
     <p class="settings-later">
-      Integrations, notifications and starting at login come to Settings in a later version. Until
-      then, connect or disconnect Claude Code from the Nakama menu.
+      Integrations and starting at login come to Settings in a later version. Until then, connect or
+      disconnect Claude Code from the Nakama menu.
     </p>
   </div>
 </template>

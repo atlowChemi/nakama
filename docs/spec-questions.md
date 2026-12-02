@@ -368,7 +368,12 @@ All answered.
   3. No request; onboarding only explains and links to System Settings › Notifications.
 - **Proposal:** Option 1. The request costs nothing when the dialog does not appear, and the
   fallback covers that case; Settings shows the same fallback while notifications are off (FR-8).
-- **Blocks:** SHL-4.
+- **Until onboarding (M5):** SHL-4 does not ask on its own. Settings › Notifications shows the
+  status, with a Turn on notifications button that requests permission while it is not
+  determined, and an Open System Settings button when it is off or the request did not turn it
+  on. Notifications stay off until the user presses one of them. Onboarding takes over the request
+  when it is built.
+- **Blocks:** onboarding (M5); SHL-4 built the interim above.
 
 ### Q44 · Desktop's title comes in `session_title`, not the environment
 
@@ -1077,3 +1082,56 @@ All answered.
   prompt waiting at launch, or arriving before the app's first check, is answered once it turns on.
 - **Answer (2026-12-02):** accepted as proposed.
 - **Affects:** HKH-9, SHL-4, Q7.
+
+### Q55 · What a notification says
+
+- **Spec:** "A native notification fires once when a session enters Needs you, naming the session
+  and the ask" (PRD 06, FR-6). Nothing says what "naming the session" means for a session without a
+  title, or how the ask is worded.
+- **Issue:** Most terminal sessions have no title, and Home names those by their latest prompt,
+  whose text an app may have padded with blocks that are not the user's (Home strips them).
+  macOS shows a title, a subtitle and about four lines of body.
+- **Options:**
+  1. Title: the session's title, else its project folder's name, else "Untitled session" (as
+     Home). Subtitle: the project folder's name, under a title of the session's own. Body: the ask,
+     on one line: "Permission for Bash: cargo test", "Permission for Bash", the agent's own
+     permission message, else "Asks for permission"; a question's text ("Asked a question" when it
+     is blank); an MCP form as "server: question"; a sub-agent's prefixed "Sub-agent · ". Cut at 80
+     characters for the title and 240 for the body. The default sound.
+  2. As 1, with the latest prompt as the title of an untitled session, as Home shows it.
+  3. A fixed title ("Needs you") with the session and the ask in the body.
+- **Proposal:** Option 1. A folder name reads well in a banner and leaks nothing of the prompt
+  onto the lock screen; the sound can be turned off per app in System Settings. The body (a
+  command or a question's text) shows on the lock screen only as macOS's Show previews setting
+  allows, which is When Unlocked by default.
+- **Affects:** SHL-4 (built as option 1).
+- **Answer (2026-12-02):** Accepted as proposed.
+
+### Q56 · When a notification fires, stays quiet and goes away
+
+- **Spec:** "It does not fire again for the same attention, and never for Idle" (FR-6);
+  "Entering Needs you produces exactly one notification per attention" (AC-4).
+- **Issue:** Several cases are not covered:
+  - Nakama starts while sessions already wait (after a restart, at login).
+  - A wait starts while Nakama's window is in front.
+  - A wait closes while its notification is still in Notification Center.
+  - Claude Code reminds of a permission prompt after a minute (`Notification`
+    `permission_prompt`).
+  - A session waits on its main agent and a sub-agent at once.
+- **Options for each:**
+  - Startup: (a) announce every open wait; (b) announce only waits that started after Nakama did.
+  - Window in front: (a) post as usual; (b) post to Notification Center without a banner;
+    (c) post nothing, and never post that wait later.
+  - Closed wait: (a) leave it; (b) withdraw it.
+- **Proposal:**
+  - Startup (b): the menu bar count shows the older waits, and a restart would otherwise announce
+    each wait a second time.
+  - Window in front (c): the window already shows the wait.
+  - Closed wait (b): Notification Center then holds only waits that are still open. At launch,
+    notifications left from an earlier run whose wait is closed are withdrawn too.
+  - A reminder is no new wait: the reducer joins it to the wait it reminds of (HKH-3), so it
+    posts nothing.
+  - The main agent and a sub-agent each get one notification: each is one attention.
+  - A notification is never repeated while its wait stays open: no timed reminders.
+- **Affects:** SHL-4 (built as proposed).
+- **Answer (2026-12-02):** Accepted as proposed.

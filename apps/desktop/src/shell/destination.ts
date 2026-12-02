@@ -1,13 +1,13 @@
 import type { Router } from 'vue-router';
 
 import { commands, events } from '../bindings';
-import { listenInScope } from '../installer/connection';
+import { listenInScopeReady } from '../installer/connection';
 import type { Navigation } from '../navigation';
 import { ROUTES } from './router';
 
 /**
- * Opens the screen the menu bar popover asked for (PRD 06 FR-11): a session's conversation, or
- * Connect. The backend opens the window and keeps the destination until this page takes it: when
+ * Opens the screen a notification click (PRD 06 FR-7) or the menu bar popover asked for (FR-11): a
+ * session's conversation, or Connect. The backend opens the window and keeps the destination until this page takes it: when
  * it says one is waiting, and once as the page starts (after the listener is in place), so a
  * destination set while the page loaded is not lost. Each is handed out once.
  */
@@ -30,12 +30,5 @@ export function useDestinations(router: Router, navigation: Pick<Navigation, 'op
   }
 
   // Listening first: a destination kept between the first look and the listener would be lost.
-  listenInScope(() =>
-    events.destinationRequested
-      .listen(() => void take())
-      .then((stop) => {
-        void take();
-        return stop;
-      }),
-  );
+  void listenInScopeReady(() => events.destinationRequested.listen(() => void take())).then(take);
 }

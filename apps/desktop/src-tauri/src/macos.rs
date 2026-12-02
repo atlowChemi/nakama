@@ -1,9 +1,10 @@
 //! The macOS calls Tauri does not wrap: where the app runs from, the Apple event that launched it,
 //! the end of a full screen exit, the login item (`SMAppService`), and the popover's corners, the
 //! Control key and the app that was in front of it. The workspace denies `unsafe_code`; this module
-//! is the one place that allows it, because the `ServiceManagement` and notification observer
-//! bindings and `AppKit` messages are `unsafe`. Keep it small: the decisions live in
-//! [`crate::login_item`], [`crate::window`] and [`crate::popover`], which test them without macOS.
+//! and the notification center ([`crate::notify`]'s `center.rs`) are the only places that allow
+//! it, because the `ServiceManagement`, notification observer and `UserNotifications` bindings and
+//! `AppKit` messages are `unsafe`. Keep it small: the decisions live in [`crate::login_item`],
+//! [`crate::window`] and [`crate::popover`], which test them without macOS.
 
 #![allow(unsafe_code)]
 
@@ -32,6 +33,13 @@ pub fn in_app_bundle() -> bool {
     crate::login_item::is_app_bundle(std::path::Path::new(
         &NSBundle::mainBundle().bundlePath().to_string(),
     ))
+}
+
+/// Whether the main bundle has a bundle identifier, which `UNUserNotificationCenter` needs besides
+/// an `.app` bundle: without one it raises the same exception as outside a bundle.
+#[must_use]
+pub fn has_bundle_identifier() -> bool {
+    NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
 /// The Apple event being handled, read while the app finishes launching: the launch's `oapp`
@@ -133,7 +141,8 @@ impl Service for MainAppService {
     }
 }
 
-fn describe(error: &NSError) -> String {
+/// An `NSError` in words: its description, domain and code.
+pub fn describe(error: &NSError) -> String {
     format!(
         "{} ({} {})",
         error.localizedDescription(),
