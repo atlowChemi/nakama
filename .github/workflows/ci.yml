@@ -32,11 +32,10 @@ jobs:
           sed -i '/^cargo:$/{n;s/^  enabled: true$/  enabled: false/}' pnpm-workspace.yaml
           grep -A1 '^cargo:$' pnpm-workspace.yaml | grep -qx '  enabled: false'
 
-      # Installs pnpm (version from `packageManager`) and Node.js, then runs a frozen `pnpm install`.
-      # Only `main` saves the store's cache.
+      # Installs pnpm (version from `packageManager`) and Node.js (from `devEngines.runtime`), then
+      # runs a frozen `pnpm install`. Only `main` saves the store's cache.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -87,12 +86,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Installs pnpm (version from `packageManager`) and Node.js, then runs a frozen `pnpm install`,
-      # which also installs the crates and the Rust toolchain pinned in rust-toolchain.toml (FND-P1).
+      # Installs pnpm (version from `packageManager`) and Node.js (from `devEngines.runtime`), then
+      # runs a frozen `pnpm install`, which also installs the crates and the Rust toolchain pinned in
+      # rust-toolchain.toml (FND-P1).
       # The store holds all three, so its cache key covers all three lockfiles; only `main` saves it.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -216,7 +215,6 @@ jobs:
       # as that store also holds the crates and the toolchain). Same inputs, so the same key.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: false
