@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useId } from 'vue';
+
 import StatusDot from '../status/StatusDot.vue';
 import Tooltip from '../tooltip/Tooltip.vue';
 
@@ -28,6 +30,9 @@ const emit = defineEmits<{
   open: [event: MouseEvent];
 }>();
 
+/** The title names the row, so a row that takes focus is read by its title. */
+const titleId = useId();
+
 /** A click anywhere on the row but its own buttons and links opens it. */
 function onClick(event: MouseEvent): void {
   if (event.target instanceof Element && event.target.closest('a, button')) return;
@@ -40,7 +45,7 @@ function onClick(event: MouseEvent): void {
        from (`time`, `meta`), the title, the ask (default slot), its answers (`actions`) and Open.
        Compact, for a narrow list such as the menu bar popover; AttentionCard is the card. Other
        attributes (data-test, tabindex) go to the row itself. -->
-  <article class="attention-row" @click="onClick">
+  <article class="attention-row" :aria-labelledby="titleId" @click="onClick">
     <div class="attention-row-head">
       <span class="attention-row-kind" data-test="attention-row-kind">
         <StatusDot status="needs_you" decorative />{{ kind
@@ -53,7 +58,7 @@ function onClick(event: MouseEvent): void {
         ><slot name="meta"
       /></span>
     </div>
-    <component :is="`h${level}`" class="attention-row-title">
+    <component :is="`h${level}`" :id="titleId" class="attention-row-title">
       <Tooltip v-slot="tip" :text="title" mode="redundant" only-when-truncated on-focus-within>
         <a
           :href

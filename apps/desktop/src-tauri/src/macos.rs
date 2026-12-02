@@ -175,8 +175,18 @@ pub fn round_corners(_main_thread: MainThreadMarker, ns_window: *mut c_void) -> 
     true
 }
 
+/// Where the pointer is now, in `AppKit`'s coordinates: points from the bottom left of the main
+/// display (`NSEvent.mouseLocation`). On a click on the menu bar item, it is on the item.
+#[must_use]
+pub fn mouse_location() -> (f64, f64) {
+    // SAFETY: a class property returning a plain `NSPoint`; it may be read from any thread.
+    let point: objc2_foundation::NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+    (point.x, point.y)
+}
+
 /// Whether the Control key is held now (`NSEvent.modifierFlags`): a Control-click on the menu bar
-/// item shows its menu, as a right click does.
+/// item shows its menu, as a right click does. Read when the click is handled, a moment after it
+/// happened: Tauri's click event does not carry the click's own modifier flags.
 #[must_use]
 pub fn control_key_down() -> bool {
     /// `NSEventModifierFlagControl`.
@@ -206,6 +216,16 @@ pub fn remember_front_app(_main_thread: MainThreadMarker) {
         })
     };
     FRONT_APP.with_borrow_mut(|front| *front = other);
+}
+
+/// Whether Nakama is the active app (`NSApp.isActive`).
+#[must_use]
+pub fn nakama_is_active(_main_thread: MainThreadMarker) -> bool {
+    // SAFETY: `NSApplication.sharedApplication.isActive`, on the main thread.
+    unsafe {
+        let nakama: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![&*nakama, isActive]
+    }
 }
 
 /// Forgets the app [`remember_front_app`] kept: the user went somewhere else.

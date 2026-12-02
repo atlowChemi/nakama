@@ -75,17 +75,68 @@ fn the_click_finds_its_display_in_physical_pixels() {
         },
     ];
     // The icon on the laptop: 2000 physical pixels is 1000 points.
-    let (icon, screen) = locate(bounds(2000.0, 0.0, 60.0, 66.0), &displays).unwrap();
+    let (icon, screen) = locate(bounds(2000.0, 0.0, 60.0, 66.0), &displays, None).unwrap();
     assert_eq!(icon, icon_at(1000.0));
     assert_eq!(screen, laptop_retina());
     // The same click on the other display's menu bar.
-    let (icon, screen) = locate(bounds(-800.0, -100.0, 30.0, 25.0), &displays).unwrap();
+    let (icon, screen) = locate(bounds(-800.0, -100.0, 30.0, 25.0), &displays, None).unwrap();
     assert_eq!(icon, bounds(-800.0, -100.0, 30.0, 25.0));
     let placed = place(icon, &screen, 300.0);
     assert!((placed.y - (-100.0 + 25.0 + GAP)).abs() < f64::EPSILON);
     assert!(placed.x >= -1920.0 + EDGE);
     // Nowhere.
-    assert_eq!(locate(bounds(9000.0, 9000.0, 10.0, 10.0), &displays), None);
+    assert_eq!(
+        locate(bounds(9000.0, 9000.0, 10.0, 10.0), &displays, None),
+        None
+    );
+}
+
+/// A Retina laptop (scale 2, 1512 points wide) and a 1x display to its right, its top aligned.
+/// Tauri gives each display's frame at its own scale: the external one starts at 1512 pixels.
+fn laptop_and_external_to_the_right() -> [Display; 2] {
+    [
+        Display {
+            frame: bounds(0.0, 0.0, 3024.0, 1964.0),
+            work_area: bounds(0.0, 66.0, 3024.0, 1898.0),
+            scale: 2.0,
+        },
+        Display {
+            frame: bounds(1512.0, 0.0, 1920.0, 1080.0),
+            work_area: bounds(1512.0, 25.0, 1920.0, 1055.0),
+            scale: 1.0,
+        },
+    ]
+}
+
+#[test]
+fn the_pointer_tells_which_display_was_clicked() {
+    let displays = laptop_and_external_to_the_right();
+    // The icon on the external display at 2900 points: 2900 pixels at its scale of 1, which at
+    // the laptop's scale of 2 also lands inside the laptop (at 1450 points).
+    let icon = bounds(2900.0, 0.0, 30.0, 25.0);
+    let (_, guessed) = locate(icon, &displays, None).unwrap();
+    assert_eq!(
+        guessed,
+        laptop_retina(),
+        "without the pointer, the first match wins"
+    );
+    // The pointer, from AppKit (bottom-left origin of the main display, 982 points tall), is on
+    // the icon at 2915 × 12 from the top.
+    let pointer = from_appkit(2915.0, 982.0 - 12.0, &displays);
+    assert_eq!(pointer, Some((2915.0, 12.0)));
+    let (icon, screen) = locate(icon, &displays, pointer).unwrap();
+    assert_eq!(icon, bounds(2900.0, 0.0, 30.0, 25.0));
+    assert_eq!(screen.frame, bounds(1512.0, 0.0, 1920.0, 1080.0));
+    let placed = place(icon, &screen, 300.0);
+    assert!((placed.x - (2915.0 - WIDTH / 2.0)).abs() < f64::EPSILON);
+    assert!((placed.y - (25.0 + GAP)).abs() < f64::EPSILON);
+    // The same on the laptop: the pointer picks it.
+    let pointer = from_appkit(1015.0, 982.0 - 12.0, &displays);
+    let (icon, screen) = locate(bounds(2000.0, 0.0, 60.0, 66.0), &displays, pointer).unwrap();
+    assert_eq!(icon, icon_at(1000.0));
+    assert_eq!(screen, laptop_retina());
+    // No display at the origin: AppKit's points cannot be converted.
+    assert_eq!(from_appkit(10.0, 10.0, &displays[1..]), None);
 }
 
 fn laptop_retina() -> Screen {
@@ -151,6 +202,20 @@ fn each_opening_needs_focus_again_before_a_blur_hides_it() {
     visibility.hide();
     visibility.toggle(now + Duration::from_secs(1));
     assert!(!visibility.focus(false, now + Duration::from_secs(1)));
+    assert!(visibility.is_shown());
+}
+
+#[test]
+fn reopened_after_a_blur_it_waits_for_focus_again() {
+    let start = Instant::now();
+    let mut visibility = Visibility::default();
+    visibility.toggle(start);
+    visibility.focus(true, start);
+    assert!(visibility.focus(false, start));
+    // Opened again later: a refused activation must not close it before it ever had focus.
+    let later = start + BLUR_CLICK + Duration::from_millis(1);
+    assert_eq!(visibility.toggle(later), Toggle::Show);
+    assert!(!visibility.focus(false, later));
     assert!(visibility.is_shown());
 }
 

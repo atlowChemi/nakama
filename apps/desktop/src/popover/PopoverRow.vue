@@ -85,9 +85,17 @@ function onOpen(event: MouseEvent): void {
     <template v-if="row.kind === 'permission'">
       <p class="row-ask" data-test="popover-row-ask">{{ row.ask }}</p>
       <CodeLine v-if="row.summary" :code="row.summary" data-test="popover-row-summary" />
-      <p v-else-if="row.message" class="row-text" data-test="popover-row-message">
-        {{ row.message }}
-      </p>
+      <Tooltip
+        v-else-if="row.message"
+        v-slot="message"
+        :text="row.message"
+        mode="redundant"
+        only-when-truncated
+      >
+        <p :ref="message.trigger" class="row-text" data-test="popover-row-message">
+          {{ row.message }}
+        </p>
+      </Tooltip>
     </template>
     <Tooltip v-else v-slot="question" :text="row.question" mode="redundant" only-when-truncated>
       <p :ref="question.trigger" class="row-text" data-test="popover-row-question">
@@ -98,7 +106,12 @@ function onOpen(event: MouseEvent): void {
     <template #actions>
       <div ref="box" class="row-answers">
         <template v-if="showInline">
-          <Tooltip v-for="label in inline" :key="label" v-slot="button" :text="tip">
+          <Tooltip
+            v-for="(label, index) in inline"
+            :key="`${index}:${label}`"
+            v-slot="button"
+            :text="tip"
+          >
             <button
               :ref="button.trigger"
               type="button"
@@ -131,9 +144,12 @@ function onOpen(event: MouseEvent): void {
           aria-hidden="true"
           inert
         >
-          <span v-for="label in row.answers.options" :key="label" class="btn btn-sm">{{
-            label
-          }}</span>
+          <span
+            v-for="(label, index) in row.answers.options"
+            :key="`${index}:${label}`"
+            class="btn btn-sm"
+            >{{ label }}</span
+          >
         </div>
       </div>
     </template>

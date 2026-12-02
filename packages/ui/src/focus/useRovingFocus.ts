@@ -116,10 +116,20 @@ export function useRovingFocus(
 
   /** Rows changed: keep the tab stop on a row, and move focus off a row that went away. */
   function changed(): void {
+    const active = list.value?.ownerDocument.activeElement;
+    if (active && list.value?.contains(active)) {
+      // Focus stayed on its row, whose index may have changed (a row above it went): the tab
+      // stop follows it.
+      const index = rowOf(active);
+      if (index >= 0) {
+        current.value = index;
+        focusedRow = index;
+      }
+      sync();
+      return;
+    }
     sync();
     if (focusedRow === null) return;
-    const active = list.value?.ownerDocument.activeElement;
-    if (active && list.value?.contains(active)) return;
     const lost = focusedRow;
     focusedRow = null;
     if (!focusRow(lost)) options.onEmptied?.();

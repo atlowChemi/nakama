@@ -131,6 +131,24 @@ describe('useRovingFocus', () => {
     expect(rows()[1]!.dataset['name']).toBe('c');
   });
 
+  it('keeps the tab stop on the focused row when a row above it goes', async () => {
+    const { items } = render(['a', 'b', 'c', 'd']);
+    await nextTick();
+    rows()[2]!.focus();
+    items.value = ['b', 'c', 'd'];
+    await nextTick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(rows()[1]);
+    expect(tabStops()).toEqual(['c', 'c one', 'c two', 'After']);
+    // And when one comes in above it.
+    items.value = ['a', 'b', 'c', 'd'];
+    await nextTick();
+    await Promise.resolve();
+    expect(tabStops()).toEqual(['c', 'c one', 'c two', 'After']);
+    press('ArrowDown');
+    expect(document.activeElement!.getAttribute('data-name')).toBe('d');
+  });
+
   it('moves focus to the new last row, or says when none is left', async () => {
     const { items, emptied } = render(['a', 'b']);
     await nextTick();

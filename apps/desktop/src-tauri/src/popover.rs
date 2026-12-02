@@ -111,19 +111,45 @@ impl Display {
     }
 }
 
-/// Where the icon a click came from is, in points, and the screen it is on: the display whose
-/// frame holds the icon's centre. The click's rect is in the status item's physical pixels, which
-/// are its display's points times that display's scale. `None` when no display holds it.
+/// The main display's height in points: the display at the desktop's origin, which `AppKit`
+/// measures its coordinates from.
+fn main_height(displays: &[Display]) -> Option<f64> {
+    displays
+        .iter()
+        .map(Display::screen)
+        .find(|screen| screen.frame.x == 0.0 && screen.frame.y == 0.0)
+        .map(|screen| screen.frame.height)
+}
+
+/// A point in `AppKit`'s coordinates (points from the bottom left of the main display, as
+/// `NSEvent.mouseLocation` gives it) in the desktop's: points from the top left of the main
+/// display. `None` when no display is at the origin.
 #[must_use]
-pub fn locate(icon: Bounds, displays: &[Display]) -> Option<(Bounds, Screen)> {
-    displays.iter().find_map(|display| {
+pub fn from_appkit(x: f64, y: f64, displays: &[Display]) -> Option<(f64, f64)> {
+    main_height(displays).map(|height| (x, height - y))
+}
+
+/// Where the icon a click came from is, in points, and the screen it is on.
+///
+/// The click's rect is in physical pixels: the status item's points times its own display's
+/// scale. Tauri also gives each display's frame in pixels at that display's own scale, so with
+/// displays of different scales one pixel value can fall on more than one of them. The pointer,
+/// in points (`pointer`, from [`from_appkit`]), says which one was clicked: it is on the icon.
+/// Without it, the first display whose frame holds the icon's centre at its own scale is taken.
+/// `None` when no display holds it.
+#[must_use]
+pub fn locate(
+    icon: Bounds,
+    displays: &[Display],
+    pointer: Option<(f64, f64)>,
+) -> Option<(Bounds, Screen)> {
+    let on = |display: &Display| {
         let point = icon.scaled(display.scale);
         let screen = display.screen();
-        screen
-            .frame
-            .contains(point.x + point.width / 2.0, point.y + point.height / 2.0)
-            .then_some((point, screen))
-    })
+        let (x, y) = pointer.unwrap_or((point.x + point.width / 2.0, point.y + point.height / 2.0));
+        screen.frame.contains(x, y).then_some((point, screen))
+    };
+    displays.iter().find_map(on)
 }
 
 /// The tallest the popover may be on `screen` when its top is at `top`: [`MAX_HEIGHT`], the
@@ -373,9 +399,18 @@ fn toggle<R: Runtime>(app: &AppHandle<R>, icon: tauri::Rect) {
     let toggled = state.visibility().toggle(Instant::now());
     match toggled {
         Toggle::Stay => {}
-        Toggle::Hide => hide_window(&window),
+        // As Esc does: the app that was in front gets focus back.
+        Toggle::Hide => hide(app, true),
         Toggle::Show => {
-            let anchor = locate(physical(icon), &displays(app));
+            let displays = displays(app);
+            #[cfg(target_os = "macos")]
+            let pointer = {
+                let (x, y) = crate::macos::mouse_location();
+                from_appkit(x, y, &displays)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let pointer = None;
+            let anchor = locate(physical(icon), &displays, pointer);
             *state.anchor.lock().unwrap_or_else(PoisonError::into_inner) = anchor;
             if let Some((icon, screen)) = anchor {
                 set_bounds(&window, place(icon, &screen, state.content()));
@@ -449,9 +484,24 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Win
                 if let Err(error) = window.hide() {
                     tracing::warn!(%error, "could not hide the popover");
                 }
+                // A click in another app made it active: focus stays there. A click that made no
+                // app active (on the menu bar icon itself) leaves Nakama active with no window:
+                // the app that was in front gets focus back, as with Esc. Queued, so the click's
+                // activation has happened by then.
                 #[cfg(target_os = "macos")]
-                if let Some(main_thread) = objc2::MainThreadMarker::new() {
-                    crate::macos::forget_front_app(main_thread);
+                {
+                    let queued = app.run_on_main_thread(|| {
+                        if let Some(main_thread) = objc2::MainThreadMarker::new() {
+                            if crate::macos::nakama_is_active(main_thread) {
+                                crate::macos::return_to_front_app(main_thread);
+                            } else {
+                                crate::macos::forget_front_app(main_thread);
+                            }
+                        }
+                    });
+                    if let Err(error) = queued {
+                        tracing::warn!(%error, "could not queue giving focus back");
+                    }
                 }
             }
         }
