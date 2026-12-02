@@ -135,7 +135,12 @@ describe('answersOf', () => {
     const [row] = popoverRows([
       waiting('q', 'acme-api', [
         wait(
-          { type: 'question', question: 'Pick', options: [{ label: ' ' }, { label: 'Go' }] },
+          {
+            type: 'question',
+            origin: 'ask_user_question',
+            question: 'Pick',
+            options: [{ label: ' ' }, { label: 'Go' }],
+          },
           60,
         ),
       ]),

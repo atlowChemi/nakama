@@ -12,7 +12,11 @@ afterEach(() => {
 });
 
 /** A list of rows, each with two buttons, and a button after the list. */
-function render(names: string[], activate = vi.fn(), emptied = vi.fn()) {
+function render(
+  names: string[],
+  activate = vi.fn<(index: number) => void>(),
+  emptied = vi.fn<() => void>(),
+) {
   const items = ref(names);
   const List = defineComponent({
     setup() {

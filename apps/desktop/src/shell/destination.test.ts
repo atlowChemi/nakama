@@ -56,13 +56,13 @@ describe('opening the window from the popover', () => {
     const mounted = await mountApp('/');
     ({ wrapper } = mounted);
     waiting.push({ kind: 'session', session: { source: 'claude-code', id: 's1' } });
-    await events.destinationRequested.emit(null);
+    await events.destinationRequested.emit();
     await flushPromises();
     expect(mounted.router.currentRoute.value.name).toBe('session');
     expect(mounted.router.currentRoute.value.params).toEqual({ source: 'claude-code', id: 's1' });
 
     waiting.push({ kind: 'connect' });
-    await events.destinationRequested.emit(null);
+    await events.destinationRequested.emit();
     await flushPromises();
     expect(mounted.router.currentRoute.value.name).toBe('connect');
   });
@@ -71,7 +71,7 @@ describe('opening the window from the popover', () => {
     mockBackend([]);
     const mounted = await mountApp('/settings');
     ({ wrapper } = mounted);
-    await events.destinationRequested.emit(null);
+    await events.destinationRequested.emit();
     await flushPromises();
     expect(mounted.router.currentRoute.value.name).toBe('settings');
   });

@@ -504,6 +504,32 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
+### Q57 · The popover's count when one session has several waits
+
+- **Design:** The SHL-D1 board's notes say the popover's header count "always equals the menu bar
+  number". Q53's answer gives one row per wait, so a session whose main agent and a sub-agent both
+  wait has two rows, while the menu bar counts sessions (PRD 06 FR-4, AC-3).
+- **Issue:** With such a session, the header says one fewer than the rows it shows.
+- **Options:**
+  1. The header counts sessions, as the menu bar does; the rows can outnumber it.
+  2. The header counts rows (waits), and can differ from the menu bar.
+  3. The menu bar and the header both count waits.
+- **Proposal:** Option 1, as the board's note says: the two numbers stay equal, and the screen
+  reader label says "sessions" ("3 sessions need you"). Built so in SHL-5.
+- **Affects:** SHL-5.
+
+### Q58 · A question with no options in the popover
+
+- **Design:** The SHL-D1 board shows a question's own options (at most three, single choice, on
+  one line) or one "Choose in Nakama" button. It does not draw a question with no options (a
+  free-text answer, or an MCP form without choices).
+- **Options:**
+  1. No answer buttons: the row's Open link (and its title) open the conversation.
+  2. One button, such as "Answer in Nakama", that opens the conversation.
+- **Proposal:** Option 1: Open already does what the button would, and the row stays shorter.
+  Built so in SHL-5; a reply box comes with RPL-5.
+- **Affects:** SHL-5, RPL-5.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel

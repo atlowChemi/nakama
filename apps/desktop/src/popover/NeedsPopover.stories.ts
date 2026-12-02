@@ -18,9 +18,8 @@ const MAX_HEIGHT = 640;
 
 function props(sessions: SessionSummary[], connection: 'connected' | 'none' = 'connected') {
   const live = liveSessions(sessions, NOW_MS);
-  const rows = popoverRows(live);
   return {
-    rows,
+    rows: popoverRows(live),
     count: live.filter((session) => session.status === 'needs_you').length,
     quiet: quietLine(live),
     connection,
@@ -55,6 +54,8 @@ function openTooltip(): Element | null {
 const meta = {
   title: 'Popover/NeedsPopover',
   component: NeedsPopover,
+  // Each story renders its own window around it (inWindow); these are the board's first sessions.
+  args: props(boardSessions()),
 } satisfies Meta<typeof NeedsPopover>;
 
 export default meta;
@@ -80,10 +81,12 @@ export const RepliesNotEnabled: Story = {
       'Allow once',
       'Deny',
     ]);
-    for (const button of buttons) {
-      await expect(button).toHaveAttribute('aria-disabled', 'true');
-      await expect(button.getAttribute('aria-describedby')).toContain(note.id);
-    }
+    await expect(buttons.map((button) => button.getAttribute('aria-disabled'))).toEqual(
+      buttons.map(() => 'true'),
+    );
+    await expect(
+      buttons.filter((button) => !button.getAttribute('aria-describedby')?.includes(note.id)),
+    ).toEqual([]);
     // Focusable, so its tooltip opens from the keyboard too.
     buttons[0]!.focus();
     await waitFor(
@@ -118,18 +121,21 @@ export const Keyboard: Story = {
     await expect(all[1]).toHaveFocus();
     // Into the row: its title, its two options, Open; then out of the list.
     const visited: string[] = [];
-    for (let step = 0; step < 4; step += 1) {
-      await userEvent.tab();
+    const inRow: boolean[] = [];
+    await userEvent.tab();
+    for (const _ of [1, 2, 3, 4]) {
       visited.push(document.activeElement?.textContent.trim().slice(0, 18) ?? '');
-      await expect(all[1]!.contains(document.activeElement)).toBe(true);
+      inRow.push(all[1]!.contains(document.activeElement));
+      // oxlint-disable-next-line no-await-in-loop -- each Tab moves focus from the last one
+      await userEvent.tab();
     }
+    await expect(inRow).toEqual([true, true, true, true]);
     await expect(visited).toEqual([
       'Checkout page rede',
       'Keep behind a flag',
       'Remove it',
       'Open Checkout page',
     ]);
-    await userEvent.tab();
     await expect(start).toHaveFocus();
     // Back: Shift-Tab returns to the row's last control, not another row's.
     await userEvent.tab({ shift: true });
@@ -187,11 +193,10 @@ export const ManyAndLong: Story = {
     const code = second!.querySelector<HTMLElement>('[data-test="popover-row-summary"]')!;
     await expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
     // Nothing spills past the window's width.
-    for (const row of rows(canvasElement)) {
-      await expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(
-        frame.getBoundingClientRect().right + 0.5,
-      );
-    }
+    const right = frame.getBoundingClientRect().right + 0.5;
+    await expect(
+      rows(canvasElement).filter((row) => row.getBoundingClientRect().right > right),
+    ).toEqual([]);
   },
 };
 

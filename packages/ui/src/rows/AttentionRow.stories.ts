@@ -20,8 +20,10 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+/** What a story's render function gets: the component's props. */
+type Args = Parameters<NonNullable<Story['render']>>[0];
 
-function row(args: Story['args'], body: () => unknown[], actions: () => unknown[]) {
+function row(args: Args, body: () => unknown[], actions: () => unknown[]) {
   return {
     setup: () => () =>
       h('div', { style: 'width: 380px' }, [

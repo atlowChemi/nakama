@@ -151,6 +151,17 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
     another display's menu bar.
   - Hide on blur, but only after the popover has had focus once: a scripted show without a click
     was refused activation and lost focus at once.
+  - **Built (SHL-5).** The webview window (`popover` in `tauri.conf.json`, page `popover.html`) is
+    created hidden at launch, so its list is live before the first click. `popover.rs` routes
+    clicks (left toggles; right shows the menu itself; Control-click shows it too), places the
+    window from the click's rect on the display that holds it, sizes it to the height the page
+    reports (`popover_resize`), and hides it on blur once focused; the click on the icon that took
+    its focus does not reopen it. Its corners are rounded through `AppKit` (`macos.rs`), not the
+    private API. Opening a session or Connect goes through `destination.rs`: the window opens and
+    its page takes the destination (`take_destination`), on the event or as it starts. Rows reuse
+    HOM-3's `needOf`; generic parts are in `@nakama/ui` (`AttentionRow`, `PopoverPanel`, `Tag`,
+    `CodeLine`, `useRovingFocus`, `useFitsOneLine`). The header counts sessions like the menu bar
+    (Q57); a question without options has only Open (Q58).
 - **Touches:** `apps/desktop/src/popover/**`, `apps/desktop/src-tauri/src/tray*`
 - **Tests:** Component tests on fixture sessions; keyboard navigation inside the popover.
 - **Done when:** The popover reflects Needs you sessions live.

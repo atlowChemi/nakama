@@ -28,6 +28,7 @@ export function question(
 ): AttentionRequest {
   return {
     type: 'question',
+    origin: 'ask_user_question',
     question: text,
     options: options.map((label) => ({ label })),
     multi_select: multiSelect,

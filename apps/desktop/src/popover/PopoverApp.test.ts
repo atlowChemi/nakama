@@ -1,4 +1,4 @@
-import { AXE_TIMEOUT_MS, axeViolations } from '@nakama/ui/test-utils/axe';
+import { AXE_TIMEOUT_MS, axeViolations, rootElement } from '@nakama/ui/test-utils/axe';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { computeAccessibleDescription, computeAccessibleName } from 'dom-accessibility-api';
@@ -56,9 +56,10 @@ function rows(view: VueWrapper): HTMLElement[] {
 
 /** The text on screen: without what only assistive technology reads. */
 function shown(element: Element): string {
-  const copy = element.cloneNode(true) as Element;
+  const copy = element.cloneNode(true);
+  if (!(copy instanceof Element)) return '';
   for (const hidden of copy.querySelectorAll('.visually-hidden')) hidden.remove();
-  return copy.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  return copy.textContent.replace(/\s+/g, ' ').trim();
 }
 
 function key(init: KeyboardEventInit): void {
@@ -80,7 +81,7 @@ afterEach(() => {
 describe('the menu bar popover', () => {
   it('lists what needs you, oldest first, with the menu bar’s count', async () => {
     const view = await render(boardSessions());
-    expect(rows(view).map((row) => row.querySelector('h2')!.textContent!.trim())).toEqual([
+    expect(rows(view).map((row) => row.querySelector('h2')!.textContent.trim())).toEqual([
       'Add rate limiting to /login',
       'Checkout page redesign',
       'Bump Terraform providers',
@@ -158,7 +159,7 @@ describe('the menu bar popover', () => {
 
   it('starts on the first row when shown, and moves between rows with the arrows', async () => {
     const view = await render(boardSessions());
-    await events.popoverShown.emit(null);
+    await events.popoverShown.emit();
     await flushPromises();
     expect(document.activeElement).toBe(rows(view)[0]);
     key({ key: 'ArrowDown' });
@@ -246,7 +247,7 @@ describe('the menu bar popover', () => {
 
   it('starts on the first button when nothing is listed', async () => {
     const view = await render([], 'not_connected');
-    await events.popoverShown.emit(null);
+    await events.popoverShown.emit();
     await flushPromises();
     expect(document.activeElement).toBe(view.get('[data-test="popover-connect"]').element);
   });
@@ -255,7 +256,7 @@ describe('the menu bar popover', () => {
     'has no accessibility violations',
     async () => {
       const view = await render(boardSessions());
-      expect(await axeViolations(view.element)).toEqual([]);
+      expect(await axeViolations(rootElement(view))).toEqual([]);
     },
     AXE_TIMEOUT_MS,
   );
