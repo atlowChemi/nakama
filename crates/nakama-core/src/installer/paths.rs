@@ -33,15 +33,54 @@ pub struct Paths {
     /// (`/Library/Managed Preferences/<user>/`, then the device-wide one). Claude Code's docs name
     /// only the domain; these are where macOS keeps managed preferences. Read only.
     pub managed_preferences: Vec<PathBuf>,
-    /// Where the terminal's `claude` may be installed, in the order a shell finds it: the native
-    /// installer's `~/.local/bin/claude`, `claude` in each `PATH` folder, an install in Claude
-    /// Code's config directory (`local/claude`), then Homebrew's and `/usr/local`'s `bin/claude`.
-    /// The first that exists is the one the user runs; only its version is read
-    /// ([`claude_versions`]).
+    /// The native installer's `claude`, `~/.local/bin/claude`. When it exists, it is the `claude`
+    /// the user runs, and only its version is read (spec question Q57, [`claude_versions`]).
     ///
     /// [`claude_versions`]: super::claude_versions
+    pub claude_native: PathBuf,
+    /// The other places the terminal's `claude` may be installed, in the order a shell finds them:
+    /// `claude` in each `PATH` folder, an install in Claude Code's config directory
+    /// (`local/claude`), then Homebrew's and `/usr/local`'s `bin/claude`.
     pub claude_launchers: Vec<PathBuf>,
+    /// Where version managers keep installs that may hold `claude` ([`VERSION_MANAGERS`]), inside
+    /// the home folder. Their folders are on a shell's `PATH` only, which an app started from the
+    /// Finder or at login does not have (Q57).
+    pub claude_installs: Vec<Installs>,
 }
+
+/// Where one version manager keeps its installs: a folder per version (or per package) in
+/// `folder`, with `claude` at `launcher` inside each one that has Claude Code installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installs {
+    pub folder: PathBuf,
+    pub launcher: &'static str,
+}
+
+/// The version managers' install folders, relative to the home folder, and where `claude` is
+/// inside each install (Q57). Each is read one level deep: the install folders in it, then one
+/// path in each. Their shims (`~/.volta/bin`, mise's and asdf's `shims`) lead to the version
+/// manager, not to Claude Code, so the installs behind them are read instead.
+pub const VERSION_MANAGERS: [(&str, &str); 8] = [
+    // nvm: one Node per version, with npm's global packages in it.
+    (".nvm/versions/node", "bin/claude"),
+    // fnm: its macOS default, its XDG location, and its older one.
+    (
+        "Library/Application Support/fnm/node-versions",
+        "installation/bin/claude",
+    ),
+    (".local/share/fnm/node-versions", "installation/bin/claude"),
+    (".fnm/node-versions", "installation/bin/claude"),
+    // mise: a Node's global packages, and `npm:@anthropic-ai/claude-code` as a tool of its own.
+    (".local/share/mise/installs/node", "bin/claude"),
+    (
+        ".local/share/mise/installs/npm-anthropic-ai-claude-code",
+        "bin/claude",
+    ),
+    // asdf: a Node's global packages.
+    (".asdf/installs/nodejs", "bin/claude"),
+    // Volta: one folder per installed package, under its scope.
+    (".volta/tools/image/packages/@anthropic-ai", "bin/claude"),
+];
 
 /// Claude Code's managed settings directory on macOS.
 pub const MANAGED_DIR: &str = "/Library/Application Support/ClaudeCode";
@@ -66,10 +105,25 @@ fn user_name() -> Option<String> {
 /// Where Homebrew and other package managers put `claude`, outside the home directory.
 pub const SYSTEM_LAUNCHERS: [&str; 2] = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
 
-/// The launchers inside `home` and Claude Code's config directory `config`: the native
-/// installer's, and an install's wrapper script in the config directory.
-fn home_launchers(home: &Path, config: &Path) -> [PathBuf; 2] {
-    [home.join(".local/bin/claude"), config.join("local/claude")]
+/// The native installer's launcher inside `home`.
+fn native_launcher(home: &Path) -> PathBuf {
+    home.join(".local/bin/claude")
+}
+
+/// An install's wrapper script in Claude Code's config directory `config`.
+fn local_launcher(config: &Path) -> PathBuf {
+    config.join("local/claude")
+}
+
+/// The version managers' install folders inside `home` ([`VERSION_MANAGERS`]).
+fn version_manager_installs(home: &Path) -> Vec<Installs> {
+    VERSION_MANAGERS
+        .iter()
+        .map(|&(folder, launcher)| Installs {
+            folder: home.join(folder),
+            launcher,
+        })
+        .collect()
 }
 
 /// The managed preferences domain Claude Code reads, as a plist file name.
@@ -86,7 +140,7 @@ impl Paths {
     pub fn for_home(home: &Path, helper: PathBuf) -> Self {
         let system = |path: &str| home.join(path.trim_start_matches('/'));
         let claude_config_dir = home.join(".claude");
-        let claude_launchers = home_launchers(home, &claude_config_dir)
+        let claude_launchers = [local_launcher(&claude_config_dir)]
             .into_iter()
             .chain(SYSTEM_LAUNCHERS.map(system))
             .collect();
@@ -99,7 +153,9 @@ impl Paths {
             managed_preferences: vec![
                 system(MANAGED_PREFERENCES_DIR).join(MANAGED_PREFERENCES_FILE),
             ],
+            claude_native: native_launcher(home),
             claude_launchers,
+            claude_installs: version_manager_installs(home),
         }
     }
 
@@ -112,7 +168,7 @@ impl Paths {
         if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
             paths.claude_config_dir = PathBuf::from(dir);
         }
-        // The native installer's first, then `PATH` order: the `claude` a shell would run.
+        // `PATH` order, the `claude` a shell would run, when the app has a shell's `PATH`.
         let on_path = std::env::var_os("PATH")
             .map(|path| {
                 std::env::split_paths(&path)
@@ -121,15 +177,13 @@ impl Paths {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let [native, local] = home_launchers(&home, &paths.claude_config_dir);
         let mut launchers = Vec::new();
-        for launcher in [native]
+        for launcher in on_path
             .into_iter()
-            .chain(on_path)
-            .chain([local])
+            .chain([local_launcher(&paths.claude_config_dir)])
             .chain(SYSTEM_LAUNCHERS.map(PathBuf::from))
         {
-            if !launchers.contains(&launcher) {
+            if launcher != paths.claude_native && !launchers.contains(&launcher) {
                 launchers.push(launcher);
             }
         }

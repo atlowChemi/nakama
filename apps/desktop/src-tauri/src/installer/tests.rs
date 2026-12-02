@@ -1152,7 +1152,7 @@ fn desktop_at(version: (u32, u32, u32)) -> Vec<nakama_core::installer::ClaudePro
         version: Some(ClaudeCodeVersion::new(version.0, version.1, version.2)),
         started: None,
         terminal: false,
-        from_shell: false,
+        at_prompt: false,
     }]
 }
 
@@ -1282,7 +1282,7 @@ mod reporting {
                 version: None,
                 started: Some(self.now()),
                 terminal: kind == ClaudeKind::Terminal,
-                from_shell: kind == ClaudeKind::Terminal,
+                at_prompt: kind == ClaudeKind::Terminal,
             });
         }
 
@@ -1475,7 +1475,7 @@ mod reporting {
                     version: None,
                     started: Some(Timestamp::from_micros(1_001 * MINUTE)),
                     terminal: false,
-                    from_shell: false,
+                    at_prompt: false,
                 }]
             });
         let review = installer.preview(ReviewAction::Connect).unwrap();

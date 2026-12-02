@@ -41,6 +41,11 @@ pub struct ProcessInfo {
     /// Whether the process has a controlling terminal: one started from a shell in a terminal
     /// does; one an app or `launchd` started does not.
     pub terminal: bool,
+    /// Whether the process leads its own process group (its group ID is its PID). A shell with
+    /// job control, such as one at a terminal's prompt, starts each command line as a group of
+    /// its own, led by its first process. A script's commands, and the commands of `sh -c` with
+    /// more than one, join the script's or `sh`'s group instead.
+    pub group_leader: bool,
 }
 
 /// The name and parent of process `pid`, whoever owns it: `None` if it does not exist, cannot be
@@ -172,6 +177,7 @@ mod sys {
                 .saturating_mul(1_000_000)
                 .saturating_add(info.start_usec),
             terminal: info.tdev != NODEV,
+            group_leader: info.pgid == info.pid,
         })
     }
 
@@ -319,6 +325,32 @@ mod tests {
         let _ = script.wait();
         let sleeper = sleeper.expect("script's child");
         assert!(sleeper.terminal, "{sleeper:?}");
+    }
+
+    /// `group_leader` is set for a process started in a group of its own, as a shell's job is,
+    /// and not for one that joins its parent's group, as a script's command does.
+    #[test]
+    fn a_process_leads_its_group_exactly_when_it_was_started_in_one() {
+        use std::os::unix::process::CommandExt;
+
+        let mut leader = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut member = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .process_group(leader.id().try_into().unwrap())
+            .spawn()
+            .unwrap();
+        let leader_info = info(leader.id());
+        let member_info = info(member.id());
+        for child in [&mut leader, &mut member] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(leader_info.expect("the leader").group_leader);
+        assert!(!member_info.expect("the member").group_leader);
     }
 
     #[test]

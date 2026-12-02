@@ -50,11 +50,17 @@ impl Home {
             &self.paths.support_dir,
             &self.paths.helper,
             &self.paths.managed_dir,
+            &self.paths.claude_native,
         ]
         .into_iter()
         .chain(&self.paths.managed_preferences)
         .chain(&self.paths.claude_launchers)
-        {
+        .chain(
+            self.paths
+                .claude_installs
+                .iter()
+                .map(|installs| &installs.folder),
+        ) {
             assert!(
                 path.starts_with(root),
                 "{} escapes the test home",

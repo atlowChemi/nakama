@@ -18,7 +18,7 @@ fn silent_agent() -> [ClaudeProcess; 1] {
         version: None,
         started: Some(Timestamp::from_micros(MINUTE)),
         terminal: false,
-        from_shell: false,
+        at_prompt: false,
     }]
 }
 

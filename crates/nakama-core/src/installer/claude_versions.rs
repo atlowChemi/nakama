@@ -4,10 +4,15 @@
 //! `claude`, and the copy Claude Desktop bundles. One hook plan serves both, so it is made for the
 //! older of the two ([`ClaudeCodeVersions::planned`]). Nothing here starts a process:
 //!
-//! - **The terminal's version** is the version of the `claude` the user runs: the first of
-//!   [`Paths::claude_launchers`] that exists (the native installer's `~/.local/bin/claude` first,
-//!   then `PATH` order). Other installs that nobody runs, such as an old npm copy left behind, do
-//!   not count. The version is read from where the launcher leads, in a known layout only: the
+//! - **The terminal's version** is the version of the `claude` the user runs ([`installed`],
+//!   spec question Q57). The native installer's `~/.local/bin/claude` decides when it exists.
+//!   Otherwise the newest version among every other install found decides: the version managers'
+//!   ([`Paths::claude_installs`]: nvm, fnm, mise, asdf, Volta), then `PATH` order, then
+//!   `~/.claude/local`, Homebrew's and `/usr/local`'s ([`Paths::claude_launchers`]). An app
+//!   started from the Finder has only launchd's minimal `PATH`, so it cannot tell which of them a
+//!   shell runs, and an install left behind stops updating: the newest is the likeliest in use,
+//!   and a stale copy, such as an old Homebrew npm install, does not hold the plan back. The
+//!   version is read from where the launcher leads, in a known layout only: the
 //!   native installer's `…/claude/versions/<version>`, a Homebrew cask's
 //!   `Caskroom/claude-code/<version>/`, or the `package.json` of Claude Code's npm package (an npm
 //!   install's `cli.js` or `bin/claude.exe`, or the wrapper script of an install in
@@ -28,7 +33,7 @@ use std::path::{Path, PathBuf};
 use nakama_schema::Timestamp;
 use serde::Serialize;
 
-use crate::installer::paths::Paths;
+use crate::installer::paths::{Installs, Paths};
 use crate::installer::targets::claude_hooks::{ClaudeCodeVersion, OLDEST_SUPPORTED};
 use crate::launcher::DESKTOP_AGENT_DIR;
 
@@ -38,6 +43,10 @@ const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
 /// Where an npm install's `package.json` sits, relative to a folder that holds its
 /// `node_modules` (the wrapper script of an install in `~/.claude/local`).
 const NPM_PACKAGE_JSON: &str = "node_modules/@anthropic-ai/claude-code/package.json";
+
+/// How many installs of one version manager are read, at most: the scan stays a few dozen system
+/// calls however many versions are kept.
+const MAX_INSTALLS: usize = 64;
 
 /// How many folders above an npm install's `cli.js` or `bin/claude.exe` its `package.json` may be.
 const PACKAGE_DEPTH: usize = 2;
@@ -69,9 +78,13 @@ pub struct ClaudeProcess {
     /// Whether it runs in a terminal (has a controlling terminal). A session in a terminal does;
     /// so does a `claude` subcommand run there. One an app started (an MCP server) does not.
     pub terminal: bool,
-    /// Whether its parent is a shell ([`is_shell`]): a session the user started from a prompt.
-    /// One another tool started (`claude mcp serve` from an editor's helper) is not.
-    pub from_shell: bool,
+    /// Whether the user started it at a shell's prompt: its parent is a shell ([`is_shell`]) and
+    /// it leads its own process group, as a shell with job control makes each command line it
+    /// runs. One another tool started (`claude mcp serve` from an editor's helper) is not, and
+    /// neither is one a script runs (`bash script.sh` running `claude -p`), which joins the
+    /// script's group. A wrapper script that runs `claude` without `exec` looks like any other
+    /// script, so its `claude` is not either.
+    pub at_prompt: bool,
 }
 
 /// Shells, by the process name the kernel keeps (a login shell's has a leading `-`).
@@ -141,20 +154,11 @@ impl ClaudeCodeVersions {
             .filter(|reader| reader.version < OLDEST_SUPPORTED)
     }
 
-    /// The versions from the launcher the user runs, in `paths`, and the running `processes`.
+    /// The versions from the launcher the user runs, in `paths` ([`installed`]), and the running
+    /// `processes`.
     #[must_use]
     pub fn detect(paths: &Paths, processes: &[ClaudeProcess]) -> Self {
-        let launcher = paths
-            .claude_launchers
-            .iter()
-            .find(|launcher| std::fs::symlink_metadata(launcher).is_ok());
-        let installed = launcher.and_then(|launcher| {
-            Some(Reader {
-                version: installed_version(launcher)?,
-                kind: ClaudeKind::Terminal,
-                launcher: Some(launcher.clone()),
-            })
-        });
+        let installed = installed(paths);
         let running = |kind| {
             processes
                 .iter()
@@ -173,6 +177,49 @@ impl ClaudeCodeVersions {
             desktop: running(ClaudeKind::Desktop),
         }
     }
+}
+
+/// The terminal's installed `claude`, as a reader (Q57): the native installer's when it exists,
+/// whatever it names; otherwise the newest version among the version managers' installs, then
+/// [`Paths::claude_launchers`], the earlier on a tie. `None` when none names a version. Reads a
+/// few folders, one level deep, and runs nothing.
+#[must_use]
+pub fn installed(paths: &Paths) -> Option<Reader> {
+    let reader = |launcher: PathBuf| {
+        Some(Reader {
+            version: installed_version(&launcher)?,
+            kind: ClaudeKind::Terminal,
+            launcher: Some(launcher),
+        })
+    };
+    if std::fs::symlink_metadata(&paths.claude_native).is_ok() {
+        return reader(paths.claude_native.clone());
+    }
+    paths
+        .claude_installs
+        .iter()
+        .flat_map(managed_launchers)
+        .chain(paths.claude_launchers.iter().cloned())
+        .filter_map(reader)
+        .fold(None, |newest: Option<Reader>, reader| match newest {
+            Some(newest) if newest.version >= reader.version => Some(newest),
+            _ => Some(reader),
+        })
+}
+
+/// Where `claude` would be in each of a version manager's installs, in name order: at most
+/// [`MAX_INSTALLS`] of them, and none when its folder is missing.
+fn managed_launchers(installs: &Installs) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(&installs.folder) else {
+        return Vec::new();
+    };
+    let mut launchers: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .take(MAX_INSTALLS)
+        .map(|entry| entry.path().join(installs.launcher))
+        .collect();
+    launchers.sort();
+    launchers
 }
 
 /// The version a real (links followed) path names in one of Claude Code's own layouts: the
@@ -232,10 +279,7 @@ fn running_as(uid: u32) -> Vec<ClaudeProcess> {
             let (kind, version) = classify(&exe)?;
             let version = version.or_else(|| npm_version_above(Path::new(&exe)));
             let info = nakama_proc::info(pid);
-            let from_shell = info
-                .as_ref()
-                .and_then(|info| nakama_proc::short_info(info.parent))
-                .is_some_and(|parent| is_shell(&parent.name));
+            let at_prompt = info.as_ref().is_some_and(started_at_prompt);
             Some(ClaudeProcess {
                 pid,
                 kind,
@@ -244,10 +288,17 @@ fn running_as(uid: u32) -> Vec<ClaudeProcess> {
                     .as_ref()
                     .map(|info| Timestamp::from_micros(info.started_micros)),
                 terminal: info.is_some_and(|info| info.terminal),
-                from_shell,
+                at_prompt,
             })
         })
         .collect()
+}
+
+/// Whether the process `info` describes was started at a shell's prompt
+/// ([`ClaudeProcess::at_prompt`]): it leads its own process group, and its parent is a shell.
+fn started_at_prompt(info: &nakama_proc::ProcessInfo) -> bool {
+    info.group_leader
+        && nakama_proc::short_info(info.parent).is_some_and(|parent| is_shell(&parent.name))
 }
 
 /// The version an installed launcher leads to, without running it: `None` if it is missing or
@@ -293,6 +344,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::installer::paths::VERSION_MANAGERS;
 
     const fn v(major: u32, minor: u32, patch: u32) -> ClaudeCodeVersion {
         ClaudeCodeVersion::new(major, minor, patch)
@@ -305,7 +357,7 @@ mod tests {
             version,
             started: None,
             terminal: false,
-            from_shell: false,
+            at_prompt: false,
         }
     }
 
@@ -313,7 +365,16 @@ mod tests {
     fn home() -> (tempfile::TempDir, Paths) {
         let dir = tempfile::Builder::new().prefix("nkv").tempdir().unwrap();
         let paths = Paths::for_home(dir.path(), PathBuf::from("/x/nakama"));
-        for launcher in &paths.claude_launchers {
+        let installs = paths
+            .claude_installs
+            .iter()
+            .map(|installs| &installs.folder);
+        for launcher in paths
+            .claude_launchers
+            .iter()
+            .chain([&paths.claude_native])
+            .chain(installs)
+        {
             assert!(launcher.starts_with(dir.path()), "{}", launcher.display());
         }
         (dir, paths)
@@ -441,28 +502,52 @@ mod tests {
         }
     }
 
-    /// Only the `claude` the user runs counts: the native installer's first, then `PATH` order. An
-    /// old install nobody runs does not hold the plan back.
+    /// The native installer's `claude` decides when it exists, even next to newer installs and
+    /// when it names no version (Q57).
     #[test]
-    fn only_the_launcher_the_user_runs_counts() {
+    fn the_native_installer_decides_when_it_exists() {
         let (dir, paths) = home();
-        npm(&dir.path().join("opt/homebrew"), "2.0.30", "cli.js");
-        npm(&dir.path().join("usr/local"), "2.1.100", "cli.js");
+        npm(&dir.path().join("opt/homebrew"), "2.1.400", "cli.js");
+        npm(
+            &dir.path().join(".nvm/versions/node/v22.1.0"),
+            "2.1.401",
+            "cli.js",
+        );
         native(dir.path(), "2.1.332");
         assert_eq!(terminal(&paths), Some(v(2, 1, 332)));
 
-        // Without the native installer, the first launcher in order decides.
         fs::remove_file(dir.path().join(".local/bin/claude")).unwrap();
-        assert_eq!(terminal(&paths), Some(v(2, 0, 30)));
-
-        // A first launcher that names no version is not skipped for a later one.
         file(&dir.path().join(".local/bin/claude"), "#!/bin/sh\n");
         assert_eq!(terminal(&paths), None);
+    }
 
-        // The stale copy counts once it runs.
+    /// Without the native installer, the newest install found decides, whatever its order: an
+    /// install left behind stops updating, and does not hold the plan back (Q57).
+    #[test]
+    fn without_the_native_installer_the_newest_install_decides() {
         let (dir, paths) = home();
-        native(dir.path(), "2.1.332");
         npm(&dir.path().join("opt/homebrew"), "2.0.30", "cli.js");
+        npm(&dir.path().join("usr/local"), "2.1.100", "cli.js");
+        assert_eq!(terminal(&paths), Some(v(2, 1, 100)));
+
+        // A launcher that names no version is passed over for one that does.
+        let local = dir.path().join(".claude/local/claude");
+        file(&local, "#!/bin/sh\n");
+        assert_eq!(terminal(&paths), Some(v(2, 1, 100)));
+
+        // Equal versions: the earlier in order is named.
+        npm(
+            &dir.path().join(".nvm/versions/node/v22.1.0"),
+            "2.1.100",
+            "cli.js",
+        );
+        let reader = installed(&paths).unwrap();
+        assert_eq!(
+            reader.launcher.unwrap(),
+            dir.path().join(".nvm/versions/node/v22.1.0/bin/claude")
+        );
+
+        // A stale copy counts once it runs.
         let stale = process(ClaudeKind::Terminal, Some(v(2, 0, 30)));
         assert_eq!(
             ClaudeCodeVersions::detect(&paths, &[stale])
@@ -471,6 +556,80 @@ mod tests {
                 .version,
             v(2, 0, 30)
         );
+    }
+
+    /// The case a Finder-launched app got wrong: no native installer, the real install under a
+    /// version manager, and a stale Homebrew npm install at a supported version. The version
+    /// manager's newer install decides, and is named.
+    #[test]
+    fn a_stale_homebrew_install_does_not_win_over_a_version_manager() {
+        for (folder, entry) in [
+            (".nvm/versions/node/v22.11.0", "cli.js"),
+            (".local/share/mise/installs/node/22.11.0", "bin/claude.exe"),
+        ] {
+            let (dir, paths) = home();
+            npm(&dir.path().join("opt/homebrew"), "2.1.110", "cli.js");
+            npm(&dir.path().join(folder), "2.1.330", entry);
+            let reader = installed(&paths).unwrap();
+            assert_eq!(reader.version, v(2, 1, 330), "{folder}");
+            assert_eq!(
+                reader.launcher.unwrap(),
+                dir.path().join(folder).join("bin/claude")
+            );
+            let versions = ClaudeCodeVersions::detect(&paths, &[]);
+            assert_eq!(versions.planned(), Some(v(2, 1, 330)), "{folder}");
+        }
+        // The other way round, a current Homebrew cask beats a stale version manager's copy.
+        let (dir, paths) = home();
+        let cask = dir
+            .path()
+            .join("opt/homebrew/Caskroom/claude-code/2.1.330/claude");
+        file(&cask, "");
+        link(&dir.path().join("opt/homebrew/bin/claude"), &cask);
+        npm(
+            &dir.path().join(".nvm/versions/node/v18.20.0"),
+            "2.1.110",
+            "cli.js",
+        );
+        assert_eq!(terminal(&paths), Some(v(2, 1, 330)));
+    }
+
+    /// Every version manager's layout is read, and among one manager's installs the newest
+    /// counts.
+    #[test]
+    fn each_version_managers_installs_are_read() {
+        for &(folder, launcher) in &VERSION_MANAGERS {
+            let (dir, paths) = home();
+            let prefix = launcher.strip_suffix("bin/claude").unwrap();
+            for (install, version) in [("a-older", "2.1.120"), ("b-newer", "2.1.320")] {
+                let root = dir.path().join(folder).join(install).join(prefix);
+                npm(&root, version, "cli.js");
+            }
+            assert_eq!(terminal(&paths), Some(v(2, 1, 320)), "{folder}");
+        }
+    }
+
+    /// Only one level of each version manager's folder is read, and its shims are not followed.
+    #[test]
+    fn version_managers_are_read_one_level_deep() {
+        let (dir, paths) = home();
+        // Deeper than the layout: not found.
+        npm(
+            &dir.path().join(".nvm/versions/node/nested/v22.1.0"),
+            "2.1.300",
+            "cli.js",
+        );
+        // A shim leads to the version manager, not to Claude Code.
+        let volta = dir.path().join(".volta/bin/volta-shim");
+        file(&volta, "");
+        link(&dir.path().join(".volta/bin/claude"), &volta);
+        assert_eq!(terminal(&paths), None);
+
+        // Many installs stay bounded and still answer.
+        for n in 0..(MAX_INSTALLS + 8) {
+            fs::create_dir_all(dir.path().join(format!(".nvm/versions/node/v{n}.0.0"))).unwrap();
+        }
+        assert_eq!(terminal(&paths), None);
     }
 
     #[test]
@@ -604,6 +763,48 @@ mod tests {
         }
     }
 
+    /// A process counts as started at a prompt when a shell with job control (a prompt's) runs
+    /// it as a job of its own, and not when a script runs it: it then joins the script's process
+    /// group. `set -m` gives the shell job control without a terminal.
+    #[test]
+    fn a_shell_job_is_at_a_prompt_and_a_scripts_child_is_not() {
+        use std::os::unix::process::CommandExt;
+
+        for (script, at_prompt) in [
+            ("set -m; /bin/sleep 30; :", true),
+            ("/bin/sleep 30; :", false),
+        ] {
+            let mut shell = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .process_group(0)
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let child = (0..300).find_map(|_| {
+                let child = nakama_proc::pids().into_iter().find(|&pid| {
+                    nakama_proc::short_info(pid).is_some_and(|info| info.parent == shell.id())
+                });
+                if child.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                child
+            });
+            let info = child.and_then(nakama_proc::info);
+            let judged = info.as_ref().map(started_at_prompt);
+            // Only the processes this test started: the shell's group, and the job's.
+            for group in [Some(shell.id()), child].into_iter().flatten() {
+                let _ = std::process::Command::new("/bin/kill")
+                    .args(["-KILL", "--", &format!("-{group}")])
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+            let _ = shell.wait();
+            let info = info.unwrap_or_else(|| panic!("the shell's child: {script}"));
+            assert_eq!(info.group_leader, at_prompt, "{script}");
+            assert_eq!(judged, Some(at_prompt), "{script}");
+        }
+    }
+
     /// The scan finds a running native `claude` of this user, with its version, start time and
     /// terminal, and none of another user's.
     #[test]
@@ -630,7 +831,7 @@ mod tests {
         assert!(found.started.is_some());
         assert_eq!(found.terminal, std::fs::File::open("/dev/tty").is_ok());
         // Started by this test, not by a shell.
-        assert!(!found.from_shell);
+        assert!(!found.at_prompt);
         assert!(other.iter().all(|p| p.pid != child.id()), "another user's");
     }
 }
