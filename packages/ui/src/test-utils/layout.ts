@@ -210,6 +210,28 @@ export function hitBox(control: HTMLElement): HitBox {
   return { control, box, coveredBy: [...coveredBy] };
 }
 
+/**
+ * Q31's answer for a control drawn under MIN_HIT_PX tall: it keeps its drawn size, and its hit
+ * area (see `hitBox`) still reaches MIN_HIT_PX. What is wrong with each of `buttons` that is not
+ * drawn that way; an empty list when all are.
+ */
+export function extendedHitAreaProblems(buttons: readonly HTMLElement[]): string[] {
+  return buttons.flatMap((control) => {
+    const drawn = control.getBoundingClientRect().height;
+    if (drawn >= MIN_HIT_PX) {
+      return [
+        `${describe(control)} is drawn ${Math.round(drawn)} px tall, not under ${MIN_HIT_PX}`,
+      ];
+    }
+    const { height } = hitBox(control).box;
+    return height < MIN_HIT_PX - EPSILON_PX
+      ? [
+          `${describe(control)} is drawn ${Math.round(drawn)} px tall, hit area ${Math.round(height)} px`,
+        ]
+      : [];
+  });
+}
+
 /** Whether a hit area is under MIN_HIT_PX either way (Q31). */
 function small({ box }: HitBox): boolean {
   return box.width < MIN_HIT_PX - EPSILON_PX || box.height < MIN_HIT_PX - EPSILON_PX;

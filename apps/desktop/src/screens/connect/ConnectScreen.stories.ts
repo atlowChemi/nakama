@@ -1,4 +1,4 @@
-import { LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
+import { extendedHitAreaProblems, LOAD_MARGIN_MS, settled } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 
@@ -54,20 +54,22 @@ async function showSettings(canvas: HTMLElement): Promise<void> {
   });
 }
 
-/** The diff's fold buttons are under 44 px tall (Q31), tracked in #203. */
-const FOLDS_TOO_SMALL = { hitAreas: { exempt: ['.diff-fold'] } };
-
-/** settings.json selected: Nakama's lines among the user's own, unchanged runs folded. */
+/**
+ * settings.json selected: Nakama's lines among the user's own, unchanged runs folded. Its folds,
+ * the first and the last row, keep their drawn height with a 44 px hit area (Q31, #203).
+ */
 export const SettingsFile: Story = {
-  parameters: FOLDS_TOO_SMALL,
   play: async ({ canvasElement }) => {
     await showSettings(canvasElement);
+    const folds = [...canvasElement.querySelectorAll<HTMLElement>('.diff-fold')];
+    await expect(folds).toHaveLength(2);
+    await settled();
+    await expect(extendedHitAreaProblems(folds)).toEqual([]);
   },
 };
 
 /** An unchanged run unfolded. */
 export const SettingsFileUnfolded: Story = {
-  parameters: FOLDS_TOO_SMALL,
   play: async ({ canvasElement }) => {
     await showSettings(canvasElement);
     const fold = canvasElement.querySelector<HTMLElement>('[data-test="diff-fold"] button');
