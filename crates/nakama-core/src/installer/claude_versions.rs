@@ -11,7 +11,9 @@
 //!   `~/.claude/local`, Homebrew's and `/usr/local`'s ([`Paths::claude_launchers`]). An app
 //!   started from the Finder has only launchd's minimal `PATH`, so it cannot tell which of them a
 //!   shell runs, and an install left behind stops updating: the newest is the likeliest in use,
-//!   and a stale copy, such as an old Homebrew npm install, does not hold the plan back. The
+//!   and a stale copy, such as an old Homebrew npm install, does not hold the plan's events back.
+//!   Their form still follows the oldest install found ([`ClaudeCodeVersions::planned_form`]),
+//!   since the newest may not be the one in use and exec form needs a reader with `args`. The
 //!   version is read from where the launcher leads, in a known layout only: the
 //!   native installer's `…/claude/versions/<version>`, a Homebrew cask's
 //!   `Caskroom/claude-code/<version>/`, or the `package.json` of Claude Code's npm package (an npm
@@ -44,8 +46,8 @@ const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
 /// `node_modules` (the wrapper script of an install in `~/.claude/local`).
 const NPM_PACKAGE_JSON: &str = "node_modules/@anthropic-ai/claude-code/package.json";
 
-/// How many installs of one version manager are read, at most: the scan stays a few dozen system
-/// calls however many versions are kept.
+/// How many installs of one version manager that have `claude` are read, at most. Every install
+/// folder costs one `lstat`; this bounds the files read after that.
 const MAX_INSTALLS: usize = 64;
 
 /// How many folders above an npm install's `cli.js` or `bin/claude.exe` its `package.json` may be.
@@ -125,6 +127,11 @@ pub struct ClaudeCodeVersions {
     pub terminal: Option<Reader>,
     /// Claude Desktop's bundled one: the oldest of its running agents.
     pub desktop: Option<Reader>,
+    /// The oldest of the terminal's installs found ([`installs`]), when it is older than the one
+    /// [`terminal`](Self::terminal) names: the hooks' form follows it ([`planned_form`]).
+    ///
+    /// [`planned_form`]: Self::planned_form
+    pub oldest_install: Option<Reader>,
 }
 
 impl ClaudeCodeVersions {
@@ -146,6 +153,22 @@ impl ClaudeCodeVersions {
             .filter(|&version| version >= OLDEST_SUPPORTED)
     }
 
+    /// The version the hooks' form follows (Q57): the [`planned`](Self::planned) version, or the
+    /// oldest install found when that is older. The newest install may not be the one in use (a
+    /// version manager's default may be older), and a reader without `args` cannot run exec form,
+    /// so the form is exec only when every install found has it. Extra events are harmless to an
+    /// older reader, so the events still follow [`planned`](Self::planned). `None` when that is
+    /// unknown.
+    #[must_use]
+    pub fn planned_form(&self) -> Option<ClaudeCodeVersion> {
+        let planned = self.planned()?;
+        Some(
+            self.oldest_install
+                .as_ref()
+                .map_or(planned, |install| install.version.min(planned)),
+        )
+    }
+
     /// The oldest reader, when it is older than [`OLDEST_SUPPORTED`]: Nakama then leaves its hooks
     /// as they are, and says which Claude Code to update.
     #[must_use]
@@ -158,7 +181,15 @@ impl ClaudeCodeVersions {
     /// `processes`.
     #[must_use]
     pub fn detect(paths: &Paths, processes: &[ClaudeProcess]) -> Self {
-        let installed = installed(paths);
+        let installs = installs(paths);
+        let installed = newest(&installs).cloned();
+        let oldest_install = oldest(&installs)
+            .filter(|oldest| {
+                installed
+                    .as_ref()
+                    .is_some_and(|newest| oldest.version < newest.version)
+            })
+            .cloned();
         let running = |kind| {
             processes
                 .iter()
@@ -175,16 +206,23 @@ impl ClaudeCodeVersions {
         Self {
             terminal: Reader::older(installed, running(ClaudeKind::Terminal)),
             desktop: running(ClaudeKind::Desktop),
+            oldest_install,
         }
     }
 }
 
-/// The terminal's installed `claude`, as a reader (Q57): the native installer's when it exists,
-/// whatever it names; otherwise the newest version among the version managers' installs, then
-/// [`Paths::claude_launchers`], the earlier on a tie. `None` when none names a version. Reads a
-/// few folders, one level deep, and runs nothing.
+/// The terminal's installed `claude`, as a reader (Q57): the newest of [`installs`]. `None` when
+/// none names a version.
 #[must_use]
 pub fn installed(paths: &Paths) -> Option<Reader> {
+    newest(&installs(paths)).cloned()
+}
+
+/// The terminal's installs that name a version (Q57), in order: the native installer's alone
+/// when it exists, whatever it names; otherwise the version managers' installs, then
+/// [`Paths::claude_launchers`]. Reads a few folders, one level deep, and runs nothing.
+#[must_use]
+pub fn installs(paths: &Paths) -> Vec<Reader> {
     let reader = |launcher: PathBuf| {
         Some(Reader {
             version: installed_version(&launcher)?,
@@ -193,7 +231,7 @@ pub fn installed(paths: &Paths) -> Option<Reader> {
         })
     };
     if std::fs::symlink_metadata(&paths.claude_native).is_ok() {
-        return reader(paths.claude_native.clone());
+        return reader(paths.claude_native.clone()).into_iter().collect();
     }
     paths
         .claude_installs
@@ -201,22 +239,42 @@ pub fn installed(paths: &Paths) -> Option<Reader> {
         .flat_map(managed_launchers)
         .chain(paths.claude_launchers.iter().cloned())
         .filter_map(reader)
-        .fold(None, |newest: Option<Reader>, reader| match newest {
-            Some(newest) if newest.version >= reader.version => Some(newest),
-            _ => Some(reader),
-        })
+        .collect()
 }
 
-/// Where `claude` would be in each of a version manager's installs, in name order: at most
-/// [`MAX_INSTALLS`] of them, and none when its folder is missing.
+/// The newest of `readers`, the earlier on a tie.
+fn newest(readers: &[Reader]) -> Option<&Reader> {
+    readers.iter().reduce(|newest, reader| {
+        if reader.version > newest.version {
+            reader
+        } else {
+            newest
+        }
+    })
+}
+
+/// The oldest of `readers`, the earlier on a tie.
+fn oldest(readers: &[Reader]) -> Option<&Reader> {
+    readers.iter().reduce(|oldest, reader| {
+        if reader.version < oldest.version {
+            reader
+        } else {
+            oldest
+        }
+    })
+}
+
+/// Where `claude` is in a version manager's installs, in name order: only installs that have it
+/// (one `lstat` each), at most [`MAX_INSTALLS`] of them, and none when the folder is missing.
 fn managed_launchers(installs: &Installs) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(&installs.folder) else {
         return Vec::new();
     };
     let mut launchers: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .take(MAX_INSTALLS)
         .map(|entry| entry.path().join(installs.launcher))
+        .filter(|launcher| std::fs::symlink_metadata(launcher).is_ok())
+        .take(MAX_INSTALLS)
         .collect();
     launchers.sort();
     launchers
@@ -607,6 +665,74 @@ mod tests {
             }
             assert_eq!(terminal(&paths), Some(v(2, 1, 320)), "{folder}");
         }
+    }
+
+    /// The cap counts only installs that have `claude`: one install with it among a thousand
+    /// without is still found, wherever the listing puts it.
+    #[test]
+    fn the_install_cap_counts_only_installs_with_claude() {
+        let (dir, paths) = home();
+        let node = dir.path().join(".nvm/versions/node");
+        for n in 0..(MAX_INSTALLS * 16) {
+            fs::create_dir_all(node.join(format!("v{n}.0.0/bin"))).unwrap();
+        }
+        npm(&node.join("v99999.0.0"), "2.1.300", "cli.js");
+        assert_eq!(terminal(&paths), Some(v(2, 1, 300)));
+    }
+
+    /// Without the native installer, the oldest install found is kept for the hooks' form (Q57),
+    /// and only when it is older than the newest.
+    #[test]
+    fn the_oldest_install_is_kept_for_the_form() {
+        let (dir, paths) = home();
+        npm(&dir.path().join("opt/homebrew"), "2.1.110", "cli.js");
+        npm(
+            &dir.path().join(".nvm/versions/node/v22.1.0"),
+            "2.1.330",
+            "cli.js",
+        );
+        let versions = ClaudeCodeVersions::detect(&paths, &[]);
+        assert_eq!(versions.planned(), Some(v(2, 1, 330)));
+        assert_eq!(
+            versions.oldest_install.as_ref().unwrap().version,
+            v(2, 1, 110)
+        );
+        assert_eq!(versions.planned_form(), Some(v(2, 1, 110)));
+
+        // One install: nothing older to keep.
+        let (dir, paths) = home();
+        npm(
+            &dir.path().join(".nvm/versions/node/v22.1.0"),
+            "2.1.330",
+            "cli.js",
+        );
+        let versions = ClaudeCodeVersions::detect(&paths, &[]);
+        assert_eq!(versions.oldest_install, None);
+        assert_eq!(versions.planned_form(), Some(v(2, 1, 330)));
+
+        // The native installer decides alone, for the form too.
+        let (dir, paths) = home();
+        npm(
+            &dir.path().join(".nvm/versions/node/v18.1.0"),
+            "2.1.110",
+            "cli.js",
+        );
+        native(dir.path(), "2.1.332");
+        let versions = ClaudeCodeVersions::detect(&paths, &[]);
+        assert_eq!(versions.planned_form(), Some(v(2, 1, 332)));
+
+        // An install too old to support makes the form a shell command line, not the plan
+        // unknown.
+        let (dir, paths) = home();
+        npm(&dir.path().join("usr/local"), "2.0.30", "cli.js");
+        npm(
+            &dir.path().join(".nvm/versions/node/v22.1.0"),
+            "2.1.330",
+            "cli.js",
+        );
+        let versions = ClaudeCodeVersions::detect(&paths, &[]);
+        assert_eq!(versions.planned(), Some(v(2, 1, 330)));
+        assert_eq!(versions.planned_form(), Some(v(2, 0, 30)));
     }
 
     /// Only one level of each version manager's folder is read, and its shims are not followed.

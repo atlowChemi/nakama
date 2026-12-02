@@ -897,7 +897,9 @@ All answered.
   `./script.sh`, `sh -c 'claude …; …'`, `echo … | claude -p` and a wrapper script without `exec`
   do not. `sh -c 'claude …'` with a lone command still looks typed, because `sh` runs it in its
   own place. A wrapper script without `exec` is indistinguishable from any other script, so its
-  sessions are no longer judged: the check errs toward saying nothing.
+  sessions are no longer judged: the check errs toward saying nothing. Only zsh, bash, sh, dash,
+  ksh and tcsh were checked. Other shells on the list (pwsh, nu, elvish) may not start a job in a
+  group of its own; a `claude` typed there is then not judged, the same safe direction.
 
 ### Q49 · How long before a silent session is stale, and is a stale end final
 
@@ -948,6 +950,9 @@ All answered.
   order), or an older terminal agent still running; Desktop's comes from its running agents'
   executable paths. When Desktop runs no agent, the terminal's version decides alone. The review
   and the status name the version and where it was read.
+- **See also:** Q57 changes how the terminal's install is found. Without the native installer,
+  the newest install found decides, even when the app has the shell's `PATH` and `PATH` order
+  would name another, and the hook form follows the oldest install found.
 
 ### Q51 · What the launch check changes when Claude Code's version changes
 
@@ -1158,3 +1163,12 @@ All answered.
     runs. The review and the status name the launcher that was read.
 - **Affects:** INS-8 (`claude_versions.rs`, `paths.rs`); refines Q45's answer. Built as proposed.
 - **Answer (2026-12-02):** Accepted as proposed.
+- **Refined in review (2026-12-02):** the hook form follows the oldest install found. The newest
+  install may not be the one in use: nvm's default Node may be an older one, with a Claude Code
+  before exec form (2.1.139), while a newer Node nobody uses has a newer one. A reader without
+  `args` cannot run exec form (Q51), so the copy in use would report nothing. So the events follow
+  the newest install, since an older reader ignores the extra ones, and the form is exec only when
+  every install found has it; otherwise it is a shell command line. Exec form written earlier
+  moves back to a shell command line on the launch repair. When the native installer exists, it
+  decides the form alone too. Version managers' own defaults (nvm's `alias/default`) are not
+  read.

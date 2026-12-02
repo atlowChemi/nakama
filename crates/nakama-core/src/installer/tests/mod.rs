@@ -89,7 +89,11 @@ impl Home {
     /// `NAKAMA_PROBE_EXTRA_HOOKS=1` plans it.
     #[cfg(debug_assertions)]
     fn claude_code_probe(&self) -> Integration {
-        Integration::claude_code_with_probe_hooks(&self.paths, None, true)
+        Integration::claude_code_with_probe_hooks(
+            &self.paths,
+            &super::ClaudeCodeVersions::default(),
+            true,
+        )
     }
 
     fn claude_code_at(&self, version: ClaudeCodeVersion) -> Integration {

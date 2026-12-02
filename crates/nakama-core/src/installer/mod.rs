@@ -281,14 +281,33 @@ impl Integration {
         .with_policy(ManagedSettings::new(paths))
     }
 
-    /// [`claude_code`](Self::claude_code) with the probe's extra hooks
+    /// [`claude_code`](Self::claude_code) for the readers in `versions`: the hooks follow the
+    /// oldest reader ([`ClaudeCodeVersions::planned`]), and their form the oldest install found
+    /// too ([`ClaudeCodeVersions::planned_form`], Q57).
+    #[must_use]
+    pub fn claude_code_for(paths: &Paths, versions: &ClaudeCodeVersions) -> Self {
+        Self::new(
+            "Claude Code",
+            vec![
+                Box::new(GuardTarget::new(paths.guard(), paths.helper.clone())),
+                Box::new(
+                    ClaudeHooksTarget::new(paths, versions.planned())
+                        .with_form_version(versions.planned_form()),
+                ),
+            ],
+            MarkerStore::new(paths.markers_dir()),
+        )
+        .with_policy(ManagedSettings::new(paths))
+    }
+
+    /// [`claude_code_for`](Self::claude_code_for) with the probe's extra hooks
     /// ([`PROBE_EXTRA_EVENTS`](targets::claude_hooks::PROBE_EXTRA_EVENTS)) when `probe_extra_hooks`
     /// is set, for a hook capture (HKH-P1b). Development builds only.
     #[cfg(debug_assertions)]
     #[must_use]
     pub fn claude_code_with_probe_hooks(
         paths: &Paths,
-        version: Option<ClaudeCodeVersion>,
+        versions: &ClaudeCodeVersions,
         probe_extra_hooks: bool,
     ) -> Self {
         Self::new(
@@ -296,7 +315,8 @@ impl Integration {
             vec![
                 Box::new(GuardTarget::new(paths.guard(), paths.helper.clone())),
                 Box::new(
-                    ClaudeHooksTarget::new(paths, version)
+                    ClaudeHooksTarget::new(paths, versions.planned())
+                        .with_form_version(versions.planned_form())
                         .with_probe_extra_hooks(probe_extra_hooks),
                 ),
             ],
