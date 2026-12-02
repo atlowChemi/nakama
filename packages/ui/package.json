@@ -4,6 +4,9 @@
   "private": true,
   "description": "Nakama's design system: tokens, theme and the generic Vue components the app's screens are built from. Consumed from source; never imports the app or Tauri (ADR 0002).",
   "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
   "exports": {
     "./vue-plugin": "./vue-plugin.ts",
     "./*.css": "./src/*.css",
@@ -12,8 +15,7 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
-    "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "vue": "3.5.46"
+    "@fontsource-variable/jetbrains-mono": "5.3.0"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
@@ -24,6 +26,10 @@
     "happy-dom": "21.0.4",
     "typescript": "catalog:",
     "vite": "8.4.0",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "vue": "3.5.46"
+  },
+  "peerDependencies": {
+    "vue": "3.5.46"
   }
 }
