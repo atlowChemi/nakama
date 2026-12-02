@@ -471,10 +471,13 @@ mod tests {
             attention: None,
             attentions: Vec::new(),
             plan: None,
+            subagents: Vec::new(),
             error: None,
             end_reason: None,
             last_prompt_preview: None,
             last_message_preview: None,
+            last_message_at: None,
+            unread: false,
             first_event_at: Timestamp::from_micros(1),
             last_event_at: Timestamp::from_micros(1),
             last_event_kind: EventKind::SessionStarted,
@@ -517,6 +520,23 @@ mod tests {
         assert_eq!(needs_you.count(), 1);
         needs_you.changed(&changed(vec![session("c", SessionStatus::Idle)]));
         assert_eq!(needs_you.count(), 0);
+    }
+
+    /// Unread (PRD 03 FR-18b) never drives the badge, which stays Needs you only.
+    #[test]
+    fn unread_never_counts() {
+        let unread = |id: &str| SessionSummary {
+            unread: true,
+            last_message_at: Some(nakama_schema::Timestamp::from_micros(1)),
+            ..session(id, SessionStatus::Idle)
+        };
+        let mut needs_you = NeedsYou::default();
+        needs_you.seed(&[unread("a")]);
+        needs_you.changed(&changed(vec![
+            unread("b"),
+            session("c", SessionStatus::NeedsYou),
+        ]));
+        assert_eq!(needs_you.count(), 1);
     }
 
     #[test]

@@ -90,6 +90,21 @@ export type AttentionResolved = {
 	prompt_id?: string | null,
 	/**  The MCP server whose dialog was settled (`ElicitationResult`). */
 	mcp_server?: string | null,
+	/**
+	 *  Nakama's own resolution of a permission prompt that got no reminder (`Notification`
+	 *  `permission_prompt`) within its grace period after the request, so the user answered it
+	 *  (HKH-9). No hook sends it. It settles its call's permission only while no reminder joined
+	 *  that wait, so a reminder that arrives after it keeps the wait open.
+	 */
+	no_reminder?: boolean,
+};
+
+/**  A sub-agent running in the background when a turn ended. */
+export type BackgroundSubagent = {
+	/**  The sub-agent's id, as `SubagentStart` and `SubagentStop` name it. */
+	agent_id: string,
+	/**  The sub-agent's type, as the agent names it. */
+	agent_type?: string | null,
 };
 
 /**
@@ -148,7 +163,7 @@ export type EventBody =
 {
 	kind: "attention.resolved",
 } & AttentionResolved | 
-/**  The turn ended (`Stop`, or a manual compaction). */
+/**  The turn ended (`Stop`). A compaction never ends one (HKH-P1b). */
 {
 	kind: "turn.finished",
 } & TurnFinished | 
@@ -395,6 +410,11 @@ export type ToolFinished = {
 	child_session?: ChildSession | null,
 	/**  The sub-agent that made the call; absent for the session's main agent. */
 	agent_id?: string | null,
+	/**
+	 *  The sub-agent this call started in the background (Claude Code's `Agent` call answering
+	 *  `status: "async_launched"`), which outlives the call and the turn (spec question Q48).
+	 */
+	background_agent?: string | null,
 };
 
 /**  How a tool call ended. */
@@ -440,6 +460,13 @@ export type TurnFinished = {
 	 *  `LAST_MESSAGE_PREVIEW_CHARS`. The full message is in the transcript.
 	 */
 	last_message_preview?: string | null,
+	/**
+	 *  The sub-agents still running in the background when the turn ended (Claude Code's
+	 *  `background_tasks` of type `subagent`), each listed once. Empty when none were running;
+	 *  absent when the agent did not say, so nothing can be told from it. A sub-agent started
+	 *  before the turn ended and not listed has stopped (spec question Q48).
+	 */
+	background_subagents?: BackgroundSubagent[] | null,
 };
 
 /**  Body of `turn.started`. */

@@ -68,6 +68,7 @@ fn scripted(index: usize) -> SessionEvent {
         }),
         _ => EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some(format!("done {index}")),
+            ..TurnFinished::default()
         }),
     };
     SessionEvent {
@@ -446,7 +447,11 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 22, "{fields:?}");
+    assert_eq!(fields.len(), 25, "{fields:?}");
+    assert_eq!(json["subagents"], serde_json::json!([]));
+    // Needs you: never Unread (FR-18b), and no message yet.
+    assert_eq!(json["unread"], false);
+    assert!(json["last_message_at"].is_null());
     assert_eq!(json["last_event_kind"], "attention.requested");
     // The wait, with who waits (HKH-3); the main agent's has no sub-agent.
     assert_eq!(json["attentions"][0], json["attention"]);
@@ -2513,3 +2518,138 @@ fn only_placements_that_took_another_folders_place_are_saved() {
 }
 
 mod ignore;
+
+/// Unread (ING-8, PRD 03 FR-18b) end to end: a turn that finished with a message reaches the UI
+/// Unread, and `mark_session_read` clears it through the ingest server's store thread.
+#[test]
+fn marking_a_session_read_reaches_the_ui() {
+    let dir = TempDir::new().unwrap();
+    let config = IngestConfig::new(dir.path().join("nakama.sock"), dir.path().join("nakama.db"));
+    let ingest::Startup::Bound(server) = ingest::bind(Some(config.clone())) else {
+        panic!("bind failed");
+    };
+    let (emitted, received) = std_mpsc::channel();
+    let (on_change, on_removed) = changes(
+        &SessionReader::unavailable(),
+        move |changed| {
+            let _ = emitted.send(changed);
+        },
+        |_| {},
+    );
+    let app = mock_app();
+    app.manage(SeenSessions::new(server.seen_writer()));
+    let running = ingest::start(server, on_change, on_removed);
+    let next = |unread: bool| loop {
+        let changed = received
+            .recv_timeout(ARRIVAL_LIMIT)
+            .expect("the session never arrived");
+        if let Some(summary) = changed.sessions.into_iter().find(|s| s.key == key(0))
+            && summary.unread == unread
+        {
+            return summary;
+        }
+    };
+
+    let event = |index: u64, body| SessionEvent {
+        id: format!("read-{index}"),
+        timestamp: Timestamp::from_micros(index * 1_000),
+        body,
+        ..scripted(0)
+    };
+    let send = |events: [SessionEvent; 2]| {
+        let mut stream = UnixStream::connect(&config.socket_path).unwrap();
+        for event in events {
+            stream
+                .write_all(&encode_batch(&Batch::from(event)).unwrap())
+                .unwrap();
+        }
+    };
+    let finished = |index: u64| {
+        event(
+            index,
+            EventBody::TurnFinished(TurnFinished {
+                last_message_preview: Some("Done.".to_owned()),
+                ..TurnFinished::default()
+            }),
+        )
+    };
+    let read = |through: Option<u64>| {
+        async_runtime::block_on(mark_session_read(
+            app.state(),
+            key(0),
+            through.map(Timestamp::from_micros),
+        ))
+    };
+
+    send([
+        event(1, EventBody::TurnStarted(TurnStarted::default())),
+        finished(2),
+    ]);
+    let unread = next(true);
+    assert_eq!(unread.status, SessionStatus::Idle);
+    assert_eq!(unread.last_message_at, Some(Timestamp::from_micros(2_000)));
+
+    // Read through an older message: still Unread (and nothing is sent for it).
+    read(Some(1_500)).unwrap();
+    read(Some(2_000)).unwrap();
+    let shown = next(false);
+    assert_eq!(shown.last_message_at, Some(Timestamp::from_micros(2_000)));
+
+    // A newer message arrives before the UI shows it: reading through the one it showed leaves
+    // the newer one Unread.
+    send([
+        event(3, EventBody::TurnStarted(TurnStarted::default())),
+        finished(4),
+    ]);
+    let newer = next(true);
+    assert_eq!(newer.last_message_at, Some(Timestamp::from_micros(4_000)));
+    read(Some(2_000)).unwrap();
+    // No message shown: nothing to mark.
+    read(None).unwrap();
+    read(Some(4_000)).unwrap();
+    assert_eq!(
+        next(false).last_message_at,
+        Some(Timestamp::from_micros(4_000))
+    );
+    // An unknown session changes nothing.
+    async_runtime::block_on(mark_session_read(
+        app.state(),
+        key(99),
+        Some(Timestamp::from_micros(4_000)),
+    ))
+    .unwrap();
+    running.stop();
+
+    // The server has stopped: there is nowhere to record it.
+    assert_eq!(read(Some(5_000)), Err(SessionsError::Unavailable));
+    let stored = Store::open(&config.database_path)
+        .unwrap()
+        .session(&key(0))
+        .unwrap()
+        .unwrap();
+    assert!(!stored.unread());
+    assert_eq!(stored.seen_at(), Some(Timestamp::from_micros(4_000)));
+}
+
+#[test]
+fn marking_read_without_a_database_is_unavailable() {
+    let app = mock_app();
+    app.manage(SeenSessions::unavailable());
+    assert_eq!(
+        async_runtime::block_on(mark_session_read(
+            app.state(),
+            key(0),
+            Some(Timestamp::from_micros(1))
+        )),
+        Err(SessionsError::Unavailable)
+    );
+}
+
+/// A message dated ahead of now by its producer is not read early: the session counts as seen
+/// no later than now.
+#[test]
+fn reading_through_a_message_never_counts_past_now() {
+    let (early, late) = (Timestamp::from_micros(10), Timestamp::from_micros(20));
+    assert_eq!(seen_through(early, late), early);
+    assert_eq!(seen_through(late, early), early);
+}

@@ -64,3 +64,36 @@ fn only_a_connected_integration_whose_hooks_run_is_judged() {
     assert!(!health.hooks_blocked.is_empty());
     assert_eq!(health.reporting, Reporting::NotChecked);
 }
+
+#[test]
+fn permission_prompts_are_reminded_only_with_nakamas_notification_hook() {
+    // HKH-9 answers a prompt that got no reminder only when the reminder is installed and runs.
+    let home = Home::new();
+    let integration = home.claude_code_at(ClaudeCodeVersion::new(2, 1, 332));
+    assert!(!integration.verify().reminds_permissions(), "not connected");
+
+    run(&integration, Action::Connect);
+    assert!(integration.verify().reminds_permissions());
+
+    // The user removes Nakama's `Notification` hook: prompts are no longer reminded.
+    let connected = home.read_settings();
+    let mut settings: Value = serde_json::from_str(&connected).unwrap();
+    settings["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("Notification");
+    home.write_settings(&serde_json::to_string_pretty(&settings).unwrap());
+    assert!(!integration.verify().reminds_permissions(), "removed");
+
+    // Another hook removed leaves the reminder.
+    let mut settings: Value = serde_json::from_str(&connected).unwrap();
+    settings["hooks"].as_object_mut().unwrap().remove("Stop");
+    home.write_settings(&serde_json::to_string_pretty(&settings).unwrap());
+    assert!(integration.verify().reminds_permissions(), "Stop removed");
+
+    // Every hook turned off: nothing runs, so nothing is reminded.
+    let mut settings: Value = serde_json::from_str(&connected).unwrap();
+    settings["disableAllHooks"] = Value::Bool(true);
+    home.write_settings(&serde_json::to_string_pretty(&settings).unwrap());
+    assert!(!integration.verify().reminds_permissions(), "blocked");
+}

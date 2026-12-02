@@ -8,10 +8,13 @@ use nakama_schema::{
     TurnStarted,
 };
 
-use super::{SessionState, Status, reduce, replay};
+use super::{RunningSubagent, SessionState, Status, reduce, replay};
 
+mod answered;
 mod attention;
 mod desktop;
+mod subagents;
+mod unread;
 
 fn key() -> SessionKey {
     SessionKey {
@@ -127,6 +130,7 @@ fn resolved(id: Option<&str>) -> EventBody {
 fn turn_finished() -> EventBody {
     EventBody::TurnFinished(TurnFinished {
         last_message_preview: Some("Done.".to_owned()),
+        ..TurnFinished::default()
     })
 }
 
@@ -757,7 +761,13 @@ fn facts_keep_the_newest_value_even_from_late_events() {
         facts.last_message_preview.get().map(String::as_str),
         Some("Done.")
     );
-    assert_eq!(facts.running_subagents().collect::<Vec<_>>(), ["sub-1"]);
+    assert_eq!(
+        state.running_subagents(),
+        [RunningSubagent {
+            agent_id: "sub-1".to_owned(),
+            agent_type: Some("Explore".to_owned()),
+        }]
+    );
     assert_eq!(state.first_event_at(), Timestamp::from_micros(10));
     assert_eq!(state.last_event_at(), Timestamp::from_micros(40));
 }
@@ -778,7 +788,7 @@ fn late_subagent_start_does_not_undo_its_stop() {
         at(20, activity(SubagentState::Stopped)),
         at(10, activity(SubagentState::Started)),
     ]);
-    assert_eq!(state.facts().running_subagents().count(), 0);
+    assert_eq!(state.running_subagents().len(), 0);
 }
 
 #[test]
@@ -955,11 +965,19 @@ struct Trace<'r> {
     agents: usize,
     /// A sub-agent's permission is still open: it outlives the main agent's turns (Q48).
     open_subagent: bool,
+    /// The sub-agents running, as the trace ends in (HKH-6).
+    running: std::collections::BTreeSet<String>,
     /// Counts the processes: each `session.started` starts one, possibly in another folder.
     process: usize,
     events: Vec<SessionEvent>,
     /// The status the trace should end in, when it is clear from how it ends.
     expected: Option<Status>,
+    /// The tool whose hooks report the current process: a resume can come back under another
+    /// (FR-18a).
+    tool: ReportingTool,
+    /// When the agent last posted a message the user's prompt has not answered since: what
+    /// Unread is judged by when the trace ends Idle (FR-18b).
+    message: Option<u64>,
 }
 
 impl Trace<'_> {
@@ -975,9 +993,28 @@ impl Trace<'_> {
             0 => project.clone(),
             n => format!("{project}/sub-{n}"),
         };
+        match &body {
+            EventBody::SessionStarted(_) => {
+                self.tool = match self.rng.below(4) {
+                    0 => ReportingTool::ClaudeCodeBackgroundJob,
+                    1 => ReportingTool::OtherAgent {
+                        name: format!("agent-{}", self.process),
+                    },
+                    _ => ReportingTool::ClaudeCode,
+                };
+                self.message = None;
+            }
+            EventBody::SessionEnded(_) => self.message = None,
+            EventBody::TurnStarted(body) if !body.task_notification => self.message = None,
+            EventBody::TurnFinished(body) if body.last_message_preview.is_some() => {
+                self.message = Some(self.now);
+            }
+            _ => {}
+        }
         let mut event = at(self.now, body);
         event.project_dir = Some(project);
         event.cwd = Some(cwd);
+        event.tool = self.tool.clone();
         self.events.push(event);
     }
 
@@ -1021,6 +1058,27 @@ impl Trace<'_> {
         })
     }
 
+    /// `Notification` (`permission_prompt`): the prompt only.
+    fn reminder(&self) -> EventBody {
+        let mut reminder = AttentionRequested::new(AttentionRequest::Permission {
+            tool_name: None,
+            summary: None,
+            message: Some("Claude needs your permission".to_owned()),
+        });
+        reminder.prompt_id = self.prompt_id();
+        reminder.reminder = true;
+        EventBody::AttentionRequested(reminder)
+    }
+
+    /// Nakama's own resolution of call `id`'s permission, which got no reminder (HKH-9).
+    fn no_reminder(id: &str) -> EventBody {
+        EventBody::AttentionResolved(AttentionResolved {
+            tool_use_id: Some(id.to_owned()),
+            no_reminder: true,
+            ..AttentionResolved::default()
+        })
+    }
+
     fn bash_permission() -> AttentionRequest {
         AttentionRequest::Permission {
             tool_name: Some("Bash".to_owned()),
@@ -1029,12 +1087,51 @@ impl Trace<'_> {
         }
     }
 
-    /// A background sub-agent's call that asks for permission after the main turn ended; left
-    /// open sometimes.
-    fn subagent(&mut self) {
+    /// `session.updated` for a sub-agent starting or stopping.
+    fn subagent_activity(agent_id: &str, state: SubagentState) -> EventBody {
+        EventBody::SessionUpdated(SessionUpdated {
+            subagent: Some(SubagentActivity {
+                agent_id: agent_id.to_owned(),
+                agent_type: Some("general-purpose".to_owned()),
+                state,
+            }),
+            ..SessionUpdated::default()
+        })
+    }
+
+    /// Starts a sub-agent (`SubagentStart`); its id.
+    fn start_subagent(&mut self) -> String {
         self.agents += 1;
         let agent_id = format!("agent-{}", self.agents);
-        let agent = Some(agent_id.as_str());
+        self.push(Self::subagent_activity(&agent_id, SubagentState::Started));
+        self.running.insert(agent_id.clone());
+        agent_id
+    }
+
+    /// `turn.finished`, listing the background sub-agents still running, or sometimes not saying
+    /// (an older Claude Code); with the agent's last message, or sometimes without one (an
+    /// interrupted turn, or another agent that reports none).
+    fn turn_finished(&mut self) {
+        let message = (self.rng.below(4) != 0).then(|| "Done.".to_owned());
+        let listed = (self.rng.below(4) != 0).then(|| {
+            self.running
+                .iter()
+                .map(|agent_id| nakama_schema::BackgroundSubagent {
+                    agent_id: agent_id.clone(),
+                    agent_type: Some("general-purpose".to_owned()),
+                })
+                .collect()
+        });
+        self.push(EventBody::TurnFinished(TurnFinished {
+            last_message_preview: message,
+            background_subagents: listed,
+        }));
+    }
+
+    /// A background sub-agent's call that asks for permission after the main turn ended; left
+    /// open sometimes. `agent_id` started before the turn ended.
+    fn subagent(&mut self, agent_id: &str) {
+        let agent = Some(agent_id);
         let id = self.new_call();
         let digest = format!("digest-{id}");
         if self.rng.below(2) == 0 {
@@ -1053,15 +1150,19 @@ impl Trace<'_> {
             if self.rng.below(2) == 0 {
                 self.push(Self::finished(&id, agent));
             }
-            self.push(EventBody::SessionUpdated(SessionUpdated {
-                subagent: Some(SubagentActivity {
-                    agent_id: agent_id.clone(),
-                    agent_type: Some("general-purpose".to_owned()),
-                    state: SubagentState::Stopped,
-                }),
-                ..SessionUpdated::default()
-            }));
+            self.push(Self::subagent_activity(agent_id, SubagentState::Stopped));
+            self.running.remove(agent_id);
         }
+    }
+
+    /// A sub-agent in the foreground: it starts, runs a call and stops inside the turn.
+    fn foreground_subagent(&mut self) {
+        let agent_id = self.start_subagent();
+        let id = self.new_call();
+        self.push(self.started(&id, Some(&agent_id), &format!("digest-{id}")));
+        self.push(Self::finished(&id, Some(&agent_id)));
+        self.push(Self::subagent_activity(&agent_id, SubagentState::Stopped));
+        self.running.remove(&agent_id);
     }
 
     /// One tool call, sometimes asking for permission or asking a question.
@@ -1082,14 +1183,11 @@ impl Trace<'_> {
                     self.push(self.started(&call, None, &digest));
                 }
                 if self.rng.below(2) == 0 {
-                    let mut reminder = AttentionRequested::new(AttentionRequest::Permission {
-                        tool_name: None,
-                        summary: None,
-                        message: Some("Claude needs your permission".to_owned()),
-                    });
-                    reminder.prompt_id = self.prompt_id();
-                    reminder.reminder = true;
-                    self.push(EventBody::AttentionRequested(reminder));
+                    self.push(self.reminder());
+                }
+                // Nakama's own answer when no reminder came (HKH-9), or racing a late one.
+                if self.rng.below(2) == 0 {
+                    self.push(Self::no_reminder(&call));
                 }
                 self.push(Self::finished(&call, None));
             }
@@ -1165,12 +1263,21 @@ impl Trace<'_> {
 
     fn turn(&mut self) {
         self.prompts += 1;
+        // Sometimes Claude Code's own turn reporting background work (Q48): it is not the
+        // user's prompt, so it leaves an unseen message unread (Q52).
+        // Only when no question waits: a question that ended the turn stays open through it.
+        let task_notification = self.expected != Some(Status::NeedsYou) && self.rng.below(6) == 0;
         self.push(EventBody::TurnStarted(TurnStarted {
             prompt_id: self.prompt_id(),
+            task_notification,
             ..TurnStarted::default()
         }));
         for _ in 0..self.rng.below(4) {
-            self.tool_call();
+            if self.rng.below(6) == 0 {
+                self.foreground_subagent();
+            } else {
+                self.tool_call();
+            }
         }
         if self.rng.below(5) == 0 {
             self.push(EventBody::SessionUpdated(SessionUpdated {
@@ -1200,36 +1307,56 @@ impl Trace<'_> {
             })),
             _ => {}
         }
-        match self.rng.below(10) {
+        match self.rng.below(11) {
             0..=4 => {
-                self.push(turn_finished());
+                // A sub-agent started in the background outlives the turn (Q48).
+                let background = (self.rng.below(3) == 0).then(|| self.start_subagent());
+                self.turn_finished();
                 self.expected = Some(Status::Idle);
-                if self.rng.below(3) == 0 {
-                    self.subagent();
+                if let Some(agent_id) = background {
+                    self.subagent(&agent_id);
                 }
             }
             5 | 6 => {
                 self.push(tool_started(Some("wrap")));
                 self.push(end_of_turn_question());
                 self.push(tool_finished(Some("wrap")));
-                self.push(turn_finished());
+                self.turn_finished();
                 self.expected = Some(Status::NeedsYou);
             }
             7 | 8 => {
                 self.push(turn_failed());
                 self.expected = Some(Status::Idle);
             }
-            _ => {
+            9 => {
                 // Still mid-turn, waiting on a permission.
                 let id = self.new_call();
                 self.push(tool_started(Some(&id)));
                 self.push(permission(Some(&id)));
                 self.expected = Some(Status::NeedsYou);
             }
+            _ => {
+                // A long command asked for permission through `PermissionRequest`: answered with
+                // no reminder, it runs on (Working); reminded, it still waits (HKH-9).
+                let id = self.new_call();
+                let digest = format!("digest-{id}");
+                self.push(self.started(&id, None, &digest));
+                self.push(self.asks(Self::bash_permission(), None, &digest));
+                let reminded = self.rng.below(2) == 0;
+                if reminded {
+                    self.push(self.reminder());
+                }
+                self.push(Self::no_reminder(&id));
+                self.expected = Some(if reminded {
+                    Status::NeedsYou
+                } else {
+                    Status::Working
+                });
+            }
         }
     }
 
-    fn session(rng: &mut Rng) -> (Vec<SessionEvent>, Option<Status>) {
+    fn session(rng: &mut Rng) -> Traced {
         let mut trace = Trace {
             rng,
             now: 0,
@@ -1237,9 +1364,12 @@ impl Trace<'_> {
             prompts: 0,
             agents: 0,
             open_subagent: false,
+            running: std::collections::BTreeSet::new(),
             process: 0,
             events: Vec::new(),
             expected: None,
+            tool: ReportingTool::ClaudeCode,
+            message: None,
         };
         if trace.rng.below(5) != 0 {
             trace.push(session_started());
@@ -1252,6 +1382,7 @@ impl Trace<'_> {
             trace.push(session_ended());
             trace.expected = Some(Status::Ended);
             trace.open_subagent = false;
+            trace.running.clear();
             if trace.rng.below(2) == 0 {
                 trace.push(session_started());
                 trace.turn();
@@ -1261,8 +1392,28 @@ impl Trace<'_> {
         if trace.open_subagent && trace.expected != Some(Status::Ended) {
             trace.expected = Some(Status::NeedsYou);
         }
-        (trace.events, trace.expected)
+        Traced {
+            events: trace.events,
+            expected: trace.expected,
+            tool: trace.tool,
+            message: trace.message,
+            running: trace.running,
+        }
     }
+}
+
+/// A trace, with what it should end in.
+struct Traced {
+    events: Vec<SessionEvent>,
+    /// The status, when it is clear from how the trace ends.
+    expected: Option<Status>,
+    /// The tool whose hooks report the newest process.
+    tool: ReportingTool,
+    /// When the agent's newest message came, unless the user's prompt (or a session start or
+    /// end) came after it.
+    message: Option<u64>,
+    /// The background sub-agents still running.
+    running: std::collections::BTreeSet<String>,
 }
 
 /// Everything about a session that must not depend on the order its events arrive in: all of
@@ -1275,9 +1426,24 @@ fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
         state.running_tool(),
         state.facts(),
         state.facts().current_plan(),
+        state.running_subagents(),
         state.first_event_at(),
         state.last_event_at(),
+        state.unread(),
+        state.last_message_at(),
     )
+}
+
+/// Whether the session reads Unread once the user saw it at each of these times, with when its
+/// newest message came: what must not depend on the arrival order (FR-18b).
+fn unread_timeline(state: &SessionState, seen: &[u64]) -> Vec<(bool, Option<Timestamp>)> {
+    seen.iter()
+        .map(|&micros| {
+            let mut state = state.clone();
+            state.mark_seen(Timestamp::from_micros(micros));
+            (state.unread(), state.last_message_at())
+        })
+        .collect()
 }
 
 /// The state as the store keeps it, without [`SessionState::status_since`], which depends on the
@@ -1302,11 +1468,43 @@ fn delivery_order_does_not_change_the_state() {
     let mut failures = Vec::new();
     let mut first = String::new();
     for case in 0..3_000 {
-        let (events, expected) = Trace::session(&mut rng);
+        let Traced {
+            events,
+            expected,
+            tool,
+            message,
+            running,
+        } = Trace::session(&mut rng);
         let in_order = run(&events);
         if let Some(expected) = expected {
             assert_eq!(in_order.status(), expected, "case {case}: {events:#?}");
         }
+        let running_ids: std::collections::BTreeSet<String> = in_order
+            .running_subagents()
+            .into_iter()
+            .map(|agent| agent.agent_id)
+            .collect();
+        if in_order.status() != Status::Ended {
+            assert_eq!(running_ids, running, "case {case}: {events:#?}");
+        }
+        // FR-18a: the newest process's tool. FR-18b: Unread exactly when Idle with a message
+        // since the user's last prompt, until the user sees it.
+        assert_eq!(in_order.facts().tool.get(), Some(&tool), "case {case}");
+        assert_eq!(
+            in_order.unread(),
+            in_order.status() == Status::Idle && message.is_some(),
+            "case {case}: {events:#?}"
+        );
+        if let Some(message) = message {
+            assert!(
+                !unread_timeline(&in_order, &[message])[0].0,
+                "case {case}: seen when the message came"
+            );
+        }
+        let last = events.last().map_or(0, |event| {
+            usize::try_from(event.timestamp.as_micros()).expect("small")
+        });
+        let seen: Vec<u64> = (0..4).map(|_| rng.below(last + 2) as u64).collect();
 
         let mut delivery = events.clone();
         for _ in 0..rng.below(4) {
@@ -1319,6 +1517,7 @@ fn delivery_order_does_not_change_the_state() {
         let shuffled = run(&delivery);
         if observable(&shuffled) != observable(&in_order)
             || stored_form(&shuffled) != stored_form(&in_order)
+            || unread_timeline(&shuffled, &seen) != unread_timeline(&in_order, &seen)
         {
             if failures.is_empty() {
                 first = format!(

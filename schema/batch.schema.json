@@ -157,6 +157,10 @@
             "null"
           ]
         },
+        "no_reminder": {
+          "description": "Nakama's own resolution of a permission prompt that got no reminder (`Notification`\n`permission_prompt`) within its grace period after the request, so the user answered it\n(HKH-9). No hook sends it. It settles its call's permission only while no reminder joined\nthat wait, so a reminder that arrives after it keeps the wait open.",
+          "type": "boolean"
+        },
         "prompt_id": {
           "description": "The agent's id for the prompt the settled wait belongs to.",
           "type": [
@@ -172,6 +176,26 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "BackgroundSubagent": {
+      "description": "A sub-agent running in the background when a turn ended.",
+      "properties": {
+        "agent_id": {
+          "description": "The sub-agent's id, as `SubagentStart` and `SubagentStop` name it.",
+          "type": "string"
+        },
+        "agent_type": {
+          "description": "The sub-agent's type, as the agent names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id"
+      ],
       "type": "object"
     },
     "ChildSession": {
@@ -311,7 +335,7 @@
         },
         {
           "$ref": "#/$defs/TurnFinished",
-          "description": "The turn ended (`Stop`, or a manual compaction).",
+          "description": "The turn ended (`Stop`). A compaction never ends one (HKH-P1b).",
           "properties": {
             "kind": {
               "const": "turn.finished",
@@ -834,6 +858,13 @@
             "null"
           ]
         },
+        "background_agent": {
+          "description": "The sub-agent this call started in the background (Claude Code's `Agent` call answering\n`status: \"async_launched\"`), which outlives the call and the turn (spec question Q48).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "child_session": {
           "anyOf": [
             {
@@ -946,6 +977,16 @@
     "TurnFinished": {
       "description": "Body of `turn.finished`.",
       "properties": {
+        "background_subagents": {
+          "description": "The sub-agents still running in the background when the turn ended (Claude Code's\n`background_tasks` of type `subagent`), each listed once. Empty when none were running;\nabsent when the agent did not say, so nothing can be told from it. A sub-agent started\nbefore the turn ended and not listed has stopped (spec question Q48).",
+          "items": {
+            "$ref": "#/$defs/BackgroundSubagent"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "last_message_preview": {
           "description": "The start of the agent's last message (`last_assistant_message`), cut by the producer to\n`LAST_MESSAGE_PREVIEW_CHARS`. The full message is in the transcript.",
           "type": [

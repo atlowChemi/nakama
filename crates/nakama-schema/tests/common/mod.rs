@@ -127,6 +127,7 @@ pub fn bodies() -> Vec<EventBody> {
         }),
         EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some("The tests pass now.".to_owned()),
+            ..TurnFinished::default()
         }),
         EventBody::TurnFailed(TurnFailed {
             error: Some("rate_limit".to_owned()),

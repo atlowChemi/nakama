@@ -1,7 +1,7 @@
 //! The store thread: the one owner of the [`Store`], applying batches in arrival order, the
-//! retention writes that must be ordered with them ([`crate::retention::Writer`]), and liveness:
-//! it follows each session's process as it commits, and ends the sessions of processes that exit
-//! ([`crate::liveness`]).
+//! retention writes that must be ordered with them ([`crate::retention::Writer`]), when the user
+//! saw a session ([`SeenWriter`]), and liveness: it follows each session's process as it commits,
+//! and ends the sessions of processes that exit ([`crate::liveness`]).
 
 use std::any::Any;
 use std::io;
@@ -13,6 +13,7 @@ use nakama_schema::{SessionEvent, SessionKey, Timestamp};
 use tokio::sync::{mpsc, oneshot};
 
 use super::Counters;
+use crate::answered::{self, Reminders, Schedule};
 use crate::liveness::{self, LivenessError, Tracker};
 use crate::reducer::{SessionState, Status};
 use crate::retention::{self, RetentionError};
@@ -65,6 +66,110 @@ enum Job {
         pids: Vec<u32>,
         done: oneshot::Sender<()>,
     },
+    /// The user saw a session ([`Store::mark_seen`]); reports whether that changed whether it is
+    /// Unread.
+    MarkSeen {
+        key: SessionKey,
+        at: Timestamp,
+        done: oneshot::Sender<Result<bool, ()>>,
+    },
+    /// Writes the synthetic answers of these sessions due by `now` ([`crate::answered`]), and
+    /// reports those left unanswered because prompts are not known to be reminded.
+    Answer {
+        keys: Vec<SessionKey>,
+        now: Timestamp,
+        done: oneshot::Sender<Vec<SessionKey>>,
+    },
+}
+
+/// Answering permissions that got no reminder ([`crate::answered`]): the grace, whether prompts
+/// are reminded, and where to send what is due.
+#[derive(Debug)]
+pub(super) struct Answering {
+    pub(super) grace: std::time::Duration,
+    pub(super) reminders: Reminders,
+    pub(super) schedule: Schedule,
+}
+
+/// The store thread's queue, made before the thread starts, so a [`SeenWriter`] can be handed out
+/// while the server is only bound.
+#[derive(Debug)]
+pub(super) struct Queue {
+    sender: mpsc::Sender<Job>,
+    jobs: mpsc::Receiver<Job>,
+}
+
+impl Queue {
+    pub(super) fn new() -> Self {
+        let (sender, jobs) = mpsc::channel::<Job>(QUEUE_BATCHES);
+        Self { sender, jobs }
+    }
+
+    pub(super) fn seen_writer(&self) -> SeenWriter {
+        SeenWriter {
+            queue: self.sender.downgrade(),
+        }
+    }
+}
+
+/// Records when the user saw a session (PRD 03 FR-18b: opened its conversation in Nakama, or
+/// marked it read), through the store thread, in order with the batches. A session whose Unread
+/// changed is reported through `on_change` like any other change.
+///
+/// It does not keep the store thread alive: once the server has shut down, every call fails with
+/// [`MarkSeenError::Closed`]. Calls made while the server is bound but not yet running wait for
+/// it to start.
+#[derive(Debug, Clone)]
+pub struct SeenWriter {
+    queue: mpsc::WeakSender<Job>,
+}
+
+/// Why [`SeenWriter::mark_seen`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkSeenError {
+    /// The store failed to save it. The store thread has logged why.
+    Store,
+    /// The server has stopped, or never started.
+    Closed,
+}
+
+impl std::fmt::Display for MarkSeenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store => f.write_str("the store could not save it"),
+            Self::Closed => f.write_str("the ingest server is not running"),
+        }
+    }
+}
+
+impl std::error::Error for MarkSeenError {}
+
+impl SeenWriter {
+    /// Records that the user saw session `key` at `at`, and waits until it is saved. Whether that
+    /// changed whether the session is Unread, in which case `on_change` reports it: `false` when
+    /// no such session is stored, it was seen at `at` or later already, or only the time it was
+    /// seen moved.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkSeenError::Closed`] once the server has stopped; [`MarkSeenError::Store`] when the
+    /// store failed to save it.
+    pub async fn mark_seen(&self, key: SessionKey, at: Timestamp) -> Result<bool, MarkSeenError> {
+        let (done, saved) = oneshot::channel();
+        // The strong handle lives only while the job is queued, so it never holds the store
+        // thread open at shutdown.
+        let queue = self.queue.upgrade().ok_or(MarkSeenError::Closed)?;
+        queue
+            .send(Job::MarkSeen { key, at, done })
+            .await
+            .map_err(|_| MarkSeenError::Closed)?;
+        drop(queue);
+        match saved.await {
+            Ok(Ok(changed)) => Ok(changed),
+            Ok(Err(())) => Err(MarkSeenError::Store),
+            Err(_) => Err(MarkSeenError::Closed),
+        }
+    }
 }
 
 /// The running store thread.
@@ -98,21 +203,30 @@ pub(super) fn spawn(
     callbacks: Callbacks,
     counters: Arc<Counters>,
     tracker: Option<Tracker>,
+    queue: Queue,
+    answering: Option<Answering>,
 ) -> io::Result<Writer> {
-    let (queue, mut jobs) = mpsc::channel::<Job>(QUEUE_BATCHES);
+    let Queue {
+        sender: queue,
+        mut jobs,
+    } = queue;
     let mut thread = StoreThread {
         store,
         intake,
         callbacks,
         counters,
         tracker,
+        answering,
     };
     let thread = std::thread::Builder::new()
         .name("nakama-ingest-store".to_owned())
         .spawn(move || {
             // Panics in `on_change` are caught below, so reaching this means the store itself
             // panicked. Say so at once: every later batch is lost until the app restarts.
-            let run = panic::catch_unwind(AssertUnwindSafe(|| thread.apply_all(&mut jobs)));
+            let run = panic::catch_unwind(AssertUnwindSafe(|| {
+                thread.schedule_stored();
+                thread.apply_all(&mut jobs);
+            }));
             if let Err(payload) = run {
                 tracing::error!(
                     panic = panic_message(payload.as_ref()),
@@ -133,6 +247,7 @@ struct StoreThread {
     callbacks: Callbacks,
     counters: Arc<Counters>,
     tracker: Option<Tracker>,
+    answering: Option<Answering>,
 }
 
 impl StoreThread {
@@ -163,6 +278,12 @@ impl StoreThread {
                     self.exited(&pids);
                     let _ = done.send(());
                 }
+                Job::MarkSeen { key, at, done } => {
+                    let _ = done.send(self.mark_seen(&key, at));
+                }
+                Job::Answer { keys, now, done } => {
+                    let _ = done.send(self.answer(&keys, now));
+                }
             }
         }
     }
@@ -188,6 +309,7 @@ impl StoreThread {
                     .as_mut()
                     .map(|tracker| tracker.observe(&changed))
                     .unwrap_or_default();
+                self.schedule(&changed);
                 if !changed.is_empty() {
                     let sessions = changed.len();
                     let on_change = &mut self.callbacks.on_change;
@@ -206,6 +328,95 @@ impl StoreThread {
                 Err(())
             }
         }
+    }
+
+    /// Records when the user saw a session, and reports it when that changed whether it is Unread.
+    fn mark_seen(&mut self, key: &SessionKey, at: Timestamp) -> Result<bool, ()> {
+        match self.store.mark_seen(key, at) {
+            Ok(Some(state)) => {
+                let on_change = &mut self.callbacks.on_change;
+                notify(|| on_change(vec![state]), 1, &self.counters);
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(error) => {
+                tracing::error!(%error, "recording when a session was seen failed");
+                Err(())
+            }
+        }
+    }
+
+    /// Sends the answering thread when each of `states` has a synthetic answer due, whether or
+    /// not prompts are reminded yet: that is checked when the answer is written.
+    fn schedule(&self, states: &[SessionState]) {
+        let Some(answering) = &self.answering else {
+            return;
+        };
+        for state in states {
+            if let Some(at) = answered::due(state, answering.grace) {
+                // Fails only once the answering thread is gone, at shutdown.
+                let _ = answering
+                    .schedule
+                    .send(answered::Due::At(state.key().clone(), at));
+            }
+        }
+    }
+
+    /// At startup: schedules the stored sessions still waiting on a permission.
+    fn schedule_stored(&self) {
+        if self.answering.is_none() {
+            return;
+        }
+        match self.store.sessions() {
+            Ok(states) => {
+                let waiting: Vec<SessionState> = states
+                    .into_iter()
+                    .filter(|state| state.status() == Status::NeedsYou)
+                    .collect();
+                self.schedule(&waiting);
+            }
+            Err(error) => tracing::warn!(%error, "reading the waiting sessions failed"),
+        }
+    }
+
+    /// Writes the synthetic answers of `keys` due by `now`, as one of Nakama's own batches, while
+    /// prompts are reminded. While they are not, writes nothing and returns the sessions that
+    /// had an answer due, to try again.
+    fn answer(&mut self, keys: &[SessionKey], now: Timestamp) -> Vec<SessionKey> {
+        let Some(answering) = &self.answering else {
+            return Vec::new();
+        };
+        let grace = answering.grace;
+        let reminded = answering.reminders.on();
+        let mut deferred = Vec::new();
+        let mut events: Vec<SessionEvent> = Vec::new();
+        for key in keys {
+            let Some(state) = self
+                .store
+                .session(key)
+                .inspect_err(|error| tracing::warn!(%error, "reading a session failed"))
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            let due = answered::answers(&state, now, grace);
+            if due.is_empty() {
+                continue;
+            }
+            if reminded {
+                events.extend(due);
+            } else {
+                deferred.push(key.clone());
+            }
+        }
+        if !events.is_empty() && self.apply_batch(&events, true).is_err() {
+            tracing::warn!(
+                events = events.len(),
+                "closing answered permission prompts failed"
+            );
+        }
+        deferred
     }
 
     /// Retention's final delete of ended sessions; reports the sessions deleted.
@@ -381,6 +592,21 @@ impl retention::Writer for WriterHandle {
             Ok(Ok(deleted)) => Ok(deleted),
             Ok(Err(())) | Err(_) => Err(RetentionError::Writer),
         }
+    }
+}
+
+/// The answering thread's jobs: each waits until the store thread has done it.
+impl answered::Jobs for WriterHandle {
+    fn answer(
+        &mut self,
+        keys: Vec<SessionKey>,
+        now: Timestamp,
+    ) -> Result<Vec<SessionKey>, answered::Closed> {
+        let (done, answered) = oneshot::channel();
+        self.queue
+            .blocking_send(Job::Answer { keys, now, done })
+            .map_err(|_| answered::Closed)?;
+        answered.blocking_recv().map_err(|_| answered::Closed)
     }
 }
 

@@ -18,6 +18,18 @@ export const commands = {
 	 *  the database is unavailable or cannot be read.
 	 */
 	getSession: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary | null>("get_session", { key }, options),
+	/**
+	 *  Marks a session read (PRD 03 FR-18b) through `through`: the `last_message_at` of the summary
+	 *  you showed. Call it when the session's conversation opens, again whenever a newer message is
+	 *  shown while it stays open, and for Mark read. A message newer than `through` (still arriving,
+	 *  or not shown yet) stays Unread. Nothing is marked when `through` is `null`: there was no
+	 *  message to read.
+	 * 
+	 *  The session's new summary comes in the next `sessions_changed` when this changed whether it is
+	 *  Unread, never otherwise, so calling it on every change cannot loop. Nothing changes for an
+	 *  unknown session. Rejects with a `SessionsError` when sessions are unavailable or saving fails.
+	 */
+	markSessionRead: (key: SessionKey, through: Timestamp | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_session_read", { key, through }, options),
 	/**  The ignore list in effect. Empty until the user adds something. */
 	getIgnoreList: (options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("get_ignore_list", undefined, options),
 	/**
@@ -768,6 +780,11 @@ export type SessionSummary = {
 	 */
 	plan: Plan | null,
 	/**
+	 *  The sub-agents the session is running, by id. A background sub-agent stays here after
+	 *  the turn that started it ended, until it stops. Empty on an Ended session.
+	 */
+	subagents: Subagent[],
+	/**
 	 *  Why the session ended, as the agent names it (for example `logout` or `clear`). Set only
 	 *  while the status is Ended, and only when the agent gave a reason.
 	 */
@@ -776,6 +793,16 @@ export type SessionSummary = {
 	last_prompt_preview: string | null,
 	/**  The start of the agent's last message. */
 	last_message_preview: string | null,
+	/**  When the agent last posted a message: its newest turn that finished with one. */
+	last_message_at: Timestamp | null,
+	/**
+	 *  Unread (PRD 03 FR-18b): the session is Idle and its agent posted a message since your
+	 *  last prompt that you have not seen. A presentation state layered on Idle, never set with
+	 *  another status, and never part of the menu bar badge. It clears when you open the session's
+	 *  conversation or mark it read through `last_message_at` (`mark_session_read`), or send it a
+	 *  new prompt.
+	 */
+	unread: boolean,
 	/**  The earliest event's timestamp. */
 	first_event_at: Timestamp,
 	/**  The latest event's timestamp: when the session was last active. */
@@ -829,6 +856,17 @@ export type Source =
 "claude-code" | 
 /**  The OpenCode plugin (PRD 11). */
 "opencode";
+
+/**
+ *  A sub-agent a session is running (HKH-6): started and not stopped, in the foreground or in
+ *  the background after the turn that started it ended.
+ */
+export type Subagent = {
+	/**  The agent's id for the sub-agent, as a sub-agent's wait names it (`Attention.agent_id`). */
+	agent_id: string,
+	/**  The sub-agent's type, as the agent names it (Claude Code's `general-purpose`, `Explore`). */
+	agent_type: string | null,
+};
 
 /**
  *  A point in time with microsecond precision: microseconds since the Unix epoch.

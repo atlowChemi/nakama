@@ -14,9 +14,11 @@ use super::order::{Fact, OrderKey, Seen, StartFact};
 use crate::launcher::Launcher;
 
 mod attention;
+pub(super) mod subagents;
 
-pub use attention::{ASK_USER_QUESTION, Attention};
+pub use attention::{ASK_USER_QUESTION, Attention, UnremindedPermission};
 use attention::{AgentMarks, Asked, Dialog, Signature, TurnEdge};
+pub use subagents::{RunningSubagent, Subagents};
 
 /// A session's status (spec: Data model and schema › Session status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,15 +61,6 @@ impl RunningTool {
     pub const fn since(&self) -> Timestamp {
         self.key.timestamp()
     }
-}
-
-/// A sub-agent of a session, as last reported.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subagent {
-    /// The sub-agent's type, as the agent names it.
-    pub agent_type: Option<String>,
-    /// Whether it is running.
-    pub running: bool,
 }
 
 /// A host app session that this session started (Claude Desktop's `start_session`), as the
@@ -165,8 +158,10 @@ pub struct SessionFacts {
     pub last_message_preview: Fact<String>,
     /// Why the session last ended.
     pub end_reason: Fact<String>,
-    /// Sub-agents by id.
-    pub subagents: BTreeMap<String, Fact<Subagent>>,
+    /// The session's sub-agents: which run, worked out with the session's boundaries
+    /// ([`SessionState::running_subagents`]).
+    #[serde(default)]
+    pub subagents: Subagents,
 }
 
 /// How many plan changes are kept: those since the newest full plan.
@@ -210,14 +205,6 @@ impl SessionFacts {
         self.plan_changes.drain(..excess);
     }
 
-    /// Ids of the sub-agents that are running.
-    pub fn running_subagents(&self) -> impl Iterator<Item = &str> {
-        self.subagents
-            .iter()
-            .filter(|(_, fact)| fact.get().is_some_and(|agent| agent.running))
-            .map(|(id, _)| id.as_str())
-    }
-
     fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
         self.tool.set(event.tool.clone(), at);
         self.pid.set_some(event.pid.as_ref(), at);
@@ -243,6 +230,7 @@ impl SessionFacts {
             *first = (*first).min(at);
         }
         self.inbox_socket.set_some(event.inbox_socket.as_ref(), at);
+        self.subagents.apply(event, at);
 
         match &event.body {
             EventBody::SessionStarted(body) => {
@@ -267,16 +255,6 @@ impl SessionFacts {
                     self.change_plan(change, at);
                 }
                 self.forget_old_plan_changes();
-                if let Some(activity) = &body.subagent {
-                    let agent = Subagent {
-                        agent_type: activity.agent_type.clone(),
-                        running: activity.state == SubagentState::Started,
-                    };
-                    self.subagents
-                        .entry(activity.agent_id.clone())
-                        .or_default()
-                        .set(agent, at);
-                }
             }
             EventBody::TurnStarted(body) => {
                 self.last_prompt_preview
@@ -329,6 +307,10 @@ struct Call {
     started: Option<OrderKey>,
     finished: Option<OrderKey>,
     resolved: Option<OrderKey>,
+    /// The newest of Nakama's own resolutions for a permission that got no reminder (HKH-9):
+    /// it settles the call's wait only while no reminder joined it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered: Option<OrderKey>,
     /// The sub-agent that made the call; `None` for the main agent.
     #[serde(default)]
     agent: Option<String>,
@@ -366,7 +348,12 @@ impl Call {
         let Some(boundary) = boundary else {
             return false;
         };
-        for slot in [&mut self.started, &mut self.finished, &mut self.resolved] {
+        for slot in [
+            &mut self.started,
+            &mut self.finished,
+            &mut self.resolved,
+            &mut self.answered,
+        ] {
             slot.take_if(|key| *key < boundary);
         }
         if self.started.is_none() {
@@ -376,6 +363,7 @@ impl Call {
         self.started.is_none()
             && self.finished.is_none()
             && self.resolved.is_none()
+            && self.answered.is_none()
             && self.signature.is_none()
     }
 
@@ -384,6 +372,7 @@ impl Call {
         self.started
             .max(self.finished)
             .max(self.resolved)
+            .max(self.answered)
             .max(self.signature.as_ref().map(|signature| signature.at))
     }
 
@@ -483,6 +472,16 @@ struct Marks {
     /// The newest event other than `session.ended`.
     #[serde(default)]
     alive: Option<OrderKey>,
+    /// The newest `turn.finished` that carried the agent's last message: when the agent last
+    /// posted one (PRD 03 FR-18b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<OrderKey>,
+    /// The newest event that answers the agent's message: the user's prompt (not a
+    /// `<task-notification>` turn), a session start or a session end (FR-18b, Q52). The same as
+    /// those marks while every event is kept; kept on its own so a session rebuilt after its events
+    /// were trimmed still knows, with [`Marks::message`] ([`SessionState::restore_unread`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered: Option<OrderKey>,
 }
 
 impl Marks {
@@ -493,6 +492,11 @@ impl Marks {
             .max(self.session_ended)
             .max(self.turn_started)
             .max(self.turn_failed_key)
+    }
+
+    /// Newest `session.started` or `session.ended`: nothing of a process outlives it.
+    fn session_boundary(&self) -> Option<OrderKey> {
+        self.session_started.max(self.session_ended)
     }
 
     /// Newest start of a turn the user started: [`Marks::turn_start`] without the turns Claude
@@ -522,6 +526,19 @@ impl Marks {
 
     fn running(&self) -> bool {
         self.activity > self.turn_end()
+    }
+
+    /// The agent's newest message, unless the user started a turn, or the session started or
+    /// ended, since (FR-18b). A turn Claude Code started itself to report background work
+    /// (`<task-notification>`, Q48) is not the user's prompt, so neither it nor its failure
+    /// clears it (Q52).
+    fn message_since_prompt(&self) -> Option<OrderKey> {
+        let answered = self
+            .answered
+            .max(self.session_started)
+            .max(self.session_ended)
+            .max(self.user_turn_started);
+        self.message.filter(|&message| Some(message) > answered)
     }
 
     fn call(&self, id: Option<&str>) -> Option<&Call> {
@@ -572,6 +589,7 @@ impl Marks {
         if !matches!(event.body, EventBody::SessionEnded(_)) {
             bump(&mut self.alive, at);
         }
+        self.unread_marks(&event.body, at);
         match &event.body {
             EventBody::SessionStarted(_) => bump(&mut self.session_started, at),
             EventBody::SessionEnded(body) => {
@@ -590,9 +608,12 @@ impl Marks {
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
             }
-            EventBody::TurnFinished(_) => {
+            EventBody::TurnFinished(body) => {
                 self.turn_edge(TurnEdge::End, at);
                 bump(&mut self.turn_finished, at);
+                for agent in body.background_subagents.iter().flatten() {
+                    self.agent_mut(&agent.agent_id).background = true;
+                }
             }
             EventBody::TurnFailed(body) => {
                 self.turn_edge(TurnEdge::End, at);
@@ -608,6 +629,9 @@ impl Marks {
             EventBody::ToolFinished(body) => {
                 bump(&mut self.activity, at);
                 bump(&mut self.tool_finished_any, at);
+                if let Some(agent) = &body.background_agent {
+                    self.agent_mut(agent).background = true;
+                }
                 self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
                 match body.tool_use_id.as_deref() {
                     None => bump(&mut self.tool_finished_unknown, at),
@@ -635,6 +659,11 @@ impl Marks {
             }
             EventBody::AttentionResolved(body) => {
                 match (body.tool_use_id.as_deref(), body.mcp_server.as_deref()) {
+                    (Some(id), _) if body.no_reminder => {
+                        bump(&mut self.call_mut(id).answered, at);
+                    }
+                    // Only a call's wait can be answered this way.
+                    (None, _) if body.no_reminder => {}
                     (Some(id), _) => bump(&mut self.call_mut(id).resolved, at),
                     (None, Some(server)) => {
                         self.resolve_dialog(body.prompt_id.as_ref(), server, at);
@@ -654,6 +683,25 @@ impl Marks {
         // Anything a turn start or a sub-agent stopping settled is dropped, so tool calls and
         // requests only need what is still open.
         self.forget_settled();
+    }
+
+    /// Raises the marks Unread is judged by (FR-18b): the agent's newest message, and the newest
+    /// event that answers one.
+    fn unread_marks(&mut self, body: &EventBody, at: OrderKey) {
+        match body {
+            EventBody::SessionStarted(_) | EventBody::SessionEnded(_) => {
+                bump(&mut self.answered, at);
+            }
+            EventBody::TurnStarted(body) if !body.task_notification => {
+                bump(&mut self.answered, at);
+            }
+            EventBody::TurnFinished(body)
+                if non_blank(body.last_message_preview.as_ref()).is_some() =>
+            {
+                bump(&mut self.message, at);
+            }
+            _ => {}
+        }
     }
 
     /// Applies a `tool.started`: activity, its call, and the newest call.
@@ -825,6 +873,11 @@ pub struct SessionState {
     /// store rebuilds it from its events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch: Option<Launch>,
+    /// When the user last saw the session (PRD 03 FR-18b): opened its conversation in Nakama or
+    /// marked it read ([`SessionState::mark_seen`]). Not set by events: kept with the stored
+    /// session, and carried over when the store rebuilds it from its events, like the launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<Timestamp>,
 }
 
 /// The launching app of a session's process (PRD 03 FR-17), as the store resolved it when it first
@@ -881,6 +934,18 @@ impl SessionState {
         }
     }
 
+    /// The open permission waits that no reminder joined, each tied to its call: those the
+    /// backend closes once their reminder is overdue (HKH-9, [`crate::answered`]). Empty unless
+    /// it is [`Status::NeedsYou`].
+    #[must_use]
+    pub fn unreminded_permissions(&self) -> Vec<UnremindedPermission> {
+        if self.status == Status::NeedsYou {
+            self.marks.unreminded_permissions()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The error of the last turn, if it failed and nothing ran since (FR-11).
     #[must_use]
     pub fn error(&self) -> Option<&TurnError> {
@@ -891,6 +956,62 @@ impl SessionState {
         }
     }
 
+    /// When the agent last posted a message: the newest `turn.finished` that carried one,
+    /// whatever happened since.
+    #[must_use]
+    pub fn last_message_at(&self) -> Option<Timestamp> {
+        self.marks.message.map(OrderKey::timestamp)
+    }
+
+    /// When the user last saw the session ([`SessionState::mark_seen`]); `None` if never.
+    #[must_use]
+    pub const fn seen_at(&self) -> Option<Timestamp> {
+        self.seen
+    }
+
+    /// Whether the session is Unread (PRD 03 FR-18b, spec question Q29): it is Idle, and its
+    /// newest turn finished with a message after the user last saw it, with no prompt from the
+    /// user (or session start or end) since. A presentation state layered on Idle: never set while
+    /// the session needs the user, works or has ended, and never part of the menu bar badge.
+    ///
+    /// The message is judged by the newest `turn.finished` that carried one, so it does not
+    /// depend on the order events arrive in; when the user saw it is not an event.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.status == Status::Idle
+            && self
+                .marks
+                .message_since_prompt()
+                .is_some_and(|message| self.seen.is_none_or(|seen| message.timestamp() > seen))
+    }
+
+    /// Restores, from the stored state, when the agent last posted a message (`message`, the key
+    /// of the `turn.finished` that carried it) and the newest event that answered one
+    /// (`answered`: the user's prompt, a session start or end), when the events that set them were
+    /// deleted: the base keeps the message's preview, not when it came
+    /// ([`SessionState::from_base`]). Each is kept only if newer, so the session reads Unread as
+    /// it did before the trim.
+    pub fn restore_unread(&mut self, message: Option<OrderKey>, answered: Option<OrderKey>) {
+        for (slot, at) in [
+            (&mut self.marks.message, message),
+            (&mut self.marks.answered, answered),
+        ] {
+            if let Some(at) = at {
+                bump(slot, at);
+            }
+        }
+    }
+
+    /// Records that the user saw the session at `at`: opened its conversation in Nakama or marked
+    /// it read. Only ever moves forward. Whether it changed the state.
+    pub fn mark_seen(&mut self, at: Timestamp) -> bool {
+        if self.seen.is_some_and(|seen| seen >= at) {
+            return false;
+        }
+        self.seen = Some(at);
+        true
+    }
+
     /// The newest tool call, while it runs.
     #[must_use]
     pub fn running_tool(&self) -> Option<&RunningTool> {
@@ -898,6 +1019,18 @@ impl SessionState {
             None
         } else {
             self.marks.running_tool()
+        }
+    }
+
+    /// The sub-agents running, by id: started and not stopped since, in the session's current
+    /// run, and listed by the newest turn end that listed background sub-agents if they started
+    /// before it (spec question Q48). Empty on an Ended session.
+    #[must_use]
+    pub fn running_subagents(&self) -> Vec<RunningSubagent> {
+        if self.status == Status::Ended {
+            Vec::new()
+        } else {
+            self.facts.subagents.running()
         }
     }
 
@@ -1161,6 +1294,7 @@ impl SessionState {
             facts,
             marks,
             launch: None,
+            seen: None,
         }
     }
 
@@ -1176,6 +1310,7 @@ impl SessionState {
             facts: SessionFacts::default(),
             marks: Marks::default(),
             launch: None,
+            seen: None,
         }
     }
 
@@ -1191,6 +1326,9 @@ impl SessionState {
         }
         self.facts.apply(event, at);
         self.marks.apply(event, at);
+        self.facts
+            .subagents
+            .forget_before(self.marks.session_boundary());
 
         let status = self.marks.status();
         if status != self.status {

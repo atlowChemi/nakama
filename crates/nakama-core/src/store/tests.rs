@@ -12,7 +12,7 @@ use rusqlite::Connection;
 
 use super::{
     DATA_DIR, DATABASE_FILE, NoIntake, STATE_FORMAT, Store, StoreError, append_in, default_path,
-    latest_version, migrations, source_name, status_name,
+    latest_version, migrations, seen, source_name, status_name,
 };
 use crate::reducer::{Status, reduce, replay};
 
@@ -69,6 +69,7 @@ fn finished(id: &str, micros: u64) -> SessionEvent {
         micros,
         EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some("Done.".to_owned()),
+            ..TurnFinished::default()
         }),
     )
 }
@@ -127,6 +128,56 @@ fn session_rows(conn: &Connection) -> Vec<Vec<String>> {
         .expect("query")
         .collect::<Result<_, _>>()
         .expect("rows")
+}
+
+/// [`session_rows`] without when the user saw each session, each state's keys in sorted order: a
+/// rebuild from a format older than [`seen::SEEN_SINCE_FORMAT`] counts every session as seen at
+/// open.
+fn session_rows_unseen(conn: &Connection) -> Vec<Vec<String>> {
+    let unseen = Connection::open_in_memory().expect("open");
+    unseen
+        .execute_batch(
+            "CREATE TABLE sessions (source, session_id, status, status_since_us,
+                                    first_event_at_us, last_event_at_us, state)",
+        )
+        .expect("create");
+    let mut statement = conn
+        .prepare(
+            "SELECT source, session_id, status, status_since_us, first_event_at_us,
+                    last_event_at_us, state
+             FROM sessions",
+        )
+        .expect("prepare");
+    let mut rows = statement.query([]).expect("query");
+    while let Some(row) = rows.next().expect("row") {
+        let mut state: serde_json::Value =
+            serde_json::from_str(&row.get::<_, String>(6).expect("state")).expect("json");
+        state.as_object_mut().expect("object").remove("seen");
+        unseen
+            .execute(
+                "INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    row.get::<_, String>(0).expect("source"),
+                    row.get::<_, String>(1).expect("id"),
+                    row.get::<_, String>(2).expect("status"),
+                    row.get::<_, i64>(3).expect("since"),
+                    row.get::<_, i64>(4).expect("first"),
+                    row.get::<_, i64>(5).expect("last"),
+                    serde_json::to_string(&state).expect("json"),
+                ],
+            )
+            .expect("insert");
+    }
+    session_rows(&unseen)
+}
+
+/// Whether every stored session counts as seen.
+fn all_seen(store: &Store) -> bool {
+    store
+        .sessions()
+        .expect("sessions")
+        .iter()
+        .all(|state| state.seen_at().is_some() && !state.unread())
 }
 
 fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -256,7 +307,7 @@ fn fixture_day_ends_in_the_expected_states() {
         beta.attention()
             .is_some_and(|attention| attention.is_end_of_turn())
     );
-    assert_eq!(beta.facts().running_subagents().count(), 0);
+    assert_eq!(beta.running_subagents().len(), 0);
     assert_eq!(
         beta.facts().project_dir.get().map(String::as_str),
         Some("/work/beta")
@@ -393,7 +444,7 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
     let mut store = Store::open(&path).expect("open");
     assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
     store.append_all(&fixture_day()).expect("append_all");
-    let rows = session_rows(&store.conn);
+    let rows = session_rows_unseen(&store.conn);
     drop(store);
 
     // Sessions written in an older format (here: unreadable, and one missing), and a database
@@ -412,7 +463,9 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
         drop(conn);
 
         let store = Store::open(&path).expect("reopen");
-        assert_eq!(session_rows(&store.conn), rows, "after: {stale}");
+        // Both predate recording when the user saw a session: every one counts as seen now.
+        assert_eq!(session_rows_unseen(&store.conn), rows, "after: {stale}");
+        assert!(all_seen(&store), "after: {stale}");
         assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
     }
 }
@@ -424,7 +477,7 @@ fn sessions_from_before_the_project_folder_are_rebuilt_with_it() {
     let (_dir, path) = temp_db();
     let mut store = Store::open(&path).expect("open");
     store.append_all(&fixture_day()).expect("append_all");
-    let rows = session_rows(&store.conn);
+    let rows = session_rows_unseen(&store.conn);
     drop(store);
 
     let conn = Connection::open(&path).expect("open");
@@ -451,7 +504,7 @@ fn sessions_from_before_the_project_folder_are_rebuilt_with_it() {
 
     let store = Store::open(&path).expect("reopen");
     assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
-    assert_eq!(session_rows(&store.conn), rows);
+    assert_eq!(session_rows_unseen(&store.conn), rows);
     let beta = store.session(&key("beta")).expect("read").expect("stored");
     assert_eq!(
         beta.facts().project_dir.get().map(String::as_str),
@@ -1007,7 +1060,7 @@ fn links_are_rebuilt_from_the_events() {
             "Fix login bug",
         ))
         .expect("append");
-    let rows = session_rows(&store.conn);
+    let rows = session_rows_unseen(&store.conn);
     let index = index_rows(&store.conn);
     drop(store);
 
@@ -1022,7 +1075,7 @@ fn links_are_rebuilt_from_the_events() {
     drop(conn);
 
     let mut store = Store::open(&path).expect("reopen");
-    assert_eq!(session_rows(&store.conn), rows);
+    assert_eq!(session_rows_unseen(&store.conn), rows);
     assert_eq!(index_rows(&store.conn), index);
     assert_eq!(parent_of(&store, "child"), Some(key("parent")));
     // And a later session in the same host session (after `/clear`) still finds its parent.
@@ -1460,6 +1513,394 @@ fn waits_rebuild_to_the_stored_state_in_any_arrival_order() {
             None => first_state = Some(stored),
             Some(first) => assert_eq!(&stored, first, "{order}: arrival order"),
         }
+    }
+}
+
+// --- When the user saw a session (ING-8, PRD 03 FR-18b) ---
+
+fn finished_without_message(id: &str, micros: u64) -> SessionEvent {
+    event(id, micros, EventBody::TurnFinished(TurnFinished::default()))
+}
+
+fn us(micros: u64) -> Timestamp {
+    Timestamp::from_micros(micros)
+}
+
+#[test]
+fn a_finished_turn_is_unread_until_the_session_is_seen() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append_all(&[prompt("e1", 1_000), finished("e2", 2_000)])
+        .expect("append");
+    let state = stored_state(&store, "s1");
+    assert!(state.unread());
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+
+    // Seen before the message: still unread, so nothing to report, but recorded.
+    assert_eq!(store.mark_seen(&key("s1"), us(1_500)).expect("mark"), None);
+    assert_eq!(stored_state(&store, "s1").seen_at(), Some(us(1_500)));
+    let seen = store.mark_seen(&key("s1"), us(2_500)).expect("mark");
+    let seen = seen.expect("changed");
+    assert!(!seen.unread());
+    assert_eq!(seen.seen_at(), Some(us(2_500)));
+    assert_eq!(stored_state(&store, "s1"), seen);
+
+    // Nothing to report: seen as late already, read already (only the time moves, and is saved),
+    // or no such session.
+    assert_eq!(store.mark_seen(&key("s1"), us(2_500)).expect("mark"), None);
+    assert_eq!(store.mark_seen(&key("s1"), us(2_600)).expect("mark"), None);
+    assert_eq!(stored_state(&store, "s1").seen_at(), Some(us(2_600)));
+    assert_eq!(store.mark_seen(&key("s1"), us(2_000)).expect("mark"), None);
+    assert_eq!(
+        store.mark_seen(&key("nope"), us(3_000)).expect("mark"),
+        None
+    );
+    assert!(store.session(&key("nope")).expect("read").is_none());
+
+    // Later events keep it; a new message after it is unread again.
+    store
+        .append_all(&[prompt("e3", 3_000), finished_without_message("e4", 4_000)])
+        .expect("append");
+    let answered = stored_state(&store, "s1");
+    assert_eq!(answered.seen_at(), Some(us(2_600)));
+    assert!(!answered.unread());
+    store.append(&finished("e5", 5_000)).expect("append");
+    assert!(stored_state(&store, "s1").unread());
+}
+
+#[test]
+fn seeing_an_ended_session_keeps_when_its_end_was_stored() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.set_clock(std::sync::Arc::new(|| Timestamp::from_micros(10_000)));
+    store
+        .append_all(&[
+            prompt("e1", 1_000),
+            finished("e2", 2_000),
+            event(
+                "e3",
+                3_000,
+                EventBody::SessionEnded(nakama_schema::SessionEnded::default()),
+            ),
+        ])
+        .expect("append");
+    let ended_seen = |store: &Store| -> Option<i64> {
+        store
+            .conn
+            .query_row(
+                "SELECT ended_seen_us FROM sessions WHERE session_id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("row")
+    };
+    assert_eq!(ended_seen(&store), Some(10_000));
+    store.set_clock(std::sync::Arc::new(|| Timestamp::from_micros(90_000)));
+    // Ended is never Unread, so nothing to report; the time is saved.
+    assert_eq!(store.mark_seen(&key("s1"), us(80_000)).expect("mark"), None);
+    let state = stored_state(&store, "s1");
+    assert_eq!(state.status(), Status::Ended);
+    assert_eq!(state.seen_at(), Some(us(80_000)));
+    assert_eq!(
+        ended_seen(&store),
+        Some(10_000),
+        "retention still counts from the end"
+    );
+}
+
+#[test]
+fn a_rebuild_keeps_when_each_session_was_seen() {
+    let mut store = Store::open_in_memory().expect("open");
+    store.append_all(&fixture_day()).expect("append_all");
+    let sessions = store.sessions().expect("sessions");
+    for (n, state) in sessions.iter().enumerate() {
+        let at = state.last_event_at().as_micros() + u64::try_from(n).expect("small");
+        store.mark_seen(state.key(), us(at)).expect("mark");
+    }
+    let before = store.sessions().expect("sessions");
+    assert!(before.iter().all(|state| state.seen_at().is_some()));
+
+    assert_eq!(store.replay().expect("replay"), before);
+    store.rebuild().expect("rebuild");
+    assert_eq!(store.sessions().expect("sessions"), before);
+}
+
+#[test]
+fn a_trimmed_session_keeps_its_message_and_when_it_was_seen() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append_all(&[prompt("e1", 1_000), finished("e2", 2_000)])
+        .expect("append");
+    store.mark_seen(&key("s1"), us(1_500)).expect("mark");
+    // Retention deletes both events: the session starts from its stored facts.
+    assert_eq!(store.delete_events_before(us(3_000), 10).expect("trim"), 2);
+    store.rebuild().expect("rebuild");
+    let state = stored_state(&store, "s1");
+    assert_eq!(state.seen_at(), Some(us(1_500)));
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+    assert!(state.unread());
+}
+
+fn task_notification(id: &str, micros: u64) -> SessionEvent {
+    event(
+        id,
+        micros,
+        EventBody::TurnStarted(TurnStarted {
+            task_notification: true,
+            ..TurnStarted::default()
+        }),
+    )
+}
+
+/// A later turn ended without a message, so the stored preview is the older turn's: a rebuild
+/// from the trimmed session's facts must not date the message at that later turn end.
+#[test]
+fn a_trimmed_session_does_not_date_its_message_at_a_later_turn_end() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append_all(&[
+            prompt("e1", 1_000),
+            finished("e2", 2_000),
+            task_notification("e3", 3_000),
+            finished_without_message("e4", 4_000),
+        ])
+        .expect("append");
+    store.mark_seen(&key("s1"), us(2_500)).expect("mark");
+    let before = stored_state(&store, "s1");
+    assert!(!before.unread());
+    assert_eq!(store.delete_events_before(us(3_500), 10).expect("trim"), 3);
+    store.rebuild().expect("rebuild");
+    let state = stored_state(&store, "s1");
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+    assert!(!state.unread());
+}
+
+/// The newest event is not a turn end at all: a rebuild must still find the message.
+#[test]
+fn a_trimmed_session_keeps_a_message_older_than_its_newest_event() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .append_all(&[
+            prompt("e1", 1_000),
+            finished("e2", 2_000),
+            task_notification("e3", 3_000),
+            event(
+                "e4",
+                4_000,
+                EventBody::TurnFailed(nakama_schema::TurnFailed::default()),
+            ),
+        ])
+        .expect("append");
+    assert!(stored_state(&store, "s1").unread());
+    assert_eq!(store.delete_events_before(us(3_500), 10).expect("trim"), 3);
+    store.rebuild().expect("rebuild");
+    let state = stored_state(&store, "s1");
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+    assert!(state.unread());
+}
+
+fn failed(id: &str, micros: u64) -> SessionEvent {
+    event(
+        id,
+        micros,
+        EventBody::TurnFailed(nakama_schema::TurnFailed::default()),
+    )
+}
+
+/// The user's prompt after the message answered it; the prompt is trimmed, the message read stays
+/// read after a rebuild, whichever way the prompt's turn ended.
+#[test]
+fn a_trimmed_prompt_still_answers_the_message_before_it() {
+    for (name, end) in [
+        ("failed", failed("e4", 4_000)),
+        ("no message", finished_without_message("e4", 4_000)),
+    ] {
+        let mut store = Store::open_in_memory().expect("open");
+        store
+            .append_all(&[
+                prompt("e1", 1_000),
+                finished("e2", 2_000),
+                prompt("e3", 3_000),
+                end,
+            ])
+            .expect("append");
+        let before = stored_state(&store, "s1");
+        assert_eq!(before.status(), Status::Idle, "{name}");
+        assert!(!before.unread(), "{name}");
+        assert_eq!(store.delete_events_before(us(4_500), 10).expect("trim"), 4);
+        store.rebuild().expect("rebuild");
+        let state = stored_state(&store, "s1");
+        assert_eq!(state.last_message_at(), Some(us(2_000)), "{name}");
+        assert!(
+            !state.unread(),
+            "{name}: still answered by the trimmed prompt"
+        );
+    }
+}
+
+/// Random timelines delivered in random order, then trimmed at a random point and rebuilt: the
+/// rebuilt session reports the same last message, and the same Unread whenever trimming left its
+/// status as it was (a session active within the event window keeps its latest turn, Q32).
+#[test]
+fn trimming_and_rebuilding_keeps_unread() {
+    let mut rng = 0x2545_F491_4F6C_DD1D_u64;
+    let mut below = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % n
+    };
+    let mut compared = 0;
+    for case in 0..400 {
+        let mut events = Vec::new();
+        let mut now = 0;
+        for step in 0..3 + below(10) {
+            now += 1_000 * (1 + below(3));
+            let id = format!("c{case}-{step}");
+            events.push(match below(8) {
+                0 => prompt(&id, now),
+                1 => task_notification(&id, now),
+                2 | 3 => finished(&id, now),
+                4 => finished_without_message(&id, now),
+                5 => failed(&id, now),
+                6 => event(
+                    &id,
+                    now,
+                    EventBody::SessionEnded(nakama_schema::SessionEnded::default()),
+                ),
+                _ => event(
+                    &id,
+                    now,
+                    EventBody::SessionStarted(nakama_schema::SessionStarted::default()),
+                ),
+            });
+        }
+        for i in (1..events.len()).rev() {
+            events.swap(i, usize::try_from(below(i as u64 + 1)).expect("small"));
+        }
+        let mut store = Store::open_in_memory().expect("open");
+        store.append_all(&events).expect("append");
+        if below(2) == 0 {
+            store
+                .mark_seen(&key("s1"), us(below(now + 1_000)))
+                .expect("mark");
+        }
+        let live = stored_state(&store, "s1");
+        store
+            .delete_events_before(us(below(now + 2_000)), 1_000)
+            .expect("trim");
+        store.rebuild().expect("rebuild");
+        let rebuilt = stored_state(&store, "s1");
+        assert_eq!(
+            rebuilt.last_message_at(),
+            live.last_message_at(),
+            "case {case}: {events:#?}"
+        );
+        if rebuilt.status() == live.status() {
+            compared += 1;
+            assert_eq!(rebuilt.unread(), live.unread(), "case {case}: {events:#?}");
+        }
+    }
+    assert!(compared > 300, "only {compared} cases kept their status");
+}
+
+/// A database written before Nakama recorded when the user saw a session: every session counts as
+/// seen when it is rebuilt at open, so none turns Unread at once; a later message does.
+#[test]
+fn sessions_from_before_unread_count_as_seen_at_upgrade() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    store
+        .append_all(&[prompt("e1", 1_000), finished("e2", 2_000)])
+        .expect("append");
+    assert!(stored_state(&store, "s1").unread());
+    drop(store);
+
+    let conn = Connection::open(&path).expect("open");
+    conn.execute(
+        "UPDATE meta SET value = ?1 WHERE key = 'state_format'",
+        [seen::SEEN_SINCE_FORMAT - 1],
+    )
+    .expect("older format");
+    drop(conn);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
+    let state = stored_state(&store, "s1");
+    assert!(!state.unread());
+    assert_eq!(state.last_message_at(), Some(us(2_000)));
+    let seen_at = state.seen_at().expect("seen at upgrade");
+    store
+        .append_all(&[
+            prompt("e3", seen_at.as_micros() + 1),
+            finished("e4", seen_at.as_micros() + 2),
+        ])
+        .expect("append");
+    assert!(stored_state(&store, "s1").unread());
+
+    // A rebuild from the current format keeps what was seen and adds nothing.
+    let before = store.sessions().expect("sessions");
+    let conn = Connection::open(&path).expect("open");
+    conn.execute("DELETE FROM meta WHERE key = 'state_format'", [])
+        .expect("forget format");
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('state_format', ?1)",
+        [STATE_FORMAT],
+    )
+    .expect("current format");
+    drop(conn);
+    store.rebuild().expect("rebuild");
+    assert_eq!(store.sessions().expect("sessions"), before);
+}
+
+/// Databases written by the formats just before unread state (9 and 10: sub-agents and answered
+/// prompts) have sessions with no seen time and no message marks. Opened by this build, they are
+/// rebuilt, and every session counts as seen at open: a finished turn from before the upgrade is
+/// not Unread, a trimmed one included, while a message after it is.
+#[test]
+fn a_format_10_database_counts_every_session_as_seen() {
+    const _: () = assert!(seen::SEEN_SINCE_FORMAT == 11 && STATE_FORMAT == 11);
+    for format in [9, 10] {
+        let (_dir, path) = temp_db();
+        let mut store = Store::open(&path).expect("open");
+        store
+            .append_all(&[prompt("e1", 1_000), finished("e2", 2_000)])
+            .expect("append");
+        let mut trimmed = finished("t2", 2_000);
+        trimmed.session = key("trimmed");
+        let mut asked = prompt("t1", 1_000);
+        asked.session = key("trimmed");
+        store.append_all(&[asked, trimmed]).expect("append");
+        drop(store);
+
+        // As that format wrote them: no unread state at all, and the trimmed session's events gone.
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch(&format!(
+            "UPDATE meta SET value = {format} WHERE key = 'state_format';
+             UPDATE sessions SET state = json_remove(state, '$.seen', '$.marks.message',
+                                                     '$.marks.answered');
+             DELETE FROM events WHERE session_id = 'trimmed';
+             UPDATE sessions SET events_trimmed = 1 WHERE session_id = 'trimmed';"
+        ))
+        .expect("older format");
+        drop(conn);
+
+        let mut store = Store::open(&path).expect("reopen");
+        assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
+        assert!(all_seen(&store), "format {format}");
+        let state = stored_state(&store, "s1");
+        assert_eq!(state.last_message_at(), Some(us(2_000)), "format {format}");
+        let seen_at = state.seen_at().expect("seen at upgrade");
+        assert!(seen_at > us(2_000), "format {format}");
+        // The trimmed session's message time is gone with its events; it is not Unread.
+        let trimmed = stored_state(&store, "trimmed");
+        assert_eq!(trimmed.last_message_at(), None, "format {format}");
+        assert!(!trimmed.unread(), "format {format}");
+
+        // A message after the upgrade is Unread.
+        store
+            .append(&finished("e3", seen_at.as_micros() + 1))
+            .expect("append");
+        assert!(stored_state(&store, "s1").unread(), "format {format}");
     }
 }
 

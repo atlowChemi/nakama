@@ -117,6 +117,7 @@ function shifted(session: SessionSummary, deltaUs: number): SessionSummary {
     status_since: session.status_since + deltaUs,
     first_event_at: session.first_event_at + deltaUs,
     last_event_at: session.last_event_at + deltaUs,
+    last_message_at: session.last_message_at === null ? null : session.last_message_at + deltaUs,
     attention: session.attention && {
       ...session.attention,
       since: session.attention.since + deltaUs,
