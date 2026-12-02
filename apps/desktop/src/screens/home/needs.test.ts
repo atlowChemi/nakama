@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+
+import type { Attention, AttentionRequest, SessionSummary } from '../../bindings';
+import { agoUs, fixture, folder, HOME, summary } from './fixtures';
+import {
+  answerElsewhereText,
+  needsOf,
+  permissionAsk,
+  type PermissionNeed,
+  type QuestionNeed,
+  waitsOf,
+} from './needs';
+
+function wait(request: AttentionRequest, secondsAgo: number, agentId: string | null = null) {
+  return { request, since: agoUs(secondsAgo), agent_id: agentId, mcp_server: null } as Attention;
+}
+
+/** A session that needs you for `waits`, oldest first as the backend sends them. */
+function waiting(id: string, waits: Attention[], overrides: Partial<SessionSummary> = {}) {
+  return summary(id, {
+    status: 'needs_you',
+    status_since: waits[0]!.since,
+    attention: waits[0]!,
+    attentions: waits,
+    last_event_kind: 'attention.requested',
+    ...overrides,
+  });
+}
+
+const bash = (command: string): AttentionRequest => ({
+  type: 'permission',
+  tool_name: 'Bash',
+  summary: command,
+});
+
+describe('needsOf', () => {
+  it('makes one card per waiting session in the fixture, oldest first (AC-2)', () => {
+    const needs = needsOf(fixture(), { home: HOME });
+    expect(needs.map((need) => need.key.id)).toEqual(['a-question', 'a-perm']);
+  });
+
+  it('orders every wait oldest first across sessions, sub-agents included', () => {
+    const needs = needsOf([
+      waiting('s1', [wait(bash('ls'), 300), wait(bash('pwd'), 60, 'agent-b')]),
+      waiting('s2', [wait(bash('make'), 120)]),
+      waiting('s3', [wait(bash('cat x'), 600, 'agent-a')]),
+    ]);
+    expect(needs.map((need) => [need.key.id, need.subAgent, need.sinceUs])).toEqual([
+      ['s3', true, agoUs(600)],
+      ['s1', false, agoUs(300)],
+      ['s2', false, agoUs(120)],
+      ['s1', true, agoUs(60)],
+    ]);
+    // Every card has its own id, so a session's two waits are two cards.
+    expect(new Set(needs.map((need) => need.id)).size).toBe(4);
+  });
+
+  it('breaks ties by session, then the main agent before its sub-agents', () => {
+    const needs = needsOf([
+      waiting('b', [wait(bash('x'), 60)]),
+      waiting('a', [wait(bash('y'), 60, 'sub'), wait(bash('z'), 60)]),
+    ]);
+    expect(needs.map((need) => [need.key.id, need.subAgent])).toEqual([
+      ['a', false],
+      ['a', true],
+      ['b', false],
+    ]);
+  });
+
+  it('leaves out sessions that do not need you, even with a stale wait on them', () => {
+    const answered = waiting('answered', [wait(bash('ls'), 60)], { status: 'working' });
+    expect(needsOf([answered, summary('idle'), summary('ended', { status: 'ended' })])).toEqual([]);
+  });
+
+  it('falls back to the oldest wait when the list of waits is empty', () => {
+    const only = wait(bash('ls'), 60);
+    const session = waiting('old', [only], { attentions: [] });
+    expect(waitsOf(session)).toEqual([only]);
+  });
+
+  it('gives a permission card its fields: kind, ask, command, project, app, title, link', () => {
+    const session = waiting('perm', [wait(bash('cargo add serde'), 240)], {
+      ...folder(`${HOME}/work/alpha`),
+      title: 'Hook helper',
+      launcher: { kind: 'terminal', name: 'Terminal' },
+    });
+    const [need] = needsOf([session], { home: HOME });
+    expect(need).toEqual<PermissionNeed>({
+      id: 'claude-code:perm#',
+      key: { source: 'claude-code', id: 'perm' },
+      kind: 'permission',
+      sinceUs: agoUs(240),
+      project: 'alpha',
+      projectPath: '~/work/alpha',
+      launcher: 'Terminal',
+      title: 'Hook helper',
+      subAgent: false,
+      href: '#/agents/claude-code/perm',
+      ask: 'Wants to run Bash',
+      summary: 'cargo add serde',
+      message: null,
+    });
+  });
+
+  it('shows the agent’s message only when a permission has no summary', () => {
+    const request: AttentionRequest = {
+      type: 'permission',
+      tool_name: null,
+      summary: '  ',
+      message: 'Claude needs your permission',
+    };
+    const [need] = needsOf([waiting('p', [wait(request, 10)])]);
+    expect(need).toMatchObject({
+      ask: 'Wants permission',
+      summary: null,
+      message: 'Claude needs your permission',
+    });
+    const [withSummary] = needsOf([
+      waiting('q', [wait({ ...request, tool_name: 'Edit', summary: 'src/a.rs' }, 10)]),
+    ]);
+    expect(withSummary).toMatchObject({ ask: 'Wants to run Edit', message: null });
+  });
+
+  it('gives a question card the question and the agent’s own options', () => {
+    const request: AttentionRequest = {
+      type: 'question',
+      origin: 'ask_user_question',
+      question: 'Which name?',
+      options: [
+        { label: 'stream', description: 'Matches the crate' },
+        { label: ' ', description: null },
+        { label: 'feed' },
+      ],
+      multi_select: true,
+    };
+    const [need] = needsOf([waiting('q', [wait(request, 30)])], { home: HOME });
+    expect(need).toMatchObject<Partial<QuestionNeed>>({
+      kind: 'question',
+      question: 'Which name?',
+      options: [{ label: 'stream', description: 'Matches the crate' }, { label: 'feed' }],
+      multiSelect: true,
+      mcpServer: null,
+      launcher: null,
+    });
+  });
+
+  it('names the MCP server of a form, and only for a form', () => {
+    const form: Attention = {
+      request: { type: 'question', origin: 'mcp_elicitation', question: 'Sign in?' },
+      since: agoUs(5),
+      agent_id: null,
+      mcp_server: 'tracker',
+    };
+    const [need] = needsOf([waiting('m', [form])]);
+    expect(need).toMatchObject({ kind: 'question', mcpServer: 'tracker', options: [] });
+    const [plain] = needsOf([
+      waiting('n', [
+        { ...form, request: { type: 'question', origin: 'end_of_turn', question: 'Go?' } },
+      ]),
+    ]);
+    expect(plain).toMatchObject({ mcpServer: null, multiSelect: false });
+  });
+
+  it('titles a card as its row: the latest prompt without a title, then Untitled session', () => {
+    const [prompted, untitled] = needsOf([
+      waiting('p', [wait(bash('a'), 20)], { title: null, last_prompt_preview: 'Fix the test' }),
+      waiting('u', [wait(bash('b'), 10)], { title: '  ', last_prompt_preview: null }),
+    ]);
+    expect(prompted?.title).toBe('Fix the test');
+    expect(untitled?.title).toBe('Untitled session');
+  });
+
+  it('names a session with no project folder as Projects does', () => {
+    const [need] = needsOf([waiting('x', [wait(bash('a'), 20)], folder(null))]);
+    expect(need).toMatchObject({ project: 'No project folder', projectPath: null });
+  });
+});
+
+describe('copy', () => {
+  it('says where to answer until replies land', () => {
+    expect(answerElsewhereText('Claude Desktop')).toBe(
+      'Answer in Claude Desktop for now. Answering from Nakama comes in a later version.',
+    );
+    expect(answerElsewhereText(null)).toBe(
+      'Answer in the app the session runs in for now. Answering from Nakama comes in a later version.',
+    );
+  });
+
+  it('asks to run the tool, or for permission when the tool is unknown', () => {
+    expect(permissionAsk('Bash')).toBe('Wants to run Bash');
+    expect(permissionAsk('')).toBe('Wants permission');
+    expect(permissionAsk(undefined)).toBe('Wants permission');
+  });
+});

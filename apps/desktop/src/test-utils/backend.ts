@@ -91,6 +91,7 @@ function shifted(session: SessionSummary, deltaUs: number): SessionSummary {
       ...session.attention,
       since: session.attention.since + deltaUs,
     },
+    attentions: session.attentions.map((wait) => ({ ...wait, since: wait.since + deltaUs })),
     running_tool: session.running_tool && {
       ...session.running_tool,
       since: session.running_tool.since + deltaUs,
