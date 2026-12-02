@@ -124,6 +124,20 @@ describe('HomeScreen header and counts', () => {
     expect(view.find('[data-test="count-needs-you"] .visually-hidden').text()).toBe('12 minutes');
   });
 
+  it('shows the Needs you cards between the counts and Projects (HOM-3)', async () => {
+    mockBackend();
+    const view = await render();
+    expect(view.findAll('h2').map((heading) => heading.text())).toEqual([
+      'Session counts',
+      'Needs you',
+      'Projects',
+    ]);
+    expect(view.findAll('[data-test="need-title"]').map((title) => title.text())).toEqual([
+      'Stream review',
+      'Hook helper',
+    ]);
+  });
+
   it('reads the sessions once for the whole screen', async () => {
     mockBackend();
     await render();
@@ -357,6 +371,9 @@ describe('HomeScreen empty states (HOM-4)', () => {
       sub: 'Nothing waiting',
     });
     expect(view.find('[data-test="count-needs-you"]').classes()).not.toContain('count--alert');
+    expect(view.find('[data-test="needs-empty"] .empty-state-title').text()).toBe(
+      'Nothing needs you',
+    );
   });
 
   it('no projects: every session has left Home, so the counts stay and Projects says why', async () => {
