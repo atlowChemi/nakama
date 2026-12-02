@@ -172,9 +172,9 @@ Dependencies must have been published at least two weeks before they are added: 
 (`minimumReleaseAge` in `pnpm-workspace.yaml`). The exclusions there are exact versions that
 predate the setting; drop each once it has aged.
 
-You need Node 24 or later and pnpm 12.23 or later. You do not need rustup: `pnpm install` installs
-the Rust version pinned in `rust-toolchain.toml` (see
-[the FND-P1 probe](docs/probes/FND-P1-pnpm-cargo.md)).
+You need Node 26 (`devEngines.runtime` in `package.json`; pnpm refuses any other major) and pnpm
+12.23 or later. You do not need rustup: `pnpm install` installs the Rust version pinned in
+`rust-toolchain.toml` (see [the FND-P1 probe](docs/probes/FND-P1-pnpm-cargo.md)).
 
 Plain Cargo commands (`cargo test`, `cargo clippy`) work too; the Cargo workspace stays valid on its
 own.
