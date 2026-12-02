@@ -504,23 +504,6 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
-### Q53 · One Needs you card per session, or per wait
-
-- **Spec:** "Needs you cards, oldest first. Each shows the kind (Permission or Question) and wait
-  time, project, launching app, session title" (PRD 07 FR-3). The Needs you count is a count of
-  sessions (FR-2).
-- **Issue:** Since HKH-3 a session can wait on you more than once at a time: its main agent and
-  each of its sub-agents (`SessionSummary.attentions`). Each wait is its own ask with its own
-  answer (PRD 09 answers one at a time). FR-3 does not say whether a session with two waits shows
-  one card or two.
-- **Options:**
-  1. One card per session, showing its oldest wait; the others show once it is answered.
-  2. One card per wait, ordered by when each began, a sub-agent's tagged "Sub-agent". The count
-     card still counts sessions.
-- **Proposal:** Option 2, so every ask is visible and answerable in place. HOM-3 builds it; with
-  option 1 the change is to keep only each session's first wait.
-- **Affects:** HOM-3, RPL tasks that answer from Home.
-
 ## Answered
 
 ### Q2 · Socket framing and the return channel
@@ -984,3 +967,22 @@ All answered.
   supported version: an older reader counts as an unknown version and is named in the status. An
   unknown version gets the conservative set (that of 2.1.101). The version that decides follows
   Q45's answer.
+
+### Q53 · One Needs you card per session, or per wait
+
+- **Spec:** "Needs you cards, oldest first. Each shows the kind (Permission or Question) and wait
+  time, project, launching app, session title" (PRD 07 FR-3). The Needs you count is a count of
+  sessions (FR-2).
+- **Issue:** Since HKH-3 a session can wait on you more than once at a time: its main agent and
+  each of its sub-agents (`SessionSummary.attentions`). Each wait is its own ask with its own
+  answer (PRD 09 answers one at a time). FR-3 does not say whether a session with two waits shows
+  one card or two.
+- **Options:**
+  1. One card per session, showing its oldest wait; the others show once it is answered.
+  2. One card per wait, ordered by when each began, a sub-agent's tagged "Sub-agent". The count
+     card still counts sessions.
+- **Proposal:** Option 2, so every ask is visible and answerable in place. HOM-3 builds it; with
+  option 1 the change is to keep only each session's first wait.
+- **Affects:** HOM-3, RPL tasks that answer from Home.
+- **Answer (2026-12-02):** Option 2, as proposed: one card per wait, a sub-agent's tagged
+  "Sub-agent"; the Needs you count still counts sessions.
