@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Runs every job as `main` does (release lint, the .dmg) on any branch, from the Actions tab.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,11 +32,10 @@ jobs:
           sed -i '/^cargo:$/{n;s/^  enabled: true$/  enabled: false/}' pnpm-workspace.yaml
           grep -A1 '^cargo:$' pnpm-workspace.yaml | grep -qx '  enabled: false'
 
-      # Installs pnpm (version from `packageManager`) and Node.js, then runs a frozen `pnpm install`.
-      # Only `main` saves the store's cache.
+      # Installs pnpm (version from `packageManager`) and Node.js (from `devEngines.runtime`), then
+      # runs a frozen `pnpm install`. Only `main` saves the store's cache.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -69,15 +70,28 @@ jobs:
     # macOS 15 on Apple Silicon: Nakama's minimum and only target (spec question Q20).
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      # Every rustc warning fails the build, in every profile. Clippy already denies warnings in debug
+      # builds; this makes the release builds below (the probe checks) fail on a warning that only
+      # release builds show, such as code used only by debug-only code.
+      RUSTFLAGS: -D warnings
+      # Line tables are enough for test backtraces, and full debug info is most of `target/`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The release builds here are only searched for strings, never shipped. Skipping whole-program
+      # optimization (fat LTO, one codegen unit) only leaves more code in, so the checks below are
+      # at least as strict as on a shipped build. Everything that decides what is compiled
+      # (debug assertions, features, cfg) stays as in Cargo.toml.
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Installs pnpm (version from `packageManager`) and Node.js, then runs a frozen `pnpm install`,
-      # which also installs the crates and the Rust toolchain pinned in rust-toolchain.toml (FND-P1).
+      # Installs pnpm (version from `packageManager`) and Node.js (from `devEngines.runtime`), then
+      # runs a frozen `pnpm install`, which also installs the crates and the Rust toolchain pinned in
+      # rust-toolchain.toml (FND-P1).
       # The store holds all three, so its cache key covers all three lockfiles; only `main` saves it.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -86,14 +100,12 @@ jobs:
             Cargo.lock
             rust-toolchain.toml
 
-      - name: Cache Cargo build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Caches the dependencies' build output (not the workspace's own crates, which every run
+      # rebuilds anyway), keyed by this job's id, the toolchain, the Cargo manifests and lockfile
+      # and the variables above. Also turns incremental compilation off. Only `main` saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('**/*.rs') }}
-          restore-keys: |
-            cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            cargo-target-${{ runner.os }}-${{ runner.arch }}-
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # One pnpm pipeline: rustfmt, clippy and the Rust tests (Cargo tasks one at a time). It keeps
       # going after a failure, so a run reports every failing task.
@@ -101,19 +113,30 @@ jobs:
         run: pnpm verify:rust
 
       # The helper's probe capture (HKH-P1, HKH-P2, ING-P1) must exist only in debug builds: build
-      # the release helper and check none of the capture's strings is in it.
+      # the release helper and check none of the capture's strings is in it. `--workspace --tests`
+      # selects the targets `verify:rust` built, with the same features, so no test is rebuilt.
+      # Exactly one test must pass, so a renamed test cannot make the filter match nothing.
       - name: Check the release helper has no probe capture
         if: ${{ !cancelled() }}
-        run: cargo test -p nakama-helper --locked --test probe -- --ignored release_binary_has_no_capture
+        run: |
+          cargo test --workspace --locked --tests -- --ignored --exact release_binary_has_no_capture | tee "$RUNNER_TEMP/probe.log"
+          [ "$(grep -c '^test result: ok\. 1 passed' "$RUNNER_TEMP/probe.log")" -eq 1 ]
+
+      # The installer's probe switch is compiled out of release builds: build the release app and
+      # check it has no probe switch (HKH-P1b). Same target selection and test count as above.
+      - name: Check the release app has no probe switch
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --workspace --locked --tests -- --ignored --exact installer::tests::release_app_has_no_probe_switch | tee "$RUNNER_TEMP/switch.log"
+          [ "$(grep -c '^test result: ok\. 1 passed' "$RUNNER_TEMP/switch.log")" -eq 1 ]
 
       # Development-only code (the installer's fake home and probe switch, the helper's capture) is
       # compiled out of release builds: lint those builds too, so code used only in debug builds
-      # cannot hide a release warning, and check the release app has no probe switch (HKH-P1b).
-      - name: Check release builds
-        if: ${{ !cancelled() }}
-        run: |
-          cargo clippy --release --locked -p nakama-core -p nakama-desktop --all-targets -- -D warnings
-          cargo test -p nakama-desktop --locked --lib -- --ignored release_app_has_no_probe_switch
+      # cannot hide a release lint. Pull requests skip it (the release builds above already fail on
+      # any rustc warning); `main` and manual runs lint.
+      - name: Lint release builds
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: cargo clippy --release --locked -p nakama-core -p nakama-desktop --all-targets -- -D warnings
 
       # The codegen drift check (PRD 02 FR-8): regenerate every generated file (JSON Schema, the
       # schema's TypeScript types, the app's Tauri bindings) and fail if any differs from the
@@ -132,42 +155,88 @@ jobs:
             exit 1
           fi
 
+  # Decides where `Tauri build` runs. A pull request that changes none of the app's build or bundle
+  # inputs (listed in .github/scripts/app-bundle-inputs.sh) gets the frontend build on Linux; one that
+  # does, and every `main` or manual run, gets the full .dmg on macOS. Free accounts run few macOS
+  # jobs at once, so most pull requests then take one macOS runner instead of two. Any failure here
+  # leaves the output empty, which `Tauri build` treats as macOS.
+  app-inputs:
+    name: Check app bundle inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.check.outputs.macos }}
+    steps:
+      # A pull request's checkout is its merge commit, whose first parent is the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Test the decision
+        run: .github/scripts/app-bundle-inputs.sh --self-test
+
+      - name: Check the changed files
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            macos=$(.github/scripts/app-bundle-inputs.sh HEAD^1 HEAD)
+            echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          fi
+
   tauri-build:
     name: Tauri build
-    # Builds the whole app (Vite frontend and Rust) in debug and packs it into a .dmg, so a change
-    # that breaks the app build or the bundle fails here even when lint and tests pass. The .dmg is
-    # uploaded to the run, to reproduce bugs with the exact build. Runs alongside the Verify jobs.
-    runs-on: macos-15
+    # On macOS: builds the whole app (Vite frontend and Rust) in debug and packs it into a .dmg, so a
+    # change that breaks the app build or the bundle fails here even when lint and tests pass. The
+    # .dmg is uploaded to the run, to reproduce bugs with the exact build.
+    # On Linux (pull requests that change no bundle input, see `app-inputs`): builds the frontend for
+    # production, the half of the app build that lint and tests do not cover. Verify Rust compiles
+    # and tests the app's Rust code on macOS. For a .dmg of such a branch, run CI on it by hand.
+    # If `app-inputs` fails, its output is empty and this takes the macOS path.
+    needs: app-inputs
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.app-inputs.outputs.macos != 'false' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Same setup as Verify Rust, but only restores the pnpm store; Verify Rust saves it, so the two
-      # jobs never race on one cache key.
+      # Linux, as in Verify JS: the frontend needs no Rust, so pnpm installs no toolchain or crates.
+      - name: Skip the Rust toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sed -i '/^cargo:$/{n;s/^  enabled: true$/  enabled: false/}' pnpm-workspace.yaml
+          grep -A1 '^cargo:$' pnpm-workspace.yaml | grep -qx '  enabled: false'
+
+      # Restores, and never saves, the pnpm store the matching Verify job saves on `main`: on Linux
+      # Verify JS's (keyed by pnpm's lockfile), on macOS Verify Rust's (keyed by all three lockfiles,
+      # as that store also holds the crates and the toolchain). Same inputs, so the same key.
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          runtime: node@24
           require-lockfile: true
           cache: true
           save-cache: false
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            Cargo.lock
-            rust-toolchain.toml
+          cache-dependency-path: ${{ runner.os == 'macOS' && fromJSON('"pnpm-lock.yaml\nCargo.lock\nrust-toolchain.toml"') || 'pnpm-lock.yaml' }}
 
+      - name: Build the frontend
+        if: runner.os == 'Linux'
+        run: pnpm --filter @nakama/desktop build
+
+      # Its own cache: the key holds the job id, so it never collides with Verify Rust's. Only
+      # `main` saves it.
       - name: Cache Cargo build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'macOS'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('**/*.rs') }}
-          restore-keys: |
-            cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            cargo-target-tauri-${{ runner.os }}-${{ runner.arch }}-
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # On GitHub's macOS runners `hdiutil create` sometimes fails with "Resource busy" while a
       # background service, usually Spotlight indexing, holds the new volume. Turn indexing off
       # first; the build below also retries.
       - name: Turn off Spotlight indexing
+        if: runner.os == 'macOS'
         run: sudo mdutil -a -i off
 
       # A debug build keeps the webview's developer tools. Signed ad hoc ("-"): no Developer ID or
@@ -176,6 +245,7 @@ jobs:
       # Up to three attempts for the intermittent "Resource busy"; compilation is cached after the
       # first, so a retry only redoes the bundle.
       - name: Build the app (debug .dmg)
+        if: runner.os == 'macOS'
         run: |
           for attempt in 1 2 3; do
             if pnpm tauri build --debug --bundles dmg --target aarch64-apple-darwin; then
@@ -190,6 +260,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: '-'
 
       - name: Upload the .dmg
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nakama-debug-${{ github.sha }}
