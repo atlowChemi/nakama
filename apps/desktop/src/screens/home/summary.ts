@@ -101,7 +101,10 @@ export interface HomeSummary {
     readonly activities: readonly string[];
   };
   readonly idle: {
+    /** Idle sessions, Unread ones included (SHL-D2). */
     readonly count: number;
+    /** Of those, the Unread ones: a message you have not seen (PRD 07 FR-5a). */
+    readonly unread: number;
     /** Sessions that ended today (since local midnight), whether Home still shows them or not. */
     readonly endedToday: number;
   };
@@ -155,6 +158,7 @@ export function homeSummary(
   const needsYou: SessionSummary[] = [];
   const working: SessionSummary[] = [];
   let idle = 0;
+  let unread = 0;
   let endedToday = 0;
   const projects = new Set<string>();
   for (const session of sessions) {
@@ -165,13 +169,16 @@ export function homeSummary(
     projects.add(projectKey(session) ?? '');
     if (session.status === 'needs_you') needsYou.push(session);
     else if (session.status === 'working') working.push(session);
-    else idle += 1;
+    else {
+      idle += 1;
+      if (session.unread) unread += 1;
+    }
   }
   const longestSinceUs = needsYou.length === 0 ? null : Math.min(...needsYou.map(waitingSince));
   return {
     needsYou: { count: needsYou.length, longestSinceUs },
     working: { count: working.length, activities: activityParts(working) },
-    idle: { count: idle, endedToday },
+    idle: { count: idle, unread, endedToday },
     projects: projects.size,
     line: summaryLine(needsYou.length, working.length, idle, projects.size),
   };
@@ -188,6 +195,22 @@ export function activityText(activities: readonly string[]): string {
 /** "7 ended today", the Idle card's sub-line; "None ended today" for none. */
 export function endedTodayText(count: number): string {
   return count === 0 ? 'None ended today' : `${count} ended today`;
+}
+
+/**
+ * The Idle card's sub-line in parts (SHL-D2): "2 unread" first when any session is Unread, then
+ * "7 ended today" ("none ended today" after it, "None ended today" alone).
+ */
+export function idleSubline(idle: HomeSummary['idle']): {
+  readonly unread: string | null;
+  readonly ended: string;
+} {
+  const ended = endedTodayText(idle.endedToday);
+  if (idle.unread === 0) return { unread: null, ended };
+  return {
+    unread: `${idle.unread} unread`,
+    ended: idle.endedToday === 0 ? 'none ended today' : ended,
+  };
 }
 
 /** Local midnight of the day `nowMs` falls on, in epoch microseconds. */

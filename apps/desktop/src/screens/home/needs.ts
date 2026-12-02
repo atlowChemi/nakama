@@ -1,5 +1,13 @@
 import type { Attention, AttentionOption, SessionKey, SessionSummary } from '../../bindings';
-import { displayPath, projectName, projectPath, sessionHref, sessionTitle } from './projects';
+import {
+  displayPath,
+  projectName,
+  projectPath,
+  sessionHref,
+  sessionTitle,
+  type ToolLabel,
+  toolLabel,
+} from './projects';
 
 /**
  * The Needs you section's model (PRD 07 FR-3): one card per wait, oldest first. Pure functions, so
@@ -31,6 +39,8 @@ interface NeedBase {
   readonly project: string;
   /** The project folder as shown (`~/…`); null when the session reported none. */
   readonly projectPath: string | null;
+  /** The tool that reports the session, when it is not Claude Code (PRD 07 FR-5a). */
+  readonly tool: ToolLabel | null;
   /** The app that launched the session, such as `Terminal`; null when it is not known. */
   readonly launcher: string | null;
   /** The session's title, as its row in Projects shows it. */
@@ -100,6 +110,7 @@ export function needOf(session: SessionSummary, wait: Attention, home: string | 
     sinceUs: wait.since,
     project: projectName(path),
     projectPath: path === null ? null : displayPath(path, home),
+    tool: toolLabel(session.tool),
     launcher: text(session.launcher?.name),
     title: sessionTitle(session),
     subAgent: wait.agent_id !== null,

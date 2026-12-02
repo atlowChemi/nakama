@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import CountCard from '@nakama/ui/cards/CountCard.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
+import { computed } from 'vue';
 
-import { activityText, endedTodayText, type HomeSummary } from './summary';
+import { activityText, type HomeSummary, idleSubline } from './summary';
 
-defineProps<{ summary: HomeSummary }>();
+const props = defineProps<{ summary: HomeSummary }>();
+
+const idle = computed(() => idleSubline(props.summary.idle));
 </script>
 
 <template>
@@ -33,14 +36,25 @@ defineProps<{ summary: HomeSummary }>();
       >
         {{ activityText(summary.working.activities) }}
       </CountCard>
+      <!-- The figure counts Unread sessions too; the sub-line says how many (SHL-D2). -->
       <CountCard status="idle" label="Idle" :count="summary.idle.count" data-test="count-idle">
-        {{ endedTodayText(summary.idle.endedToday) }}
+        <template v-if="idle.unread"
+          ><span class="count-unread" data-test="count-unread">{{ idle.unread }}</span>&nbsp;·
+          {{ idle.ended }}</template
+        >
+        <template v-else>{{ idle.ended }}</template>
       </CountCard>
     </ul>
   </section>
 </template>
 
 <style scoped>
+/* Unread in the text colour, so it stands out from "ended today" without a status hue. */
+.count-unread {
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+
 /*
  * Three across down to the narrowest window (800 px with the sidebar open), then wrapping; min()
  * keeps a card from forcing a sideways scroll.

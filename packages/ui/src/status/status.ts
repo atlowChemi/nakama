@@ -28,9 +28,8 @@ export interface StatusAppearance {
 }
 
 /**
- * Needs you, Working and Idle follow the design boards. Unread and Ended have no board yet
- * (SHL-D2): their shapes and colors are provisional, picked to differ from the others in shape and
- * without a status hue (amber and blue keep their meaning).
+ * As on the design boards; Unread and Ended as approved on the SHL-D2 board: shapes that differ
+ * from the others, and no status hue (amber and blue keep their meaning).
  */
 export const STATUS_APPEARANCE: Readonly<Record<DisplayStatus, StatusAppearance>> = {
   needs_you: { label: 'Needs you', shape: 'solid', tone: 'needs-you' },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SessionStatus, SessionSummary } from '../../bindings';
-import { fixture, folder, HOME, summary } from './fixtures';
+import { agoUs, fixture, folder, HOME, summary } from './fixtures';
 import {
   displayPath,
   emptyState,
@@ -17,6 +17,7 @@ import {
   projectKey,
   projectPath,
   projectName,
+  rowStatus,
   type SessionNode,
   sessionHref,
   sessionMeta,
@@ -24,6 +25,8 @@ import {
   sessionTitle,
   startedFromText,
   summarize,
+  toolLabel,
+  UNKNOWN_TOOL,
   worktreeLabel,
 } from './projects';
 
@@ -80,7 +83,7 @@ describe('groupProjects', () => {
 
   it('counts every status in each project', () => {
     const [alpha] = groupProjects(fixture(), { home: HOME });
-    expect(alpha?.counts).toEqual({ needs_you: 2, working: 2, idle: 1, ended: 0 });
+    expect(alpha?.counts).toEqual({ needs_you: 2, working: 2, unread: 0, idle: 1, ended: 0 });
   });
 
   it('keeps a session that changes folder in its card, whatever order cards are in', () => {
@@ -320,8 +323,14 @@ describe('projectName and displayPath', () => {
 
 describe('summarize', () => {
   it('lists the non-zero counts, most urgent first', () => {
-    expect(summarize({ needs_you: 1, working: 0, idle: 3, ended: 2 })).toBe(
+    expect(summarize({ needs_you: 1, working: 0, unread: 0, idle: 3, ended: 2 })).toBe(
       '1 needs you · 3 idle · 2 ended',
+    );
+  });
+
+  it('counts Unread apart from Idle, before it', () => {
+    expect(summarize({ needs_you: 1, working: 1, unread: 2, idle: 1, ended: 0 })).toBe(
+      '1 needs you · 1 working · 2 unread · 1 idle',
     );
   });
 });
@@ -945,11 +954,141 @@ describe('pinned projects (HOM-6)', () => {
   it('keeps a pinned project with no session at all, named from its folder', () => {
     const [card] = groupProjects([], { home: HOME, pins: [`${HOME}/work/quiet`] });
     expect(card).toMatchObject({ name: 'quiet', path: '~/work/quiet', rows: [], pin: 0 });
-    expect(card?.counts).toEqual({ needs_you: 0, working: 0, idle: 0, ended: 0 });
+    expect(card?.counts).toEqual({ needs_you: 0, working: 0, unread: 0, idle: 0, ended: 0 });
   });
 
   it('labels the pin button with what it does', () => {
     expect(pinLabel({ name: 'alpha', pin: null })).toBe('Pin alpha');
     expect(pinLabel({ name: 'alpha', pin: 2 })).toBe('Unpin alpha');
+  });
+});
+
+const card = (dir: string) => `/srv/${dir}`;
+
+/** Unread in `/srv/omega`, its last message `seconds` ago. */
+const unread = (id: string, seconds: number, overrides: Partial<SessionSummary> = {}) =>
+  summary(id, {
+    ...folder(card('omega')),
+    status: 'idle',
+    status_since: agoUs(seconds),
+    last_message_at: agoUs(seconds),
+    unread: true,
+    ...overrides,
+  });
+const omega = (id: string, status: SessionStatus, seconds: number) =>
+  summary(id, { ...folder(card('omega')), status, status_since: agoUs(seconds) });
+/** One card with a session in each status, two of them Unread. */
+const omegaCard = () => [
+  omega('ended', 'ended', 30),
+  omega('idle', 'idle', 10),
+  unread('older', 300),
+  unread('newer', 120),
+  omega('working', 'working', 600),
+  omega('needs', 'needs_you', 900),
+];
+
+describe('Unread in Projects (HOM-5)', () => {
+  it('orders rows Needs you, Working, Unread (newest message first), Idle, Ended', () => {
+    const [project] = groupProjects(omegaCard());
+    expect(ids(project?.sessions ?? [])).toEqual([
+      'needs',
+      'working',
+      'newer',
+      'older',
+      'idle',
+      'ended',
+    ]);
+  });
+
+  it('orders Unread by the newest message, not by when the session went Idle', () => {
+    // `late` went Idle first but its newest message came last (a message trimmed then restored).
+    const [project] = groupProjects([
+      unread('early', 60),
+      unread('late', 600, { last_message_at: agoUs(5) }),
+    ]);
+    expect(ids(project?.sessions ?? [])).toEqual(['late', 'early']);
+  });
+
+  it('counts Unread apart from Idle in the summary', () => {
+    const [project] = groupProjects(omegaCard());
+    expect(project?.counts).toEqual({ needs_you: 1, working: 1, unread: 2, idle: 1, ended: 1 });
+    expect(project?.summary).toBe('1 needs you · 1 working · 2 unread · 1 idle · 1 ended');
+  });
+
+  it('shows Unread only on Idle sessions', () => {
+    expect(rowStatus(unread('u', 10))).toBe('unread');
+    expect(rowStatus(unread('w', 10, { status: 'working' }))).toBe('working');
+    expect(rowStatus(omega('i', 'idle', 10))).toBe('idle');
+  });
+
+  it('keeps a session just read among the Unread rows while asked to', () => {
+    const read = omegaCard();
+    const newer = read.findIndex((session) => session.key.id === 'newer');
+    read[newer] = { ...read[newer]!, unread: false };
+    const [moved] = groupProjects(read);
+    expect(ids(moved?.sessions ?? [])).toEqual([
+      'needs',
+      'working',
+      'older',
+      'idle',
+      'newer',
+      'ended',
+    ]);
+    const [kept] = groupProjects(read, { keptUnread: new Set(['claude-code:newer']) });
+    expect(ids(kept?.sessions ?? [])).toEqual([
+      'needs',
+      'working',
+      'newer',
+      'older',
+      'idle',
+      'ended',
+    ]);
+    // It is counted, and shown, as what it is now: Idle.
+    expect(kept?.summary).toBe('1 needs you · 1 working · 1 unread · 2 idle · 1 ended');
+  });
+
+  it('orders a tree by its Unread child before an Idle tree', () => {
+    const [project] = groupProjects([
+      omega('idle-top', 'idle', 5),
+      omega('parent', 'ended', 30),
+      unread('child', 400, { parent: { source: 'claude-code', id: 'parent' } }),
+    ]);
+    expect(project?.rows.map((row) => row.session.key.id)).toEqual(['parent', 'idle-top']);
+  });
+});
+
+describe('toolLabel', () => {
+  it('shows nothing for Claude Code, or while the tool is not known', () => {
+    expect(toolLabel({ kind: 'claude_code' })).toBeNull();
+    expect(toolLabel(null)).toBeNull();
+  });
+
+  it('names another agent by its own name, and a Claude Code job as one', () => {
+    expect(toolLabel({ kind: 'other_agent', name: ' Cursor ' })).toEqual({
+      name: 'Cursor',
+      description: null,
+    });
+    expect(toolLabel({ kind: 'claude_code_background_job' })).toEqual({
+      name: 'Background job',
+      description: null,
+    });
+    expect(toolLabel({ kind: 'other_agent', name: '  ' })).toEqual({
+      name: UNKNOWN_TOOL,
+      description: null,
+    });
+  });
+
+  it('says which process reported an unknown tool, when it is known', () => {
+    expect(toolLabel({ kind: 'unknown', process_name: 'node' })).toEqual({
+      name: 'Unknown tool',
+      description: 'Reported by an unrecognized process named node. Not Claude Code.',
+    });
+    expect(toolLabel({ kind: 'unknown', process_name: null })).toEqual({
+      name: 'Unknown tool',
+      description: 'Reported by a process Nakama did not recognize. Not Claude Code.',
+    });
+    expect(toolLabel({ kind: 'unknown' })?.description).toBe(
+      'Reported by a process Nakama did not recognize. Not Claude Code.',
+    );
   });
 });

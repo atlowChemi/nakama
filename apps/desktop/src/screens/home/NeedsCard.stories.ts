@@ -78,6 +78,15 @@ type Story = StoryObj<typeof meta>;
 /** Wants to run a command: Allow once and Deny. */
 export const Permission: Story = {};
 
+/** Reported by another agent: its tool tag sits beside the project (HOM-5). */
+export const OtherTool: Story = {
+  args: {
+    need: need(bash('./gradlew assembleRelease'), {
+      tool: { kind: 'other_agent', name: 'Cursor' },
+    }),
+  },
+};
+
 /** A long command wraps and, past eight lines, scrolls inside its block. */
 export const LongCommand: Story = {
   args: {

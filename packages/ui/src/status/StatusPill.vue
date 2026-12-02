@@ -40,13 +40,13 @@ const appearance = useStatusAppearance(props);
   color: var(--color-muted);
 }
 
-/* Provisional until SHL-D2: neutral text on the idle tint, so no status hue is borrowed. */
+/* SHL-D2: neutral text on the idle tint, so no status hue is borrowed. */
 .pill--unread {
   background: var(--color-idle-bg);
   color: var(--color-text);
 }
 
-/* Provisional until SHL-D2: outlined, not filled, so it recedes behind live sessions. */
+/* SHL-D2: outlined, not filled, so it recedes behind live sessions. */
 .pill--ended {
   padding: 1px 7px;
   border: 1px solid var(--color-border);

@@ -20,7 +20,7 @@ export interface Hold {
   readonly onFocus: (event: FocusEvent) => void;
 }
 
-export interface ExpiryHold extends Pick<Hold, 'onPointer' | 'onFocus'> {
+export interface ExpiryHold extends Hold {
   /**
    * The time, in epoch milliseconds, sessions leave Home by: the clock, or while the hold is on,
    * the time it began (at most {@link HOLD_MAX_MS} behind the clock).
@@ -116,5 +116,5 @@ export function useExpiryHold(
   // After useHold's own watcher on `now`, which was set up first.
   watch([now, held], update, { flush: 'sync' });
 
-  return { clock, onPointer, onFocus };
+  return { clock, held, onPointer, onFocus };
 }

@@ -2,14 +2,19 @@
 import PinButton from '@nakama/ui/buttons/PinButton.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 
+import type { SessionSummary } from '../../bindings';
 import { sessionId } from '../../sessions/useSessions';
 import { hiddenEndedText, NO_SESSIONS_ON_HOME, pinLabel, type Project } from './projects';
 import SessionRow from './SessionRow.vue';
 
 defineProps<{ project: Project }>();
 
-/** The user pinned or unpinned the project (PRD 07 FR-5b). */
-const emit = defineEmits<{ togglePin: [] }>();
+const emit = defineEmits<{
+  /** The user pinned or unpinned the project (PRD 07 FR-5b). */
+  togglePin: [];
+  /** The user asked to mark one of its sessions read (PRD 07 FR-5a). */
+  markRead: [session: SessionSummary];
+}>();
 </script>
 
 <template>
@@ -47,7 +52,12 @@ const emit = defineEmits<{ togglePin: [] }>();
       {{ NO_SESSIONS_ON_HOME }}
     </p>
     <ul v-else class="project-rows">
-      <SessionRow v-for="row in project.rows" :key="sessionId(row.session.key)" :node="row" />
+      <SessionRow
+        v-for="row in project.rows"
+        :key="sessionId(row.session.key)"
+        :node="row"
+        @mark-read="emit('markRead', $event)"
+      />
     </ul>
     <p v-if="project.hiddenEnded > 0" class="project-more" data-test="project-more">
       {{ hiddenEndedText(project.hiddenEnded) }}
