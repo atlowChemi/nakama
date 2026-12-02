@@ -19,8 +19,8 @@ const config: StorybookConfig = {
   // The design system's components, and the app's screens.
   // Relative to this folder: the Vitest plugin joins them onto it.
   stories: ['../src/**/*.stories.ts', '../../../apps/desktop/src/**/*.stories.ts'],
-  // The app's routes for its screen stories (apps/desktop/.storybook/preview.ts), after this
-  // package's own preview.
+  // The app's routes, for its screen stories that ask for them (apps/desktop/.storybook/preview.ts),
+  // after this package's own preview.
   previewAnnotations: (entries = []) => [...entries, join(APP, '.storybook', 'preview.ts')],
   addons: ['@storybook/addon-a11y', '@storybook/addon-vitest'],
   framework: {

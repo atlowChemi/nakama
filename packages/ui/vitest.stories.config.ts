@@ -75,7 +75,9 @@ export default mergeConfig(
           extends: true,
           test: {
             name: 'webkit',
-            include: ['src/**/*.webkit.test.ts'],
+            // The app's too: its Vite config leaves them out of the happy-dom run, so they would
+            // otherwise never run anywhere.
+            include: ['src/**/*.webkit.test.ts', '../../apps/desktop/src/**/*.webkit.test.ts'],
             // Real styles: component CSS is what these tests look at.
             css: true,
             browser: webkit(),
