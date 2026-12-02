@@ -179,7 +179,17 @@ export const SubAgentLongTitle: Story = {
 };
 
 /** Answered while the pointer or focus kept it in place: no longer amber, and it says so. */
-export const Answered: Story = { args: { answered: true } };
+export const Answered: Story = {
+  args: { answered: true },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    // The wait is over: "Answered" in place of a running time.
+    await expect(canvasElement.querySelector('[data-test="need-time"]')).toBeNull();
+    await expect(canvasElement.querySelector('[data-test="need-answered"]')).toHaveTextContent(
+      'Answered',
+    );
+  },
+};
 
 /** Short options ("No", "OK"): each button is still at least 44 px wide (Q31). */
 export const ShortOptions: Story = {

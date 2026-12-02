@@ -161,7 +161,11 @@ function trimSlashes(path: string): string {
   return trimmed === '' && path.startsWith('/') ? '/' : trimmed;
 }
 
-/** The first of `folders` that is not blank, without trailing slashes. */
+/**
+ * The first of `folders` that is not blank, without trailing slashes. Spaces are kept (a folder's
+ * name may start or end with one): the same rule the store keys pinned projects by
+ * (`store::pins::project_key`), so a pin always matches its card.
+ */
 function firstFolder(folders: readonly (string | null | undefined)[]): string | null {
   for (const folder of folders) {
     if (folder?.trim()) return trimSlashes(folder);

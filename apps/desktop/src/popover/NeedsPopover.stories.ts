@@ -187,9 +187,7 @@ export const ManyAndLong: Story = {
       '4 options · Choose in Nakama',
     );
     // A tool label, and the long command cut on one line.
-    await expect(second!.querySelector('[data-test="popover-row-tool"]')).toHaveTextContent(
-      'Cursor',
-    );
+    await expect(second!.querySelector('[data-test="tool-tag-text"]')).toHaveTextContent('Cursor');
     const code = second!.querySelector<HTMLElement>('[data-test="popover-row-summary"]')!;
     await expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
     // Nothing spills past the window's width.

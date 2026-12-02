@@ -957,6 +957,27 @@ describe('pinned projects (HOM-6)', () => {
     expect(card?.counts).toEqual({ needs_you: 0, working: 0, unread: 0, idle: 0, ended: 0 });
   });
 
+  it('keeps spaces at the ends of a folder name in the key, as the store does', () => {
+    const spaced = [
+      summary('trailing', { ...folder('/w/alpha '), status: 'idle', status_since: NOW_US }),
+      summary('leading', { ...folder('/w/ beta/'), status: 'idle', status_since: NOW_US }),
+      at('alpha'),
+    ];
+    expect(spaced.map((session) => projectKey(session))).toEqual([
+      '/w/alpha ',
+      '/w/ beta',
+      '/w/alpha',
+    ]);
+    // Pinned as the store keeps them: each matches its own card, not its trimmed twin, and no
+    // extra empty card appears.
+    const projects = groupProjects(spaced, { nowUs: NOW_US, pins: ['/w/alpha ', '/w/ beta'] });
+    expect(projects.map((project) => [project.id, project.pin, project.sessions.length])).toEqual([
+      ['/w/alpha ', 0, 1],
+      ['/w/ beta', 1, 1],
+      ['/w/alpha', null, 1],
+    ]);
+  });
+
   it('labels the pin button with what it does', () => {
     expect(pinLabel({ name: 'alpha', pin: null })).toBe('Pin alpha');
     expect(pinLabel({ name: 'alpha', pin: 2 })).toBe('Unpin alpha');

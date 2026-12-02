@@ -363,6 +363,18 @@ describe('NeedsSection (HOM-3)', () => {
       expect(view.find('[data-answered] [data-test="need-note"]').text()).toBe(
         'Answered. This card leaves once the pointer or focus leaves Needs you.',
       );
+      // Its wait is over: no running time, and it stays so as the clock ticks.
+      const held = view.find('[data-answered]');
+      expect(held.find('[data-test="need-time"]').exists()).toBe(false);
+      expect(held.find('[data-test="need-answered"]').text()).toBe('Answered');
+      vi.advanceTimersByTime(30_000);
+      await flushPromises();
+      expect(view.find('[data-answered] [data-test="need-answered"]').text()).toBe('Answered');
+      expect(view.find('[data-answered] [data-test="need-time"]').exists()).toBe(false);
+      // A card still waiting keeps its time.
+      expect(
+        view.find('[data-test="need"]:not([data-answered]) [data-test="need-time"]').exists(),
+      ).toBe(true);
       await events.sessionsChanged.emit({ sessions: [newWait] });
       await flushPromises();
       expect(titles(view)).toEqual(['Stream review (answered)', 'Hook helper', 'Fresh wait']);

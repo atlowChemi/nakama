@@ -221,4 +221,7 @@ export function holdNeeds(
 }
 
 /** What an answered card says while it stays in place. */
+/** What an answered card shows in place of its wait time. */
+export const ANSWERED_LABEL = 'Answered';
+
 export const ANSWERED = 'Answered. This card leaves once the pointer or focus leaves Needs you.';
