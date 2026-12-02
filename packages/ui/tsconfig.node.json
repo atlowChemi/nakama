@@ -4,5 +4,11 @@
     "lib": ["ES2024"],
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "vue-plugin.ts", "tests/**/*.ts"]
+  "include": [
+    "vite.config.ts",
+    "vue-plugin.ts",
+    "vitest.stories.config.ts",
+    ".storybook/main.ts",
+    "tests/**/*.ts"
+  ]
 }

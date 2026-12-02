@@ -98,7 +98,8 @@ function frameProblems(sidebar: HTMLElement): string[] {
 const meta = {
   title: 'Shell/AppShell',
   component: AppShell,
-  parameters: { landmark: false, padded: false },
+  // The sidebar links through the app's routes (installed by apps/desktop/.storybook/preview.ts).
+  parameters: { landmark: false, padded: false, appRouter: true },
   beforeEach: () => windowState({ status: status('connected') }),
   render: () => ({
     setup: () => () => h('div', { style: { height: '100vh' } }, [h(AppShell)]),
