@@ -172,9 +172,9 @@ jobs:
         id: check
         env:
           EVENT: ${{ github.event_name }}
-          # Toolchain, crates, the app's manifest, build script and bundle config, and the Tauri
-          # CLI's version.
-          INPUTS: '^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/|apps/desktop/package\.json|apps/desktop/src-tauri/(Cargo\.toml|build\.rs|tauri\.conf\.json|Info\.plist|capabilities/|icons/))'
+          # Toolchain, crates, the app's manifest, build script and bundle config, the Tauri CLI's
+          # version, and this workflow.
+          INPUTS: '^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/|apps/desktop/package\.json|apps/desktop/src-tauri/(Cargo\.toml|build\.rs|tauri\.conf\.json|Info\.plist|capabilities/|icons/)|\.github/workflows/ci\.yml$)'
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
