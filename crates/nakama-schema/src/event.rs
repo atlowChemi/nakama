@@ -175,7 +175,7 @@ pub enum EventBody {
     /// A permission or question was settled.
     #[serde(rename = "attention.resolved")]
     AttentionResolved(AttentionResolved),
-    /// The turn ended (`Stop`, or a manual compaction).
+    /// The turn ended (`Stop`). A compaction never ends one (HKH-P1b).
     #[serde(rename = "turn.finished")]
     TurnFinished(TurnFinished),
     /// The turn ended with an error (`StopFailure`).
@@ -704,6 +704,23 @@ pub struct TurnFinished {
     /// [`crate::limits::LAST_MESSAGE_PREVIEW_CHARS`]. The full message is in the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message_preview: Option<String>,
+    /// The sub-agents still running in the background when the turn ended (Claude Code's
+    /// `background_tasks` of type `subagent`), each listed once. Empty when none were running;
+    /// absent when the agent did not say, so nothing can be told from it. A sub-agent started
+    /// before the turn ended and not listed has stopped (spec question Q48).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_subagents: Option<Vec<BackgroundSubagent>>,
+}
+
+/// A sub-agent running in the background when a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct BackgroundSubagent {
+    /// The sub-agent's id, as `SubagentStart` and `SubagentStop` name it.
+    pub agent_id: String,
+    /// The sub-agent's type, as the agent names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
 }
 
 /// Body of `turn.failed`.

@@ -17,7 +17,9 @@
 //! - per tool call, its newest `tool.started`, `tool.finished` and `attention.resolved`, the
 //!   sub-agent that made it and what ties a request that cannot name it to it, plus the same for
 //!   events with no `tool_use_id`;
-//! - per sub-agent, its newest tool event and its newest stop;
+//! - per sub-agent, its newest tool event and its newest stop, and for the running sub-agents its
+//!   newest start and type, plus the newest background list a `turn.finished` carried
+//!   ([`SessionState::running_subagents`], HKH-6);
 //! - every `attention.requested` that nothing has settled for good, and the newest
 //!   `tool.started`, with its details;
 //! - each fact (title, working directory, plan, previews, …), which keeps the value from the
@@ -94,8 +96,9 @@ mod tests;
 
 pub use order::{Fact, OrderKey, Seen, StartFact, precedence};
 pub use state::{
-    ASK_USER_QUESTION, Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink, RunningTool,
-    SessionBase, SessionFacts, SessionState, StartedSession, Status, Subagent, TurnError,
+    ASK_USER_QUESTION, Attention, BaseChild, BaseFolder, HostLink, Launch, ParentLink,
+    RunningSubagent, RunningTool, SessionBase, SessionFacts, SessionState, StartedSession, Status,
+    Subagents, TurnError,
 };
 
 /// The `session.ended` reason of a stale end, which the backend writes for a session that went

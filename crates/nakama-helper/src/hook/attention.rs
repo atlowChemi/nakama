@@ -4,7 +4,7 @@
 
 use nakama_schema::{
     AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, EventBody,
-    QuestionOrigin, SessionUpdated, SubagentActivity, SubagentState,
+    QuestionOrigin,
 };
 
 use super::payload::{AskedQuestion, FormSchema, HookPayload, ToolInput};
@@ -22,8 +22,8 @@ pub fn asks_user(payload: &HookPayload) -> bool {
 }
 
 /// The event body of a hook that reports a wait, or `None` to send nothing: `PreToolUse` of
-/// `AskUserQuestion`, `PermissionRequest`, `Notification`, `Elicitation`, `ElicitationResult`
-/// and `SubagentStop`. `in_desktop` when Claude Desktop's own Claude Code ran the hook: it
+/// `AskUserQuestion`, `PermissionRequest`, `Notification`, `Elicitation` and
+/// `ElicitationResult`. `in_desktop` when Claude Desktop's own Claude Code ran the hook: it
 /// declines MCP forms itself (spec question Q47), so they send nothing.
 pub fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<EventBody> {
     let HookPayload {
@@ -32,7 +32,6 @@ pub fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<E
         tool_use_id,
         tool_input,
         agent_id,
-        agent_type,
         notification_type,
         message,
         mcp_server_name,
@@ -83,15 +82,6 @@ pub fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<E
             tool_use_id: None,
             prompt_id,
             mcp_server: Some(mcp_server_name?),
-        }),
-        "SubagentStop" => EventBody::SessionUpdated(SessionUpdated {
-            subagent: Some(SubagentActivity {
-                agent_id: agent_id?,
-                // A compaction reports as a sub-agent with a blank type; it is none.
-                agent_type: Some(agent_type?),
-                state: SubagentState::Stopped,
-            }),
-            ..SessionUpdated::default()
         }),
         _ => return None,
     })

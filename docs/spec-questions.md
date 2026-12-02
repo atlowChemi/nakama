@@ -481,6 +481,10 @@ All answered.
 - **HKH-4 (2026-12-01):** proposal 3 is built for questions: `turn.started` carries
   `task_notification` for a prompt that begins with `<task-notification>`, which then has no
   preview; such a turn, and its calls, leave a question that ended the previous turn open.
+- **HKH-6 (2026-12-02):** proposal 2 is built for sub-agents: `turn.finished` carries `Stop`'s
+  background sub-agents, and the session's running sub-agents come from `SubagentStart`,
+  `SubagentStop` and the newest such list, which ends one that started before it and is not on it.
+  Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
 ### Q50 · Are an ignored session's events stored?

@@ -235,6 +235,29 @@ const SCENARIOS: &[(&str, &[(u64, Want)])] = &[
         "hkh-p1b/desktop-deny-rule",
         &[(1584, Working), (5312, Idle)],
     ),
+    // HKH-6: a compaction never changes turn state. A manual `/compact` opens no turn, and an
+    // automatic one runs inside a turn that goes on, until thrashing ends it with `StopFailure`.
+    (
+        "hkh-p1b/cli-compact-manual",
+        &[(11629, Idle), (11787, Idle)],
+    ),
+    (
+        "hkh-p1b/desktop-compact-manual",
+        &[(4828, Idle), (4988, Idle)],
+    ),
+    (
+        "hkh-p1b/cli-auto-compact",
+        &[
+            (12977, Working),
+            (15052, Working),
+            (31974, Working),
+            (32136, Working),
+            (50191, Working),
+            (65765, Working),
+            (67162, Failed),
+            (127_222, Failed),
+        ],
+    ),
     // HKH-P2: Claude Desktop's `wrap_up` question shows once the turn's `Stop` is in; the
     // clicked button is the next prompt.
     (
@@ -327,6 +350,7 @@ fn observable(state: &SessionState) -> impl PartialEq + std::fmt::Debug + '_ {
         state.attentions(),
         state.error().cloned(),
         state.running_tool().cloned(),
+        state.running_subagents(),
         state.facts(),
         state.last_event_key(),
     )
@@ -431,16 +455,88 @@ fn every_scenario_is_checked() {
             }
         }
     }
-    missing.sort();
-    // Compaction belongs to HKH-6.
-    assert_eq!(
-        missing,
-        [
-            "hkh-p1b/cli-auto-compact",
-            "hkh-p1b/cli-compact-manual",
-            "hkh-p1b/desktop-compact-manual",
-        ]
-    );
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// The running sub-agents' ids after the hook runs up to `at_ms`.
+fn subagents_at(events: &[(u64, SessionEvent)], at_ms: u64) -> Vec<String> {
+    let prefix: Vec<SessionEvent> = events
+        .iter()
+        .filter(|(t_ms, _)| *t_ms <= at_ms)
+        .map(|(_, event)| event.clone())
+        .collect();
+    replay(&prefix).map_or_else(Vec::new, |state| {
+        state
+            .running_subagents()
+            .into_iter()
+            .map(|agent| agent.agent_id)
+            .collect()
+    })
+}
+
+#[test]
+fn a_background_sub_agent_runs_after_the_turn_until_it_stops() {
+    // HKH-P1b S4: `SubagentStart`, then the main `Stop` listing it, then its own calls and its
+    // `SubagentStop`, then Claude Code's `<task-notification>` turn.
+    for (scenario, started, turn_end, stopped, next_turn_end, agent) in [
+        (
+            "hkh-p1b/cli-subagent",
+            3620,
+            5799,
+            15089,
+            17330,
+            "agent0000000004",
+        ),
+        (
+            "hkh-p1b/desktop-subagent",
+            1955,
+            3252,
+            11880,
+            13124,
+            "agent0000000002",
+        ),
+    ] {
+        let events = events(scenario);
+        assert!(subagents_at(&events, started - 1).is_empty(), "{scenario}");
+        assert_eq!(subagents_at(&events, started), [agent], "{scenario}");
+        assert_eq!(subagents_at(&events, turn_end), [agent], "{scenario}");
+        assert_eq!(subagents_at(&events, stopped - 1), [agent], "{scenario}");
+        assert!(subagents_at(&events, stopped).is_empty(), "{scenario}");
+        assert!(
+            subagents_at(&events, next_turn_end).is_empty(),
+            "{scenario}"
+        );
+
+        // A lost `SubagentStop`: the next `Stop`, which no longer lists it, ends it.
+        let lost: Vec<_> = events
+            .iter()
+            .filter(|(t_ms, _)| *t_ms != stopped)
+            .cloned()
+            .collect();
+        assert_eq!(subagents_at(&lost, stopped), [agent], "{scenario}");
+        assert!(subagents_at(&lost, next_turn_end).is_empty(), "{scenario}");
+    }
+}
+
+#[test]
+fn a_compaction_adds_no_sub_agent_and_sends_only_session_facts() {
+    for scenario in [
+        "hkh-p1b/cli-compact-manual",
+        "hkh-p1b/desktop-compact-manual",
+        "hkh-p1b/cli-auto-compact",
+    ] {
+        let events = events(scenario);
+        assert!(subagents_at(&events, u64::MAX).is_empty(), "{scenario}");
+        if scenario.contains("manual") {
+            assert!(
+                events.iter().all(|(_, event)| matches!(
+                    &event.body,
+                    nakama_schema::EventBody::SessionUpdated(body) if body.subagent.is_none()
+                )),
+                "{scenario}: {events:#?}"
+            );
+        }
+    }
 }
 
 #[test]

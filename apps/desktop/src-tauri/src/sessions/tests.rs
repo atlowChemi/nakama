@@ -68,6 +68,7 @@ fn scripted(index: usize) -> SessionEvent {
         }),
         _ => EventBody::TurnFinished(TurnFinished {
             last_message_preview: Some(format!("done {index}")),
+            ..TurnFinished::default()
         }),
     };
     SessionEvent {
@@ -446,7 +447,8 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 22, "{fields:?}");
+    assert_eq!(fields.len(), 23, "{fields:?}");
+    assert_eq!(json["subagents"], serde_json::json!([]));
     assert_eq!(json["last_event_kind"], "attention.requested");
     // The wait, with who waits (HKH-3); the main agent's has no sub-agent.
     assert_eq!(json["attentions"][0], json["attention"]);
