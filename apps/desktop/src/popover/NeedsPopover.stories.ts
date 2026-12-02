@@ -1,0 +1,296 @@
+import { LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
+import { SHOW_DELAY_MS } from '@nakama/ui/tooltip/useTooltip';
+import type { Meta, StoryObj } from '@storybook/vue3-vite';
+import { expect, userEvent, waitFor } from 'storybook/test';
+import { h, ref } from 'vue';
+
+import type { SessionSummary } from '../bindings';
+import { summary } from '../screens/home/fixtures';
+import { liveSessions } from '../test-utils/backend';
+import { boardSessions, manySessions, NOW_MS, question, wait, waiting } from './fixtures';
+import NeedsPopover from './NeedsPopover.vue';
+import { popoverRows, quietLine } from './rows';
+import { naturalHeight } from './useContentHeight';
+
+/** The popover's window: 380 points wide, and as tall as the board's tallest (640). */
+const WIDTH = 380;
+const MAX_HEIGHT = 640;
+
+function props(sessions: SessionSummary[], connection: 'connected' | 'none' = 'connected') {
+  const live = liveSessions(sessions, NOW_MS);
+  const rows = popoverRows(live);
+  return {
+    rows,
+    count: live.filter((session) => session.status === 'needs_you').length,
+    quiet: quietLine(live),
+    connection,
+  };
+}
+
+/** The popover in a window of `height` (the backend sizes it to the content, up to its limit). */
+function inWindow(sessions: SessionSummary[], height: string, connection?: 'connected' | 'none') {
+  return {
+    setup: () => {
+      const view = ref<InstanceType<typeof NeedsPopover> | null>(null);
+      return () =>
+        h('div', { style: `width: ${WIDTH}px; height: ${height}`, 'data-test': 'window' }, [
+          h(NeedsPopover, { ref: view, ...props(sessions, connection) }),
+        ]);
+    },
+  };
+}
+
+function rows(canvas: HTMLElement): HTMLElement[] {
+  return [...canvas.querySelectorAll<HTMLElement>('[data-test="popover-row"]')];
+}
+
+function openTooltip(): Element | null {
+  return document.querySelector('[data-test="tooltip"][data-open]');
+}
+
+/**
+ * The menu bar popover (SHL-D1): what needs you, oldest first. Its window is as tall as its rows,
+ * up to 640 points; the stories show it at its natural height or at the limit.
+ */
+const meta = {
+  title: 'Popover/NeedsPopover',
+  component: NeedsPopover,
+} satisfies Meta<typeof NeedsPopover>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/**
+ * As SHL-5 ships it (the board's A): replies are not built yet, so the buttons are aria-disabled,
+ * one note says why and each button's tooltip names the session's own app.
+ */
+export const RepliesNotEnabled: Story = {
+  render: () => inWindow(boardSessions(), 'auto'),
+  play: async ({ canvasElement }) => {
+    const note = canvasElement.querySelector('[data-test="popover-note"]')!;
+    await expect(note).toHaveTextContent('Answer in each session’s own app for now.');
+    const buttons = [
+      ...canvasElement.querySelectorAll<HTMLElement>('[data-test="popover-row-answer"]'),
+    ];
+    await expect(buttons.map((button) => button.textContent.trim())).toEqual([
+      'Allow once',
+      'Deny',
+      'Keep behind a flag',
+      'Remove it',
+      'Allow once',
+      'Deny',
+    ]);
+    for (const button of buttons) {
+      await expect(button).toHaveAttribute('aria-disabled', 'true');
+      await expect(button.getAttribute('aria-describedby')).toContain(note.id);
+    }
+    // Focusable, so its tooltip opens from the keyboard too.
+    buttons[0]!.focus();
+    await waitFor(
+      () => {
+        const tip = openTooltip();
+        if (!tip) throw new Error('no tooltip');
+        return expect(tip).toHaveTextContent('Answer in Terminal for now.');
+      },
+      { timeout: SHOW_DELAY_MS + LOAD_MARGIN_MS },
+    );
+    buttons[0]!.blur();
+  },
+};
+
+/**
+ * Keyboard (SHL-D1): focus starts on the first row; Up and Down move between rows, one tab stop
+ * for the list; Tab walks the focused row's buttons and then leaves for the footer.
+ */
+export const Keyboard: Story = {
+  render: () => inWindow(boardSessions(), 'auto'),
+  play: async ({ canvasElement }) => {
+    const all = rows(canvasElement);
+    const start = canvasElement.querySelector<HTMLElement>('[data-test="popover-open-app"]')!;
+    // As the backend's popover_shown does.
+    all[0]!.closest('ul')!.querySelector<HTMLElement>('[data-row]')!.focus();
+    await expect(all[0]).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    await expect(all[1]).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    await expect(all[2]).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}');
+    await expect(all[1]).toHaveFocus();
+    // Into the row: its title, its two options, Open; then out of the list.
+    const visited: string[] = [];
+    for (let step = 0; step < 4; step += 1) {
+      await userEvent.tab();
+      visited.push(document.activeElement?.textContent.trim().slice(0, 18) ?? '');
+      await expect(all[1]!.contains(document.activeElement)).toBe(true);
+    }
+    await expect(visited).toEqual([
+      'Checkout page rede',
+      'Keep behind a flag',
+      'Remove it',
+      'Open Checkout page',
+    ]);
+    await userEvent.tab();
+    await expect(start).toHaveFocus();
+    // Back: Shift-Tab returns to the row's last control, not another row's.
+    await userEvent.tab({ shift: true });
+    await expect(all[1]!.contains(document.activeElement)).toBe(true);
+    // Focus rings are visible.
+    await userEvent.keyboard('{ArrowUp}');
+    await expect(getComputedStyle(all[0]!).outlineStyle).toBe('solid');
+    // Leave nothing open over the rows for the checks after the story.
+    all[0]!.blur();
+    await waitFor(() => expect(openTooltip()).toBeNull(), { timeout: LOAD_MARGIN_MS });
+  },
+};
+
+/**
+ * Many asks, long text (the board's B): the window stops at 640 and the list scrolls under a fade,
+ * keeping the header and footer. Long titles and commands stay on one line, questions on two.
+ */
+export const ManyAndLong: Story = {
+  parameters: {
+    // The hit-area check puts controls in a scrolled list in content coordinates and the footer in
+    // window ones, so rows scrolled below the fold seem to overlap the footer. LongText checks the
+    // same rows without scrolling.
+    hitAreas: false,
+  },
+  render: () => inWindow(manySessions(), `${MAX_HEIGHT}px`),
+  play: async ({ canvasElement }) => {
+    const body = canvasElement.querySelector<HTMLElement>('[data-panel-body]')!;
+    await expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    await waitFor(
+      () => expect(canvasElement.querySelector('.popover-panel-body-wrap')).toHaveClass('has-more'),
+      { timeout: LOAD_MARGIN_MS },
+    );
+    const panel = canvasElement.querySelector<HTMLElement>('[data-test="popover-panel"]')!;
+    const frame = canvasElement.querySelector<HTMLElement>('[data-test="window"]')!;
+    await expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(
+      frame.getBoundingClientRect().height + 0.5,
+    );
+    const [first, second] = rows(canvasElement);
+    // The title: one line, cut off.
+    const title = first!.querySelector<HTMLElement>('.attention-row-title-text')!;
+    await expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
+    // The question: two lines at most.
+    const asked = first!.querySelector<HTMLElement>('[data-test="popover-row-question"]')!;
+    const line = Number.parseFloat(getComputedStyle(asked).lineHeight);
+    await expect(asked.clientHeight).toBeLessThanOrEqual(line * 2 + 1);
+    await expect(asked.scrollHeight).toBeGreaterThan(asked.clientHeight);
+    // More than three options: one button to Nakama.
+    await expect(first!.querySelector('[data-test="popover-row-choose"]')).toHaveTextContent(
+      '4 options · Choose in Nakama',
+    );
+    // A tool label, and the long command cut on one line.
+    await expect(second!.querySelector('[data-test="popover-row-tool"]')).toHaveTextContent(
+      'Cursor',
+    );
+    const code = second!.querySelector<HTMLElement>('[data-test="popover-row-summary"]')!;
+    await expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
+    // Nothing spills past the window's width.
+    for (const row of rows(canvasElement)) {
+      await expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(
+        frame.getBoundingClientRect().right + 0.5,
+      );
+    }
+  },
+};
+
+/** The long rows at their natural height, for the hit-area and layout checks without scrolling. */
+export const LongText: Story = {
+  render: () => inWindow(manySessions(0), 'auto'),
+};
+
+/** Three short options fit on one line beside Open: they show as buttons. */
+export const OptionsThatFit: Story = {
+  render: () =>
+    inWindow(
+      [waiting('q', 'acme-api', [wait(question('Ship it?', ['Yes', 'No', 'Later']), 60)])],
+      'auto',
+    ),
+  play: async ({ canvasElement }) => {
+    await expect(
+      [...canvasElement.querySelectorAll('[data-test="popover-row-answer"]')].map((button) =>
+        button.textContent.trim(),
+      ),
+    ).toEqual(['Yes', 'No', 'Later']);
+    await expect(canvasElement.querySelector('[data-test="popover-row-choose"]')).toBeNull();
+  },
+};
+
+/** Three options too long for one line: one "Choose in Nakama" in their place. */
+export const OptionsThatDoNotFit: Story = {
+  render: () =>
+    inWindow(
+      [
+        waiting('q', 'acme-api', [
+          wait(
+            question('Where should the cache live?', [
+              'In the shared Redis cluster',
+              'In process memory',
+              'On local disk',
+            ]),
+            60,
+          ),
+        ]),
+      ],
+      'auto',
+    ),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(canvasElement.querySelector('[data-test="popover-row-choose"]')).toHaveTextContent(
+          '3 options · Choose in Nakama',
+        ),
+      { timeout: LOAD_MARGIN_MS },
+    );
+    await expect(canvasElement.querySelector('[data-test="popover-row-answer"]')).toBeNull();
+  },
+};
+
+/** Nothing needs you (the board's C): Q17's copy and what is working and idle. */
+export const NothingNeedsYou: Story = {
+  render: () =>
+    inWindow(
+      [
+        summary('w1', { status: 'working' }),
+        summary('w2', { status: 'working' }),
+        summary('i1', { status: 'idle' }),
+      ],
+      'auto',
+    ),
+  play: async ({ canvasElement }) => {
+    const empty = canvasElement.querySelector('[data-test="popover-empty"]')!;
+    await expect(empty).toHaveTextContent('None of your nakama need you');
+    await expect(empty).toHaveTextContent('2 working · 1 idle, across 1 project');
+    await expect(canvasElement.querySelector('[data-test="popover-panel-count"]')).toBeNull();
+  },
+};
+
+/** No agent connected (the board's D): it points to Connect. */
+export const NotConnected: Story = {
+  render: () => inWindow([], 'auto', 'none'),
+  play: async ({ canvasElement }) => {
+    await expect(
+      canvasElement.querySelector('[data-test="popover-not-connected"]'),
+    ).toHaveTextContent('Nakama is not connected yet');
+    await expect(canvasElement.querySelector('[data-test="popover-connect"]')).toHaveTextContent(
+      'Connect Claude Code',
+    );
+  },
+};
+
+/**
+ * The height the window asks for: header, all the rows and footer, whatever the window's size is
+ * now, so a window cut down to its limit still knows how tall the rows would be.
+ */
+export const NaturalHeight: Story = {
+  render: () => inWindow(boardSessions(), 'auto'),
+  play: async ({ canvasElement }) => {
+    const frame = canvasElement.querySelector<HTMLElement>('[data-test="window"]')!;
+    const natural = frame.getBoundingClientRect().height;
+    await expect(Math.abs(naturalHeight(frame) - natural)).toBeLessThanOrEqual(1);
+    frame.style.height = '240px';
+    await expect(Math.abs(naturalHeight(frame) - natural)).toBeLessThanOrEqual(1);
+    frame.style.height = 'auto';
+  },
+};

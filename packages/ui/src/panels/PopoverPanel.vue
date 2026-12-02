@@ -23,7 +23,9 @@ const more = useScrollMore(body);
   <!-- A panel that fills its window, such as the menu bar popover: a header (the title, its count
        and an `aside` such as "oldest 12m"), a `notice` under it, the content (default slot), which
        scrolls when the panel is too short for it while the header and footer stay, and a `footer`.
-       The content area is marked `data-panel-body`, so the window can measure its natural height. -->
+       The content area is marked `data-panel-body`, so the window can measure its natural height.
+       Content that may scroll needs something focusable in it (a list of links or buttons), so
+       the keyboard can scroll it too (axe's scrollable-region-focusable). -->
   <section class="popover-panel" :aria-label="title" data-test="popover-panel">
     <header class="popover-panel-head">
       <div class="popover-panel-title">

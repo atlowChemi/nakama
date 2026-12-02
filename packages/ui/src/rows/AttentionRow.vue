@@ -65,7 +65,7 @@ const emit = defineEmits<{
         class="attention-row-open"
         data-test="attention-row-open"
         @click="emit('open', $event)"
-        >{{ openLabel }}<span v-if="openHint" class="visually-hidden"> {{ openHint }}</span
+        >{{ openLabel }}<span v-if="openHint" class="visually-hidden">{{ ` ${openHint}` }}</span
         ><svg
           width="14"
           height="14"
