@@ -224,13 +224,25 @@ pub(super) fn shell_output(text: &str) -> Option<(Option<String>, Option<String>
 /// The most places [`trailing_line`] tries.
 const MAX_LINE_STARTS: usize = 1_024;
 
+/// The most bytes [`trailing_line`] parses in all, over every place it tries. Each try parses
+/// from its start to the line's end, so without a bound a multi-megabyte corrupt line would be
+/// parsed up to [`MAX_LINE_STARTS`] times over. The rightmost starts, the shortest, are tried
+/// first, and the whole line a crashed writer left behind is usually one of them.
+pub(super) const MAX_SCAN_BYTES: usize = 32 * 1024 * 1024;
+
 /// Where a whole line object starts inside a line that is not valid JSON, if one runs to its end:
 /// what is left when a writer crashed mid-line and the next line was appended to the fragment.
 ///
 /// Starts are tried from the right. An object nested in the whole line is never valid on its own
 /// up to the end (its parent closes after it), so the first start that parses, with a `type`, is
-/// the whole line's.
+/// the whole line's. At most [`MAX_LINE_STARTS`] starts and [`MAX_SCAN_BYTES`] bytes in all are
+/// tried; past that the line is given up.
 pub(super) fn trailing_line(line: &[u8]) -> Option<usize> {
+    trailing_line_within(line, MAX_SCAN_BYTES)
+}
+
+/// [`trailing_line`], parsing at most `budget` bytes in all.
+pub(super) fn trailing_line_within(line: &[u8], mut budget: usize) -> Option<usize> {
     line.windows(2)
         .enumerate()
         .skip(1)
@@ -238,6 +250,12 @@ pub(super) fn trailing_line(line: &[u8]) -> Option<usize> {
         .filter(|(_, pair)| *pair == b"{\"")
         .map(|(at, _)| at)
         .take(MAX_LINE_STARTS)
+        .take_while(|&at| {
+            let cost = line.len() - at;
+            let affordable = cost <= budget;
+            budget = budget.saturating_sub(cost);
+            affordable
+        })
         .find(|&at| {
             serde_json::from_slice::<KindOnly>(&line[at..])
                 .is_ok_and(|line| line.kind.as_deref().is_some())
