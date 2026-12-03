@@ -192,7 +192,7 @@ fn single_record(dir: &Path) -> (Value, PathBuf) {
 fn a_capture_holds_the_run_and_only_allowlisted_values() {
     let dir = TempDir::new();
     let capture = dir.capture_dir(0o700);
-    // `PermissionRequest` sends nothing yet (HKH-3 maps it), but prints its `{}` and is captured.
+    // `PermissionRequest` with no app running prints its `{}` and is captured.
     let output = run(
         helper(&dir, "PermissionRequest", "30000"),
         PAYLOAD.as_bytes(),

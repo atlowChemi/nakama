@@ -348,6 +348,44 @@ fn repair_restores_only_owned_fields() {
     );
 }
 
+/// RPL-1: `PermissionRequest`'s `timeout` is Nakama's. An entry from before the hold gets it from
+/// the launch check, a changed one is put back, and Disconnect leaves nothing of it.
+#[test]
+fn repair_gives_the_permission_entry_its_hold_timeout() {
+    let home = Home::new();
+    home.write_settings("{}\n");
+    let integration = home.claude_code();
+    run(&integration, Action::Connect);
+    let hold = Value::from(nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS);
+    let timeout =
+        |value: &Value| value["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"].clone();
+    let connected: Value = serde_json::from_str(&home.read_settings()).unwrap();
+    assert_eq!(timeout(&connected), hold);
+
+    for before in [None, Some(Value::from(5))] {
+        let mut value = connected.clone();
+        let handler = value["hooks"]["PermissionRequest"][0]["hooks"][0]
+            .as_object_mut()
+            .unwrap();
+        match &before {
+            None => handler.remove("timeout"),
+            Some(changed) => handler.insert("timeout".to_owned(), changed.clone()),
+        };
+        home.write_settings(&serde_json::to_string_pretty(&value).unwrap());
+        let launch = integration.repair_on_launch();
+        assert_eq!(launch.error, None, "{before:?}");
+        assert_eq!(launch.repaired.len(), 1, "{before:?}");
+        let value: Value = serde_json::from_str(&home.read_settings()).unwrap();
+        assert_eq!(timeout(&value), hold, "{before:?}");
+        // Another hook's `timeout` is still the user's.
+        assert_eq!(value["hooks"]["Stop"][0]["hooks"][0].get("timeout"), None);
+    }
+
+    run(&integration, Action::Disconnect);
+    let value: Value = serde_json::from_str(&home.read_settings()).unwrap();
+    assert_eq!(value, serde_json::json!({}));
+}
+
 /// The guard script was replaced by a script of the user's own: it is not Nakama's any more, so
 /// the launch check writes nothing (not even a backup) and says why.
 #[test]

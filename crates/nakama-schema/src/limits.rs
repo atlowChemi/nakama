@@ -14,7 +14,8 @@
 //!   memory.
 //! - A rejected request's message ([`REJECTION_MESSAGE_CHARS`]), which the app writes back to the
 //!   producer and which can quote the rejected values.
-//! - How long the app waits to answer a request ([`MAX_REQUEST_WAIT_MS`]).
+//! - How long the app waits to answer a request ([`MAX_REQUEST_WAIT_MS`]), which is how long a
+//!   permission request may be held.
 
 /// Length the helper cuts `turn.started`'s prompt preview to, in characters. The helper cuts
 /// this; the full text is in the transcript.
@@ -39,9 +40,14 @@ pub const REJECTION_MESSAGE_CHARS: usize = 1000;
 
 /// The longest the app waits to answer a request, in milliseconds: a request's
 /// [`timeout_ms`](crate::Request::timeout_ms) is clamped to it, so no producer holds a connection
-/// and a pending answer longer. Ten minutes, until the permission hold time is settled (spec
-/// question Q82). The installer's `PermissionRequest` hook timeout must be at least this.
-pub const MAX_REQUEST_WAIT_MS: u32 = 10 * 60 * 1000;
+/// and a pending answer longer.
+///
+/// It is the installer's `PermissionRequest` hook timeout
+/// ([`crate::hooks::PERMISSION_REQUEST_TIMEOUT_SECS`], one day): a permission request is held
+/// until the user answers (spec question Q82), and Claude Code, which also ends the hold when the
+/// user answers in the session, is what bounds it. So the app never ends a hold before Claude
+/// Code would.
+pub const MAX_REQUEST_WAIT_MS: u32 = crate::hooks::PERMISSION_REQUEST_TIMEOUT_SECS * 1000;
 
 /// Maximum size of one framed line (one batch or one response), in bytes, newline excluded.
 ///

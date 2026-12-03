@@ -340,7 +340,7 @@ fn waited_for_hooks_give_up_on_stdin_at_150_ms() {
         drop(stdin);
         drop(guard);
         assert_eq!(output.status.code(), Some(0), "{hook}");
-        // `PermissionRequest` prints its no-decision answer before reading stdin (FR-4).
+        // `PermissionRequest` prints its no-decision answer when its payload never arrives (FR-4).
         let stdout: &[u8] = if hook == "PermissionRequest" {
             b"{}"
         } else {
@@ -610,7 +610,10 @@ fn large_tool_output_never_leaves() {
 
 #[test]
 fn permission_request_prints_no_decision_on_every_path() {
-    // PRD 04 AC-4: `PermissionRequest`'s stdout is exactly `{}`, whatever happens.
+    // PRD 04 AC-4: `PermissionRequest`'s stdout is exactly `{}` on every path that brings no
+    // decision. A readable permission sent to an app that never answers is held (RPL-1); the
+    // hold is shortened here to `HOLD`.
+    const HOLD: Duration = Duration::from_millis(100);
     let dir = TempDir::new();
     let socket = dir.socket();
     let listener = UnixListener::bind(&socket).unwrap();
@@ -623,14 +626,13 @@ fn permission_request_prints_no_decision_on_every_path() {
         (payload.as_bytes(), &socket),
     ];
     for (stdin, socket) in cases {
-        let (output, elapsed) = run(
-            helper(&["hook", "PermissionRequest"], &dir.0, Some(socket)),
-            stdin,
-        );
+        let mut command = helper(&["hook", "PermissionRequest"], &dir.0, Some(socket));
+        command.env("NAKAMA_PERMISSION_HOLD_MS", HOLD.as_millis().to_string());
+        let (output, elapsed) = run(command, stdin);
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, b"{}");
         assert!(output.stderr.is_empty());
-        assert!(elapsed < STUCK_SOCKET_BUDGET, "took {elapsed:?}");
+        assert!(elapsed < STUCK_SOCKET_BUDGET + HOLD, "took {elapsed:?}");
     }
     // Only the readable payload sent to the listening socket was sent (HKH-3): a permission
     // tied to its call by digest. The socket never reads, so the event is not checked here.
@@ -639,26 +641,32 @@ fn permission_request_prints_no_decision_on_every_path() {
     assert_no_connection(&listener);
 }
 
+/// The attention goes out with a request for the app's decision (RPL-1); with none in the
+/// (shortened) hold, `{}`. `tests/permission.rs` checks the hold itself.
 #[test]
-fn a_permission_request_sends_its_attention_and_still_prints_no_decision() {
+fn a_permission_request_sends_its_attention_and_prints_no_decision_without_an_answer() {
     let dir = TempDir::new();
     let socket = dir.socket();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
     let payload = std::fs::read(fixtures.join("PermissionRequest-Bash.json")).unwrap();
     let received = reading_listener(&socket);
-    let (output, _) = run(
-        delivering(helper(
-            &["hook", "PermissionRequest"],
-            &dir.0,
-            Some(&socket),
-        )),
-        &payload,
-    );
+    let mut command = delivering(helper(
+        &["hook", "PermissionRequest"],
+        &dir.0,
+        Some(&socket),
+    ));
+    command.env("NAKAMA_PERMISSION_HOLD_MS", "200");
+    let (output, _) = run(command, &payload);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"{}");
     assert!(output.stderr.is_empty());
     let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+    let batch = BatchReader::new(bytes.as_slice())
+        .next()
+        .expect("a batch")
+        .expect("a valid batch");
+    assert!(batch.request.is_some(), "{batch:?}");
     let event = single_event(&bytes);
     let nakama_schema::EventBody::AttentionRequested(body) = event.body else {
         panic!("{event:?}");

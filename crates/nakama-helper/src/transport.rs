@@ -11,15 +11,15 @@
 //! running, and fails at once.
 
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Write};
+use std::io::{self, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nakama_schema::Batch;
-use nakama_schema::framing::encode_batch;
+use nakama_schema::framing::{encode_batch, read_response};
+use nakama_schema::{Batch, Response};
 
 use crate::deadline::Budgets;
 use crate::timeout::run_with_timeout;
@@ -63,6 +63,31 @@ pub fn send_batch(path: PathBuf, batch: &Batch, budgets: &Budgets) -> io::Result
     let line = encode_batch(batch)?;
     let mut stream = connect(path, budgets.connect)?;
     write_all_by(&mut stream, &line, Instant::now() + budgets.write)
+}
+
+/// Sends `batch`, which carries a request, as [`send_batch`] does, then waits up to `wait` for the
+/// app's one response line on the same connection (spec question Q2, SCH-4).
+///
+/// The connection stays open in both directions until the response arrives: the app reads a
+/// closed writing side as the producer hanging up, and drops the request. Returning, for any
+/// reason, closes it, which tells the app the producer stopped waiting.
+///
+/// `None` if the batch could not be sent (the app is not running, or is stuck), or no valid
+/// response came within `wait` (the app closed the connection without one, or wrote something
+/// else).
+pub fn exchange(
+    path: PathBuf,
+    batch: &Batch,
+    budgets: &Budgets,
+    wait: Duration,
+) -> Option<Response> {
+    let line = encode_batch(batch).ok()?;
+    let mut stream = connect(path, budgets.connect).ok()?;
+    write_all_by(&mut stream, &line, Instant::now() + budgets.write).ok()?;
+    stream
+        .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
+        .ok()?;
+    read_response(&mut BufReader::new(&stream)).ok()
 }
 
 /// Connects within `budget`, retrying while the backlog is full. The standard library has no

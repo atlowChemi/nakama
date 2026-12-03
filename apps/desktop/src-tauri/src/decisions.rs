@@ -1,0 +1,170 @@
+//! Permission decisions for the webview (RPL-1, PRD 09 FR-1 to FR-6): the permission requests the
+//! hook helper holds, and the typed command that answers one. RPL-2 builds the UI on these.
+//!
+//! The requests live in [`Decisions`] (`nakama_core::replies::permission`), which answers the
+//! ingest server's requests and follows each committed batch's sessions. A request is pending
+//! from when the helper asks until the user decides here, the helper stops waiting (the user
+//! answered in the session), or the session moves on. Each change is sent as
+//! [`PendingPermissionsChanged`].
+//!
+//! A pending request belongs to the session's open permission attention of the same agent
+//! (`agent_id`, `None` for the main agent): an agent asks for one thing at a time. An attention
+//! with no pending request can only be answered in the session, unless it was just decided here:
+//! after a decision the attention stays open until the session reports what followed (the call's
+//! `PostToolUse` once allowed, the turn's end once denied), so the UI must remember what it
+//! decided until then.
+
+use nakama_core::replies::permission::{self, Choice, Decisions, PendingDecision};
+use nakama_schema::{SessionKey, Timestamp};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Runtime, State};
+use tauri_specta::Event;
+
+/// A held permission request the user can answer from Nakama.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PendingPermission {
+    /// What `decide_permission` takes: the id of the request's `attention.requested` event.
+    pub id: String,
+    /// The session that asks.
+    pub session: SessionKey,
+    /// The sub-agent that asks; `None` for the main agent. The session's open permission
+    /// attention with the same `agent_id` is this request's.
+    pub agent_id: Option<String>,
+    /// The tool the permission is for.
+    pub tool_name: Option<String>,
+    /// When the session asked, in microseconds since 1970: the attention's `since`.
+    pub asked: Timestamp,
+}
+
+impl From<PendingDecision> for PendingPermission {
+    fn from(decision: PendingDecision) -> Self {
+        Self {
+            id: decision.id,
+            session: decision.session,
+            agent_id: decision.agent_id,
+            tool_name: decision.tool_name,
+            asked: decision.asked,
+        }
+    }
+}
+
+fn convert(pending: Vec<PendingDecision>) -> Vec<PendingPermission> {
+    pending.into_iter().map(PendingPermission::from).collect()
+}
+
+/// The user's answer to a pending permission. Allowing is for this one call only (PRD 09 FR-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionChoice {
+    /// "Allow once": run the tool call.
+    Allow,
+    /// Do not run it.
+    Deny,
+}
+
+impl From<PermissionChoice> for Choice {
+    fn from(choice: PermissionChoice) -> Self {
+        match choice {
+            PermissionChoice::Allow => Self::Allow,
+            PermissionChoice::Deny => Self::Deny,
+        }
+    }
+}
+
+/// Why `decide_permission` did nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DecideError {
+    /// The request is no longer pending: it was answered in the session, the session moved on,
+    /// or it was answered here already. The card resolves with the session's next change.
+    NotPending,
+}
+
+impl From<permission::DecideError> for DecideError {
+    fn from(error: permission::DecideError) -> Self {
+        match error {
+            permission::DecideError::NotPending => Self::NotPending,
+        }
+    }
+}
+
+/// The pending permissions changed: replace the whole list with `pending`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type, tauri_specta::Event)]
+pub struct PendingPermissionsChanged {
+    /// Every pending permission, the oldest first.
+    pub pending: Vec<PendingPermission>,
+}
+
+/// Sends [`PendingPermissionsChanged`] to the webview each time `decisions` changes.
+pub fn emit_changes<R: Runtime>(app: &AppHandle<R>, decisions: &Decisions) {
+    let app = app.clone();
+    decisions.on_change(move |pending| {
+        let changed = PendingPermissionsChanged {
+            pending: convert(pending),
+        };
+        if let Err(error) = changed.emit(&app) {
+            tracing::warn!(%error, "could not send pending_permissions_changed to the webview");
+        }
+    });
+}
+
+/// Lists the pending permissions, the oldest first.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands commands their state by value"
+)]
+pub fn list_pending_permissions(decisions: State<'_, Decisions>) -> Vec<PendingPermission> {
+    convert(decisions.pending())
+}
+
+/// Answers the pending permission `id`: the session's hook gets the decision at once. Rejects
+/// with a `DecideError` when it is no longer pending.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands commands their state and arguments by value"
+)]
+pub fn decide_permission(
+    decisions: State<'_, Decisions>,
+    id: String,
+    choice: PermissionChoice,
+) -> Result<(), DecideError> {
+    decisions
+        .decide(&id, choice.into())
+        .map_err(DecideError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use tauri::Manager;
+
+    use super::*;
+
+    #[test]
+    fn an_unknown_request_is_not_pending() {
+        let app = tauri::test::mock_app();
+        app.manage(Decisions::new());
+        let decisions = app.state::<Decisions>();
+        assert!(list_pending_permissions(decisions.clone()).is_empty());
+        assert_eq!(
+            decide_permission(decisions, "nothing".to_owned(), PermissionChoice::Allow),
+            Err(DecideError::NotPending)
+        );
+    }
+
+    #[test]
+    fn choices_read_as_the_webview_sends_them() {
+        let allow: PermissionChoice = serde_json::from_str("\"allow\"").unwrap();
+        let deny: PermissionChoice = serde_json::from_str("\"deny\"").unwrap();
+        assert_eq!(Choice::from(allow), Choice::Allow);
+        assert_eq!(Choice::from(deny), Choice::Deny);
+        assert_eq!(
+            serde_json::to_value(DecideError::NotPending).unwrap(),
+            serde_json::json!({"kind": "not_pending"})
+        );
+    }
+}

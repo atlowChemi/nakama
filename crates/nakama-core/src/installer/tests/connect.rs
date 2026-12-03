@@ -302,6 +302,11 @@ fn exec_form_entries_are_written_exactly() {
         handler(&home, "SessionStart"),
         json!({"type": "command", "command": guard, "args": ["SessionStart"], "async": true})
     );
+    // RPL-1: Claude Code lets the permission hold run for a day, not its default 600 s.
+    assert_eq!(
+        handler(&home, "PermissionRequest"),
+        json!({"type": "command", "command": guard, "args": ["PermissionRequest"], "timeout": 86_400})
+    );
     // Key order as written: type, command, args, async.
     let text = home.read_settings();
     let line = text.lines().find(|l| l.contains("\"PreToolUse\"")).unwrap();
@@ -322,7 +327,7 @@ fn shell_form_entries_are_written_exactly() {
     let guard = home.paths.guard().to_string_lossy().into_owned();
     assert_eq!(
         handler(&home, "PermissionRequest"),
-        json!({"type": "command", "command": format!("'{guard}' PermissionRequest")})
+        json!({"type": "command", "command": format!("'{guard}' PermissionRequest"), "timeout": 86_400})
     );
     assert_eq!(
         handler(&home, "UserPromptSubmit"),

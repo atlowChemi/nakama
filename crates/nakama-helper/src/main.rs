@@ -10,8 +10,14 @@
 //!   misconfigured hook can never break a session.
 //!
 //! Three layers keep the run bounded: each step has its own timeout ([`hook`], [`transport`]), a
-//! watchdog ends the process once [`Budgets::watchdog`] has passed whatever is still running, and a
-//! panic exits 0 instead of printing to stderr. The budgets depend on the hook ([`deadline`]).
+//! watchdog ends the process once [`Budgets::watchdog`] has passed whatever is still running
+//! ([`watchdog`]), and a panic exits 0 instead of printing to stderr. The budgets depend on the
+//! hook ([`deadline`]).
+//!
+//! One run is long on purpose: `PermissionRequest` holds the permission request until the user
+//! answers in Nakama or in the session (RPL-1, [`hook`]). Its hold moves the watchdog out, and
+//! Claude Code ends it with `SIGTERM` when the user answers in the session; the default action
+//! ends the process at once, printing nothing.
 
 mod deadline;
 mod hook;
@@ -19,10 +25,9 @@ mod hook;
 mod probe;
 mod timeout;
 mod transport;
+mod watchdog;
 
 use std::process;
-use std::thread;
-use std::time::Duration;
 
 use crate::deadline::Budgets;
 
@@ -39,28 +44,16 @@ fn main() {
     };
     // The watchdog's limit depends on the hook, so it starts once the arguments are read.
     let budgets = Budgets::for_hook(hook_name.as_deref());
-    start_watchdog(budgets.watchdog);
+    watchdog::start(budgets.watchdog);
 
     if let Some(hook_name) = hook_name {
         // Debug builds only: a probe capture, when its folder exists (see `probe`).
         #[cfg(debug_assertions)]
         probe::start(&hook_name);
         hook::run(&hook_name);
-        // Within this run's watchdog, which depends on the hook.
+        // Within this run's watchdog, which depends on the hook, and on a hold.
         #[cfg(debug_assertions)]
-        probe::finish(budgets.watchdog);
+        probe::finish(watchdog::limit());
     }
     process::exit(0);
-}
-
-/// Ends the process with exit code 0 once `limit` has passed. A backstop: the per-step timeouts
-/// normally end the run well before it.
-fn start_watchdog(limit: Duration) {
-    // If the thread cannot start, the per-step timeouts still bound the run.
-    let _ = thread::Builder::new()
-        .name("watchdog".into())
-        .spawn(move || {
-            thread::sleep(limit);
-            process::exit(0);
-        });
 }

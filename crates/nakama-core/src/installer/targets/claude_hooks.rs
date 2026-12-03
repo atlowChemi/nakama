@@ -18,6 +18,16 @@
 //! session exits (Q34), and `PermissionRequest` runs sync because Claude Code reads its answer;
 //! every other hook is `async`, off the critical path (PRD 05 FR-11a).
 //!
+//! `PermissionRequest`'s entry also sets a `timeout` of one day
+//! ([`nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS`]): the helper holds the request until
+//! the user answers (RPL-1, spec question Q82), and Claude Code's default of 600 s would end a
+//! hold nobody answered after ten minutes. The session shows its own prompt for the whole hold, so
+//! the long timeout never blocks it:
+//!
+//! ```json
+//! { "hooks": [{ "type": "command", "command": "/Users/me/.nakama/bin/nakama-hook", "args": ["PermissionRequest"], "timeout": 86400 }] }
+//! ```
+//!
 //! # The version-aware plan (INS-8)
 //!
 //! The plan holds for the oldest Claude Code that reads the file: the terminal's and Claude
@@ -46,7 +56,8 @@
 //! their own is left there by Connect and taken out alone by Disconnect.
 //!
 //! Connect and repair keep Nakama's entries current field by field: only `type`, `command`,
-//! `args` and `async` are Nakama's, so a `matcher` or `timeout` the user added stays. With an
+//! `args` and `async` are Nakama's, and `timeout` on `PermissionRequest` ([`owned_fields`]), so a
+//! `matcher`, or a `timeout` on any other hook, the user added stays. With an
 //! unknown version, an installed entry keeps its form (PRD 05 FR-11a); the form Connect used is
 //! recorded in the marker for entries added later.
 
@@ -278,9 +289,22 @@ pub fn hook_form(version: Option<ClaudeCodeVersion>) -> HookForm {
     }
 }
 
-/// The fields of a hook handler that are Nakama's. Anything else the user adds to Nakama's
-/// handler or group (a `timeout`, a `matcher`) is theirs and stays.
+/// The fields of a hook handler that are Nakama's on every event. Anything else the user adds to
+/// Nakama's handler or group (a `matcher`, a `timeout` on most events) is theirs and stays.
 const OWNED_FIELDS: [&str; 4] = ["type", "command", "args", "async"];
+
+/// [`OWNED_FIELDS`] and `timeout`: the fields of Nakama's handler on an event whose `timeout`
+/// Nakama sets ([`nakama_schema::hooks::timeout_secs`], `PermissionRequest`).
+const OWNED_FIELDS_WITH_TIMEOUT: [&str; 5] = ["type", "command", "args", "async", "timeout"];
+
+/// The fields of Nakama's handler on `event` that are Nakama's.
+fn owned_fields(event: &str) -> &'static [&'static str] {
+    if nakama_schema::hooks::timeout_secs(event).is_some() {
+        &OWNED_FIELDS_WITH_TIMEOUT
+    } else {
+        &OWNED_FIELDS
+    }
+}
 
 /// The form an installed handler is in.
 fn form_of(handler: &Value) -> HookForm {
@@ -305,6 +329,9 @@ struct Handler {
     args: Option<Vec<String>>,
     #[serde(rename = "async", skip_serializing_if = "std::ops::Not::not")]
     run_async: bool,
+    /// Seconds Claude Code lets the hook run, when Nakama sets it (`PermissionRequest`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout: Option<u32>,
 }
 
 /// Nakama's hook group for one event.
@@ -332,6 +359,7 @@ fn handler(guard: &Path, event: &str, form: HookForm) -> Handler {
         command,
         args,
         run_async: runs_async(event),
+        timeout: nakama_schema::hooks::timeout_secs(event),
     }
 }
 
@@ -385,16 +413,18 @@ fn has_nakama_handler(group: &Value) -> bool {
         .is_some_and(|hs| hs.iter().any(is_nakama_handler))
 }
 
-/// Makes the [`OWNED_FIELDS`] of the handler at `path` (now `current`) equal `want`'s, field by
-/// field, so the user's own fields on Nakama's handler stay as they are.
+/// Makes the fields of the handler at `path` (now `current`) that are Nakama's on `event`
+/// ([`owned_fields`]) equal `want`'s, field by field, so the user's own fields on Nakama's handler
+/// stay as they are.
 fn update_owned_fields(
     doc: &mut Document,
     path: &JsonPath,
+    event: &str,
     current: &Value,
     want: &Value,
     edits: &mut EditMarker,
 ) -> Result<(), EditError> {
-    for key in OWNED_FIELDS {
+    for &key in owned_fields(event) {
         match (current.get(key), want.get(key)) {
             (a, b) if a == b => {}
             (Some(_), Some(value)) => doc.replace(&path.key(key), value)?,
@@ -410,18 +440,19 @@ fn update_owned_fields(
     Ok(())
 }
 
-/// `settings` without the [`OWNED_FIELDS`] of every Nakama handler, on any event. Positions stay,
-/// so a handler that moved, or a user's handler that changed, still shows.
+/// `settings` without the fields that are Nakama's ([`owned_fields`]) of every Nakama handler, on
+/// any event. Positions stay, so a handler that moved, or a user's handler that changed, still
+/// shows.
 #[must_use]
 pub fn without_owned_fields(mut settings: Value) -> Value {
     let groups = settings
         .get_mut("hooks")
         .and_then(Value::as_object_mut)
         .into_iter()
-        .flat_map(|events| events.values_mut())
-        .filter_map(Value::as_array_mut)
-        .flatten();
-    for group in groups {
+        .flat_map(|events| events.iter_mut())
+        .filter_map(|(event, groups)| Some((owned_fields(event), groups.as_array_mut()?)))
+        .flat_map(|(owned, groups)| groups.iter_mut().map(move |group| (owned, group)));
+    for (owned, group) in groups {
         let handlers = group
             .get_mut("hooks")
             .and_then(Value::as_array_mut)
@@ -431,7 +462,7 @@ pub fn without_owned_fields(mut settings: Value) -> Value {
             if is_nakama_handler(handler)
                 && let Some(fields) = handler.as_object_mut()
             {
-                for key in OWNED_FIELDS {
+                for &key in owned {
                     fields.remove(key);
                 }
             }
@@ -487,7 +518,7 @@ fn without_nakama_on(mut settings: Value, events: &BTreeSet<String>) -> Value {
 }
 
 /// What a repair from `before` to `after` must leave unchanged: everything but the
-/// [`OWNED_FIELDS`] of Nakama's handlers, and, on the events the repair's plan retired
+/// fields of Nakama's handlers that are Nakama's ([`owned_fields`]), and, on the events the repair's plan retired
 /// (`retired`), Nakama's handlers and the empty keys they leave. A repair adds no group (INS-8),
 /// so nothing else may differ. The retired events come from the plan, not from comparing
 /// `before` and `after`: a change that takes Nakama's group off any other event differs.
@@ -665,7 +696,7 @@ impl ClaudeHooksTarget {
                     let want = serde_json::to_value(handler(&self.guard, event, form))
                         .expect("a hook handler serializes");
                     let path = array.index(i).key("hooks").index(j);
-                    update_owned_fields(doc, &path, current, &want, edits).map_err(edit())?;
+                    update_owned_fields(doc, &path, event, current, &want, edits).map_err(edit())?;
                 }
             } else if groups.iter().any(has_nakama_handler) {
                 findings.push(Finding::InUserGroup {
@@ -965,7 +996,7 @@ impl Target for ClaudeHooksTarget {
         })
     }
 
-    /// A repair of `settings.json` may change only what is Nakama's: the [`OWNED_FIELDS`] of its
+    /// A repair of `settings.json` may change only what is Nakama's: the [`owned_fields`] of its
     /// handlers, and, on the events it retires for an older reader, Nakama's handlers and the
     /// empty keys they leave (INS-8). It adds no group. With those taken out ([`users_part`]), the
     /// file before and after must hold the same JSON. The events it retires are the ones the plan
