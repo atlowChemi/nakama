@@ -831,29 +831,82 @@ def ask(question):
         return False
 
 
-def desktop_leftovers(p):
-    """Files Claude Code wrote under the real ~/.claude for the probe's Desktop sessions."""
-    found = []
+def project_slug(path):
+    # Claude Code's folder name under projects/: the path with every non-alphanumeric character
+    # replaced by "-" (paths over 200 characters are shortened and hashed; the probe's are not).
+    return "".join(c if c.isalnum() and c.isascii() else "-" for c in path)
+
+
+def desktop_sessions(p):
+    """The probe's Desktop sessions: seen by the hooks, launched by Desktop, run in play-desktop."""
+    return [
+        s
+        for s in sessions(p)
+        if s.get("launcher") == "desktop"
+        and (s.get("cwd") == p.play_desktop or str(s.get("cwd", "")).startswith(p.play_desktop + os.sep))
+    ]
+
+
+def copied_transcripts(p):
+    """Session id -> size of its transcript copy in capture/transcripts."""
+    try:
+        with open(os.path.join(p.transcripts, "manifest.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    sizes = {}
+    for entry in manifest:
+        copy = os.path.join(p.transcripts, entry.get("copy", ""))
+        if "error" not in entry and os.path.isfile(copy):
+            sizes[entry["session_id"]] = os.path.getsize(copy)
+    return sizes
+
+
+def desktop_transcripts(p):
+    """Exactly the transcripts Claude Code wrote under ~/.claude/projects for the probe's Desktop
+    sessions: `<projects>/<slug of play-desktop>/<session id>.jsonl` and its `<session id>/`
+    folder (sub-agents, tool results), for each session the hooks saw. Nothing else qualifies.
+    Returns (paths to delete, reasons some were kept)."""
     projects = os.path.join(REAL_CLAUDE_DIR, "projects")
-    ids = set()
-    for s in sessions(p):
-        if s.get("launcher") != "desktop" or not str(s.get("cwd", "")).startswith(p.root):
-            continue
-        ids.add(s["session_id"])
+    copies = copied_transcripts(p)
+    delete, kept = [], []
+    for s in desktop_sessions(p):
+        sid = s["session_id"]
         path = s.get("transcript_path")
-        if path:
-            folder = os.path.dirname(os.path.realpath(path))
-            if os.path.dirname(folder) == projects and "nakama-m3-probe" in os.path.basename(folder) and os.path.isdir(folder):
-                found.append(folder)
+        if not path:
+            kept.append("%s: no transcript path in the hooks" % sid)
+            continue
+        folder = os.path.join(projects, project_slug(s["cwd"]))
+        expected = os.path.join(folder, sid + ".jsonl")
+        if os.path.realpath(path) != os.path.realpath(expected) or os.path.islink(path):
+            kept.append("%s: transcript %s is not %s" % (sid, path, expected))
+            continue
+        if not os.path.isfile(expected):
+            continue  # already gone
+        if sid not in copies or copies[sid] < os.path.getsize(expected):
+            kept.append("%s: no complete copy in capture/transcripts (run collect)" % sid)
+            continue
+        delete.append(expected)
+        side = os.path.join(folder, sid)
+        if os.path.isdir(side) and not os.path.islink(side):
+            delete.append(side)
+    return delete, kept
+
+
+def desktop_other_files(p):
+    """Other per-session files under ~/.claude named after a probe Desktop session's id (file
+    history and the like). Listed separately from the transcripts."""
+    ids = [s["session_id"] for s in desktop_sessions(p)]
+    found = []
     if ids and os.path.isdir(REAL_CLAUDE_DIR):
         for top in sorted(os.listdir(REAL_CLAUDE_DIR)):
             sub = os.path.join(REAL_CLAUDE_DIR, top)
             if top == "projects" or not os.path.isdir(sub) or os.path.islink(sub):
                 continue
             for name in sorted(os.listdir(sub)):
-                if any(sid in name for sid in ids):
+                if any(name == sid or name.startswith(sid + ".") or name.startswith(sid + "-") for sid in ids):
                     found.append(os.path.join(sub, name))
-    return sorted(set(found))
+    return found
 
 
 def remove(path):
@@ -899,16 +952,38 @@ def cmd_cleanup(_args):
         if os.path.lexists(path):
             remove(path)
             print("removed %s" % path)
-    # 5. What Desktop wrote under ~/.claude for the probe's sessions.
-    leftovers = desktop_leftovers(p)
-    if leftovers:
-        print("Claude Code wrote these under ~/.claude for the probe's Desktop sessions (copies of the transcripts are in capture/transcripts):")
-        for path in leftovers:
+    # 5. The probe Desktop sessions' transcripts under ~/.claude/projects, exactly those.
+    delete, kept = desktop_transcripts(p)
+    for reason in kept:
+        print("kept (not deleted): " + reason)
+    if delete:
+        print("The probe's Desktop sessions' transcripts under ~/.claude/projects (copied to capture/transcripts). Only these would be deleted:")
+        for path in delete:
             print("  " + path)
-        if ask("Delete them?"):
-            for path in leftovers:
+        if ask("Delete exactly these %d paths?" % len(delete)):
+            folders = set()
+            for path in delete:
                 remove(path)
-            print("deleted")
+                folders.add(os.path.dirname(path))
+                print("  deleted " + path)
+            for folder in sorted(folders):
+                try:
+                    os.rmdir(folder)  # only if nothing else is left in it
+                    print("  removed the now empty " + folder)
+                except OSError:
+                    pass
+    else:
+        print("no probe Desktop transcripts to delete under ~/.claude/projects")
+    # 6. Other per-session files, named after those sessions' ids.
+    others = desktop_other_files(p)
+    if others:
+        print("Other files Claude Code keeps under ~/.claude for those sessions, named after their ids:")
+        for path in others:
+            print("  " + path)
+        if ask("Delete exactly these %d paths too?" % len(others)):
+            for path in others:
+                remove(path)
+                print("  deleted " + path)
     check_real_files(p)
     append_line(p.log, "%s  cleanup done" % clock(now()))
     print("kept for the analysis: %s (run `purge` after it)" % p.capture)
