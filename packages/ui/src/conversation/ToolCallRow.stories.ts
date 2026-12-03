@@ -1,0 +1,124 @@
+import type { Meta, StoryObj } from '@storybook/vue3-vite';
+import { expect, userEvent } from 'storybook/test';
+import { h, ref } from 'vue';
+
+import ToolCallRow from './ToolCallRow.vue';
+
+const OUTPUT = Array.from({ length: 40 }, (_, line) => `test case_${line + 1} ... ok`).join('\n');
+
+function toggle(canvas: HTMLElement): HTMLButtonElement {
+  const found = canvas.querySelector<HTMLButtonElement>('button[aria-expanded]');
+  if (!found) throw new Error('no toggle');
+  return found;
+}
+
+/**
+ * A tool call collapsed to one line (tool, what it acts on, duration) that expands to its output
+ * (PRD 08 FR-5). A long command is cut with an ellipsis on the line and shown whole when expanded.
+ */
+const meta = {
+  title: 'Components/Conversation/ToolCallRow',
+  component: ToolCallRow,
+  args: {
+    name: 'Bash',
+    detail: 'cargo test -p nakama-core',
+    state: 'succeeded',
+    duration: '4.2 s',
+    output: 'test result: ok. 601 passed; 0 failed',
+    expanded: false,
+  },
+  render: (args) => ({
+    setup() {
+      const expanded = ref(args.expanded);
+      return () =>
+        h('div', { style: { maxWidth: '560px' } }, [
+          h(ToolCallRow, {
+            ...args,
+            expanded: expanded.value,
+            'onUpdate:expanded': (value: boolean) => {
+              expanded.value = value;
+            },
+          }),
+        ]);
+    },
+  }),
+} satisfies Meta<typeof ToolCallRow>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** Succeeded, collapsed: one line. */
+export const Collapsed: Story = {
+  play: async ({ canvasElement }) => {
+    const button = toggle(canvasElement);
+    await expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    await expect(button.textContent).toContain('cargo test');
+    await expect(canvasElement.textContent).not.toContain('601 passed');
+  },
+};
+
+/** Expanded by keyboard to its output, and closed again. */
+export const Keyboard: Story = {
+  play: async ({ canvasElement }) => {
+    await userEvent.tab();
+    await userEvent.keyboard('{Enter}');
+    await expect(canvasElement.textContent).toContain('601 passed');
+    await userEvent.keyboard('{Enter}');
+    await expect(canvasElement.textContent).not.toContain('601 passed');
+  },
+};
+
+/** Still running: says so, and has no output yet. */
+export const Running: Story = {
+  args: { state: 'running', duration: null, output: null, expanded: true },
+  play: async ({ canvasElement }) => {
+    await expect(toggle(canvasElement).textContent).toContain('Running');
+    await expect(canvasElement.textContent).toContain('No output yet.');
+  },
+};
+
+/** Failed, with its error. */
+export const Failed: Story = {
+  args: { state: 'failed', output: 'error[E0425]: cannot find value `x`', expanded: true },
+};
+
+/** Denied from Nakama: the state and who decided. */
+export const Denied: Story = {
+  args: {
+    name: 'Write',
+    detail: '/work/project/src/main.rs',
+    state: 'denied',
+    duration: null,
+    decision: 'Denied from Nakama',
+    output: 'Permission to use Write has been denied.',
+    expanded: true,
+  },
+};
+
+/** A long command on a narrow line: cut on the line, whole in the body. */
+export const LongCommand: Story = {
+  args: {
+    detail: `rg --files-with-matches --hidden --glob '!target' ${'very-long-pattern-'.repeat(8)}`,
+    expanded: true,
+  },
+  render: (args) => ({
+    setup: () => () => h('div', { style: { maxWidth: '360px' } }, [h(ToolCallRow, args)]),
+  }),
+  play: async ({ canvasElement }) => {
+    const line = canvasElement.querySelector<HTMLElement>('.tool-call-detail');
+    await expect(line!.scrollWidth).toBeGreaterThan(line!.clientWidth);
+    await expect(canvasElement.querySelector('.tool-call-full')?.textContent).toContain(
+      'very-long-pattern-very-long-pattern-',
+    );
+  },
+};
+
+/** Long output scrolls inside the row, and is cut short where the reader stopped. */
+export const LongOutput: Story = {
+  args: { output: OUTPUT, truncated: true, expanded: true },
+  play: async ({ canvasElement }) => {
+    const pre = canvasElement.querySelector('pre');
+    await expect(pre!.scrollHeight).toBeGreaterThan(pre!.clientHeight);
+    await expect(canvasElement.textContent).toContain('The output is cut short here.');
+  },
+};

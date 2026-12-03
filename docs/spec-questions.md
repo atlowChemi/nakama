@@ -514,6 +514,18 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
+### Q87 · Hit areas of links inside text
+
+- **Spec:** Q31's answer: "every control gets a hit area of at least 44 px" (PRD 06 FR-15).
+- **Issue:** Links inside an agent's message (CNV-3, ADR 0003) sit in running text, one line tall.
+  Giving each a 44 px hit area would spread the lines apart, or let neighbouring links and lines
+  overlap, which Q31 also forbids. WCAG 2.2's target-size criterion (2.5.8) exempts targets in a
+  sentence or block of text for this reason.
+- **Proposal:** Exempt links inside rendered markdown text (`.md-link`) from the 44 px rule, as
+  WCAG 2.5.8 does; every other control keeps it. CNV-3's markdown stories exempt them with this
+  question until it is answered.
+- **Blocks:** nothing (CNV-3 ships with the exemption).
+
 ## V2 direction
 
 Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on

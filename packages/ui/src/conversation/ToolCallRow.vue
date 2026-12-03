@@ -1,0 +1,143 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+
+import type { ToolCallState } from './conversation';
+import Disclosure from './Disclosure.vue';
+
+const props = withDefaults(
+  defineProps<{
+    /** The tool, as people read it: `Bash`, `Edit`, `WebFetch`. */
+    name: string;
+    /** What it acts on, in one line: the command, the path or the pattern. */
+    detail?: string | null;
+    /** Where it stands. */
+    state: ToolCallState;
+    /** How long it took, already in words ("1.2 s"). */
+    duration?: string | null;
+    /** Who let it run or stopped it, in words ("Allowed from Nakama"), when that is worth saying. */
+    decision?: string | null;
+    /** What it returned. */
+    output?: string | null;
+    /** The output was cut short. */
+    truncated?: boolean;
+    /** Whether the output shows. */
+    expanded: boolean;
+  }>(),
+  { detail: null, duration: null, decision: null, output: null, truncated: false },
+);
+
+const emit = defineEmits<{ 'update:expanded': [expanded: boolean] }>();
+
+const STATE_LABEL: Record<ToolCallState, string | null> = {
+  running: 'Running',
+  succeeded: null,
+  failed: 'Failed',
+  denied: 'Denied',
+};
+const stateLabel = computed(() => STATE_LABEL[props.state]);
+const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No output.'));
+</script>
+
+<template>
+  <!-- A tool call on one line (tool, what it acts on, duration) that expands to its output
+       (PRD 08 FR-5). Its state is said in words, not only by colour. -->
+  <Disclosure
+    class="tool-call"
+    :class="`tool-call--${state}`"
+    :expanded
+    data-test="tool-call"
+    @update:expanded="emit('update:expanded', $event)"
+  >
+    <template #summary>
+      <span class="tool-call-name">{{ name }}</span>
+      <span v-if="detail" class="tool-call-detail mono">{{ detail }}</span>
+      <span v-if="stateLabel" class="tool-call-state">{{ stateLabel }}</span>
+      <span v-if="duration" class="tool-call-duration">{{ duration }}</span>
+    </template>
+    <p v-if="decision" class="tool-call-decision">{{ decision }}</p>
+    <p v-if="detail && detail.length > 80" class="tool-call-full mono">{{ detail }}</p>
+    <pre v-if="output" class="tool-call-output mono" tabindex="0"><code>{{ output }}</code></pre>
+    <p v-else class="tool-call-empty">{{ empty }}</p>
+    <p v-if="truncated" class="tool-call-cut">The output is cut short here.</p>
+  </Disclosure>
+</template>
+
+<style scoped>
+.tool-call-name {
+  flex: none;
+  font-weight: var(--weight-semibold);
+}
+
+.tool-call-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-muted);
+  font-size: var(--text-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-call-state,
+.tool-call-duration {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-call-detail + .tool-call-state,
+.tool-call-state + .tool-call-duration,
+.tool-call-detail + .tool-call-duration {
+  margin-inline-start: 0;
+}
+
+.tool-call--running .tool-call-state {
+  color: var(--color-blue);
+}
+
+.tool-call--failed .tool-call-state,
+.tool-call--denied .tool-call-state {
+  color: var(--color-amber);
+}
+
+.tool-call-decision,
+.tool-call-empty,
+.tool-call-cut {
+  margin: 0 0 8px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.tool-call-cut {
+  margin: 8px 0 0;
+}
+
+.tool-call-full {
+  margin: 0 0 8px;
+  font-size: var(--text-code);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tool-call-output {
+  max-height: calc(20lh + 16px);
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  background: var(--color-code-bg);
+  color: var(--color-text);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tool-call-output:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+</style>
