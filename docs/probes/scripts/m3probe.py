@@ -24,7 +24,10 @@ Commands (run from a terminal app, not inside a Claude session):
     hold SECONDS ANSWER [--tool NAME]
                                 arm the next permission request for NAME (default Bash): hold it
                                 SECONDS, then answer allow, deny, deny-interrupt, empty (print
-                                nothing) or object (print {}); one request only
+                                nothing) or object (print {}); one request only. For
+                                --tool AskUserQuestion, question:LABEL allows with updatedInput =
+                                the question plus answers, and question-raw:LABEL with the answers
+                                alone (rows Q-6 to Q-9)
     disarm                      cancel an armed hold
     sessions                    list the sessions the hooks have seen
     send TARGET TEXT            post TEXT to a session's inbox socket as an ordinary peer (no
@@ -44,6 +47,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -78,6 +82,8 @@ MAX_HOLD = 150
 ARM_TTL = 600
 # Held cross-session messages expire after this in the isolated config (the default is 5 min).
 DIALOG_EXPIRY = "60s"
+# Sessions start in this mode; without it Claude Code 2.1.332 started both in auto mode.
+PERMISSIONS = {"defaultMode": "default"}
 
 # Non-secret variables whose values are recorded. Every other CLAUDE* variable is recorded by name
 # only; CLAUDE_CODE_MESSAGING_TOKEN and any OAuth token never by value.
@@ -112,6 +118,31 @@ ANSWERS = {
     "empty": None,
     "object": {},
 }
+# Answers built from the request: allow `AskUserQuestion` with `updatedInput` holding the answer
+# (spec question Q84). LABEL answers every question in the request.
+QUESTION_ANSWERS = ("question:", "question-raw:")
+
+
+def valid_answer(answer):
+    if answer in ANSWERS:
+        return True
+    return any(answer.startswith(k) and len(answer) > len(k) for k in QUESTION_ANSWERS)
+
+
+def answer_body(answer, payload):
+    """The output for an armed answer; None prints nothing."""
+    if answer in ANSWERS:
+        return ANSWERS[answer]
+    kind, _, label = answer.partition(":")
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    questions = tool_input.get("questions") if isinstance(tool_input.get("questions"), list) else []
+    answers = {q["question"]: label for q in questions if isinstance(q, dict) and isinstance(q.get("question"), str)}
+    if kind == "question":
+        updated = dict(tool_input)
+        updated["answers"] = answers
+    else:  # question-raw: the answers alone, to learn whether a partial input is refused
+        updated = {"answers": answers}
+    return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow", "updatedInput": updated}}}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -336,8 +367,8 @@ def permission_request(run):
             next_tick += 5.0
         time.sleep(min(0.2, max(0.01, hold - elapsed)))
 
-    body = ANSWERS.get(answer)
-    text = "" if body is None else json.dumps(body)
+    body = answer_body(answer, payload)
+    text = "" if body is None else json.dumps(body, ensure_ascii=False)
     try:
         if text:
             sys.stdout.write(text)
@@ -438,9 +469,12 @@ def cmd_setup(args):
     shutil.copyfile(os.path.realpath(__file__), p.script)
     os.chmod(p.script, 0o700)
 
-    settings = {"hooks": hooks_config(p), "dialogExpiry": DIALOG_EXPIRY}
+    settings = {"permissions": PERMISSIONS, "hooks": hooks_config(p), "dialogExpiry": DIALOG_EXPIRY}
     write_json_atomic(os.path.join(p.config, "settings.json"), settings)
-    print("terminal sessions: CLAUDE_CONFIG_DIR=%s, %d hooks, dialogExpiry %s" % (p.config, len(HOOK_EVENTS), DIALOG_EXPIRY))
+    print(
+        "terminal sessions: CLAUDE_CONFIG_DIR=%s, %d hooks, default permission mode, dialogExpiry %s"
+        % (p.config, len(HOOK_EVENTS), DIALOG_EXPIRY)
+    )
 
     sample = "apple banana cherry\n"
     for play in (p.play_cli,) + ((p.play_desktop,) if desktop else ()):
@@ -451,8 +485,8 @@ def cmd_setup(args):
                 f.write(sample)
     if desktop:
         os.makedirs(os.path.dirname(p.desktop_settings), exist_ok=True)
-        write_json_atomic(p.desktop_settings, {"hooks": hooks_config(p)})
-        print("Desktop sessions: project hooks in %s" % p.desktop_settings)
+        write_json_atomic(p.desktop_settings, {"permissions": PERMISSIONS, "hooks": hooks_config(p)})
+        print("Desktop sessions: project hooks and the default permission mode in %s" % p.desktop_settings)
 
     info = {}
     if os.path.exists(p.setup_info):
@@ -476,7 +510,9 @@ def claude_version():
     try:
         # --version reads no config.
         out = subprocess.run([claude, "--version"], capture_output=True, text=True, timeout=20)
-        return out.stdout.strip() or None
+        # Keep only a version number, so nothing else it prints reaches the capture.
+        found = re.search(r"\d+\.\d+\.\d+", out.stdout or "")
+        return found.group(0) if found else None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -552,8 +588,10 @@ def cmd_hold(args):
         i = args.index("--tool")
         tool = args[i + 1]
         args = args[:i] + args[i + 2 :]
-    if len(args) != 2 or args[1] not in ANSWERS:
-        die("usage: hold SECONDS {%s} [--tool NAME]" % ",".join(ANSWERS))
+    if len(args) != 2 or not valid_answer(args[1]):
+        die("usage: hold SECONDS {%s,question:LABEL,question-raw:LABEL} [--tool NAME]" % ",".join(ANSWERS))
+    if args[1].startswith(QUESTION_ANSWERS) and tool != "AskUserQuestion":
+        die("question answers are for --tool AskUserQuestion")
     hold = float(args[0])
     if not 0 <= hold <= MAX_HOLD:
         die("hold must be 0 to %d seconds (the hook's timeout is %d s)" % (MAX_HOLD, PERMISSION_TIMEOUT))
@@ -720,7 +758,10 @@ def cmd_send(args):
         candidates = [s for s in candidates if s["session_id"].startswith(target)]
     if not candidates:
         die("no live %s session with an inbox socket: start one and send it a prompt first (see `sessions`)" % target, 1)
-    s = candidates[-1]  # the most recently active
+    if len(candidates) > 1:
+        listed = "\n".join("  %s  %s  mode %s" % (c["session_id"][:8], c.get("launcher"), c.get("mode", "?")) for c in candidates)
+        die("%d live sessions match %s; send by session id prefix instead:\n%s" % (len(candidates), target, listed), 1)
+    s = candidates[0]
     line = message_line(text)
     entry = {"t": now(), "session_id": s["session_id"], "launcher": s.get("launcher"), "mode": s.get("mode"), "text": text, "socket": s["socket"]}
     reply = b""
@@ -964,12 +1005,12 @@ def cmd_cleanup(_args):
     if claude and os.path.isdir(p.config):
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         env["CLAUDE_CONFIG_DIR"] = p.config
-        status = subprocess.run([claude, "auth", "status"], env=env, capture_output=True, text=True)
-        print("the probe's separate login (CLAUDE_CONFIG_DIR=%s):" % p.config)
-        print("  " + (status.stdout or status.stderr).strip().replace("\n", "\n  "))
+        # Account details stay off the screen and out of the capture: neither `auth status` nor
+        # the logout's own output is printed.
+        print("the probe's separate login lives in CLAUDE_CONFIG_DIR=%s" % p.config)
         if ask("Sign that separate login out (claude auth logout with CLAUDE_CONFIG_DIR set; your normal login is not touched)?"):
             out = subprocess.run([claude, "auth", "logout"], env=env, capture_output=True, text=True)
-            print("  " + ((out.stdout or out.stderr).strip() or "signed out"))
+            print("  signed out" if out.returncode == 0 else "  claude auth logout failed (exit %d)" % out.returncode)
     # 4. The probe's own folders, except capture/ and bin/: a session still open with the hooks
     # loaded keeps running bin/m3probe.py, which now does nothing (`purge` removes it).
     if os.path.isdir(p.capture):

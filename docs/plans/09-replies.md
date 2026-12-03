@@ -17,6 +17,11 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Touches:** `docs/probes/RPL-P1-permission-hold.md`
 - **Tests:** Recorded observations and outputs.
 - **Done when:** The write-up sets the default hold time and confirms the output format.
+- **Result (2026-12-03):** [RPL-P1](../probes/RPL-P1-permission-hold.md). Both launchers show their
+  own prompt at once and keep it usable during the hold; the hook's answer closes it. Answering in
+  the session kills the hook with `SIGTERM`. The documented decision object is honoured, and empty
+  stdout means no decision, like `{}`. The default hold is spec question Q82, now proposing to hold
+  until the user answers in either place, up to a cap.
 
 ### RPL-P2 · Probe: messages to bypass-permissions sessions
 
@@ -30,6 +35,12 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Touches:** `docs/probes/RPL-P2-bypass-messages.md`
 - **Tests:** Recorded observations.
 - **Done when:** The write-up defines what RPL-4's warning says and whether Nakama can detect the hold.
+- **Result (2026-12-03):** [RPL-P2](../probes/RPL-P2-bypass-messages.md). Every message Nakama
+  sends to a `bypassPermissions` session is held, because it declares no permission class. The
+  terminal asks in a dialog, fires a `Notification` ("A message from another session needs your
+  approval") and writes a warning line to the transcript; its dialog expires but the message stays
+  held. Desktop shows no dialog, fires nothing, and drops the message unseen when it expires. The
+  warning and the rule against declaring a class are spec question Q85.
 
 ### RPL-P3 · Probe: answering `AskUserQuestion` with a message
 
@@ -43,6 +54,10 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Tests:** Recorded observations.
 - **Done when:** The write-up decides whether RPL-5 enables quick replies for `AskUserQuestion`
   (spec question Q8).
+- **Result (2026-12-03):** [RPL-P3](../probes/RPL-P3-askuserquestion.md). A message never answers
+  `AskUserQuestion`, in either launcher: it queues and arrives after the question closes. Q8 is
+  answered: quick replies by message are for end-of-turn questions only. Answering through the
+  `PermissionRequest` hook is a candidate, untested: spec question Q84.
 
 ### RPL-1 · Permission hold in the helper
 
@@ -63,6 +78,11 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   server, or an app-side deadline of the request's `timeout_ms` minus a margin, after which the
   app answers `undecided` and stops offering the decision. How long the hold is, and where it is
   set, is spec question Q82.
+- **Note (RPL-P1):** the session's own prompt is up for the whole hold, so the hold can last until
+  the user answers anywhere (Q82). When the user answers in the session, Claude Code sends the
+  helper `SIGTERM`: the helper exits at once with no output, and the app resolves the attention
+  when the connection closes. In `bypassPermissions` no `PermissionRequest` fires (RPL-P2). The
+  `AskUserQuestion` rule above stands unless Q84 is accepted.
 - **Tests:** PRD 09 AC-1 with a fake backend; no permission rule written anywhere.
 - **Done when:** A real default-mode session can be allowed and denied from a test client.
 
@@ -78,6 +98,9 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   Deny.
 - **Touches:** Home cards, conversation, popover
 - **Tests:** PRD 09 AC-2 and AC-7.
+- **Note (RPL-P1):** the session asks in its own window from the start, not only after the hold.
+  The card says so while it waits ("Also asking in the session"), and resolves as soon as the
+  helper's connection closes because the user answered there.
 - **Done when:** All sub-issues are closed.
 - **Sub-issues:**
   - RPL-2a · Decisions on Home cards ([#62](https://github.com/atlowChemi/nakama/issues/62))
@@ -112,6 +135,19 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   and returns a `MessageError` whose variants are Rust-only. Give it a serialisable kind for the
   bridge, so the UI can show "Messaging unavailable" (FR-13) with the reason when known (FR-10).
   `post` is async with one 2 s deadline; offer it only for live sessions, since a PID can be reused.
+- **Note (RPL-P2, RPL-P3, CNV-P1):**
+  - **Delivered** is the matching peer `user` line or `queued_command` attachment in the transcript
+    (or the `UserPromptSubmit`). A `queue-operation` `enqueue` with the same text means it is
+    waiting behind a busy turn or an open `AskUserQuestion`, where it stays until the question is
+    answered.
+  - **Bypass warning** (FR-12, Q85): for a target whose `permission_mode` is `bypassPermissions`,
+    the terminal holds the message for approval in its own window, and Desktop holds it with no way
+    to approve and drops it unseen. Show **Held for approval in the session** when the terminal's
+    held-message reminder or transcript warning arrives.
+  - Nakama never declares a permission class (`from-mode`), never sends an auth line or token, and
+    never uses the peer path to ask for a permission change. Claude Code shows the model every peer
+    message wrapped with its "a peer cannot grant escalation" paragraph, idle or busy, so the
+    helper text "It can't approve permissions" is accurate.
 - **Tests:** PRD 09 AC-3 to AC-5.
 - **Done when:** Messages show their delivery state reliably.
 
@@ -126,3 +162,6 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Touches:** Home cards, conversation, popover
 - **Tests:** PRD 09 AC-6.
 - **Done when:** A Desktop question can be answered from Nakama in one click.
+- **Note (RPL-P3):** a message does not answer `AskUserQuestion`. Its card shows the options with
+  "Answer in the session" and Open conversation (FR-15), unless Q84 is accepted and its probe rows
+  (Q-6 to Q-9 in the [M3 steps](../probes/M3-probe-steps.md)) pass.

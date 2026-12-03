@@ -139,20 +139,21 @@ All answered.
 - **Affects:** PRD 04's table of additional hooks. Its `PostToolBatch` row (`attention.resolved`)
   and `PostCompact` row (`turn.finished`) no longer hold. HKH-3 maps neither, and HKH-6 keeps
   compaction out of turn state.
+- **M3 probes (2026-12-03):**
+  - **A held permission resolves when the helper is stopped.** When the user answers a prompt in
+    the session while the `PermissionRequest` hook still waits, Claude Code sends the hook
+    `SIGTERM` within about 2 s ([RPL-P1](probes/RPL-P1-permission-hold.md)). For a held request,
+    the helper's connection closing is the "answered in the session" signal, well before any
+    later event.
+  - **`AskUserQuestion` dismissed:** the terminal's Esc fires no hook (as HKH-P1b), but Desktop's
+    Skipped fires `PostToolUse` with the answer `"[No preference]"`
+    ([RPL-P3](probes/RPL-P3-askuserquestion.md)). A message queued behind the question arrives as a
+    `UserPromptSubmit` in the same turn, which closes the question by rule 1.
+  - **A `UserPromptSubmit` can come mid-turn:** a message that arrives while a tool runs is
+    delivered after the tool's `PostToolUse`, before the turn's only `Stop`
+    ([CNV-P1](probes/CNV-P1-transcripts.md)). It closes open waits as a new prompt does, but does not
+    start a new turn.
 - **Blocks:** RPL-2.
-
-### Q8 · Quick replies to `AskUserQuestion`
-
-- **Spec:** Quick replies "answer Desktop's next-step questions and `AskUserQuestion` prompts" by
-  sending the option as a message. Messages "arrive between tool calls if busy".
-- **Issue:** `AskUserQuestion` blocks inside a tool call waiting for the user's choice. A peer
-  message likely queues until after the tool call, so it would not answer the question.
-- **Proposal:** RPL-P3 tests it. If it does not work, quick replies apply only to Desktop's end-of-turn
-  questions, and `AskUserQuestion` cards say to answer in the session.
-- **HKH-P1b (2026-11-30):** `AskUserQuestion` also fires a `PermissionRequest` for the same call
-  (2 to 5 ms after `PreToolUse`). It is the same question: RPL-1 does not hold it, and RPL-2
-  offers its options, never Allow or Deny. Allowing it would answer nothing.
-- **Blocks:** RPL-5.
 
 ### Q10 · MCP server identity, tokens and its config entry
 
@@ -512,10 +513,20 @@ All answered.
   3. A fixed hold, not configurable: drop "configurable" from the spec.
   4. Hold until the user answers in Nakama or in the session, if Claude Code still shows its own
      prompt while the hook waits (the permission hold probe, RPL-P1, finds out).
-- **Proposal:** Option 1. If the app hangs, the session waits at most the ceiling; if the app
-  quits or crashes, the connection closes and the helper stops waiting at once.
-- **Open until RPL-P1:** the probe comes first; option 4 is in play if Claude Code keeps its own
-  prompt usable during the hold.
+- **RPL-P1 (2026-12-03):** Claude Code keeps its own prompt usable during the hold, in Desktop and
+  the terminal: the prompt shows at once, and the hook's answer closes it. When the user answers in
+  the session, Claude Code stops the hook with `SIGTERM` within about 2 s and the user's answer
+  stands. Holds of 5, 20 and 60 s all worked; longer ones and a hold that ends with `{}` after
+  waiting were not tried ([RPL-P1](probes/RPL-P1-permission-hold.md)).
+- **Proposal (after RPL-P1, for the user to confirm):** option 4, with option 1's mechanics. Hold
+  until the user answers in Nakama or in the session, up to a cap the app owns: 10 minutes, the
+  SCH-4 ceiling (`MAX_REQUEST_WAIT_MS`). The helper says so in `timeout_ms`; the app answers
+  `undecided` at the cap, and the session goes on asking in its own window. A hold costs the user
+  nothing, since the session asks at the same time, so no Settings value is needed in v1. The card
+  shows that the session is also asking, not a countdown. If the app hangs, the session waits at
+  most the cap; if the app quits or crashes, the connection closes and the helper stops waiting at
+  once. Before RPL-1 ships, check that `{}` after a long hold leaves the session's prompt open (row
+  P1-8 of the [M3 steps](probes/M3-probe-steps.md), not run yet).
 - **Whichever option wins** needs three things:
   1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
      never kills a helper that is still waiting.
@@ -528,8 +539,9 @@ All answered.
   connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
   `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
   settles.
-- **Affects:** RPL-P1, RPL-1, RPL-2 (the card's remaining time), the installer's
-  `PermissionRequest` hook timeout, the Settings task that adds the hold time.
+- **Affects:** RPL-1, RPL-2 (the card's remaining time), the installer's `PermissionRequest` hook
+  timeout (above the cap), the Settings task that adds the hold time (not needed under the
+  proposal), PRD 09 FR-1 and FR-4.
 
 ### Q50 · Are an ignored session's events stored?
 
@@ -551,6 +563,88 @@ All answered.
   is not frozen in its old status. Implemented in ING-7
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
+
+### Q84 · Answering `AskUserQuestion` through the permission hook
+
+- **Spec:** Quick replies "answer … `AskUserQuestion` prompts" by sending the option as a message.
+  RPL-1: the helper never holds `AskUserQuestion`'s `PermissionRequest`, "since allowing it from
+  Nakama would answer nothing" (Q8, HKH-P1b).
+- **Issue:** RPL-P3 showed a message cannot answer `AskUserQuestion` (Q8), so Nakama has no way to
+  answer it. But the question fires `PermissionRequest` with the full question in `tool_input`, and
+  the documented allow decision takes `updatedInput`, which replaces the tool's input. The answered
+  call's `PostToolUse` shows the shape an answer takes: `tool_input.answers` maps each question's
+  text to the chosen label (`{"Which color do you prefer?": "Blue"}`). An allow whose
+  `updatedInput` is the original input plus `answers` may make the tool return that answer without
+  asking. It is undocumented and untested.
+- **Options:**
+  1. Nakama does not answer `AskUserQuestion`. Its card shows the options, says to answer in the
+     session, and offers Open conversation (Q8's answer).
+  2. Hold the question's `PermissionRequest` like a permission (Q82), and answer a picked option
+     with allow and `updatedInput` = the original `tool_input` plus `answers`. The question stays
+     answerable in the session during the hold, as a permission prompt does.
+- **Proposal:** option 2 if the probe rows pass, option 1 until then. Rows Q-6 to Q-9 of the
+  [M3 steps](probes/M3-probe-steps.md) test it in both launchers (`m3 hold 3 question:Green --tool
+  AskUserQuestion`): the answer taken, an answer that is not an option, the user answering in the
+  session during the hold, and an input with the answers alone. Option 2 needs the first three to
+  behave in both launchers, and Desktop's question to close when the hook answers. Multi-select
+  answers need their own row.
+- **Affects:** RPL-1 (holds `AskUserQuestion` too), RPL-2 (the question's card gets working option
+  buttons), RPL-5, PRD 09 FR-14 and FR-15, Q8.
+
+### Q85 · Messages to sessions that skip permission prompts
+
+- **Spec:** "For sessions that bypass permission prompts, the composer warns that peer messages are
+  held for approval and may expire" (PRD 09 FR-12). Nakama posts as an ordinary peer without the
+  token (FR-9).
+- **Issue:** RPL-P2 showed why they are held. A session that bypasses prompts delivers a peer
+  message only when the sender declares the same permission class (`from-mode="bypass"`). Claude
+  Code's own sessions declare theirs; Nakama declares none, so every message it sends is held
+  (`no-mode-asserted`). A session in the default mode sending one is held too (`mode-mismatch`).
+  What happens next depends on the launcher
+  ([RPL-P2](probes/RPL-P2-bypass-messages.md)):
+  - **Terminal:** a dialog asks the user to deliver or deny it; a `Notification` ("A message from
+    another session needs your approval") and a transcript warning line say it is held. The dialog
+    closes after `dialogExpiry`, but the message stays held until someone decides.
+  - **Desktop:** no dialog and no signal at all; the message expires unseen after `dialogExpiry`
+    (5 minutes by default).
+    Nakama could get past the hold by declaring `bypass`, but it has no permission mode of its own,
+    and that would hand unreviewed text to a session that runs tools without asking.
+- **Options:**
+  1. Warn and send as a plain peer. Never declare a permission class.
+  2. Do not offer the composer for sessions that skip prompts.
+  3. Declare the target's class so the message gets through.
+- **Proposal:** option 1, and rule out option 3 for good: Nakama never declares a permission class,
+  never sends an auth line or the token, and never uses the peer path to ask for a permission
+  change. The composer warns before sending, by launcher:
+  - **Terminal:** "This session skips permission prompts, so it holds messages from other sessions
+    until you approve them in its own window." After sending, the message shows **Held for approval
+    in the session** when the reminder or the transcript warning arrives, and **Delivered** if it is
+    released.
+  - **Desktop:** "This session skips permission prompts. Claude Desktop holds messages from other
+    sessions and can't ask you about them, so this message will likely expire unseen. Type in the
+    session instead." After the timeout the message shows **Not delivered**, "held by the session".
+- **Affects:** RPL-4, PRD 09 FR-9, FR-10 and FR-12.
+
+### Q86 · The held-message reminder
+
+- **Spec:** `Notification` (`permission_prompt`) maps to `attention.requested` (permission), as a
+  reminder that joins the newest wait of its prompt, or opens one when there is none (Q4, HKH-3).
+- **Issue:** a terminal session that holds a peer message (Q85) fires `Notification`
+  (`permission_prompt`) about 6 s later, with `message` "A message from another session needs your
+  approval" and no `PermissionRequest` ([RPL-P2](probes/RPL-P2-bypass-messages.md)). Today it opens
+  a permission wait with no tool. RPL-2 would offer Allow and Deny on it, which can do nothing: no
+  helper holds a request. In a session that also has a permission prompt open, it would join that
+  wait and keep it open. A tool permission's reminder says "Claude needs your permission"
+  (terminal) or "Claude needs your permission to use <tool>" (Desktop).
+- **Options:**
+  1. Leave it: the session does need the user, and Claude Code's message says why.
+  2. Tell it apart by its `message`: a held-message reminder opens its own kind of wait ("A message
+     from another session needs your approval in the session"), with no Allow or Deny and never
+     joined to a permission wait, and RPL-4 marks the sent message as held.
+- **Proposal:** option 2, matching the message text exactly, with today's behavior for any other
+  text. The text may change between versions; the launch check (Q51) can flag it.
+- **Affects:** HKH-3's reminder mapping, ING-1, RPL-2, RPL-4, Q54 (such a reminder is no sign of a
+  pending tool call).
 
 ## V2 direction
 
@@ -1654,3 +1748,25 @@ as it is specified. Where a question touches v1, it is only through the four "do
   regardless of how Claude started it. Built as proposed. The stored state's shape is unchanged:
   the folders join the session's existing list of folders worked in. Events stored before this
   change name none, so a rebuild gives the same states, and saved placements keep their format.
+
+### Q8 · Quick replies to `AskUserQuestion`
+
+- **Spec:** Quick replies "answer Desktop's next-step questions and `AskUserQuestion` prompts" by
+  sending the option as a message. Messages "arrive between tool calls if busy".
+- **Issue:** `AskUserQuestion` blocks inside a tool call waiting for the user's choice. A peer
+  message likely queues until after the tool call, so it would not answer the question.
+- **Proposal:** RPL-P3 tests it. If it does not work, quick replies apply only to Desktop's end-of-turn
+  questions, and `AskUserQuestion` cards say to answer in the session.
+- **HKH-P1b (2026-11-30):** `AskUserQuestion` also fires a `PermissionRequest` for the same call
+  (2 to 5 ms after `PreToolUse`). It is the same question: RPL-1 does not hold it, and RPL-2
+  offers its options, never Allow or Deny. Allowing it would answer nothing.
+- **RPL-P3 (2026-12-03):** a peer message with an option's text does not answer `AskUserQuestion`,
+  in either launcher. It queues behind the open question and arrives in the same turn after the
+  user answers or dismisses it, so Claude reads it as a peer's note
+  ([RPL-P3](probes/RPL-P3-askuserquestion.md)).
+- **Answer (2026-12-03):** the proposal's fallback. Quick replies by message apply to end-of-turn
+  questions only (Desktop's next-step questions, a question in Claude's text). An
+  `AskUserQuestion` card shows its options with "Answer in the session" and Open conversation.
+  Whether Nakama can answer it through the permission hook instead is
+  [Q84](#q84--answering-askuserquestion-through-the-permission-hook).
+- **Affects:** RPL-5, PRD 09 FR-14 and FR-15.

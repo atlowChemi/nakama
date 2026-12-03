@@ -16,6 +16,9 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Touches:** `docs/probes/CNV-P1-transcripts.md`, sanitized fixtures
 - **Tests:** Sanitized fixtures committed for CNV-1.
 - **Done when:** The write-up lists the line types to support and the fixtures exist.
+- **Result (2026-12-03):** [CNV-P1](../probes/CNV-P1-transcripts.md) lists the line types, the
+  fields that say who wrote a prompt and who decided a tool call, and where Desktop differs. Fixtures
+  in `docs/probes/fixtures/cnv-p1/`.
 
 ### CNV-D1 · Decision: markdown rendering
 
@@ -44,6 +47,11 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Tests:** Fixture parse tests for CLI and Desktop; unknown line skipped; appended lines streamed;
   50,000-line parse time; database scan finds no transcript text.
 - **Done when:** PRD 08 AC-1, AC-2, AC-6 and the parse-time part of AC-3 pass.
+- **Note (CNV-P1):** parse the kinds in CNV-P1's answer table and skip the rest by kind. A prompt's
+  author is `origin.kind` (`human`, `peer`, `task-notification`); a message that arrived mid-turn is
+  an `attachment` of type `queued_command`, not a `user` line. One API response is written as one
+  line per content block, each repeating its `usage`: count usage once per `message.id` (USG-5).
+  Never copy `session-owner` lines or the `credential_org` attachment into items, logs or errors.
 
 ### CNV-2 · Agents session list
 
@@ -72,6 +80,18 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
   CSS-variables theme mapped to the design tokens, loaded on first use, highlighting each code block
   once it is complete, cached by language and code. Add exactly the packages and versions the ADR
   lists as approved.
+- **Decided during CNV-P1 (2026-12-03):**
+  - A `task-notification` turn (a background sub-agent or shell command finished) shows as a
+    collapsible result, not a user message. It is labelled with the launching call's description,
+    found by the notification's `tool-use-id`, or "Background task" when no call matches.
+  - A message Nakama sent shows as the user's own message with a small "Sent from Nakama" mark,
+    without Claude Code's wrapper or its peer paragraph. RPL-4 matches it by what Nakama recorded
+    sending (text, time, target session) against the peer line's raw text.
+  - Any other message from another session shows as a "Message from another session" card,
+    labelled with the sender's name (`origin.name`) when there is one.
+  - Thinking and the compaction summary are collapsed. Desktop's `update_plan` and `wrap_up` calls
+    are not shown as tool calls. An `AskUserQuestion` answered `"[No preference]"` reads "Skipped".
+    A tool call Nakama allowed or denied says so (`permissionDecision.source: "hook"`).
 - **Touches:** `apps/desktop/src/screens/agents/conversation*`, `packages/ui/src/markdown/**`
 - **Tests:** Rendering order on fixtures; HTML and script in a message render as text; the ADR's
   hostile link and image fixtures; expand and collapse by keyboard; scroll-follow behaviour; code
@@ -90,6 +110,8 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Touches:** `apps/desktop/src/screens/agents/details*`, a reveal command
 - **Tests:** Rail fields from a fixture session; plan progress rendering; reveal command test.
 - **Done when:** PRD 08 AC-7 passes and the rail matches the design (usage filled by USG-6).
+- **Note (CNV-P1):** plan progress comes from Desktop's `mcp__ccd_turn__update_plan` calls.
+  Terminal sessions in Claude Code 2.1.332 have no todo or task tool, so their rail shows no plan.
 
 ### CNV-5 · Inline pending attention
 
