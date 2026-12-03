@@ -64,7 +64,7 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 
 ### RPL-P4 · Probe: answering `AskUserQuestion` through the permission hook
 
-- **Issue:** not opened yet
+- **Issue:** [#248](https://github.com/atlowChemi/nakama/issues/248)
 - **Kind:** probe
 - **Stage:** M3
 - **Blocked by:** none
