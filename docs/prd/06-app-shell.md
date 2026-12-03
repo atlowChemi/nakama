@@ -36,6 +36,10 @@ language, theming, navigation, search and accessibility rules every screen inher
 - **FR-5** The popover lists Needs you sessions, oldest first, each with project, launching app, wait
   time and the ask, with inline actions (Allow once and Deny, or the question's options; enabled by
   PRD 09) and a link that opens the window on that session.
+- **FR-5a One Needs you component (V2 preparation).** The popover's Needs you list (its rows, actions,
+  count and keyboard navigation) is one component that does not depend on the popover window: window
+  size, focus and blur handling stay with the window. The spec's [V2 direction](../spec.md#v2-direction)
+  reuses it on Home as a preview on the Needs you card (Q68). This changes no v1 behaviour.
 
 ### Notifications
 
@@ -124,6 +128,7 @@ language, theming, navigation, search and accessibility rules every screen inher
 
 - Q16 (color semantics), Q17 ("your nakama" copy), Q18 ("Allow once" wording), Q21 (is ⌘K global or
   in-window), Q27 (Dock icon while the window is open).
+- V2, not blocking: Q68 (whether the Home preview of FR-5a opens on hover).
 
 ## Design references
 

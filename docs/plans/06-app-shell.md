@@ -169,6 +169,10 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
     HOM-3's `needOf`; generic parts are in `@nakama/ui` (`AttentionRow`, `PopoverPanel`, `Tag`,
     `CodeLine`, `useRovingFocus`, `useFitsOneLine`). The header counts sessions like the menu bar
     (Q57); a question without options has only Open (Q58).
+- **V2 note (PRD 06 FR-5a):** The Needs you list (`NeedsPopover.vue` and its rows) is meant to be
+  one component that V2's Home reuses, so it should not depend on the popover window: window size,
+  focus and blur stay in `usePopover`, `usePopoverFocus` and `useContentHeight`. Moving the list to
+  `@nakama/ui` waits until a second screen uses it; no new task.
 - **Touches:** `apps/desktop/src/popover/**`, `apps/desktop/src-tauri/src/tray*`
 - **Tests:** Component tests on fixture sessions; keyboard navigation inside the popover.
 - **Done when:** The popover reflects Needs you sessions live.

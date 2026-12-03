@@ -37,7 +37,9 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Blocked by:** CNV-P1
 - **Build:** One module in `nakama-core` that parses transcript lines into conversation items,
   skipping and counting unknown types; an incremental reader that tails a file while a conversation is
-  open; a typed command and event stream for the UI. Nothing is stored.
+  open; a typed command and event stream for the UI. Nothing is stored. The stream's items are
+  independent of the transcript format, so another producer can feed the same view later (PRD 08
+  FR-8a).
 - **Touches:** `crates/nakama-core/src/transcript/**`
 - **Tests:** Fixture parse tests for CLI and Desktop; unknown line skipped; appended lines streamed;
   50,000-line parse time; database scan finds no transcript text.
@@ -63,6 +65,7 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Blocked by:** CNV-1, CNV-2, CNV-D1
 - **Build:** Prompts, sanitized assistant markdown, collapsed tool calls that expand to output, live
   tail that follows the bottom unless scrolled up, virtualization, and the missing-transcript state.
+  The components take conversation items, not transcript lines or file paths (PRD 08 FR-8a).
   Markdown and code follow [ADR 0003](../adr/0003-markdown-rendering.md) (accepted): markdown-it
   tokens rendered into our own components in `packages/ui`, with no `v-html`, the link allowlist,
   the navigation guard and images not loaded; Shiki core with the JavaScript regex engine and the
