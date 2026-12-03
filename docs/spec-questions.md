@@ -492,7 +492,7 @@ All answered.
   Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
-### Q81 · Who holds the permission hold time: the app or the helper
+### Q82 · Who holds the permission hold time: the app or the helper
 
 - **Spec:** "The helper holds a `PermissionRequest` for a short window (default 20 seconds,
   configurable)"; PRD 09 FR-1 puts the setting in Settings, and FR-4 has the card show the
