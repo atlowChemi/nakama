@@ -303,6 +303,27 @@ The main reasons:
   `link`, `inserted`, `deleted` and `changed`; plus the 16 `--shiki-ansi-*` colours if ANSI output
   is ever highlighted. Switching the theme only changes CSS variables; nothing is highlighted again.
 
+### Code themes
+
+Shiki's bundled themes are a reason for choosing it: they let users pick a code theme later.
+
+- **Default:** the CSS-variables theme above, mapped to our design tokens, so code follows the
+  app's light and dark mode with no theme files at all.
+- **Later: a code-theme picker** in Settings › Appearance offering Shiki's bundled themes (65 in
+  `@shikijs/themes` 4.6.0) as a light and a dark choice, preset to a theme family's pair where it
+  has one (GitHub Light and Dark, Catppuccin Latte and Mocha, Solarized, Gruvbox, …).
+  - **Loaded on demand:** only the chosen themes, each from its own module
+    (`() => import('@shikijs/themes/<name>')`, registered with `loadThemeSync`); a theme is 2.6 to
+    8.6 KB gzipped (GitHub Light, GitHub Dark, One Dark Pro and Catppuccin Mocha measured).
+  - **Same rendering rules:** `codeToTokens(code, { lang, themes: { light, dark } })`, with each
+    token's colours bound through `:style` (Shiki's light colour plus a `--shiki-dark` variable the
+    dark-mode CSS selects), never `v-html`. The cache key adds the theme pair, so changing it
+    highlights visible blocks again once.
+  - **The package:** `@shikijs/themes` 4.6.0 (MIT; its only dependency, `@shikijs/types`, is already
+    in the approved list) was part of the 43 Shiki packages the maintainer approved. It is added
+    with the picker, not by CNV-3.
+- **No cost now:** themes are separate imports, so nothing of them ships until the picker exists.
+
 ### Dependencies approved (2026-12-03)
 
 CNV-3 adds exactly these, in `packages/ui` (`@nakama/ui`) `dependencies`; the lockfile must then
@@ -336,8 +357,9 @@ markdown-it's command-line tool, not bundled).
 `unist-util-visit` 5.2.0, `unist-util-visit-parents` 6.1.0, `vfile` 6.0.3, `vfile-message` 4.0.4
 and `zwitch` 2.0.4.
 
-That is 49 packages in all (markdown-it's 7 and Shiki's 42; the maintainer's approval of 43 for
-Shiki included `@shikijs/themes`, which the CSS-variables theme makes unnecessary). No Cargo crate
+That is 49 packages in all (markdown-it's 7 and Shiki's 42). The maintainer's approval of 43 for
+Shiki also covers `@shikijs/themes` 4.6.0, which the CSS-variables theme does not need; it comes
+with the code-theme picker. No Cargo crate
 is added. Later upgrades follow AGENTS.md.
 
 ## Consequences
