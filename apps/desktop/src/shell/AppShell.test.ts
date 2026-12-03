@@ -282,10 +282,11 @@ describe('the window shell', () => {
   it('opens the session a notification click launched Nakama for', async () => {
     mockBackend();
     opened = { source: 'claude-code', id: 'clicked' };
-    const { wrapper: view } = await render('/settings');
+    const { wrapper: view, router } = await render('/settings');
     await flushPromises();
 
-    expect(view.find('[data-test="placeholder-session"] code').text()).toBe('clicked');
+    expect(router.currentRoute.value.fullPath).toBe(sessionPath('claude-code', 'clicked'));
+    expect(view.find('[data-test="agents-screen"]').exists()).toBe(true);
     expect(current(view)).toEqual(['Agents']);
   });
 
@@ -326,12 +327,15 @@ describe('the window shell', () => {
   });
 
   it('opens a session route from a deep link, under Agents', async () => {
-    mockBackend();
+    mockBackend('connected', [summary('session-1', { title: 'Linked session' })]);
     const { wrapper: view } = await render(sessionPath('claude-code', 'session-1'));
 
     expect(heading(view)).toBe('Agents');
     expect(current(view)).toEqual(['Agents']);
-    expect(view.find('[data-test="placeholder-session"] code').text()).toBe('session-1');
+    expect(view.find('[aria-current="page"][data-test="agent-row"]').text()).toContain(
+      'Linked session',
+    );
+    expect(view.find('[data-test="conversation-title"]').text()).toBe('Linked session');
   });
 
   it('opens Home for a route it does not know', async () => {

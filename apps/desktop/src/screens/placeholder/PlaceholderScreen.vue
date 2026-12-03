@@ -3,11 +3,7 @@ import { computed } from 'vue';
 
 import { PLACEHOLDERS, type PlannedScreen } from './placeholders';
 
-const props = defineProps<{
-  screen: PlannedScreen;
-  /** The session a deep link opened (Agents only), until the conversation view exists. */
-  session?: { source: string; id: string } | undefined;
-}>();
+const props = defineProps<{ screen: PlannedScreen }>();
 
 const copy = computed(() => PLACEHOLDERS[props.screen]);
 </script>
@@ -21,9 +17,6 @@ const copy = computed(() => PLACEHOLDERS[props.screen]);
     <section class="placeholder-card" aria-labelledby="placeholder-coming">
       <h2 id="placeholder-coming">Coming in a later version</h2>
       <p>{{ copy.coming }}</p>
-      <p v-if="session" class="placeholder-session" data-test="placeholder-session">
-        This link opens session <code>{{ session.id }}</code> once the conversation view is built.
-      </p>
     </section>
   </div>
 </template>
@@ -50,10 +43,6 @@ const copy = computed(() => PLACEHOLDERS[props.screen]);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-}
-
-.placeholder-session code {
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 600px) {

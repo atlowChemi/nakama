@@ -16,6 +16,7 @@ function render(
   names: string[],
   activate = vi.fn<(index: number) => void>(),
   emptied = vi.fn<() => void>(),
+  keyed = false,
 ) {
   const items = ref(names);
   const List = defineComponent({
@@ -25,6 +26,7 @@ function render(
         rows: '[data-row]',
         onActivate: activate,
         onEmptied: emptied,
+        ...(keyed ? { key: (row: HTMLElement) => row.dataset['name'] } : {}),
       });
       return () =>
         h('div', [
@@ -147,6 +149,25 @@ describe('useRovingFocus', () => {
     expect(tabStops()).toEqual(['c', 'c one', 'c two', 'After']);
     press('ArrowDown');
     expect(document.activeElement!.getAttribute('data-name')).toBe('d');
+  });
+
+  it('gives focus back to a focused row that moved, when rows have a key', async () => {
+    const { items } = render(['a', 'b', 'c'], undefined, undefined, true);
+    await nextTick();
+    rows()[1]!.focus();
+    // Moving the row takes it out of the document for a moment, which drops its focus in a
+    // browser (not in happy-dom, so drop it here).
+    rows()[1]!.blur();
+    items.value = ['b', 'c', 'a'];
+    await nextTick();
+    await Promise.resolve();
+    expect(document.activeElement?.getAttribute('data-name')).toBe('b');
+    expect(tabStops()).toEqual(['b', 'b one', 'b two', 'After']);
+    // A keyed row that goes still hands focus to the row in its place.
+    items.value = ['c', 'a'];
+    await nextTick();
+    await Promise.resolve();
+    expect(document.activeElement?.getAttribute('data-name')).toBe('c');
   });
 
   it('moves focus to the new last row, or says when none is left', async () => {

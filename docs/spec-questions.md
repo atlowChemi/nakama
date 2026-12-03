@@ -1513,3 +1513,26 @@ as it is specified. Where a question touches v1, it is only through the four "do
   Built so in SHL-5; a reply box comes with RPL-5.
 - **Affects:** SHL-5, RPL-5.
 - **Answer (2026-12-02):** Accepted as proposed.
+
+### Q81 · Ended sessions in the Agents list
+
+- **Spec:** "filter chips (All, Needs you, Working, Idle) with counts" and a live count ("9
+  live") (Experience › Agents; PRD 08 FR-1). Home drops a session an hour after it ends and leaves
+  the rest to "the store and the Agents list" (PRD 07 FR-5).
+- **Design:** The Agents board shows nine sessions, none ended: All 9 and "9 live" are the same
+  number, so it does not say whether All includes Ended sessions or what "live" counts.
+- **Issue:** Every `/clear` and every closed terminal ends a session, so ended sessions outnumber
+  live ones within a day. Leaving them out of the list hides them everywhere once they leave Home,
+  and a link to one (a notification, Home's row in its last hour) selects nothing. Showing them
+  everywhere buries the live ones.
+- **Options:**
+  1. All shows every session the store keeps, Ended ones last (most recently ended first), and
+     counts them; the status chips never show them; "N live" counts the sessions that have not
+     ended. No Ended chip.
+  2. As 1, plus an Ended chip after Idle.
+  3. The list shows live sessions only; an ended one is reached only by a link to it.
+- **Proposal:** Option 1: the four designed chips, nothing hidden, the live sessions first. With
+  retention (ING-6) the ended rows stay bounded. Unread sessions are Idle, so they count under Idle
+  until CNV-6 adds the Unread chip.
+- **Affects:** CNV-2, CNV-6.
+- **Answer (2026-12-03):** Option 2, with an Ended chip after Idle. Built so in CNV-2.
