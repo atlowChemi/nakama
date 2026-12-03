@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::line::ResultContent;
+use super::line::{KindOnly, ResultContent};
 
 /// The first line Claude Code puts before a message from another session.
 const PEER_PREFIX: &str = "Another Claude session sent a message:";
@@ -219,6 +219,29 @@ pub(super) fn shell_output(text: &str) -> Option<(Option<String>, Option<String>
             .filter(|body| !body.is_empty())
     };
     Some((part("bash-stdout"), part("bash-stderr")))
+}
+
+/// The most places [`trailing_line`] tries.
+const MAX_LINE_STARTS: usize = 1_024;
+
+/// Where a whole line object starts inside a line that is not valid JSON, if one runs to its end:
+/// what is left when a writer crashed mid-line and the next line was appended to the fragment.
+///
+/// Starts are tried from the right. An object nested in the whole line is never valid on its own
+/// up to the end (its parent closes after it), so the first start that parses, with a `type`, is
+/// the whole line's.
+pub(super) fn trailing_line(line: &[u8]) -> Option<usize> {
+    line.windows(2)
+        .enumerate()
+        .skip(1)
+        .rev()
+        .filter(|(_, pair)| *pair == b"{\"")
+        .map(|(at, _)| at)
+        .take(MAX_LINE_STARTS)
+        .find(|&at| {
+            serde_json::from_slice::<KindOnly>(&line[at..])
+                .is_ok_and(|line| line.kind.as_deref().is_some())
+        })
 }
 
 /// The tag's name when `text` is one element and nothing else (`<name>…</name>`): how Claude Code

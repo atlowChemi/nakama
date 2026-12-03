@@ -233,18 +233,34 @@ impl Parser {
         }
     }
 
-    /// Reads one line, without its newline. Empty lines are ignored. Returns `false` when the
-    /// line was not a JSON object (counted as malformed).
+    /// Reads one line, without its newline. Empty lines are ignored. A line that is not a JSON
+    /// object is counted as malformed; when a whole line object ends it (a writer that crashed
+    /// mid-line, then wrote the next line after the fragment), that line is still read. Returns
+    /// `false` when nothing in the line could be read.
     pub fn push_line(&mut self, line: &[u8]) -> bool {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.iter().all(u8::is_ascii_whitespace) {
             return true;
         }
         self.stats.lines += 1;
+        if self.read_line(line) {
+            return true;
+        }
+        self.stats.malformed += 1;
+        match text::trailing_line(line) {
+            Some(start) => {
+                self.stats.lines += 1;
+                self.read_line(&line[start..])
+            }
+            None => false,
+        }
+    }
+
+    /// Reads one line; `false` when it is not a JSON object.
+    fn read_line(&mut self, line: &[u8]) -> bool {
         if line.len() > PREREAD_BYTES {
             // A long line of a kind the view does not read is counted from its `type` alone.
             let Ok(kind) = serde_json::from_slice::<KindOnly>(line) else {
-                self.stats.malformed += 1;
                 return false;
             };
             let kind = kind.kind.as_deref().unwrap_or_default();
@@ -254,7 +270,6 @@ impl Parser {
             }
         }
         let Ok(parsed) = serde_json::from_slice::<Line>(line) else {
-            self.stats.malformed += 1;
             return false;
         };
         self.line(&parsed);
@@ -459,6 +474,11 @@ impl Parser {
         if let Some(mode) = line.permission_mode.owned() {
             self.set_meta(|meta| &mut meta.permission_mode, Some(mode));
         }
+        // A prompt repeated after a compaction was already read, whatever it holds.
+        if line.repeats_compact_summary.0 {
+            self.skip(&[Some("user"), Some("repeats-compact-summary")]);
+            return;
+        }
         let origin_kind = origin.and_then(|origin| origin.kind.as_deref());
         match origin_kind {
             Some("peer") => return self.peer(source, content, origin),
@@ -473,10 +493,6 @@ impl Parser {
         if self.harness(source, content) {
             return;
         }
-        if line.repeats_compact_summary.0 {
-            self.skip(&[Some("user"), Some("repeats-compact-summary")]);
-            return;
-        }
         match origin_kind {
             Some("human") => self.prompt(source, content, PromptAuthor::Human),
             Some(other) => {
@@ -488,10 +504,12 @@ impl Parser {
             None => {
                 if content.trim_start().starts_with("<task-notification>") {
                     self.task_notification(source, content);
-                } else if let Some(tag) = text::sole_tag(content) {
+                } else if self.kind == TranscriptKind::Session
+                    && let Some(tag) = text::sole_tag(content)
+                {
                     // One tag and nothing else, and no origin saying a person typed it: a harness
                     // line of a kind not known yet. (Typed markup with a human origin stays a
-                    // prompt.)
+                    // prompt, and so does a sub-agent's prompt, which never has an origin.)
                     self.unknown(&[Some("user"), Some("tag"), Some(tag)]);
                 } else {
                     let author = self.author_without_origin();

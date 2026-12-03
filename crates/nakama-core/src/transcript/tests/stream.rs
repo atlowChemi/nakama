@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use super::{CLI, prompt_line, tool_result_line, tool_use_line};
 use crate::transcript::{
     Command, Conversation, ConversationMeta, Event, EventBody, ITEMS_PER_EVENT, ItemBody,
-    ToolStatus, TranscriptSource, Transcripts, Unavailable, subagent_meta, subagent_transcript,
+    MAX_BYTES_PER_READ, ToolStatus, TranscriptSource, Transcripts, Unavailable, subagent_meta,
+    subagent_transcript,
 };
 
 fn append(path: &Path, lines: &[String]) {
@@ -433,5 +434,142 @@ fn closing_waits_for_an_event_being_sent() {
     assert!(
         sent_at.iter().all(|at| *at <= closed_at),
         "an event was sent after close returned"
+    );
+}
+
+/// A fragment a crashed writer left, with the next line written after it, both there before the
+/// conversation is opened: the line after the fragment is still read. The same after a reset.
+#[test]
+fn a_fragment_and_the_line_after_it_read_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let crashed = |first: &str, next: &str| {
+        format!(
+            "{}\n{}{}\n",
+            prompt_line(first, "before"),
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"cut"#,
+            prompt_line(next, "after")
+        )
+    };
+    fs::write(&path, crashed("p1", "p2")).unwrap();
+    let mut conversation = Conversation::open(&session(&path), None);
+    let events = conversation.poll();
+    assert_eq!(appended(&events), ["p1", "p2"]);
+    let Some(EventBody::Loaded { stats }) = events.last() else {
+        panic!("loaded");
+    };
+    assert_eq!(stats.malformed, 1);
+
+    fs::write(&path, crashed("q1", "q2")).unwrap();
+    let events = conversation.poll();
+    assert_eq!(events[0], EventBody::Reset);
+    assert_eq!(appended(&events), ["q1", "q2"]);
+}
+
+/// A writer that stopped mid-character, then a new line once it restarted.
+#[test]
+fn a_fragment_cut_mid_character_does_not_hide_the_next_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, &[prompt_line("p1", "a")]);
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(br#"{"type":"user","message":{"content":""#)
+        .unwrap();
+    file.write_all(&"é".as_bytes()[..1]).unwrap();
+    let mut conversation = Conversation::open(&session(&path), None);
+    assert_eq!(appended(&conversation.poll()), ["p1"]);
+    append(&path, &[prompt_line("p2", "b")]);
+    assert_eq!(appended(&conversation.poll()), ["p2"]);
+}
+
+/// A character split by the per-poll limit comes whole.
+#[test]
+fn a_character_split_by_the_poll_limit_comes_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let first = prompt_line("p1", "a");
+    let head = r#"{"type":"user","uuid":"p2","timestamp":"2026-12-03T10:00:00.000Z","sessionId":"s1","origin":{"kind":"human"},"message":{"role":"user","content":""#;
+    // The second line's `é` starts at the last byte the first poll reads.
+    let pad = MAX_BYTES_PER_READ - 1 - first.len() - 1 - head.len();
+    let text = format!("{}é{}", "x".repeat(pad), "y".repeat(10));
+    let all = format!("{first}\n{head}{text}\"}}}}\n");
+    assert_eq!(
+        &all.as_bytes()[MAX_BYTES_PER_READ - 1..=MAX_BYTES_PER_READ],
+        "é".as_bytes()
+    );
+    fs::write(&path, all).unwrap();
+    let mut conversation = Conversation::open(&session(&path), None);
+    let mut ids = appended(&conversation.poll());
+    assert!(conversation.has_more());
+    while conversation.has_more() {
+        ids.extend(appended(&conversation.poll()));
+    }
+    assert_eq!(ids, ["p1", "p2"]);
+    let ItemBody::Prompt(prompt) = &conversation.items()[1].body else {
+        panic!("a prompt");
+    };
+    assert_eq!(prompt.text, text);
+}
+
+/// A rewrite after the first read: a reset, the facts again, and the end of the new read.
+#[test]
+fn a_reset_after_loading_sends_the_facts_and_loaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, &[prompt_line("p1", "a")]);
+    let mut conversation = Conversation::open(&session(&path), None);
+    conversation.poll();
+    fs::write(&path, format!("{}\n", prompt_line("p9", "b"))).unwrap();
+    let events = conversation.poll();
+    assert_eq!(events[0], EventBody::Reset);
+    assert_eq!(appended(&events), ["p9"]);
+    assert!(matches!(events[events.len() - 2], EventBody::Meta { .. }));
+    assert!(matches!(events.last(), Some(EventBody::Loaded { .. })));
+    assert!(conversation.poll().is_empty(), "loaded once per read");
+}
+
+/// Opens and closes of one conversation from several threads at once never leave it open, and
+/// nothing is sent once the last close returns.
+#[test]
+fn concurrent_opens_and_a_close_leave_nothing_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<PathBuf> = (0..4)
+        .map(|n| {
+            let path = dir.path().join(format!("{n}.jsonl"));
+            append(&path, &[prompt_line(&format!("s{n}"), "start")]);
+            path
+        })
+        .collect();
+    let (send, events) = mpsc::channel();
+    let send = std::sync::Mutex::new(send);
+    let transcripts = Transcripts::new(move |event| {
+        let _ = send.lock().unwrap().send(event);
+    })
+    .with_poll_interval(Duration::from_millis(5));
+    std::thread::scope(|scope| {
+        for (n, path) in paths.iter().enumerate() {
+            let transcripts = &transcripts;
+            scope.spawn(move || {
+                for round in 0..25 {
+                    if (n + round) % 3 == 0 {
+                        transcripts.handle(Command::Close { conversation: 1 });
+                    } else {
+                        transcripts.handle(Command::Open {
+                            conversation: 1,
+                            source: session(path),
+                        });
+                    }
+                }
+            });
+        }
+    });
+    transcripts.handle(Command::Close { conversation: 1 });
+    while events.try_recv().is_ok() {}
+    for (n, path) in paths.iter().enumerate() {
+        append(path, &[prompt_line(&format!("late{n}"), "after close")]);
+    }
+    assert!(
+        events.recv_timeout(Duration::from_millis(300)).is_err(),
+        "an event after the last close"
     );
 }

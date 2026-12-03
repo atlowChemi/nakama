@@ -822,3 +822,49 @@ fn a_line_too_long_to_read_is_counted() {
     assert_eq!(parser.stats().oversized, 1);
     assert_eq!(parser.stats().lines, lines + 1);
 }
+
+/// A sub-agent's prompt has no origin, and is often one element (`<task>…</task>`).
+#[test]
+fn a_subagent_prompt_in_one_element_is_still_a_prompt() {
+    let line = serde_json::json!({
+        "type": "user", "uuid": "u1", "timestamp": "2026-12-03T10:00:00.000Z", "isSidechain": true,
+        "message": {"role": "user", "content": "<task>\nFind the failing test and fix it.\n</task>"},
+    })
+    .to_string();
+    let mut parser = Parser::new(TranscriptKind::Subagent);
+    parser.push_line(line.as_bytes());
+    assert_eq!(kinds(parser.items()), ["prompt"]);
+    let ItemBody::Prompt(prompt) = &parser.items()[0].body else {
+        panic!("a prompt");
+    };
+    assert_eq!(prompt.author, PromptAuthor::ParentAgent);
+    assert_eq!(parser.stats().unknown_total(), 0);
+}
+
+/// A harness line repeated after a compaction is not shown twice.
+#[test]
+fn a_repeated_harness_line_is_skipped() {
+    let line = |content: &str, repeated: bool| {
+        serde_json::json!({
+            "type": "user", "uuid": "u1", "timestamp": "2026-12-03T10:00:00.000Z",
+            "message": {"role": "user", "content": content},
+            "origin": {"kind": "human"}, "repeatsCompactSummary": repeated,
+        })
+        .to_string()
+    };
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(line("<bash-input>ls</bash-input>", false).as_bytes());
+    parser.push_line(line("<bash-input>ls</bash-input>", true).as_bytes());
+    parser.push_line(
+        line(
+            "<command-name>/model</command-name>\n<command-args></command-args>",
+            true,
+        )
+        .as_bytes(),
+    );
+    assert_eq!(kinds(parser.items()), ["shell_command"]);
+    assert_eq!(
+        parser.stats().skipped.get("user:repeats-compact-summary"),
+        Some(&2)
+    );
+}

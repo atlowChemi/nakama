@@ -116,7 +116,8 @@ pub enum EventBody {
         meta: ConversationMeta,
     },
     /// Every line written so far has been read: the first read is complete. A long transcript is
-    /// read over several polls, each sending its items, before this.
+    /// read over several polls, each sending its items, before this. Sent again when the read
+    /// after each [`Self::Reset`] is complete.
     Loaded {
         /// What was read.
         stats: ParseStats,
@@ -209,16 +210,9 @@ impl Conversation {
                 reset = true;
                 events.push(EventBody::Reset);
             }
-            Chunk::Line(line) => {
+            // A fragment a crashed writer left, joined to the next line, is the parser's to undo.
+            Chunk::Line(line) | Chunk::Rejoined { line, .. } => {
                 parser.push_line(line);
-            }
-            Chunk::Rejoined { line, resumed_at } => {
-                // A writer that crashed mid-line leaves a fragment the next line is appended to:
-                // read the new part alone when the joined line is not valid.
-                let fresh = &line[resumed_at..];
-                if !parser.push_line(line) && fresh.first() == Some(&b'{') {
-                    parser.push_line(fresh);
-                }
             }
             Chunk::Oversized => parser.push_oversized(),
         });
@@ -240,6 +234,10 @@ impl Conversation {
             .or_else(|| reset.then(|| self.parser.meta().clone()));
         if let Some(meta) = meta {
             events.push(EventBody::Meta { meta });
+        }
+        if reset {
+            // What follows a reset is a whole first read again, which ends in `Loaded`.
+            self.loaded = false;
         }
         self.more = matches!(read, Ok(Progress::More));
         match read {
@@ -279,7 +277,11 @@ pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 ///
 /// The sink is called from the conversations' threads, one conversation's events in order. Once
 /// [`Command::Close`] (or a new [`Command::Open`] of the same conversation) returns, no event of
-/// what it closed is sent. The sink must not call back into this [`Transcripts`].
+/// what it closed is sent: closing waits for a send under way. So the sink must not call back
+/// into this [`Transcripts`], nor wait on a lock or a bounded channel that a caller of
+/// [`Self::handle`] (or the one dropping it) holds or drains. A slow sink also delays every
+/// [`Self::handle`] and drop, which wait for each other. [`Self::handle`] may be called from
+/// several threads at once.
 pub struct Transcripts {
     sink: Sink,
     sent: Option<Arc<dyn SentMessages>>,
@@ -350,13 +352,43 @@ impl Transcripts {
         }
     }
 
+    /// Closes what the conversation had open and starts reading `source`, all under the lock of
+    /// the open conversations, so two opens or an open and a close of one conversation never
+    /// interleave.
     fn open(&self, conversation: ConversationId, source: &TranscriptSource) {
-        self.close(conversation);
+        let reader = Conversation::open(source, self.sent.clone());
+        let mut watches = self.watches();
+        if let Some(watch) = watches.remove(&conversation) {
+            watch.close();
+        }
+        match self.spawn(conversation, reader) {
+            Some(watch) => {
+                if let Some(watch) = watches.insert(conversation, watch) {
+                    watch.close();
+                }
+            }
+            None => {
+                for body in [
+                    EventBody::Reset,
+                    EventBody::Meta {
+                        meta: ConversationMeta::default(),
+                    },
+                    EventBody::Unavailable {
+                        reason: Unavailable::Unreadable,
+                    },
+                ] {
+                    (self.sink)(Event { conversation, body });
+                }
+            }
+        }
+    }
+
+    /// Starts the thread that polls `reader`; `None` when no thread could be started.
+    fn spawn(&self, conversation: ConversationId, mut reader: Conversation) -> Option<Watch> {
         let (stop, stopped) = mpsc::channel::<()>();
         let closed = Arc::new(Mutex::new(false));
         let sink = Arc::clone(&self.sink);
         let interval = self.interval;
-        let mut reader = Conversation::open(source, self.sent.clone());
         let flag = Arc::clone(&closed);
         let spawned = thread::Builder::new()
             .name("nakama-transcript".to_owned())
@@ -384,16 +416,7 @@ impl Transcripts {
                     }
                 }
             });
-        if spawned.is_err() {
-            (self.sink)(Event {
-                conversation,
-                body: EventBody::Unavailable {
-                    reason: Unavailable::Unreadable,
-                },
-            });
-            return;
-        }
-        self.watches().insert(conversation, Watch { stop, closed });
+        spawned.ok().map(|_| Watch { stop, closed })
     }
 
     fn close(&self, conversation: ConversationId) {
