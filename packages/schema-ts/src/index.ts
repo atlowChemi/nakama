@@ -562,6 +562,13 @@ export type ToolStarted = {
 	 *  digits). Never the input itself: it only tells whether two hooks describe the same call.
 	 */
 	input_digest?: string | null,
+	/**
+	 *  The absolute folders the call works in, as its input names them (spec question Q83): the
+	 *  folder of a file it reads or edits, the folder it searches, a folder a `cd` at the start of
+	 *  a shell command moves to. In the order the input names them, each once, at most
+	 *  `TOOL_FOLDERS`. Never a file's contents, and nothing expanded or guessed.
+	 */
+	folders?: string[],
 };
 
 /**  Body of `turn.failed`. */

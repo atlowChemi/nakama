@@ -1,0 +1,26 @@
+{
+  "body": {
+    "folders": ["/work/repo/src"],
+    "input_digest": "7733c390a3e954834c1c5c086e00cec9",
+    "kind": "tool.started",
+    "summary": "fn main",
+    "tool_name": "Grep",
+    "tool_use_id": "toolu_0001"
+  },
+  "cwd": "/home/user/Library/Application Support/Claude/scratch-workspaces/session-1",
+  "host_session_id": "local_00000000-0000-4000-8000-000000000001",
+  "host_title": "Fix flaky test",
+  "id": "00000000000000000000000000000001",
+  "inbox_socket": "/tmp/cc-socks/4242.sock",
+  "pid": 4242,
+  "project_dir": "/work/project",
+  "schema_version": 1,
+  "session": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "source": "claude-code"
+  },
+  "timestamp_us": 1764400000000000,
+  "tool": {
+    "kind": "claude_code"
+  }
+}

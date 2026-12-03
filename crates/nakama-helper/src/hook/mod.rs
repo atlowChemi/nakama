@@ -12,6 +12,7 @@
 
 mod attention;
 mod desktop;
+mod folders;
 mod guards;
 mod lenient;
 mod mapping;

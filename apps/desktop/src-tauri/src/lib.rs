@@ -194,8 +194,13 @@ fn start_sessions(
     let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::start_remembering(
         std::sync::Arc::clone(&memory),
     ));
-    // Where Desktop sessions were placed, read once here (one small table).
-    let places = sessions::Places::remembering(worktrees, memory);
+    // Where sessions that joined another folder's repository were placed, read once here (one
+    // small table).
+    // Never placed by Claude's own folders, or by ignored ones (spec question Q83).
+    let places = sessions::Places::remembering(worktrees, memory).passing_over(
+        sessions::claude_folders_from_env(),
+        Some(std::sync::Arc::clone(&ignore)),
+    );
     let reader = sessions::SessionReader::open_with(database_path, std::sync::Arc::new(places))
         .with_ignore(ignore);
     let handle = app.handle().clone();

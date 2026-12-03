@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use nakama_schema::limits::TOOL_FOLDERS;
 use nakama_schema::{
     EventBody, EventKind, Plan, PlanChange, ReportingTool, SessionEvent, SessionKey, SubagentState,
     Timestamp,
@@ -110,9 +111,11 @@ pub struct SessionFacts {
     /// The working directory where the session started: Home's grouping key when no producer
     /// sent a project folder (older helpers, other agents). Never follows `cd`.
     pub start_cwd: StartFact<String>,
-    /// Every working directory the session's events reported, and those its current run reported,
-    /// in order: a Claude Desktop session whose project folder is in no repository is placed by
-    /// the first one of its current run that is (PRD 07 FR-5).
+    /// Every folder the session's events say it worked in, and those its current run worked in,
+    /// in order: each event's working directory, and the folders a `tool.started` names
+    /// ([`nakama_schema::ToolStarted::folders`]). A session whose project folder is in no
+    /// repository is placed by the first one of its current run that is (PRD 07 FR-5, spec
+    /// question Q83).
     pub cwds: Seen<String>,
     /// The session that started this one, as its producer reported it (`parent_session`).
     pub parent_session: Fact<SessionKey>,
@@ -215,6 +218,12 @@ impl SessionFacts {
         self.start_cwd
             .set_some(event.cwd.as_ref(), at, starts_session);
         self.cwds.add(event.cwd.as_ref(), at, starts_session);
+        if let EventBody::ToolStarted(body) = &event.body {
+            // A producer that sends more than the schema's cap gets the first ones read.
+            for folder in body.folders.iter().take(TOOL_FOLDERS) {
+                self.cwds.add(Some(folder), at, false);
+            }
+        }
         self.parent_session
             .set_some(event.parent_session.as_ref(), at);
         // A blank value from any producer reads as none, so it never hides a real one.

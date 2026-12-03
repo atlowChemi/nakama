@@ -12,7 +12,7 @@ use super::payload::ToolInput;
 pub fn summary(tool_name: &str, input: Option<ToolInput>) -> Option<String> {
     let input = input?;
     match tool_name {
-        "Bash" => input.command,
+        "Bash" => input.command.and_then(|command| command.first_line),
         "Read" | "Edit" | "MultiEdit" | "Write" => input.file_path,
         "NotebookEdit" => input.notebook_path,
         "LS" => input.path,

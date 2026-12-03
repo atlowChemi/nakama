@@ -987,6 +987,13 @@
             "null"
           ]
         },
+        "folders": {
+          "description": "The absolute folders the call works in, as its input names them (spec question Q83): the\nfolder of a file it reads or edits, the folder it searches, a folder a `cd` at the start of\na shell command moves to. In the order the input names them, each once, at most\n`TOOL_FOLDERS`. Never a file's contents, and nothing expanded or guessed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "input_digest": {
           "description": "A digest of the call's input exactly as the agent sent it (`INPUT_DIGEST_HEX` hex\ndigits). Never the input itself: it only tells whether two hooks describe the same call.",
           "type": [

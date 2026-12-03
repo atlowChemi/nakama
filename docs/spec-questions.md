@@ -1575,3 +1575,82 @@ as it is specified. Where a question touches v1, it is only through the four "do
   until CNV-6 adds the Unread chip.
 - **Affects:** CNV-2, CNV-6.
 - **Answer (2026-12-03):** Option 2, with an Ended chip after Idle. Built so in CNV-2.
+
+### Q83 · Placing a session by the folders its tool calls name
+
+- **Spec:** A session belongs to the folder it was started in. A Claude Desktop session started
+  outside any repository joins the first repository among the `cwd`s of its current run (PRD 07
+  FR-5); every other session stays on its project folder's card.
+- **Issue:** A Desktop session started from a chat with no folder starts in a per-session folder
+  and reaches repositories by absolute paths only: `cd /abs/repo && …` in Bash, and Read, Edit,
+  Write, Glob and Grep with absolute paths. The repository is not one of the session's folders, so
+  Desktop puts the shell back in the per-session folder after every command, and every hook's
+  `cwd` is that folder. Home never sees the session in the repository and shows it on a card of
+  its own. A terminal session started in a folder in no repository (the home folder, `~/notes`)
+  that works by absolute paths has the same problem, and so does a `claude -p` started from the
+  per-session folder.
+- **Options:**
+  1. Read the folders tool calls name, for Desktop sessions only, as today's rule.
+  2. Read them for every session whose project folder is in no repository, whatever started it.
+- **Proposal:** Option 2. The rule:
+  1. **Folders a call names.** The helper reads them from `PreToolUse`'s `tool_input` and sends
+     them in `tool.started`'s `folders`:
+     - Read, Edit, MultiEdit and Write: the folder holding `file_path`. NotebookEdit: the folder
+       holding `notebook_path`, that tool's name for it.
+     - Glob and Grep: `path` itself, the folder searched. A Grep `path` that names a file resolves
+       from the file up, to the same repository.
+     - Bash: the folder of each `cd <folder>` at the start of the command, or right after `&&`,
+       `;` or a newline. A `;` or newline inside quotes or a comment starts nothing, and the scan
+       stops at a here-document (`<<`). The folder must be one plain word or one quoted word,
+       followed only by the end of that command (`;`, `&&`, `||`, `|`, `)`, a newline, a comment,
+       or the end).
+     - Only absolute paths count, read as written. Nothing is expanded or run, so these name no
+       folder: a relative path, `~`, `$VAR`, a backquote, a backslash, a glob or brace character
+       (in a `cd`), and any path with a `..` component. Paths are cleaned lexically only
+       (repeated slashes, `.` components, a trailing `/`), and `/` itself names no folder.
+     - Other tools (MCP tools, WebFetch, LS, Task, …) name no folder.
+     - A call names each folder once and at most 8 (`limits::TOOL_FOLDERS`). The backend reads no
+       more than that. The helper sends nothing else from the input: no file contents and no
+       other lines of the command.
+  2. **Candidates of a run.** These are the hook `cwd`s and the folders calls name, from the
+     newest `session.started` on. Each folder is ordered by the first event of the run that
+     carried it, by event order (timestamp, then hook precedence), whatever order the events
+     arrive in. Folders first carried by the same event are ordered by name, not by where the
+     call names them (`cd /z && …; cd /a` ranks `/a` first): the order within one event is not
+     kept. A session keeps the 16 folders it worked in most recently, `cwd`s and call folders
+     together, as for `cwd`s today. A candidate is looked at as soon as it arrives, so the session
+     is placed before newer folders can push it out of the list. Only a candidate still waiting
+     behind stuck mounts while 16 newer folders arrive can be lost; the session then joins the
+     first repository among those kept. One limit is unchanged: when a run's `session.started`
+     arrives after other events of that run, a folder also seen in an earlier run is ordered by
+     its newest event.
+  3. **Placement.** A session whose project folder is in a repository is placed by it, never by
+     its calls. Any other session joins the first candidate of its current run that is in a
+     repository. That covers Claude Desktop, a terminal, a `claude -p` nested in another
+     session's shell, and other agents. Claude's own folders never place a session, whether the
+     candidate or the repository it is in lies in them: Claude Code's config folder (`~/.claude`,
+     and `CLAUDE_CONFIG_DIR` when the app sees it set) and Claude Desktop's support folder
+     (`~/Library/Application Support/Claude`). A session reads skills, memory and plugin files
+     there before it works in its repository, and plugin marketplaces are git clones there.
+     Neither do folders the ignore list matches (PRD 03 FR-18), as the list is when the session
+     is placed; they are passed over, not waited for. Today's rules all hold: it waits on its own card while an
+     older candidate has not been looked at, passes over unreadable folders and stuck mounts
+     after 10 seconds, and once on a repository's card stays there until a resume changes its
+     project folder. A placement made through another folder is saved, so a restart keeps it.
+     Resolution stays on the resolver threads, off the ingest path.
+- **Trade-off:** Covering every session follows the maintainer's "regardless of how Claude started
+  it". It places a terminal session started in `~` that works in `~/code/app`, and a `claude -p`
+  run from a Desktop per-session folder, which a Desktop-only rule would leave on a card of their
+  own. The cost: a session in a plain folder that touches a repository in passing (one Read of
+  another project's README, a `cd` to look around) moves to that repository's card for good,
+  until a resume moves its project folder. A session that never names a folder in a repository
+  stays on its own card, so a `~/notes` session that only reads and edits notes stays on `notes`.
+  Nested sessions are no longer an exception: they are placed by the same rule, so a saved
+  placement is kept when a session is later found nested. Sessions started in a repository are
+  unaffected.
+- **Affects:** PRD 04 FR-7 (the helper), the schema (`tool.started`), PRD 07 FR-5 (Home ›
+  Projects).
+- **Answer (2026-12-03):** Nakama should attribute such a session to the relevant repository,
+  regardless of how Claude started it. Built as proposed. The stored state's shape is unchanged:
+  the folders join the session's existing list of folders worked in. Events stored before this
+  change name none, so a rebuild gives the same states, and saved placements keep their format.
