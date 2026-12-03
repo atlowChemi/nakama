@@ -516,7 +516,7 @@ All answered.
 ## V2 direction
 
 Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on
-the design canvas. V2 is not v1 scope: none of these blocks a v1 task, and every proposal keeps v1
+the design canvas (Q60 to Q80). V2 is not v1 scope: none of these blocks a v1 task, and every proposal keeps v1
 as it is specified. Where a question touches v1, it is only through the four "do now" notes in PRDs
 06, 08, 13 and 14.
 
@@ -671,8 +671,14 @@ as it is specified. Where a question touches v1, it is only through the four "do
   2. Nakama sees it: each ticket has a live session or an open pull request, or had one in the last
      few days.
   3. Either.
+- **Also open:** the parent that defines a task ("the top-most active parent") is often a ticket
+  not assigned to the user, which v1's sync never fetches. v1 stores only the related ticket's id
+  (PRD 13 FR-13); whether and how V2 fetches such tickets, and how far up a chain, belongs to this
+  question.
 - **Proposal:** Option 3, with "recent" meaning the last 7 days, matching event retention. v1 only
-  stores the relation and the tickets' states (SYN-2, SYN-3), which any option needs.
+  stores the relation and the tickets' states (SYN-2, SYN-3), which any option needs. For parents,
+  V2 fetches the chain of parents of tickets the user works on, on demand and cached, since they
+  change rarely.
 - **Affects:** None in v1 beyond storing relations.
 
 ### Q71 · Owned Claude Code sessions and Nakama's own hooks
@@ -690,7 +696,9 @@ as it is specified. Where a question touches v1, it is only through the four "do
   3. Owned sessions do not load the user's settings.
 - **Proposal:** Options 1 and 2 together: one row keyed by the session id, as v1 already keys
   sessions, and hook events from owned sessions marked so the reducer prefers the stream. Option 3
-  would change the agent's behaviour, which V2 promises not to do.
+  would make an owned session behave differently from the same session started in a terminal
+  (without the user's memory files, permissions and other hooks), so starting in Nakama would
+  change what the agent does.
 - **Affects:** None in v1 (sessions stay keyed by source and session id).
 
 ### Q72 · Who owns a session after "Resume in terminal"
@@ -724,14 +732,14 @@ as it is specified. Where a question touches v1, it is only through the four "do
 ### Q74 · Slack authentication and token storage
 
 - **V2:** Slack messages need "a connected Slack integration".
-- **Issue:** How Nakama signs in to Slack, and where it keeps the credential, are not said.
+- **Issue:** If Nakama uses Slack's API (Q62 option 1), how it signs in and where it keeps the
+  credential are not said. With Q62's deep link (option 2) there is no credential at all.
 - **Options:**
-  1. No credential: the deep link of Q62 option 2.
-  2. A token the user creates in their own Slack app and pastes in Settings, kept in the Keychain
+  1. A token the user creates in their own Slack app and pastes in Settings, kept in the Keychain
      under the same rules as the Linear key (PRD 13 FR-7).
-  3. OAuth through an app Nakama registers, which needs a client secret that a local app cannot
+  2. OAuth through an app Nakama registers, which needs a client secret that a local app cannot
      keep private.
-- **Proposal:** Option 1 first; option 2 if the API is wanted, never option 3.
+- **Proposal:** Only if Q62 chooses the API: option 1, never option 2.
 - **Affects:** None in v1.
 
 ### Q75 · Cost and model for drafted messages and AI reviews
@@ -757,7 +765,7 @@ as it is specified. Where a question touches v1, it is only through the four "do
   Read-only is enforced by the session's permission mode and tool list, not only by the prompt.
 - **Affects:** None in v1.
 
-### Q77 · `gh` scopes for team review requests, and several accounts
+### Q77 · `gh` scopes, several accounts, and writing to GitHub
 
 - **V2:** Review requests to teams, and "several GitHub accounts … each through its own gh login".
 - **Issues:**
@@ -765,10 +773,14 @@ as it is specified. Where a question touches v1, it is only through the four "do
      a given `gh` login lacks.
   2. Which account serves which repository is not said, and `gh auth switch` changes the user's
      active account for every other tool.
+  3. V2 writes to GitHub (review requests, and findings posted as comments), while PRD 14 lists
+     "Editing tickets or PRs from Nakama" as out of scope and v1 only reads.
 - **Proposal:** Check scopes when the integration is connected and say which are missing, rather
   than failing on the first request. For accounts, read each login's token without switching
   (`gh auth token --user`), use the first that can read a repository's owner, remember it, and let
-  Settings change it. v1's sync (SYN-2) uses the active account, as now.
+  Settings change it. v1's sync (SYN-2) uses the active account, as now. v1 stays read-only; if V2
+  adopts the two writes, they are limited to those actions, each confirmed by the user, and PRD
+  14's out-of-scope line is narrowed then.
 - **Affects:** None in v1.
 
 ### Q78 · Where templates are stored
@@ -791,6 +803,27 @@ as it is specified. Where a question touches v1, it is only through the four "do
   answered. v1 carries only the four "do now" notes in PRDs 06, 08, 13 and 14, inside their
   existing tasks. A suggested V2 order: tasks and the calmer Home first (they build on v1's data),
   then Pull requests, then owned sessions, which change a principle and the architecture.
+- **Affects:** None in v1.
+
+### Q80 · Renaming `workstream_report`, and aggregator tools for tasks
+
+- **Spec:** PRD 12 ships `workstream_report`; Q11 proposes aggregator-only tools (`note_upsert`,
+  `phase_propose`, `session_link_propose`). **V2:** "`workstream_report` (later `task_report`)",
+  the aggregator proposes groupings, and the user merges, splits and renames tasks.
+- **Issues:**
+  1. Renaming the tool breaks agents whose instructions or memory files already name
+     `workstream_report`.
+  2. Grouping, merging, splitting and renaming tasks go beyond `session_link_propose`, and the
+     aggregator must never undo a user's correction.
+- **Options:**
+  1. Keep `workstream_report` as the only name, with task meaning.
+  2. Add `task_report` and keep accepting `workstream_report` as an alias for the same handler;
+     the `SessionStart` reminder names only the new one.
+  3. Rename outright.
+- **Proposal:** v1 ships `workstream_report` as specified, and AGG-2 keeps Q11's tools. For V2,
+  option 2, plus aggregator-only `task_group_propose`, `task_merge_propose`, `task_split_propose`
+  and `task_rename_propose`, all writing source Inferred under Q11's rules, and refused for any
+  task or link a user correction already decided.
 - **Affects:** None in v1.
 
 ## Answered

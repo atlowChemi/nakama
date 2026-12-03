@@ -130,7 +130,7 @@ Nakama lives in the menu bar and opens a window with five screens; the design ca
 ### Settings
 
 - **Theme:** Light, System or Dark. System is the default, follows the Mac's appearance live, and says which of the two it currently resolves to.
-- **Every other preference** this spec mentions lives here too: integrations and their health (see Onboarding), start at login, the permission hold time, the ignore list, the Linear API key, the aggregator's switch and limits, and data retention.
+- **Every other preference** this spec mentions lives here too: integrations (see Onboarding), start at login ([PRD 06](prd/06-app-shell.md) FR-3), the permission hold time, the ignore list, the Linear API key ([PRD 13](prd/13-git-github-linear-sync.md) FR-7), the aggregator's switch and limits, and data retention.
 
 ### Onboarding
 
@@ -502,7 +502,7 @@ Nakama depends on several behaviours that are real today but not all documented,
 
 ## V2 direction
 
-**Not v1 scope.** This section records where Nakama may go after v1, so v1 is built in a way that does not block it. Nothing above changes to match it: where it conflicts with the sections above or with a spec question's answer, the v1 text stands until the maintainer answers the questions under [V2 direction](spec-questions.md#v2-direction) (Q60 to Q79). Draft boards for it are on the design canvas's V2 direction page: Home V2, Pull requests, New session and Owned session, each in dark and light.
+**Not v1 scope.** This section records where Nakama may go after v1, so v1 is built in a way that does not block it. Nothing above changes to match it: where it conflicts with the sections above or with a spec question's answer, the v1 text stands until the maintainer answers the questions under [V2 direction](spec-questions.md#v2-direction) (Q60 to Q80). Draft boards for it are on the design canvas's V2 direction page: Home V2, Pull requests, New session and Owned session, each in dark and light.
 
 ### Why
 
@@ -525,10 +525,10 @@ A task is a unit of work the user is carrying, whether or not a ticket exists fo
 
 The cheapest and most reliable signal comes first; each step fills only what the earlier ones leave open.
 
-1. **Explicit:** a ticket id in the branch name, or the agent's own report (`workstream_report`, later `task_report`).
+1. **Explicit:** a ticket id in the branch name, or the agent's own report (`workstream_report`, later `task_report`; Q80).
 2. **Ticket relations** in Linear or GitHub (below).
 3. **Structural:** the same branch family, worktrees off the same branch, or stacked pull requests.
-4. **Semantic:** the aggregator compares session titles, prompts and touched files and proposes a grouping, marked Inferred.
+4. **Semantic:** the aggregator compares session titles, prompts and touched files and proposes a grouping, marked Inferred (Q80).
 5. **User corrections:** merge, split or rename a task in one gesture. Corrections are ground truth, and the aggregator never undoes them.
 
 ### Ticket relations
@@ -589,5 +589,5 @@ Each is an open question; until it is answered, the v1 text stands.
 - The architecture's rejected Node sidecar and separate LaunchAgent daemon, against the Agent SDK's runtime and the supervisor (Q61).
 - No network egress except GitHub and Linear (and Q13), against Slack messages (Q62).
 - Q41 (the Dock's Quit and logout cannot be intercepted), against asking on quit (Q63).
-- "Allowing is always for this one call" (Q18), against the Owned session board's "Allow for this session" (Q64).
+- "Allowing is always for this one call" (Replying to agents › Permission decisions, and Q18), against the Owned session board's "Allow for this session" (Q64).
 - Q22 (the next step comes from phases), against tasks without phases (Q65).

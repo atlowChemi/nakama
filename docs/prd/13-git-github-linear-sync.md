@@ -62,7 +62,10 @@ directly.
   by, related and duplicate, and the issues a pull request closes or references. Each relation keeps
   its type, its source and its sync time, like any synced fact (FR-10). The spec's
   [V2 direction](../spec.md#v2-direction) groups sessions into tasks from them (Q70). No extra
-  requests beyond what one sync of those items needs, and no new hosts.
+  requests beyond what one sync of those items needs, and no new hosts. So for now only the related
+  ticket's id is stored: a parent or a blocking ticket that is not assigned to the user is not
+  fetched, although V2 needs the top-most active parent. Whether and how to fetch it is part of
+  Q70.
 
 ## Acceptance criteria
 
