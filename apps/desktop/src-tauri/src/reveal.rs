@@ -7,7 +7,7 @@
 //! and Finder only selects it: nothing is opened or read. Showing it is [`Finder`]'s job, which the app sets to `AppKit`'s
 //! `NSWorkspace` ([`Finder::for_this_app`]) and tests replace.
 
-use std::path::{Component, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -117,17 +117,7 @@ fn transcript_of(session: Option<SessionSummary>) -> Result<PathBuf, RevealError
         .ok_or(RevealError::NoSession)?
         .transcript_path
         .ok_or(RevealError::NoTranscript)?;
-    let path = PathBuf::from(&reported);
-    let transcript = path.is_absolute()
-        && path
-            .extension()
-            .is_some_and(|extension| extension == "jsonl")
-        && !path
-            .components()
-            .any(|component| component == Component::ParentDir);
-    if !transcript {
-        return Err(RevealError::NoTranscript);
-    }
+    let path = crate::conversation::transcript_path(&reported).ok_or(RevealError::NoTranscript)?;
     if !path.is_file() {
         return Err(RevealError::Missing { path: reported });
     }

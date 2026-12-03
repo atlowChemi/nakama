@@ -16,6 +16,8 @@ use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
+use super::item::Unavailable;
+
 /// How many bytes of the file's start are kept, to notice it rewritten in place.
 const HEAD_BYTES: usize = 256;
 /// How many bytes are read at a time.
@@ -24,16 +26,6 @@ const CHUNK_BYTES: usize = 256 * 1024;
 pub const MAX_BYTES_PER_READ: usize = 8 * 1024 * 1024;
 /// The longest line handed out. Longer lines are skipped unread ([`Chunk::Oversized`]).
 pub const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
-
-/// Why a transcript cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Unavailable {
-    /// There is no file at the path.
-    Missing,
-    /// The file is there but cannot be read.
-    Unreadable,
-}
 
 /// What a [`Tail::read`] hands out, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

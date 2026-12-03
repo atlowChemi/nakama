@@ -15,119 +15,30 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
-use super::item::{ConversationMeta, Item, ParseStats, ResponseUsage};
+use super::item::{
+    Command, ConversationId, ConversationMeta, Event, EventBody, Item, TranscriptSource,
+    Unavailable,
+};
 use super::parse::{Parser, SentMessages, TranscriptKind};
 use super::subagent::subagent_transcript;
-use super::tail::{Chunk, Progress, Tail, Unavailable};
+use super::tail::{Chunk, Progress, Tail};
 
 /// How often an open transcript is checked for new lines: well inside PRD 08 AC-2's second.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// The most items one [`EventBody::Items`] carries; a long transcript loads in several.
 pub const ITEMS_PER_EVENT: usize = 500;
 
-/// The UI's name for one open conversation.
-pub type ConversationId = u64;
-
-/// Which transcript to read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum TranscriptSource {
-    /// A session's transcript, at its `transcript_path`.
-    Session {
-        /// The transcript's path.
-        path: PathBuf,
-    },
-    /// A sub-agent's own transcript, beside its session's.
-    Subagent {
-        /// The session's transcript path.
-        session_transcript: PathBuf,
-        /// The sub-agent's id ([`super::SubagentLaunch::agent_id`]).
-        agent_id: String,
-    },
-}
-
-impl TranscriptSource {
-    fn resolve(&self) -> Option<(PathBuf, TranscriptKind)> {
-        match self {
-            Self::Session { path } => Some((path.clone(), TranscriptKind::Session)),
-            Self::Subagent {
-                session_transcript,
-                agent_id,
-            } => subagent_transcript(session_transcript, agent_id)
-                .map(|path| (path, TranscriptKind::Subagent)),
-        }
+/// Where `source`'s transcript is, and which kind it is: `None` for a sub-agent id that cannot
+/// name a file.
+fn resolve(source: &TranscriptSource) -> Option<(PathBuf, TranscriptKind)> {
+    match source {
+        TranscriptSource::Session { path } => Some((path.clone(), TranscriptKind::Session)),
+        TranscriptSource::Subagent {
+            session_transcript,
+            agent_id,
+        } => subagent_transcript(session_transcript, agent_id)
+            .map(|path| (path, TranscriptKind::Subagent)),
     }
-}
-
-/// What the UI asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
-pub enum Command {
-    /// Start reading a transcript, replacing whatever `conversation` read before.
-    Open {
-        /// The UI's name for it, which every event about it carries.
-        conversation: ConversationId,
-        /// What to read.
-        source: TranscriptSource,
-    },
-    /// Stop reading it. No event about it follows.
-    Close {
-        /// The conversation to close.
-        conversation: ConversationId,
-    },
-}
-
-/// One change to an open conversation.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Event {
-    /// The conversation it is about.
-    pub conversation: ConversationId,
-    /// What changed.
-    #[serde(flatten)]
-    pub body: EventBody,
-}
-
-/// What changed in a conversation.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum EventBody {
-    /// Forget every item, the conversation's facts and every usage record: what follows is the
-    /// whole conversation again. Every open starts with one (so a reused [`ConversationId`] starts
-    /// clean), and one follows when the transcript is replaced or rewritten. A [`Self::Meta`]
-    /// always follows a reset, and usage is reported again, so USG-5 must drop what it counted
-    /// for the conversation before.
-    Reset,
-    /// Items added or changed.
-    Items {
-        /// New items, after every item before them.
-        appended: Vec<Item>,
-        /// Items sent before that changed, each whole, to replace by [`Item::id`].
-        updated: Vec<Item>,
-        /// Responses whose usage is new, each once.
-        usage: Vec<ResponseUsage>,
-        /// What was read so far.
-        stats: ParseStats,
-    },
-    /// The conversation's facts changed.
-    Meta {
-        /// The facts now.
-        meta: ConversationMeta,
-    },
-    /// Every line written so far has been read: the first read is complete. A long transcript is
-    /// read over several polls, each sending its items, before this. Sent again when the read
-    /// after each [`Self::Reset`] is complete.
-    Loaded {
-        /// What was read.
-        stats: ParseStats,
-    },
-    /// The transcript cannot be read (PRD 08 FR-8). Items already sent still hold; reading
-    /// resumes when the file is back.
-    Unavailable {
-        /// Why.
-        reason: Unavailable,
-    },
 }
 
 /// One open transcript, read on demand.
@@ -158,7 +69,7 @@ impl Conversation {
     /// Opens `source`. Nothing is read until [`Self::poll`].
     #[must_use]
     pub fn open(source: &TranscriptSource, sent: Option<Arc<dyn SentMessages>>) -> Self {
-        let (tail, kind) = match source.resolve() {
+        let (tail, kind) = match resolve(source) {
             Some((path, kind)) => (Some(Tail::new(path)), kind),
             None => (None, TranscriptKind::Subagent),
         };
