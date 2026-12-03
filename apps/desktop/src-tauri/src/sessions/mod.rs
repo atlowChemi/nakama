@@ -400,6 +400,68 @@ pub struct Places {
     ///
     /// Lock order: `joined` before `forgotten`, everywhere both are held.
     forgotten: Mutex<DeletedKeys>,
+    /// Folders a session is never placed by, though it worked in them ([`Self::passing_over`]).
+    passed_over: PassedOver,
+}
+
+/// Folders [`first_repository`] passes over (spec question Q83): Claude's own folders, which a
+/// session reads (skills, memory, plugins) before it works in its repository, and folders the
+/// ignore list matches.
+#[derive(Debug, Default)]
+struct PassedOver {
+    /// Claude's own folders ([`claude_folders`]).
+    claude: Vec<PathBuf>,
+    ignore: Option<Arc<Ignore>>,
+}
+
+impl PassedOver {
+    /// Whether `folders` (a candidate, or the repository it resolved into) include one passed
+    /// over. Reads nothing from the disk.
+    fn any<'a>(
+        &self,
+        matcher: Option<&Matcher>,
+        folders: impl IntoIterator<Item = &'a Path>,
+    ) -> bool {
+        folders.into_iter().any(|folder| {
+            self.claude.iter().any(|own| folder.starts_with(own))
+                || matcher.is_some_and(|matcher| {
+                    folder
+                        .to_str()
+                        .is_some_and(|folder| matcher.hides_folder(folder))
+                })
+        })
+    }
+}
+
+/// Claude's own folders under `home`: Claude Code's config folder (`~/.claude`, and
+/// `config_dir`, `CLAUDE_CONFIG_DIR`, when it is set), which holds plugin marketplaces cloned with
+/// git and is kept in git by some, and Claude Desktop's support folder
+/// (`~/Library/Application Support/Claude`), which holds its sessions' own folders.
+#[must_use]
+pub fn claude_folders(home: Option<&Path>, config_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = home
+        .map(|home| {
+            vec![
+                home.join(".claude"),
+                home.join("Library/Application Support/Claude"),
+            ]
+        })
+        .unwrap_or_default();
+    folders.extend(
+        config_dir
+            .filter(|dir| dir.is_absolute())
+            .map(Path::to_path_buf),
+    );
+    folders
+}
+
+/// [`claude_folders`] for this user: the home folder, and `CLAUDE_CONFIG_DIR` when it is set.
+#[must_use]
+pub fn claude_folders_from_env() -> Vec<PathBuf> {
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    claude_folders(std::env::home_dir().as_deref(), config_dir.as_deref())
 }
 
 /// The keys of the sessions retention deleted most recently, at most [`DeletedKeys::CAP`]: what
@@ -656,7 +718,16 @@ impl Places {
             saver: None,
             memory: None,
             forgotten: Mutex::default(),
+            passed_over: PassedOver::default(),
         }
+    }
+
+    /// Places that never place a session by a folder in `claude` ([`claude_folders`]), or by
+    /// one `ignore` lists, as it is when the session is placed.
+    #[must_use]
+    pub fn passing_over(mut self, claude: Vec<PathBuf>, ignore: Option<Arc<Ignore>>) -> Self {
+        self.passed_over = PassedOver { claude, ignore };
+        self
     }
 
     /// Places resolved through `worktrees`, with the placements saved in the folder database
@@ -713,6 +784,7 @@ impl Places {
             saver: Some(saver),
             memory,
             forgotten: Mutex::default(),
+            passed_over: PassedOver::default(),
         }
     }
 
@@ -824,7 +896,8 @@ impl Places {
 ///   is one not looked at within [`nakama_core::worktree::SLOW_AFTER`] of a resolver starting on
 ///   it (a stuck mount). A folder still queued behind stuck mounts has not been looked at, so it
 ///   is waited for, never passed over. The session is sent again whenever one of those folders
-///   resolves or is passed over. A session that never works in a repository stays on its project
+///   resolves or is passed over. Claude's own folders and ignored ones never place a session
+///   ([`Places::passing_over`]). A session that never works in a repository stays on its project
 ///   folder's card.
 /// - Once a session is on a repository's card it stays there ([`Places`]), whatever arrives or
 ///   resolves later, until a resume (a `session.started` newer than any event it had seen)
@@ -860,7 +933,7 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
     } else {
         // While an older folder has not been looked at, or when none is in a repository: the
         // project folder's own card, for now.
-        first_repository(state, folder, &places.worktrees)
+        first_repository(state, folder, places)
     };
     let Some((by, resolution)) = found else {
         return Some((folder.to_owned(), project.into()));
@@ -887,19 +960,34 @@ fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLo
 
 /// The first folder of the session's current run, other than its project folder, that is in a
 /// repository. `None` when none is, and also while a folder before it has not been looked at yet
-/// (it is queued): the answer never depends on which folder resolved first.
+/// (it is queued): the answer never depends on which folder resolved first. Folders [`Places`]
+/// passes over (Claude's own, and ignored ones) are skipped, whether by the folder or by the
+/// repository it is in, and never wait for the disk.
 fn first_repository(
     state: &SessionState,
     project_folder: &str,
-    worktrees: &Worktrees,
+    places: &Places,
 ) -> Option<(String, Resolution)> {
+    let matcher = places
+        .passed_over
+        .ignore
+        .as_ref()
+        .map(|ignore| ignore.matcher())
+        .filter(|matcher| !matcher.is_empty());
+    let passed_over = |folders: &[&Path]| {
+        places
+            .passed_over
+            .any(matcher.as_deref(), folders.iter().copied())
+    };
     for cwd in state.facts().cwds.in_run() {
-        if cwd == project_folder || cwd.trim().is_empty() {
+        if cwd == project_folder || cwd.trim().is_empty() || passed_over(&[Path::new(cwd)]) {
             continue;
         }
-        match worktrees.look(Path::new(cwd)) {
+        match places.worktrees.look(Path::new(cwd)) {
             Look::Pending => return None,
-            Look::Answer(resolution) if resolution.repository => {
+            Look::Answer(resolution)
+                if resolution.repository && !passed_over(&[&resolution.key, &resolution.path]) =>
+            {
                 return Some((cwd.clone(), resolution));
             }
             Look::Answer(_) | Look::Unreadable => {}

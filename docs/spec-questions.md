@@ -1553,14 +1553,25 @@ as it is specified. Where a question touches v1, it is only through the four "do
   2. **Candidates of a run.** These are the hook `cwd`s and the folders calls name, from the
      newest `session.started` on. Each folder is ordered by the first event of the run that
      carried it, by event order (timestamp, then hook precedence), whatever order the events
-     arrive in. Folders first carried by the same event are ordered by name. A session keeps the
-     16 folders it worked in most recently, as for `cwd`s today. One limit is unchanged: when a
-     run's `session.started` arrives after other events of that run, a folder also seen in an
-     earlier run is ordered by its newest event.
+     arrive in. Folders first carried by the same event are ordered by name, not by where the
+     call names them (`cd /z && …; cd /a` ranks `/a` first): the order within one event is not
+     kept. A session keeps the 16 folders it worked in most recently, `cwd`s and call folders
+     together, as for `cwd`s today. A candidate is looked at as soon as it arrives, so the session
+     is placed before newer folders can push it out of the list. Only a candidate still waiting
+     behind stuck mounts while 16 newer folders arrive can be lost; the session then joins the
+     first repository among those kept. One limit is unchanged: when a run's `session.started`
+     arrives after other events of that run, a folder also seen in an earlier run is ordered by
+     its newest event.
   3. **Placement.** A session whose project folder is in a repository is placed by it, never by
      its calls. Any other session joins the first candidate of its current run that is in a
      repository. That covers Claude Desktop, a terminal, a `claude -p` nested in another
-     session's shell, and other agents. Today's rules all hold: it waits on its own card while an
+     session's shell, and other agents. Claude's own folders never place a session, whether the
+     candidate or the repository it is in lies in them: Claude Code's config folder (`~/.claude`,
+     and `CLAUDE_CONFIG_DIR` when the app sees it set) and Claude Desktop's support folder
+     (`~/Library/Application Support/Claude`). A session reads skills, memory and plugin files
+     there before it works in its repository, and plugin marketplaces are git clones there.
+     Neither do folders the ignore list matches (PRD 03 FR-18), as the list is when the session
+     is placed; they are passed over, not waited for. Today's rules all hold: it waits on its own card while an
      older candidate has not been looked at, passes over unreadable folders and stuck mounts
      after 10 seconds, and once on a repository's card stays there until a resume changes its
      project folder. A placement made through another folder is saved, so a restart keeps it.

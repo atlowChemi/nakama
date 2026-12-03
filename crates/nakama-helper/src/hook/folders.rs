@@ -135,7 +135,13 @@ pub fn cd_targets(command: &str) -> Vec<String> {
                 None => break,
             },
             b'\\' => at += 1,
-            b'#' if at == 0 || matches!(bytes[at - 1], b' ' | b'\t') => {
+            // A comment starts a word: after a blank, a line break or an operator.
+            b'#' if at == 0
+                || matches!(
+                    bytes[at - 1],
+                    b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'(' | b')'
+                ) =>
+            {
                 match command[at..].find('\n') {
                     // The newline starts the next command.
                     Some(newline) => at += newline - 1,
@@ -323,6 +329,10 @@ mod tests {
             "ls # then; cd /repo",
             "cat <<EOF\ncd /repo\nEOF",
             "echo 'unclosed; cd /repo",
+            "ls\n# old; cd /repo",
+            "ls;# x; cd /repo",
+            "ls && # x; cd /repo",
+            "# x; cd /repo",
         ] {
             let input = serde_json::json!({ "command": command }).to_string();
             assert!(named("Bash", &input).is_empty(), "{command:?}");

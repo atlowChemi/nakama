@@ -75,7 +75,9 @@ workstreams and agent panels.
     only. Where each session was placed is saved (in `folders.db`), so a restart puts it on the
     same card. A session that never works in a repository (a terminal session in `~/notes` that
     only reads and edits notes) stays on its project folder's card; one that reads a file in a
-    repository, even in passing, joins that repository.
+    repository, even in passing, joins that repository. Claude's own folders (`~/.claude` or
+    `CLAUDE_CONFIG_DIR`, and Claude Desktop's support folder) and ignored folders never place a
+    session.
     A session started from another one shows "Started from …" when the two end up on different
     cards.
   - **Order.** Cards are ordered by name, then path, and status never moves them.

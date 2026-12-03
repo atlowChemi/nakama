@@ -1326,6 +1326,153 @@ fn relative_and_unexpanded_folders_place_nothing() {
 }
 
 #[test]
+fn claudes_own_folders_and_ignored_ones_never_place_a_session() {
+    // A fake home: a plugin marketplace cloned with git under `~/.claude`, a `~/.claude` kept in
+    // git, a git checkout under Desktop's support folder, a config folder elsewhere
+    // (`CLAUDE_CONFIG_DIR`) in git, and an ignored repository. The session reads a skill, its
+    // memory and a reference in each before it works in `app`: it joins `app`.
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let scratch = home.join("Library/Application Support/Claude/scratch-workspaces/s1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let marketplace = repository(&home, ".claude/plugins/marketplaces/tools");
+    let skills = marketplace.join("skills/review");
+    std::fs::create_dir_all(&skills).unwrap();
+    git_directory(&home.join(".claude"));
+    let memory = home.join(".claude/projects/p/memory");
+    std::fs::create_dir_all(&memory).unwrap();
+    let desktop = repository(&home, "Library/Application Support/Claude/checkout");
+    let config = repository(dir.path(), "config/claude");
+    let ignored = repository(dir.path(), "repos/ignored");
+    let app = repository(dir.path(), "repos/app");
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        calling("e2", 2_000, &scratch, &[&skills]),
+        calling("e3", 3_000, &scratch, &[&memory]),
+        calling("e4", 4_000, &scratch, &[&desktop]),
+        calling("e5", 5_000, &scratch, &[&config]),
+        calling("e6", 6_000, &scratch, &[&ignored]),
+        calling("e7", 7_000, &scratch, &[&app]),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let state = state.unwrap();
+    let (worktrees, _) = resolving();
+    resolve_all(
+        &worktrees,
+        &[
+            &scratch, &skills, &memory, &desktop, &config, &ignored, &app,
+        ],
+    );
+    let ignore = Arc::new(nakama_core::ignore::Ignore::in_memory(None));
+    ignore
+        .set(&nakama_core::ignore::IgnoreList {
+            folders: vec![ignored.display().to_string()],
+            launchers: Vec::new(),
+        })
+        .unwrap();
+    let passing = |ignore: Option<Arc<nakama_core::ignore::Ignore>>| {
+        Places::new(Arc::clone(&worktrees))
+            .passing_over(claude_folders(Some(&home), Some(&config)), ignore)
+    };
+    let project = SessionSummary::resolved(&state, &passing(Some(ignore)))
+        .project
+        .unwrap();
+    assert_eq!(project.path, app.display().to_string());
+
+    // Without the ignore list, the ignored repository is the first one left.
+    let project = SessionSummary::resolved(&state, &passing(None))
+        .project
+        .unwrap();
+    assert_eq!(project.path, ignored.display().to_string());
+    // Without the pass-over, the marketplace clone would have taken the session.
+    let project = SessionSummary::resolved(&state, &Places::new(Arc::clone(&worktrees)))
+        .project
+        .unwrap();
+    assert_eq!(project.path, marketplace.display().to_string());
+}
+
+#[test]
+fn claude_folders_are_the_config_folder_and_desktops_support_folder() {
+    let home = Path::new("/Users/someone");
+    assert_eq!(
+        claude_folders(Some(home), None),
+        [
+            PathBuf::from("/Users/someone/.claude"),
+            PathBuf::from("/Users/someone/Library/Application Support/Claude"),
+        ]
+    );
+    assert_eq!(
+        claude_folders(Some(home), Some(Path::new("/elsewhere/claude"))).last(),
+        Some(&PathBuf::from("/elsewhere/claude"))
+    );
+    // A relative `CLAUDE_CONFIG_DIR` is not a folder to compare with.
+    assert_eq!(
+        claude_folders(None, Some(Path::new("claude"))),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn the_first_repository_keeps_the_card_through_a_burst_of_folders() {
+    // The folders calls name share the session's most recent slots with its `cwd`s
+    // ([`nakama_core::reducer::Seen::CAP`]). The first repository is looked at as it arrives, so
+    // the session is on its card before a burst of reads across more folders than are kept,
+    // pushes it out of the list; the card holds, and after a restart the saved placement does.
+    let dir = TempDir::new().unwrap();
+    let database = dir.path().join("data/folders.db");
+    let memory = || Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let others: Vec<PathBuf> = (0..nakama_core::reducer::Seen::<String>::CAP + 4)
+        .map(|index| repository(dir.path(), &format!("repos/other-{index:02}")))
+        .collect();
+    let (worktrees, _) = resolving();
+    let mut all: Vec<&Path> = vec![&scratch, &app];
+    all.extend(others.iter().map(PathBuf::as_path));
+    resolve_all(&worktrees, &all);
+    let places = Places::remembering(Arc::clone(&worktrees), memory());
+    let mut state = Some(nakama_core::reducer::reduce(
+        None,
+        &worked_in("e1", 1_000, Some(&scratch), &scratch),
+    ));
+    let mut events = vec![calling("e2", 2_000, &scratch, &[&app])];
+    events.extend(others.iter().enumerate().map(|(index, other)| {
+        calling(
+            &format!("r{index}"),
+            3_000 + index as u64,
+            &scratch,
+            &[other],
+        )
+    }));
+    for event in &events {
+        state = Some(nakama_core::reducer::reduce(state, event));
+        let project = SessionSummary::resolved(state.as_ref().unwrap(), &places)
+            .project
+            .unwrap();
+        assert_eq!(project.path, app.display().to_string());
+    }
+    let state = state.unwrap();
+    assert!(
+        !state
+            .facts()
+            .cwds
+            .iter()
+            .any(|folder| *folder == app.display().to_string()),
+        "pushed out of the folders kept"
+    );
+    assert!(places.flush(RESOLVE_WAIT));
+    drop(places);
+    let restarted = Places::remembering(Arc::clone(&worktrees), memory());
+    let project = SessionSummary::resolved(&state, &restarted)
+        .project
+        .unwrap();
+    assert_eq!(project.path, app.display().to_string());
+}
+
+#[test]
 fn a_session_placed_by_its_tool_calls_stays_whatever_the_arrival_order() {
     // The session reads a file in `app`, then `cd`s into `other` and works in a plain folder:
     // in every arrival order it lands on the card of the first of them in a repository, as
