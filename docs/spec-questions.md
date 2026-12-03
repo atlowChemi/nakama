@@ -492,6 +492,32 @@ All answered.
   Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
+### Q81 · Who holds the permission hold time: the app or the helper
+
+- **Spec:** "The helper holds a `PermissionRequest` for a short window (default 20 seconds,
+  configurable)"; PRD 09 FR-1 puts the setting in Settings, and FR-4 has the card show the
+  remaining hold time. Q2: the helper's time limit for `PermissionRequest` is "the hold time plus
+  a margin".
+- **Issue:** Settings live in the app, but the helper is a separate process started by Claude
+  Code for each hook, and it must pick its time limit before it connects. Nothing says how the
+  helper learns the hold time the user set, or which side ends the hold.
+- **Options:**
+  1. The app holds it. The helper waits up to a fixed ceiling (the longest hold Settings offer,
+     plus Q2's margin), and says so in the request's `timeout_ms`. The app answers `undecided`
+     when the hold the user set ends, and shows the remaining time from its own setting. A
+     changed setting takes effect at once, with no file and nothing for the helper to read.
+  2. The helper holds it. The app writes the setting to a file next to the socket, the helper
+     reads it on every `PermissionRequest` and sends it as `timeout_ms`, and the card counts down
+     from that. One more file and format, read in the hook's time budget.
+  3. A fixed hold, not configurable: drop "configurable" from the spec.
+- **Proposal:** Option 1. If the app hangs, the session waits at most the ceiling; if the app
+  quits or crashes, the connection closes and the helper stops waiting at once.
+- **SCH-4 (2026-12-03):** the wire supports options 1 and 2 alike: a request carries the
+  producer's `timeout_ms`, the app drops it unanswered once that passes or the producer closes
+  the connection, and a permission decision can be `undecided`.
+- **Affects:** RPL-1, RPL-2 (the card's remaining time), the Settings task that adds the hold
+  time.
+
 ### Q50 · Are an ignored session's events stored?
 
 - **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from

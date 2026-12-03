@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "Decision": {
+      "description": "The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one\ncall (PRD 09 FR-3).",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Run the tool call.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Do not run the tool call.",
+          "type": "string"
+        },
+        {
+          "const": "undecided",
+          "description": "No decision from Nakama: the session asks in its own prompt, as if Nakama were not there.",
+          "type": "string"
+        }
+      ]
+    },
+    "PermissionDecision": {
+      "description": "Body of a `permission_decision` response.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/Decision",
+          "description": "What the user decided."
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "type": "object"
+    },
+    "RejectReason": {
+      "description": "Why the app rejected a request.",
+      "oneOf": [
+        {
+          "const": "invalid",
+          "description": "The line is not a valid batch: not matching the schema, or written with a schema version\nthe app does not accept. Its messages were not stored.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "The app does not answer this kind of request.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "The app cannot answer now, such as when its store has stopped.",
+          "type": "string"
+        }
+      ]
+    },
+    "Rejection": {
+      "description": "Body of a `rejected` response: why the app will not answer a request.",
+      "properties": {
+        "message": {
+          "description": "Why, in words, for the producer's log. Cut to `REJECTION_MESSAGE_CHARS`.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RejectReason",
+          "description": "Why, as a code the producer can act on."
+        }
+      },
+      "required": [
+        "reason",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ResponseBody": {
+      "description": "What a `Response` says, tagged by `kind`: the answer of the request's kind, or why the app did\nnot answer it.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PermissionDecision",
+          "description": "The answer to a `permission_decision` request.",
+          "properties": {
+            "kind": {
+              "const": "permission_decision",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Rejection",
+          "description": "The app read the request but will not answer it.",
+          "properties": {
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The app's one answer to a `Request`, written as one line on the request's connection.",
+  "properties": {
+    "body": {
+      "$ref": "#/$defs/ResponseBody",
+      "description": "The answer."
+    },
+    "id": {
+      "description": "The id of the request this answers: the request's own `id`.",
+      "type": "string"
+    },
+    "schema_version": {
+      "description": "Schema version of the response: the request's own (`schema_version`).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "body"
+  ],
+  "title": "Response",
+  "type": "object"
+}

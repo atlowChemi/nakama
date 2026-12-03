@@ -6,10 +6,12 @@
 //!
 //! - [`Batch`] is what a producer sends: one or more [`Message`]s, one batch per line
 //!   ([`framing`]).
+//! - A batch may carry a [`Request`]: the app then writes exactly one [`Response`] line back on
+//!   the same connection ([`request`], [`framing`]).
 //! - [`SessionEvent`] is the envelope every session event carries, with its [`EventBody`] nested
 //!   under `body` and tagged by `kind`.
 //! - [`batch_schema`] is the JSON Schema generated from these types, and [`validate_batch`] checks
-//!   raw bytes against it before deserializing.
+//!   raw bytes against it before deserializing; [`response_schema`] describes the response line.
 //! - [`limits`] holds the preview lengths and the line cap; nothing else is size-limited.
 //! - [`hooks`] says which Claude Code hooks Claude Code waits for, for the installer and the
 //!   helper alike.
@@ -19,6 +21,7 @@ mod event;
 pub mod framing;
 pub mod hooks;
 pub mod limits;
+pub mod request;
 mod schema;
 mod validate;
 
@@ -30,10 +33,14 @@ pub use event::{
     SessionStarted, SessionUpdated, Source, SubagentActivity, SubagentState, Timestamp,
     ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished, TurnStarted,
 };
-pub use schema::batch_schema;
+pub use request::{
+    Decision, PermissionDecision, PermissionDecisionRequest, RejectReason, Rejection, Request,
+    RequestBody, Response, ResponseBody,
+};
 /// Rewrites rustdoc links as plain code. For the code generators only; not part of the contract.
 #[doc(hidden)]
 pub use schema::plain_code;
+pub use schema::{batch_schema, response_schema};
 pub use validate::{MAX_DISPLAYED_VIOLATIONS, ValidationError, Violation, validate_batch};
 
 /// The schema version producers write into every [`SessionEvent`].

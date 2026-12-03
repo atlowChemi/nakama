@@ -49,8 +49,17 @@
 //!
 //! A valid batch goes to the store as one transaction ([`Store::append_all`]), and the connection
 //! reads its next line only once that batch is committed. One connection's batches are therefore
-//! stored in the order they were sent, and a request (spec question Q2, arriving with SCH-4) can
-//! answer with the outcome on the same connection.
+//! stored in the order they were sent.
+//!
+//! # Requests
+//!
+//! A batch that carries a [`Request`](nakama_schema::Request) (spec question Q2) is answered with
+//! exactly one response line on the same connection, once its batch is committed: the server's
+//! [`Responder`] gives the answer ([`IngestServer::with_responder`]; without one, every request is
+//! rejected as unsupported at once). While the responder works, the connection is watched, and
+//! the request is dropped unanswered when the producer closes it or the request's own timeout
+//! passes. A line that fails validation is answered with a `rejected` response when its request's
+//! id can be read. A batch without a request gets nothing back, as it always has.
 //!
 //! # The store thread
 //!
@@ -107,6 +116,7 @@
 mod connection;
 mod line;
 mod live;
+mod respond;
 mod socket;
 mod writer;
 
@@ -134,6 +144,7 @@ use crate::retention::{self, RetentionConfig};
 use crate::store::{self, Intake, NoIntake, Store, StoreError};
 
 pub use live::LiveIntake;
+pub use respond::{Responder, ResponseFuture, Unsupported};
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
 pub use writer::{MarkSeenError, SeenWriter};
 
@@ -224,6 +235,9 @@ pub struct IngestServer {
     line_progress_timeout: Duration,
     /// What the store asks about each event beyond the event ([`IngestServer::with_intake`]).
     intake: Box<dyn Intake + Send>,
+    /// Who answers requests ([`IngestServer::with_responder`]). Boxed, like `retention`, to keep
+    /// the server small to move.
+    responder: Box<respond::Shared>,
     /// When the last valid batch arrived ([`IngestServer::activity`]).
     activity: Activity,
     // Last: removes the socket file, then releases the lock, after everything above is closed.
@@ -263,6 +277,7 @@ impl IngestServer {
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
             line_progress_timeout: config.line_progress_timeout,
             intake: Box::new(NoIntake),
+            responder: Box::default(),
             activity: Activity::default(),
             socket,
         })
@@ -296,6 +311,14 @@ impl IngestServer {
     #[must_use]
     pub fn with_intake(mut self, intake: impl Intake + Send + 'static) -> Self {
         self.intake = Box::new(intake);
+        self
+    }
+
+    /// Has `responder` answer the requests producers send (spec question Q2). Without one, every
+    /// request is rejected as unsupported at once ([`Unsupported`]).
+    #[must_use]
+    pub fn with_responder(mut self, responder: impl Responder + 'static) -> Self {
+        self.responder = Box::new(respond::Shared(Arc::new(responder)));
         self
     }
 
@@ -374,6 +397,7 @@ impl IngestServer {
             max_connections,
             line_progress_timeout,
             intake,
+            responder,
             activity,
             mut socket,
         } = self;
@@ -388,13 +412,12 @@ impl IngestServer {
             liveness,
             answering,
         } = (*retention).start(store, intake, Box::new(on_change), &counters)?;
-        let mut connections = Connections {
-            tasks: JoinSet::new(),
-            next_id: 0,
-            writer: writer.handle(),
-            counters: Arc::clone(&counters),
-            progress: line_progress_timeout,
-        };
+        let mut connections = Connections::new(
+            writer.handle(),
+            &counters,
+            *responder,
+            line_progress_timeout,
+        );
         let permits = Arc::new(Semaphore::new(max_connections));
         tracing::info!(socket = %socket.path().display(), "ingest server listening");
 
@@ -637,10 +660,28 @@ struct Connections {
     next_id: u64,
     writer: writer::WriterHandle,
     counters: Arc<Counters>,
+    responder: Arc<dyn Responder>,
     progress: Duration,
 }
 
 impl Connections {
+    /// No connections yet; each one will store through `writer` and answer with `responder`.
+    fn new(
+        writer: writer::WriterHandle,
+        counters: &Arc<Counters>,
+        responder: respond::Shared,
+        progress: Duration,
+    ) -> Self {
+        Self {
+            tasks: JoinSet::new(),
+            next_id: 0,
+            writer,
+            counters: Arc::clone(counters),
+            responder: responder.0,
+            progress,
+        }
+    }
+
     /// Starts a task for `stream`, holding `permit` (its slot under the connection cap) until the
     /// connection closes.
     fn spawn(&mut self, stream: UnixStream, permit: Option<OwnedSemaphorePermit>) {
@@ -651,6 +692,7 @@ impl Connections {
             self.next_id,
             self.writer.clone(),
             Arc::clone(&self.counters),
+            Arc::clone(&self.responder),
             self.progress,
         );
         self.tasks.spawn(async move {
@@ -723,6 +765,11 @@ pub struct IngestStats {
     /// Connections closed because a partial line made no progress for
     /// [`IngestConfig::line_progress_timeout`].
     pub stalled: u64,
+    /// Response lines written, one per answered request.
+    pub responses: u64,
+    /// Requests left unanswered: the producer closed the connection or the request's timeout
+    /// passed before the answer, or the answer could not be written.
+    pub requests_dropped: u64,
 }
 
 /// Running totals, shared by the connection tasks and the store thread.
@@ -737,6 +784,8 @@ struct Counters {
     batches_lost: AtomicU64,
     on_change_panics: AtomicU64,
     stalled: AtomicU64,
+    responses: AtomicU64,
+    requests_dropped: AtomicU64,
     activity: Activity,
 }
 
@@ -820,6 +869,8 @@ impl Counters {
             batches_lost: get(&self.batches_lost),
             on_change_panics: get(&self.on_change_panics),
             stalled: get(&self.stalled),
+            responses: get(&self.responses),
+            requests_dropped: get(&self.requests_dropped),
         }
     }
 }

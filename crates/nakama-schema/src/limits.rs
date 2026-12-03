@@ -4,13 +4,15 @@
 //! not length, and the UI truncates for display. Fields the user may act on (a question and its
 //! options, plan steps, a custom title, tool summaries, a permission request) travel in full.
 //!
-//! Two things are sized here:
+//! Three things are sized here:
 //!
 //! - The two preview fields and a host app's session titles ([`HOST_TITLE_CHARS`]), which the
 //!   helper cuts with [`truncate_chars`] to keep events small. The full prompt and message are in
 //!   the transcript, which the conversation view reads in place.
 //! - [`MAX_LINE_BYTES`], a single generous cap on one framed line that protects the backend's
 //!   memory.
+//! - A rejected request's message ([`REJECTION_MESSAGE_CHARS`]), which the app writes back to the
+//!   producer and which can quote the rejected values.
 
 /// Length the helper cuts `turn.started`'s prompt preview to, in characters. The helper cuts
 /// this; the full text is in the transcript.
@@ -25,7 +27,11 @@ pub const LAST_MESSAGE_PREVIEW_CHARS: usize = 500;
 /// input, so the helper bounds them like the previews; a custom `session_title` travels in full.
 pub const HOST_TITLE_CHARS: usize = 200;
 
-/// Maximum size of one framed line (one batch), in bytes, newline excluded.
+/// Length the app cuts a rejected request's message to, in characters
+/// ([`crate::Rejection::message`]). The message can quote the rejected values, which may be long.
+pub const REJECTION_MESSAGE_CHARS: usize = 1000;
+
+/// Maximum size of one framed line (one batch or one response), in bytes, newline excluded.
 ///
 /// Memory protection only, far above any real batch. A longer line is rejected without being
 /// parsed, and the backend logs it loudly (ING-3); it is never dropped silently.
