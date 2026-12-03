@@ -906,15 +906,19 @@ mod tests {
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            let child = (0..300).find_map(|_| {
+            // The shell's child once it runs `sleep`: the shell sets the job's process group
+            // between its fork and `exec`, so a read before then could see neither.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let child = loop {
                 let child = nakama_proc::pids().into_iter().find(|&pid| {
                     nakama_proc::short_info(pid).is_some_and(|info| info.parent == shell.id())
+                        && nakama_proc::path(pid).as_deref() == Some("/bin/sleep")
                 });
-                if child.is_none() {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                if child.is_some() || std::time::Instant::now() >= deadline {
+                    break child;
                 }
-                child
-            });
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
             let info = child.and_then(nakama_proc::info);
             let judged = info.as_ref().map(started_at_prompt);
             // Only the processes this test started: the shell's group, and the job's.
