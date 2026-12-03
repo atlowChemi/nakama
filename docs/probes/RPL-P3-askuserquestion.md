@@ -81,19 +81,20 @@ usual.
 - **Q8:** quick replies by message apply only to questions asked at the end of a turn (Desktop's
   `wrap_up` options, or a question in Claude's text). For `AskUserQuestion` the card says to answer
   in the session (PRD 09 FR-15).
-- **A candidate route, for the user to decide:** answer the question through the
-  `PermissionRequest` hook that fires for it. The documented allow decision takes `updatedInput`,
-  which replaces the tool's input; an input that already holds `answers` (the shape `PostToolUse`
-  shows) may make the tool return that answer without asking. This is untested. It reverses RPL-1's
-  current rule that the helper never holds `AskUserQuestion`. Spec question
-  [Q84](../spec-questions.md#q84--answering-askuserquestion-through-the-permission-hook) puts it to
-  the user, and the kit has rows to test it, Q-6 to Q-9, not run yet.
+- **The chosen route:** answer the question through the `PermissionRequest` hook that fires for
+  it. The documented allow decision takes `updatedInput`, which replaces the tool's input; an input
+  that already holds `answers` (the shape `PostToolUse` shows) may make the tool return that answer
+  without asking. Spec question
+  [Q84](../spec-questions.md#q84--answering-askuserquestion-through-the-permission-hook) is
+  answered (2026-12-03): this is the way, still to be confirmed by probe RPL-P4 (rows Q-6 to Q-9 of
+  the [M3 steps](M3-probe-steps.md), not run yet). RPL-1 now holds `AskUserQuestion` too.
 
 ## Consequences
 
 - **RPL-5 and PRD 09 FR-14, FR-15:** quick replies send messages only for end-of-turn questions.
-  An `AskUserQuestion` card shows its options with "Answer in the session" and Open conversation,
-  unless Q84 is accepted and its probe rows pass.
+  An `AskUserQuestion` card's options answer through the permission hook. RPL-2 and RPL-5 are
+  blocked by RPL-P4; if it rejects the route, the card shows the options with "Answer in the
+  session" and Open conversation instead.
 - **RPL-4:** a message sent while a question is open shows **Sent** until it is delivered after the
   question closes. The composer can say so when the session is waiting on `AskUserQuestion`: "The
   session is waiting on a question. Your message arrives after it is answered."

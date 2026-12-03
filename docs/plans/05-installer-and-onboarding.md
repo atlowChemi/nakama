@@ -155,7 +155,7 @@ Milestone: [05 Installer and onboarding](https://github.com/atlowChemi/nakama/mi
 - **Blocked by:** none
 - **Build:** Add to the design canvas, in dark and light: first-launch onboarding (detected tools,
   Connect buttons, skip); Settings sections for Integrations (health, Connect and Disconnect), session
-  ignore list, retention, permission hold time, start at login, Linear key, backups.
+  ignore list, retention, start at login, Linear key, backups. (No permission hold time: Q82.)
 - **Touches:** The design canvas
 - **Tests:** None (design).
 - **Done when:** The maintainer approves the boards.

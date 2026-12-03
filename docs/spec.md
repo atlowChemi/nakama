@@ -130,7 +130,7 @@ Nakama lives in the menu bar and opens a window with five screens; the design ca
 ### Settings
 
 - **Theme:** Light, System or Dark. System is the default, follows the Mac's appearance live, and says which of the two it currently resolves to.
-- **Every other preference** this spec mentions lives here too: integrations (see Onboarding), start at login ([PRD 06](prd/06-app-shell.md) FR-3), the permission hold time, the ignore list, the Linear API key ([PRD 13](prd/13-git-github-linear-sync.md) FR-7), the aggregator's switch and limits, and data retention.
+- **Every other preference** this spec mentions lives here too: integrations (see Onboarding), start at login ([PRD 06](prd/06-app-shell.md) FR-3), the ignore list, the Linear API key ([PRD 13](prd/13-git-github-linear-sync.md) FR-7), the aggregator's switch and limits, and data retention.
 
 ### Onboarding
 
@@ -218,16 +218,17 @@ Claude Code picks up hook changes in running sessions, so sessions already open 
 
 Nakama replies to Claude Code sessions through two supported channels with different powers, and labels each honestly.
 
-| Channel              | Mechanism                                                                                                  | Can do                                                                                    | Cannot do                                                                          |
-| -------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Permission decisions | `PermissionRequest` hook: the helper holds the request and returns Nakama's decision                       | Allow or deny a tool call, as you                                                         | Wait indefinitely: after a short hold it hands back to the session's normal prompt |
-| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), the same channel cross-session messaging uses | Send free text; start a turn if the session is idle, or arrive between tool calls if busy | Approve anything, change configuration, or count as typed by you                   |
-| Quick replies        | A message whose text is the chosen option                                                                  | Answer Desktop's next-step questions and `AskUserQuestion` prompts                        | Press Desktop's own buttons                                                        |
+| Channel              | Mechanism                                                                                                  | Can do                                                                                    | Cannot do                                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Permission decisions | `PermissionRequest` hook: the helper holds the request and returns Nakama's decision                       | Allow or deny a tool call, as you; answer `AskUserQuestion` (Q84)                         | Wait past Claude Code's hook timeout (one day, set by Nakama)    |
+| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), the same channel cross-session messaging uses | Send free text; start a turn if the session is idle, or arrive between tool calls if busy | Approve anything, change configuration, or count as typed by you |
+| Quick replies        | A message whose text is the chosen option                                                                  | Answer Desktop's next-step questions and questions in Claude's text                       | Press Desktop's own buttons; answer `AskUserQuestion` (RPL-P3)   |
 
 ### Permission decisions
 
-- The helper holds a `PermissionRequest` for a short window (default 20 seconds, configurable) while Nakama shows the card, then returns allow, deny or no decision.
-- No decision, or Nakama not running, means the session shows its own prompt as if Nakama did not exist.
+- The helper holds a `PermissionRequest` while Nakama shows the card, until the user answers there or in the session's own prompt, which stays open the whole time (RPL-P1, Q82). Nakama sets no time limit of its own; its `PermissionRequest` hook entry sets Claude Code's hook timeout to one day. It returns allow, deny or no decision.
+- No decision, or Nakama not running, means the session goes on with its own prompt as if Nakama did not exist.
+- `AskUserQuestion` also fires `PermissionRequest`. Nakama answers it there, allowing with the picked option in `answers` (Q84, to be confirmed by probe RPL-P4); a message cannot answer it (RPL-P3).
 - Allowing is always for this one call. Nakama never writes permission rules.
 
 ### Messages
@@ -235,7 +236,7 @@ Nakama replies to Claude Code sessions through two supported channels with diffe
 - The helper captures the session's socket path from its environment on the first event. Nakama never derives the path itself.
 - Nakama posts one newline-delimited JSON line: `{"type":"user","message":{"role":"user","content":"…"}}`. This line format is known from Claude Code's own debug output and community use but is not yet in Anthropic's docs, so it lives in one small module, covered by a test run against each new Claude Code version.
 - Nakama posts as an ordinary peer. It never sends the session's `CLAUDE_CODE_MESSAGING_TOKEN`, which would make the message count as the session's own child process and skip the inbound holds that protect sessions running without permission prompts.
-- Sessions that bypass permission prompts hold peer messages for approval, and Desktop cannot show that dialog, so those messages expire. The composer says so for such sessions.
+- Sessions that bypass permission prompts hold peer messages for approval, and Desktop cannot show that dialog, so those messages expire (RPL-P2). A composer warning for such sessions is deferred (Q85). Nakama never declares a permission class to get past the hold.
 - The socket returns nothing. Delivery is confirmed by watching the transcript: a message moves from **Sent** to **Delivered** when it appears there, and Claude's response streams in after it.
 
 ### Not in v1

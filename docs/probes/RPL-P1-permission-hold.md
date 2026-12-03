@@ -98,22 +98,28 @@ or the mode. A hook's deny has `toolDenialKind: "permission-rule"` and the resul
 - **Empty stdout:** the same as `{}`, no decision. Nakama still prints `{}` (PRD 09 FR-2).
 - **Default hold time:** the hold no longer costs the user anything, so the question is not how
   short to make it. Spec question [Q82](../spec-questions.md#q82--who-holds-the-permission-hold-time-the-app-or-the-helper)
-  now proposes option 4: hold until the user answers in Nakama or in the session, up to a cap. That
-  is for the user to confirm.
+  is answered (2026-12-03): hold until the user answers in Nakama or in the session, with no time
+  limit of Nakama's own. The outer limit is Claude Code's hook timeout: 600 s by default for a
+  command hook, raised by the entry's `timeout` field, which Nakama's `PermissionRequest` entry sets
+  to one day. When it passes, Claude Code discards the hook's output (documented), so it makes no
+  decision and the session most likely goes on asking in its own prompt.
 
-Not tested: a hold that ends with `{}` after waiting (only `{}` at once was tried), and holds longer
-than 60 s.
+Not tested: a hold that ends with `{}` after waiting (only `{}` at once was tried; row P1-8 of
+probe RPL-P4 checks it), and holds longer than 60 s.
 
 ## Consequences
 
-- **RPL-1:** the helper holds until the app answers, the user answers in the session, or the cap
-  passes. It must treat `SIGTERM` as "answered in the session": exit at once without output. The
+- **RPL-1:** the helper holds until the app answers, the user answers in the session, the turn
+  ends, or the hook timeout passes. Its `PermissionRequest` entry sets `timeout` to one day, and
+  the app's ceiling on a request's wait (`MAX_REQUEST_WAIT_MS`, 10 minutes) is raised to match. It
+  must treat `SIGTERM` as "answered in the session": exit at once without output. The
   app learns it from the connection closing and resolves the card then (PRD 09 FR-5, AC-7), well
   before the next hook.
 - **RPL-2:** the card does not need to say the session is "now asking in its own window" after a
-  short hold: the session asks from the start. With option 4 it shows the decision until it is
-  answered in either place, or the cap passes.
-- **PRD 09 FR-1 and FR-2:** the default hold is set by Q82, not 20 seconds. FR-2's worry about empty
+  short hold: the session asks from the start. It shows the decision, with no countdown, until it
+  is answered in either place.
+- **PRD 09 FR-1, FR-2 and FR-4:** the hold is Q82's, not 20 seconds, and the card shows no
+  remaining time. FR-2's worry about empty
   output is settled: it does not fail closed, though `{}` stays the output.
 - **HKH-9 (Q54):** the 6-second reminder still fires during a hold, so a held prompt reads as still
   open, which is right: it is.

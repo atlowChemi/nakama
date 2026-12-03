@@ -99,8 +99,11 @@ in the receiving session turns the hold off; `"hold"` holds every peer message.
 
 ## Consequences
 
-- **RPL-4 (PRD 09 FR-10, FR-12):** before sending to a session whose last `permission_mode` is
-  `bypassPermissions`, the composer warns:
+- **RPL-4 (PRD 09 FR-10, FR-12):** spec question
+  [Q85](../spec-questions.md#q85--messages-to-sessions-that-skip-permission-prompts) is answered
+  (2026-12-03): the warning is deferred, not part of M3, since this is a niche case. Kept here for
+  when it is taken up: before sending to a session whose last `permission_mode` is
+  `bypassPermissions`, the composer would warn:
   - **Terminal:** "This session skips permission prompts, so it holds messages from other sessions
     until you approve them in its own window."
   - **Desktop:** "This session skips permission prompts. Claude Desktop holds messages from other
@@ -112,9 +115,8 @@ in the receiving session turns the hold off; `"hold"` holds every peer message.
     come.
 - **No faked attestation:** Nakama must never declare a permission class to get past the hold: no
   `from-mode`, no auth line, no token. It has no permission mode of its own, and declaring `bypass`
-  would deliver unreviewed text to a session that runs tools without asking. Spec question
-  [Q85](../spec-questions.md#q85--messages-to-sessions-that-skip-permission-prompts) puts the
-  warning and this rule to the user.
+  would deliver unreviewed text to a session that runs tools without asking. Q85 keeps this as a
+  standing rule, warning or not.
 - **HKH-3 and Q54:** a `permission_prompt` reminder can come with no `PermissionRequest`. The
   attention mapping must read the `message`: "A message from another session needs your approval"
   is a held message, not a tool permission, and must not open or keep a permission wait for a call.

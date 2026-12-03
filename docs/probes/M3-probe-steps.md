@@ -246,7 +246,8 @@ Start with the Desktop rows, so their wait overlaps the terminal rows.
 
 ## Follow-up rows (not run yet)
 
-Designed after the 2026-12-03 run, for spec questions
+These rows are probe RPL-P4 ([plan 09](../plans/09-replies.md#rpl-p4--probe-answering-askuserquestion-through-the-permission-hook)).
+They were designed after the 2026-12-03 run, for spec questions
 [Q84](../spec-questions.md#q84--answering-askuserquestion-through-the-permission-hook) (answering
 `AskUserQuestion` through the permission hook) and
 [Q82](../spec-questions.md#q82--who-holds-the-permission-hold-time-the-app-or-the-helper) (a hold

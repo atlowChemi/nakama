@@ -110,4 +110,5 @@ session's inbox socket without the token, as Nakama does.
 
 The first run (2026-12-03) is written up in [CNV-P1](CNV-P1-transcripts.md),
 [RPL-P1](RPL-P1-permission-hold.md), [RPL-P2](RPL-P2-bypass-messages.md) and
-[RPL-P3](RPL-P3-askuserquestion.md). The steps' follow-up rows (P1-8, Q-6 to Q-9) are not run yet.
+[RPL-P3](RPL-P3-askuserquestion.md). The steps' follow-up rows (P1-8, Q-6 to Q-9) are probe
+RPL-P4, not run yet.

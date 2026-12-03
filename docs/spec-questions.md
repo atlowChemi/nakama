@@ -493,56 +493,6 @@ All answered.
   Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
-### Q82 · Who holds the permission hold time: the app or the helper
-
-- **Spec:** "The helper holds a `PermissionRequest` for a short window (default 20 seconds,
-  configurable)"; PRD 09 FR-1 puts the setting in Settings, and FR-4 has the card show the
-  remaining hold time. Q2: the helper's time limit for `PermissionRequest` is "the hold time plus
-  a margin".
-- **Issue:** Settings live in the app, but the helper is a separate process started by Claude
-  Code for each hook, and it must pick its time limit before it connects. Nothing says how the
-  helper learns the hold time the user set, or which side ends the hold.
-- **Options:**
-  1. The app holds it. The helper waits up to a fixed ceiling (the longest hold Settings offer,
-     plus Q2's margin), and says so in the request's `timeout_ms`. The app answers `undecided`
-     when the hold the user set ends, and shows the remaining time from its own setting. A
-     changed setting takes effect at once, with no file and nothing for the helper to read.
-  2. The helper holds it. The app writes the setting to a file next to the socket, the helper
-     reads it on every `PermissionRequest` and sends it as `timeout_ms`, and the card counts down
-     from that. One more file and format, read in the hook's time budget.
-  3. A fixed hold, not configurable: drop "configurable" from the spec.
-  4. Hold until the user answers in Nakama or in the session, if Claude Code still shows its own
-     prompt while the hook waits (the permission hold probe, RPL-P1, finds out).
-- **RPL-P1 (2026-12-03):** Claude Code keeps its own prompt usable during the hold, in Desktop and
-  the terminal: the prompt shows at once, and the hook's answer closes it. When the user answers in
-  the session, Claude Code stops the hook with `SIGTERM` within about 2 s and the user's answer
-  stands. Holds of 5, 20 and 60 s all worked; longer ones and a hold that ends with `{}` after
-  waiting were not tried ([RPL-P1](probes/RPL-P1-permission-hold.md)).
-- **Proposal (after RPL-P1, for the user to confirm):** option 4, with option 1's mechanics. Hold
-  until the user answers in Nakama or in the session, up to a cap the app owns: 10 minutes, the
-  SCH-4 ceiling (`MAX_REQUEST_WAIT_MS`). The helper says so in `timeout_ms`; the app answers
-  `undecided` at the cap, and the session goes on asking in its own window. A hold costs the user
-  nothing, since the session asks at the same time, so no Settings value is needed in v1. The card
-  shows that the session is also asking, not a countdown. If the app hangs, the session waits at
-  most the cap; if the app quits or crashes, the connection closes and the helper stops waiting at
-  once. Before RPL-1 ships, check that `{}` after a long hold leaves the session's prompt open (row
-  P1-8 of the [M3 steps](probes/M3-probe-steps.md), not run yet).
-- **Whichever option wins** needs three things:
-  1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
-     never kills a helper that is still waiting.
-  2. The app clamps a producer's `timeout_ms` to that ceiling, so no producer holds a pending
-     decision longer.
-  3. The app answers `undecided` a margin before `timeout_ms` passes, so the helper gets an
-     answer rather than a timeout, and the app knows the decision is no longer on offer.
-- **SCH-4 (2026-12-03):** the wire supports every option: a request carries the producer's
-  `timeout_ms`, the app drops it unanswered once that passes or the producer closes the
-  connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
-  `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
-  settles.
-- **Affects:** RPL-1, RPL-2 (the card's remaining time), the installer's `PermissionRequest` hook
-  timeout (above the cap), the Settings task that adds the hold time (not needed under the
-  proposal), PRD 09 FR-1 and FR-4.
-
 ### Q50 · Are an ignored session's events stored?
 
 - **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from
@@ -563,67 +513,6 @@ All answered.
   is not frozen in its old status. Implemented in ING-7
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
-
-### Q84 · Answering `AskUserQuestion` through the permission hook
-
-- **Spec:** Quick replies "answer … `AskUserQuestion` prompts" by sending the option as a message.
-  RPL-1: the helper never holds `AskUserQuestion`'s `PermissionRequest`, "since allowing it from
-  Nakama would answer nothing" (Q8, HKH-P1b).
-- **Issue:** RPL-P3 showed a message cannot answer `AskUserQuestion` (Q8), so Nakama has no way to
-  answer it. But the question fires `PermissionRequest` with the full question in `tool_input`, and
-  the documented allow decision takes `updatedInput`, which replaces the tool's input. The answered
-  call's `PostToolUse` shows the shape an answer takes: `tool_input.answers` maps each question's
-  text to the chosen label (`{"Which color do you prefer?": "Blue"}`). An allow whose
-  `updatedInput` is the original input plus `answers` may make the tool return that answer without
-  asking. It is undocumented and untested.
-- **Options:**
-  1. Nakama does not answer `AskUserQuestion`. Its card shows the options, says to answer in the
-     session, and offers Open conversation (Q8's answer).
-  2. Hold the question's `PermissionRequest` like a permission (Q82), and answer a picked option
-     with allow and `updatedInput` = the original `tool_input` plus `answers`. The question stays
-     answerable in the session during the hold, as a permission prompt does.
-- **Proposal:** option 2 if the probe rows pass, option 1 until then. Rows Q-6 to Q-9 of the
-  [M3 steps](probes/M3-probe-steps.md) test it in both launchers (`m3 hold 3 question:Green --tool
-  AskUserQuestion`): the answer taken, an answer that is not an option, the user answering in the
-  session during the hold, and an input with the answers alone. Option 2 needs the first three to
-  behave in both launchers, and Desktop's question to close when the hook answers. Multi-select
-  answers need their own row.
-- **Affects:** RPL-1 (holds `AskUserQuestion` too), RPL-2 (the question's card gets working option
-  buttons), RPL-5, PRD 09 FR-14 and FR-15, Q8.
-
-### Q85 · Messages to sessions that skip permission prompts
-
-- **Spec:** "For sessions that bypass permission prompts, the composer warns that peer messages are
-  held for approval and may expire" (PRD 09 FR-12). Nakama posts as an ordinary peer without the
-  token (FR-9).
-- **Issue:** RPL-P2 showed why they are held. A session that bypasses prompts delivers a peer
-  message only when the sender declares the same permission class (`from-mode="bypass"`). Claude
-  Code's own sessions declare theirs; Nakama declares none, so every message it sends is held
-  (`no-mode-asserted`). A session in the default mode sending one is held too (`mode-mismatch`).
-  What happens next depends on the launcher
-  ([RPL-P2](probes/RPL-P2-bypass-messages.md)):
-  - **Terminal:** a dialog asks the user to deliver or deny it; a `Notification` ("A message from
-    another session needs your approval") and a transcript warning line say it is held. The dialog
-    closes after `dialogExpiry`, but the message stays held until someone decides.
-  - **Desktop:** no dialog and no signal at all; the message expires unseen after `dialogExpiry`
-    (5 minutes by default).
-    Nakama could get past the hold by declaring `bypass`, but it has no permission mode of its own,
-    and that would hand unreviewed text to a session that runs tools without asking.
-- **Options:**
-  1. Warn and send as a plain peer. Never declare a permission class.
-  2. Do not offer the composer for sessions that skip prompts.
-  3. Declare the target's class so the message gets through.
-- **Proposal:** option 1, and rule out option 3 for good: Nakama never declares a permission class,
-  never sends an auth line or the token, and never uses the peer path to ask for a permission
-  change. The composer warns before sending, by launcher:
-  - **Terminal:** "This session skips permission prompts, so it holds messages from other sessions
-    until you approve them in its own window." After sending, the message shows **Held for approval
-    in the session** when the reminder or the transcript warning arrives, and **Delivered** if it is
-    released.
-  - **Desktop:** "This session skips permission prompts. Claude Desktop holds messages from other
-    sessions and can't ask you about them, so this message will likely expire unseen. Type in the
-    session instead." After the timeout the message shows **Not delivered**, "held by the session".
-- **Affects:** RPL-4, PRD 09 FR-9, FR-10 and FR-12.
 
 ### Q86 · The held-message reminder
 
@@ -1767,6 +1656,147 @@ as it is specified. Where a question touches v1, it is only through the four "do
 - **Answer (2026-12-03):** the proposal's fallback. Quick replies by message apply to end-of-turn
   questions only (Desktop's next-step questions, a question in Claude's text). An
   `AskUserQuestion` card shows its options with "Answer in the session" and Open conversation.
-  Whether Nakama can answer it through the permission hook instead is
-  [Q84](#q84--answering-askuserquestion-through-the-permission-hook).
+  [Q84](#q84--answering-askuserquestion-through-the-permission-hook) (answered 2026-12-03) answers
+  it through the permission hook instead, once probe RPL-P4 confirms that works; until then the card
+  says to answer in the session.
 - **Affects:** RPL-5, PRD 09 FR-14 and FR-15.
+
+### Q82 · Who holds the permission hold time: the app or the helper
+
+- **Spec:** "The helper holds a `PermissionRequest` for a short window (default 20 seconds,
+  configurable)"; PRD 09 FR-1 puts the setting in Settings, and FR-4 has the card show the
+  remaining hold time. Q2: the helper's time limit for `PermissionRequest` is "the hold time plus
+  a margin".
+- **Issue:** Settings live in the app, but the helper is a separate process started by Claude
+  Code for each hook, and it must pick its time limit before it connects. Nothing says how the
+  helper learns the hold time the user set, or which side ends the hold.
+- **Options:**
+  1. The app holds it. The helper waits up to a fixed ceiling (the longest hold Settings offer,
+     plus Q2's margin), and says so in the request's `timeout_ms`. The app answers `undecided`
+     when the hold the user set ends, and shows the remaining time from its own setting. A
+     changed setting takes effect at once, with no file and nothing for the helper to read.
+  2. The helper holds it. The app writes the setting to a file next to the socket, the helper
+     reads it on every `PermissionRequest` and sends it as `timeout_ms`, and the card counts down
+     from that. One more file and format, read in the hook's time budget.
+  3. A fixed hold, not configurable: drop "configurable" from the spec.
+  4. Hold until the user answers in Nakama or in the session, if Claude Code still shows its own
+     prompt while the hook waits (the permission hold probe, RPL-P1, finds out).
+- **RPL-P1 (2026-12-03):** Claude Code keeps its own prompt usable during the hold, in Desktop and
+  the terminal: the prompt shows at once, and the hook's answer closes it. When the user answers in
+  the session, Claude Code stops the hook with `SIGTERM` within about 2 s and the user's answer
+  stands. Holds of 5, 20 and 60 s all worked; longer ones and a hold that ends with `{}` after
+  waiting were not tried ([RPL-P1](probes/RPL-P1-permission-hold.md)).
+- **Proposal (after RPL-P1, for the user to confirm):** option 4, with option 1's mechanics. Hold
+  until the user answers in Nakama or in the session, up to a cap the app owns: 10 minutes, the
+  SCH-4 ceiling (`MAX_REQUEST_WAIT_MS`). The helper says so in `timeout_ms`; the app answers
+  `undecided` at the cap, and the session goes on asking in its own window. A hold costs the user
+  nothing, since the session asks at the same time, so no Settings value is needed in v1. The card
+  shows that the session is also asking, not a countdown. If the app hangs, the session waits at
+  most the cap; if the app quits or crashes, the connection closes and the helper stops waiting at
+  once. Before RPL-1 ships, check that `{}` after a long hold leaves the session's prompt open (row
+  P1-8 of the [M3 steps](probes/M3-probe-steps.md), not run yet).
+- **Whichever option wins** needs three things:
+  1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
+     never kills a helper that is still waiting.
+  2. The app clamps a producer's `timeout_ms` to that ceiling, so no producer holds a pending
+     decision longer.
+  3. The app answers `undecided` a margin before `timeout_ms` passes, so the helper gets an
+     answer rather than a timeout, and the app knows the decision is no longer on offer.
+- **SCH-4 (2026-12-03):** the wire supports every option: a request carries the producer's
+  `timeout_ms`, the app drops it unanswered once that passes or the producer closes the
+  connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
+  `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
+  settles.
+- **Answer (2026-12-03):** option 4, with no time limit of Nakama's own. The helper holds the
+  `PermissionRequest` until the user answers, in Nakama or in the session's own prompt (where
+  Claude Code stops the hook with `SIGTERM`). The only other limits are the turn or session ending
+  (the helper also stops when its agent process goes away) and Claude Code's hook timeout. There is
+  no Settings value, and the card shows no countdown.
+  - **Hook timeout:** a command hook's default is 600 s ("Defaults: 600 for `command`", Claude
+    Code's hooks reference); the docs name no other default for `PermissionRequest`. An entry's
+    `timeout` field ("Seconds before canceling") raises it, and the docs give no maximum. Nakama's
+    `PermissionRequest` entry sets `timeout` to 86400 (one day). Today `timeout` on Nakama's
+    entries is the user's and stays untouched; RPL-1 makes it Nakama's on that entry only.
+  - **When the timeout passes:** Claude Code cancels the hook and discards its output, so it makes
+    no decision (documented). What `PermissionRequest` then does is not documented. RPL-P1 showed
+    the session's own prompt is open for the whole hold, and an answer with no decision leaves it
+    as it is, so the session most likely goes on asking in its own prompt. Not tested: row P1-8 of
+    the [M3 steps](probes/M3-probe-steps.md) checks the nearest case (`{}` after a 20 s hold).
+  - **The app's ceiling:** SCH-4 clamps `timeout_ms` to `MAX_REQUEST_WAIT_MS` (10 minutes). RPL-1
+    raises it for permission requests to the hook timeout, or the app would drop a held request
+    after 10 minutes while the helper still waits. The helper sends a `timeout_ms` a margin under
+    the hook timeout, and the three points under "Whichever option wins" still apply.
+- **Affects:** RPL-1 (the hold, the entry's `timeout`, the app's ceiling), RPL-2 (no countdown),
+  `nakama_schema::limits`, PRD 09 FR-1 and FR-4. The Settings task adds no hold time.
+
+### Q84 · Answering `AskUserQuestion` through the permission hook
+
+- **Spec:** Quick replies "answer … `AskUserQuestion` prompts" by sending the option as a message.
+  RPL-1: the helper never holds `AskUserQuestion`'s `PermissionRequest`, "since allowing it from
+  Nakama would answer nothing" (Q8, HKH-P1b).
+- **Issue:** RPL-P3 showed a message cannot answer `AskUserQuestion` (Q8), so Nakama has no way to
+  answer it. But the question fires `PermissionRequest` with the full question in `tool_input`, and
+  the documented allow decision takes `updatedInput`, which replaces the tool's input. The answered
+  call's `PostToolUse` shows the shape an answer takes: `tool_input.answers` maps each question's
+  text to the chosen label (`{"Which color do you prefer?": "Blue"}`). An allow whose
+  `updatedInput` is the original input plus `answers` may make the tool return that answer without
+  asking. It is undocumented and untested.
+- **Options:**
+  1. Nakama does not answer `AskUserQuestion`. Its card shows the options, says to answer in the
+     session, and offers Open conversation (Q8's answer).
+  2. Hold the question's `PermissionRequest` like a permission (Q82), and answer a picked option
+     with allow and `updatedInput` = the original `tool_input` plus `answers`. The question stays
+     answerable in the session during the hold, as a permission prompt does.
+- **Proposal:** option 2 if the probe rows pass, option 1 until then. Rows Q-6 to Q-9 of the
+  [M3 steps](probes/M3-probe-steps.md) test it in both launchers (`m3 hold 3 question:Green --tool
+  AskUserQuestion`): the answer taken, an answer that is not an option, the user answering in the
+  session during the hold, and an input with the answers alone. Option 2 needs the first three to
+  behave in both launchers, and Desktop's question to close when the hook answers. Multi-select
+  answers need their own row.
+- **Answer (2026-12-03):** option 2 is the chosen way, still to be confirmed by probe RPL-P4 (rows
+  Q-6 to Q-9 of the [M3 steps](probes/M3-probe-steps.md), in both launchers). RPL-1 holds
+  `AskUserQuestion`'s `PermissionRequest` like a permission, with Q82's hold, and answers a picked
+  option with allow and `updatedInput` = the original `tool_input` plus `answers`. RPL-2 and RPL-5
+  are blocked by RPL-P4. If RPL-P4 shows it does not work, the card falls back to option 1 and this
+  question reopens.
+- **Affects:** RPL-P4, RPL-1 (holds `AskUserQuestion` too), RPL-2 (the question's card gets working option
+  buttons), RPL-5, PRD 09 FR-14 and FR-15, Q8.
+
+### Q85 · Messages to sessions that skip permission prompts
+
+- **Spec:** "For sessions that bypass permission prompts, the composer warns that peer messages are
+  held for approval and may expire" (PRD 09 FR-12). Nakama posts as an ordinary peer without the
+  token (FR-9).
+- **Issue:** RPL-P2 showed why they are held. A session that bypasses prompts delivers a peer
+  message only when the sender declares the same permission class (`from-mode="bypass"`). Claude
+  Code's own sessions declare theirs; Nakama declares none, so every message it sends is held
+  (`no-mode-asserted`). A session in the default mode sending one is held too (`mode-mismatch`).
+  What happens next depends on the launcher
+  ([RPL-P2](probes/RPL-P2-bypass-messages.md)):
+  - **Terminal:** a dialog asks the user to deliver or deny it; a `Notification` ("A message from
+    another session needs your approval") and a transcript warning line say it is held. The dialog
+    closes after `dialogExpiry`, but the message stays held until someone decides.
+  - **Desktop:** no dialog and no signal at all; the message expires unseen after `dialogExpiry`
+    (5 minutes by default).
+    Nakama could get past the hold by declaring `bypass`, but it has no permission mode of its own,
+    and that would hand unreviewed text to a session that runs tools without asking.
+- **Options:**
+  1. Warn and send as a plain peer. Never declare a permission class.
+  2. Do not offer the composer for sessions that skip prompts.
+  3. Declare the target's class so the message gets through.
+- **Proposal:** option 1, and rule out option 3 for good: Nakama never declares a permission class,
+  never sends an auth line or the token, and never uses the peer path to ask for a permission
+  change. The composer warns before sending, by launcher:
+  - **Terminal:** "This session skips permission prompts, so it holds messages from other sessions
+    until you approve them in its own window." After sending, the message shows **Held for approval
+    in the session** when the reminder or the transcript warning arrives, and **Delivered** if it is
+    released.
+  - **Desktop:** "This session skips permission prompts. Claude Desktop holds messages from other
+    sessions and can't ask you about them, so this message will likely expire unseen. Type in the
+    session instead." After the timeout the message shows **Not delivered**, "held by the session".
+- **Answer (2026-12-03):** the warning is deferred, not part of M3: messages to sessions that skip
+  permission prompts are a niche case to leave for now. RPL-4 ships no bypass warning and no held
+  state. The rule stands as a constraint from now on, since it costs nothing: Nakama never declares
+  a permission class, never sends an auth line or the token, and never uses the peer path to ask
+  for a permission change.
+- **Affects:** RPL-4 (the rule; no warning in M3), PRD 09 FR-9 and FR-12.
