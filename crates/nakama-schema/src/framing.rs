@@ -21,7 +21,8 @@
 //! [`timeout_ms`](crate::Request::timeout_ms) it stops reading and closes the connection, and the
 //! app, seeing the connection close or the timeout pass, drops the request and writes nothing.
 //! The app cannot tell a closed connection from one whose writing side alone was shut down, so a
-//! producer keeps both sides open until it has its response.
+//! producer keeps both sides open until it has its response. The app waits at most
+//! [`MAX_REQUEST_WAIT_MS`](crate::limits::MAX_REQUEST_WAIT_MS), whatever the request asks.
 //!
 //! A batch without a request gets nothing back, so a producer that writes and closes at once
 //! (the hook helper for every other hook) works as before. An app from before requests stores a
@@ -30,7 +31,12 @@
 //!
 //! When a line that carries a request fails validation, the app still answers it, with a
 //! [`Rejected`](crate::ResponseBody::Rejected) response, as long as it can read the request's id
-//! ([`request_id`]). A line over the cap is not read at all, so it gets no answer.
+//! ([`request_header`]). A line over the cap is not read at all, so it gets no answer.
+//!
+//! While a request waits for its answer, the producer sends nothing more on the connection: the
+//! app watches it for the producer hanging up, and bytes that arrive before the answer are a
+//! protocol error. The app then answers `rejected` (`invalid`) and closes the connection,
+//! unread. After the response line, the producer may send further batches.
 
 use std::fmt;
 use std::io::{self, BufRead, Write};
@@ -80,29 +86,55 @@ pub fn decode_batch(line: &[u8]) -> Result<Batch, FrameError> {
     validate_batch(line).map_err(FrameError::Invalid)
 }
 
-/// The id of the request in a line that failed validation, so the app can still answer it with a
-/// [`Rejected`](crate::ResponseBody::Rejected) response: the string at `/request/id`, if the line
-/// is a JSON object with one. `None` for a line that is not JSON, or carries no request or no
-/// readable id.
+/// What the app can still read of the request in a line that failed validation, so it can answer
+/// it with a [`Rejected`](crate::ResponseBody::Rejected) response ([`request_header`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestHeader {
+    /// The request's id: the string at `/request/id`.
+    pub id: String,
+    /// The request's `schema_version`, when it is an integer.
+    pub schema_version: Option<u64>,
+}
+
+impl RequestHeader {
+    /// The version to answer in: the request's own when this app accepts it, else
+    /// [`crate::SCHEMA_VERSION`] (the request's version may be why it was rejected).
+    #[must_use]
+    pub fn response_version(&self) -> u32 {
+        self.schema_version
+            .and_then(|version| u32::try_from(version).ok())
+            .filter(|&version| crate::is_supported_schema_version(version))
+            .unwrap_or(crate::SCHEMA_VERSION)
+    }
+}
+
+/// The request in a line that failed validation, if the line is a JSON object whose `request`
+/// has a string `id`. `None` for a line that is not JSON, or carries no request or no readable
+/// id.
 ///
 /// Only for lines [`decode_batch`] rejected; a valid batch's request is in
 /// [`Batch::request`].
 #[must_use]
-pub fn request_id(line: &[u8]) -> Option<String> {
-    /// Only the request's id; everything else in the line is skipped.
+pub fn request_header(line: &[u8]) -> Option<RequestHeader> {
+    /// Only the request's id and version; everything else in the line is skipped.
     #[derive(Deserialize)]
     struct Line {
-        request: Option<RequestId>,
+        request: Option<Header>,
     }
     #[derive(Deserialize)]
-    struct RequestId {
+    struct Header {
         id: Option<Value>,
+        schema_version: Option<Value>,
     }
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    match serde_json::from_slice::<Line>(line).ok()?.request?.id? {
-        Value::String(id) => Some(id),
-        _ => None,
-    }
+    let header = serde_json::from_slice::<Line>(line).ok()?.request?;
+    let Some(Value::String(id)) = header.id else {
+        return None;
+    };
+    Some(RequestHeader {
+        id,
+        schema_version: header.schema_version.as_ref().and_then(Value::as_u64),
+    })
 }
 
 /// Encodes `response` as one framed line: compact JSON and a trailing `\n`.

@@ -510,13 +510,26 @@ All answered.
      reads it on every `PermissionRequest` and sends it as `timeout_ms`, and the card counts down
      from that. One more file and format, read in the hook's time budget.
   3. A fixed hold, not configurable: drop "configurable" from the spec.
+  4. Hold until the user answers in Nakama or in the session, if Claude Code still shows its own
+     prompt while the hook waits (the permission hold probe, RPL-P1, finds out).
 - **Proposal:** Option 1. If the app hangs, the session waits at most the ceiling; if the app
   quits or crashes, the connection closes and the helper stops waiting at once.
-- **SCH-4 (2026-12-03):** the wire supports options 1 and 2 alike: a request carries the
-  producer's `timeout_ms`, the app drops it unanswered once that passes or the producer closes
-  the connection, and a permission decision can be `undecided`.
-- **Affects:** RPL-1, RPL-2 (the card's remaining time), the Settings task that adds the hold
-  time.
+- **Open until RPL-P1:** the probe comes first; option 4 is in play if Claude Code keeps its own
+  prompt usable during the hold.
+- **Whichever option wins** needs three things:
+  1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
+     never kills a helper that is still waiting.
+  2. The app clamps a producer's `timeout_ms` to that ceiling, so no producer holds a pending
+     decision longer.
+  3. The app answers `undecided` a margin before `timeout_ms` passes, so the helper gets an
+     answer rather than a timeout, and the app knows the decision is no longer on offer.
+- **SCH-4 (2026-12-03):** the wire supports every option: a request carries the producer's
+  `timeout_ms`, the app drops it unanswered once that passes or the producer closes the
+  connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
+  `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
+  settles.
+- **Affects:** RPL-P1, RPL-1, RPL-2 (the card's remaining time), the installer's
+  `PermissionRequest` hook timeout, the Settings task that adds the hold time.
 
 ### Q50 · Are an ignored session's events stored?
 

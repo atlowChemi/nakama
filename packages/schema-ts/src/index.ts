@@ -270,8 +270,9 @@ export type QuestionOrigin =
 /**  Why the app rejected a request. */
 export type RejectReason = 
 /**
- *  The line is not a valid batch: not matching the schema, or written with a schema version
- *  the app does not accept. Its messages were not stored.
+ *  The line is not a valid batch (not matching the schema, or written with a schema version
+ *  the app does not accept), and its messages were not stored; or the producer sent more on
+ *  the connection before its answer, which the app then closes.
  */
 "invalid" | 
 /**  The app does not answer this kind of request. */
@@ -326,8 +327,9 @@ export type Request = {
 	id: string,
 	/**
 	 *  How long the producer waits for the response, in milliseconds, counted from when it has
-	 *  written the request. The app stops working on the request once this has passed, or once the
-	 *  producer closes the connection, and then writes nothing.
+	 *  written the request. The app stops working on the request once this has passed (or
+	 *  `MAX_REQUEST_WAIT_MS`, if sooner), or once the producer closes the
+	 *  connection, and then writes nothing.
 	 */
 	timeout_ms: number,
 	/**  What the producer asks for. */

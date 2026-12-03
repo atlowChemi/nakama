@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use nakama_schema::framing::{FrameError, decode_batch, encode_response, request_id};
+use nakama_schema::framing::{
+    FrameError, RequestHeader, decode_batch, encode_response, request_header,
+};
 use nakama_schema::limits::MAX_LINE_BYTES;
 use nakama_schema::{
-    Batch, Message, RejectReason, Request, Response, ResponseBody, SCHEMA_VERSION, SessionEvent,
-    ValidationError,
+    Batch, Message, RejectReason, Request, Response, ResponseBody, SessionEvent, ValidationError,
 };
 use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -41,6 +42,17 @@ struct Peer {
     pid: Option<i32>,
 }
 
+/// How long a connection waits for its producer, and for a request's answer.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Timeouts {
+    /// How long a started line may go without new bytes, and how long writing a response may
+    /// take ([`super::IngestConfig::line_progress_timeout`]).
+    pub(super) progress: Duration,
+    /// The longest a request waits for its answer, whatever its own timeout says
+    /// ([`super::IngestConfig::max_request_wait`]).
+    pub(super) max_request_wait: Duration,
+}
+
 /// Reads batches from `stream` until the producer closes it, and stores each valid one before
 /// reading the next line.
 ///
@@ -49,16 +61,17 @@ struct Peer {
 /// [`BufReader::get_mut`]. A line that fails validation but carries a request's id is answered
 /// with a `rejected` response. Nothing is written for any other line.
 ///
-/// A line that starts and then makes no progress for `progress` closes the connection
-/// ([`Line::Stalled`]). Writing a response must finish within `progress` too.
+/// A line that starts and then makes no progress for `timeouts.progress` closes the connection
+/// ([`Line::Stalled`]). Writing a response must finish within it too.
 pub(super) async fn handle(
     stream: UnixStream,
     connection: u64,
     writer: WriterHandle,
     counters: Arc<Counters>,
     responder: Arc<dyn Responder>,
-    progress: Duration,
+    timeouts: Timeouts,
 ) {
+    let progress = timeouts.progress;
     let peer = Peer {
         connection,
         pid: stream.peer_cred().ok().and_then(|cred| cred.pid()),
@@ -121,14 +134,27 @@ pub(super) async fn handle(
                             &counters,
                             &*responder,
                             peer,
-                            progress,
+                            timeouts,
                         )
                         .await
                     }
-                    Err(error) => {
+                    Err((error, header)) => {
                         Counters::bump(&counters.rejected_invalid);
                         log_invalid(&error, size, peer);
-                        reject_invalid(&mut reader, &line, &error, &counters, peer, progress).await
+                        match header {
+                            Some(header) => {
+                                reject_invalid(
+                                    &mut reader,
+                                    header,
+                                    &error,
+                                    &counters,
+                                    peer,
+                                    progress,
+                                )
+                                .await
+                            }
+                            None => true,
+                        }
                     }
                 };
                 if !keep_reading {
@@ -142,15 +168,22 @@ pub(super) async fn handle(
     }
 }
 
-/// Validates and deserializes one line, returning the buffer for reuse. `None` when the runtime
-/// is shutting down.
-async fn decode(line: Vec<u8>) -> Option<(Vec<u8>, Result<Batch, FrameError>)> {
+/// A decoded line: a batch, or why it was rejected with what can still be read of its request.
+type Decoded = Result<Batch, (FrameError, Option<RequestHeader>)>;
+
+/// Validates and deserializes one line, returning the buffer for reuse; for a rejected line, also
+/// reads its request's header ([`request_header`]). Large lines are handled on Tokio's blocking
+/// pool. `None` when the runtime is shutting down.
+async fn decode(line: Vec<u8>) -> Option<(Vec<u8>, Decoded)> {
+    fn decode_now(line: &[u8]) -> Decoded {
+        decode_batch(line).map_err(|error| (error, request_header(line)))
+    }
     if line.len() <= INLINE_DECODE_BYTES {
-        let decoded = decode_batch(&line);
+        let decoded = decode_now(&line);
         return Some((line, decoded));
     }
     match tokio::task::spawn_blocking(move || {
-        let decoded = decode_batch(&line);
+        let decoded = decode_now(&line);
         (line, decoded)
     })
     .await
@@ -175,7 +208,7 @@ async fn on_batch(
     counters: &Counters,
     responder: &dyn Responder,
     peer: Peer,
-    progress: Duration,
+    timeouts: Timeouts,
 ) -> bool {
     let request = batch.request.take();
     // The responder gets the messages too; copied only for a request.
@@ -196,7 +229,7 @@ async fn on_batch(
     };
     if stored.is_ok() {
         return answer(
-            reader, request, messages, responder, counters, peer, progress,
+            reader, request, messages, responder, counters, peer, timeouts,
         )
         .await;
     }
@@ -209,29 +242,26 @@ async fn on_batch(
         &Response::to(&request, body),
         counters,
         peer,
-        progress,
+        timeouts.progress,
     )
     .await;
     written && stored != Err(SubmitError::Closed)
 }
 
-/// Answers an invalid line with a `rejected` response, if it carries a request whose id can be
-/// read ([`request_id`]). Returns whether to keep reading from the connection.
+/// Answers an invalid line that carries a request with a `rejected` response, in the request's
+/// own version when the app accepts it ([`RequestHeader::response_version`]). Returns whether to
+/// keep reading from the connection.
 async fn reject_invalid(
     reader: &mut BufReader<UnixStream>,
-    line: &[u8],
+    header: RequestHeader,
     error: &FrameError,
     counters: &Counters,
     peer: Peer,
     progress: Duration,
 ) -> bool {
-    let Some(id) = request_id(line) else {
-        return true;
-    };
-    // The request's own version may be the reason it was rejected, so answer in the app's.
     let response = Response {
-        schema_version: SCHEMA_VERSION,
-        id,
+        schema_version: header.response_version(),
+        id: header.id,
         body: respond::rejected(RejectReason::Invalid, &error.to_string()),
     };
     reply(reader.get_mut(), &response, counters, peer, progress).await
@@ -262,17 +292,22 @@ enum Waited {
     TimedOut,
     /// The producer closed the connection first.
     HungUp,
+    /// The producer sent more on the connection before the answer: a protocol error.
+    Pipelined,
 }
 
 /// Answers `request` on the connection: asks `responder`, then writes its answer as one line.
 ///
-/// While the responder works, the connection is watched: when the producer closes it, or the
-/// request's [`timeout_ms`](Request::timeout_ms) passes, the responder's future is dropped and
-/// nothing is written. Bytes the producer sends meanwhile stay buffered and are read once the
-/// request is done.
+/// While the responder works, the connection is watched. When the producer closes it, or the
+/// request's [`timeout_ms`](Request::timeout_ms) passes (clamped to
+/// `timeouts.max_request_wait`), the responder's future is dropped and nothing is written. Bytes
+/// that arrive before the answer are a protocol error (a producer waits for its answer before it
+/// sends more): the request is answered `rejected` and the connection closed, its later lines
+/// unread. This keeps the hang-up watch on, since bytes left in the buffer would hide a close
+/// behind them.
 ///
-/// Returns whether to keep reading from the connection: `false` once the producer has hung up or
-/// the response could not be written.
+/// Returns whether to keep reading from the connection: `false` once the producer has hung up,
+/// broke the protocol, or the response could not be written.
 async fn answer(
     reader: &mut BufReader<UnixStream>,
     request: Request,
@@ -280,30 +315,28 @@ async fn answer(
     responder: &dyn Responder,
     counters: &Counters,
     peer: Peer,
-    progress: Duration,
+    timeouts: Timeouts,
 ) -> bool {
-    let wait = Duration::from_millis(u64::from(request.timeout_ms));
+    let wait = Duration::from_millis(u64::from(request.timeout_ms)).min(timeouts.max_request_wait);
     let kind = request.body.kind();
     let waited = {
         let responding = responder.respond(request.clone(), messages);
         wait_for(responding, tokio::time::sleep(wait), reader).await
     };
-    match waited {
-        Waited::Answered(body) => {
-            let response = Response::to(&request, body);
-            reply(reader.get_mut(), &response, counters, peer, progress).await
-        }
+    let body = match waited {
+        Waited::Answered(body) => body,
         Waited::TimedOut => {
             Counters::bump(&counters.requests_dropped);
             tracing::debug!(
                 kind,
                 request_id = %request.id,
                 timeout_ms = request.timeout_ms,
+                waited_ms = wait.as_millis(),
                 connection = peer.connection,
                 peer_pid = peer.pid,
                 "a request's timeout passed before its answer: dropped it unanswered"
             );
-            true
+            return true;
         }
         Waited::HungUp => {
             Counters::bump(&counters.requests_dropped);
@@ -314,12 +347,47 @@ async fn answer(
                 peer_pid = peer.pid,
                 "a producer closed its connection before its request's answer: dropped it"
             );
-            false
+            return false;
         }
-    }
+        Waited::Pipelined => {
+            // Counted by `reply`: a response when the rejection is written, else a drop.
+            tracing::warn!(
+                reason = "pipelined",
+                kind,
+                request_id = %request.id,
+                connection = peer.connection,
+                peer_pid = peer.pid,
+                "a producer sent more before its request's answer: rejected the request and \
+                 closed the connection; what it sent after the request is lost"
+            );
+            let body = respond::rejected(
+                RejectReason::Invalid,
+                "the producer sent more on the connection before the request's answer",
+            );
+            reply(
+                reader.get_mut(),
+                &Response::to(&request, body),
+                counters,
+                peer,
+                timeouts.progress,
+            )
+            .await;
+            return false;
+        }
+    };
+    let response = Response::to(&request, body);
+    reply(
+        reader.get_mut(),
+        &response,
+        counters,
+        peer,
+        timeouts.progress,
+    )
+    .await
 }
 
-/// Waits for `responding`, until `timeout` completes or the producer closes `reader`'s stream.
+/// Waits for `responding`, until `timeout` completes, or the producer closes `reader`'s stream or
+/// sends more on it.
 async fn wait_for<R>(
     responding: impl Future<Output = ResponseBody>,
     timeout: impl Future<Output = ()>,
@@ -330,7 +398,6 @@ where
 {
     let mut responding = pin!(responding);
     let mut timeout = pin!(timeout);
-    let mut watching = true;
     poll_fn(|cx| {
         if let Poll::Ready(body) = responding.as_mut().poll(cx) {
             return Poll::Ready(Waited::Answered(body));
@@ -338,16 +405,11 @@ where
         if timeout.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Waited::TimedOut);
         }
-        if watching {
-            match Pin::new(&mut *reader).poll_fill_buf(cx) {
-                Poll::Ready(Ok([]) | Err(_)) => return Poll::Ready(Waited::HungUp),
-                // The producer sent more: it stays buffered for after the answer. A closed
-                // connection then shows when writing the answer, or when reading on.
-                Poll::Ready(Ok(_)) => watching = false,
-                Poll::Pending => {}
-            }
+        match Pin::new(&mut *reader).poll_fill_buf(cx) {
+            Poll::Ready(Ok([]) | Err(_)) => Poll::Ready(Waited::HungUp),
+            Poll::Ready(Ok(_)) => Poll::Ready(Waited::Pipelined),
+            Poll::Pending => Poll::Pending,
         }
-        Poll::Pending
     })
     .await
 }

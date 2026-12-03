@@ -57,6 +57,12 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   a question, not a permission (HKH-3). The helper prints `{}` at once and never holds it, since
   allowing it from Nakama would answer nothing.
 - **Touches:** `crates/nakama-helper/src/hook/permission*`, `crates/nakama-core/src/replies/**`
+- **Note (SCH-4):** the ingest server's responder does not learn whether its answer reached the
+  helper: a helper that gives up just as the answer is written loses it, while the app may show
+  the decision as made. RPL-1 needs either a delivered or not-delivered result from the ingest
+  server, or an app-side deadline of the request's `timeout_ms` minus a margin, after which the
+  app answers `undecided` and stops offering the decision. How long the hold is, and where it is
+  set, is spec question Q82.
 - **Tests:** PRD 09 AC-1 with a fake backend; no permission rule written anywhere.
 - **Done when:** A real default-mode session can be allowed and denied from a test client.
 

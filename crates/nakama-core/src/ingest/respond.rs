@@ -14,6 +14,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use nakama_schema::{Message, RejectReason, Rejection, Request, ResponseBody};
 
@@ -72,18 +73,31 @@ pub(super) fn rejected(reason: RejectReason, message: &str) -> ResponseBody {
     })
 }
 
-/// The server's responder, shared by its connections.
+/// How the server answers requests: its responder, shared by its connections, and the longest a
+/// request may wait for it.
 #[derive(Clone)]
-pub(super) struct Shared(pub(super) Arc<dyn Responder>);
+pub(super) struct Requests {
+    /// Who answers.
+    pub(super) responder: Arc<dyn Responder>,
+    /// [`super::IngestConfig::max_request_wait`].
+    pub(super) max_wait: Duration,
+}
 
-impl Default for Shared {
-    fn default() -> Self {
-        Self(Arc::new(Unsupported))
+impl Requests {
+    /// No responder yet ([`Unsupported`]); requests wait at most `max_wait`.
+    pub(super) fn new(max_wait: Duration) -> Self {
+        Self {
+            responder: Arc::new(Unsupported),
+            max_wait,
+        }
     }
 }
 
-impl fmt::Debug for Shared {
+impl fmt::Debug for Requests {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Responder")
+        formatter
+            .debug_struct("Requests")
+            .field("max_wait", &self.max_wait)
+            .finish_non_exhaustive()
     }
 }

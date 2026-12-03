@@ -584,7 +584,7 @@
           "type": "integer"
         },
         "timeout_ms": {
-          "description": "How long the producer waits for the response, in milliseconds, counted from when it has\nwritten the request. The app stops working on the request once this has passed, or once the\nproducer closes the connection, and then writes nothing.",
+          "description": "How long the producer waits for the response, in milliseconds, counted from when it has\nwritten the request. The app stops working on the request once this has passed (or\n`MAX_REQUEST_WAIT_MS`, if sooner), or once the producer closes the\nconnection, and then writes nothing.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

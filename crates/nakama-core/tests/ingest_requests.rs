@@ -11,7 +11,6 @@ mod common;
 use std::io::{BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -94,30 +93,71 @@ fn allowing(seen: Asked) -> impl Fn(Request, Vec<Message>) -> ResponseFuture + S
     }
 }
 
-/// Set when the future it is in is dropped.
-struct DroppedFlag(Arc<AtomicBool>);
+/// How long a test gives the server to notice something that should happen at once (a hang-up,
+/// a timeout of a few milliseconds), well under every request's own timeout in these tests.
+const PROMPTLY: Duration = Duration::from_secs(5);
 
-impl Drop for DroppedFlag {
+/// A request timeout far beyond [`PATIENCE`], so a test that sees a request dropped knows the
+/// server noticed something else first.
+const LONG: Duration = Duration::from_secs(300);
+
+/// Tells its channel when the future it is in is dropped.
+struct DropSignal(mpsc::Sender<()>);
+
+impl Drop for DropSignal {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        let _ = self.0.send(());
     }
 }
 
-/// A responder that never answers: it tells `asked` it was asked, and sets `dropped` when its
-/// future is dropped.
-fn never_answering(
-    asked: mpsc::Sender<()>,
-    dropped: Arc<AtomicBool>,
-) -> impl Fn(Request, Vec<Message>) -> ResponseFuture + Send + Sync {
-    let asked = Mutex::new(asked);
-    move |_, _| {
-        let flag = DroppedFlag(Arc::clone(&dropped));
-        asked.lock().expect("asked").send(()).expect("test running");
-        Box::pin(async move {
-            let _flag = flag;
-            std::future::pending::<ResponseBody>().await
-        })
+/// A responder that never answers, and the channels that say when it was asked and when its
+/// future was dropped.
+struct Pending {
+    asked: mpsc::Receiver<()>,
+    dropped: mpsc::Receiver<()>,
+}
+
+impl Pending {
+    fn new() -> (
+        Self,
+        impl Fn(Request, Vec<Message>) -> ResponseFuture + Send + Sync,
+    ) {
+        let (asked_tx, asked) = mpsc::channel();
+        let (dropped_tx, dropped) = mpsc::channel();
+        let senders = Mutex::new((asked_tx, dropped_tx));
+        let responder = move |_: Request, _: Vec<Message>| -> ResponseFuture {
+            let (asked, dropped) = &*senders.lock().expect("senders");
+            asked.send(()).expect("test running");
+            let signal = DropSignal(dropped.clone());
+            Box::pin(async move {
+                let _signal = signal;
+                std::future::pending::<ResponseBody>().await
+            })
+        };
+        (Self { asked, dropped }, responder)
     }
+
+    fn was_asked(&self) {
+        self.asked
+            .recv_timeout(PATIENCE)
+            .expect("the responder was asked");
+    }
+
+    /// Fails unless the request's future is dropped within [`PROMPTLY`].
+    fn is_dropped_promptly(&self) {
+        self.dropped
+            .recv_timeout(PROMPTLY)
+            .expect("the request was dropped promptly");
+    }
+}
+
+/// A server for `config` answering with a responder that never answers.
+fn start_pending(config: &nakama_core::ingest::IngestConfig) -> (common::Running, Pending) {
+    let (pending, responder) = Pending::new();
+    let server = IngestServer::bind(config)
+        .expect("bind")
+        .with_responder(responder);
+    (start_server(server, config, |_| {}), pending)
 }
 
 // AC-7 through the server: a request gets exactly one response line, carrying its id, after its
@@ -228,28 +268,17 @@ fn without_a_responder_a_request_is_rejected_at_once() {
     assert_eq!(stored_ids(&config.database_path, "s1"), ["attention"]);
 }
 
-// A producer that times out closes cleanly: it closes the connection, the server drops the
-// request's future (the responder's signal that nobody waits any more), writes nothing, and the
-// batch stays stored.
+// A producer that times out closes cleanly: it closes the connection, and the server notices at
+// once, long before the request's own timeout, drops the request's future (the responder's signal
+// that nobody waits any more) and writes nothing. The batch stays stored.
 #[test]
 fn a_producer_that_hangs_up_drops_its_request() {
     let dir = TempDir::new().unwrap();
     let config = config(dir.path());
-    let (asked, was_asked) = mpsc::channel();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let server = IngestServer::bind(&config)
-        .expect("bind")
-        .with_responder(never_answering(asked, Arc::clone(&dropped)));
-    let server = start_server(server, &config, |_| {});
+    let (server, pending) = start_pending(&config);
 
-    let stream = send_request(
-        &server.socket,
-        &permission_request("s1", "request-1", PATIENCE),
-    );
-    was_asked
-        .recv_timeout(PATIENCE)
-        .expect("the responder was asked");
-    assert!(!dropped.load(Ordering::SeqCst));
+    let stream = send_request(&server.socket, &permission_request("s1", "request-1", LONG));
+    pending.was_asked();
     // The producer's own timeout passes: it gives up and closes.
     stream
         .set_read_timeout(Some(Duration::from_millis(20)))
@@ -257,10 +286,63 @@ fn a_producer_that_hangs_up_drops_its_request() {
     let error = read_response(&mut BufReader::new(&stream)).expect_err("no answer");
     assert!(error.is_timeout(), "{error}");
     drop(stream);
+    pending.is_dropped_promptly();
 
     let (stats, _) = server.stop();
-    assert!(dropped.load(Ordering::SeqCst), "the request was dropped");
     assert_eq!((stats.responses, stats.requests_dropped), (0, 1));
+    assert_eq!(stored_ids(&config.database_path, "s1"), ["attention"]);
+}
+
+// A producer that sends more right behind its request breaks the protocol: the server must still
+// notice, not stop watching. Request and next batch in one write, then a close: the request is
+// dropped at once, and the batch behind it is not read.
+#[test]
+fn bytes_behind_a_request_then_a_close_drop_it_at_once() {
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    let (server, pending) = start_pending(&config);
+
+    let mut bytes = encode_batch(&permission_request("s1", "request-1", LONG)).unwrap();
+    bytes.extend_from_slice(&line(event("s1", "behind", 20)));
+    let mut stream = UnixStream::connect(&server.socket).expect("connect");
+    stream.write_all(&bytes).unwrap();
+    drop(stream);
+    pending.is_dropped_promptly();
+
+    let (stats, _) = server.stop();
+    assert_eq!(stats.requests_dropped, 1);
+    assert_eq!(stored_ids(&config.database_path, "s1"), ["attention"]);
+}
+
+// A producer that sends more before its answer and keeps reading is told why: the request is
+// rejected as invalid, and the connection closed.
+#[test]
+fn bytes_before_the_answer_reject_the_request_and_close() {
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    let (server, pending) = start_pending(&config);
+
+    let stream = send_request(&server.socket, &permission_request("s1", "request-1", LONG));
+    pending.was_asked();
+    (&stream)
+        .write_all(&line(event("s1", "early", 20)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let response = read_response(&mut reader).expect("a response");
+    assert_eq!(response.id, "request-1");
+    let ResponseBody::Rejected(rejection) = response.body else {
+        panic!("not rejected: {response:?}");
+    };
+    assert_eq!(rejection.reason, RejectReason::Invalid);
+    pending.is_dropped_promptly();
+    // The server closed the connection: the stream ends without the producer closing it.
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).expect("the server closed");
+    assert!(rest.is_empty());
+    drop(stream);
+
+    let (stats, _) = server.stop();
+    assert_eq!((stats.responses, stats.requests_dropped), (1, 0));
     assert_eq!(stored_ids(&config.database_path, "s1"), ["attention"]);
 }
 
@@ -270,20 +352,13 @@ fn a_producer_that_hangs_up_drops_its_request() {
 fn a_request_past_its_timeout_is_dropped_unanswered() {
     let dir = TempDir::new().unwrap();
     let config = config(dir.path());
-    let (asked, was_asked) = mpsc::channel();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let server = IngestServer::bind(&config)
-        .expect("bind")
-        .with_responder(never_answering(asked, Arc::clone(&dropped)));
-    let server = start_server(server, &config, |_| {});
+    let (server, pending) = start_pending(&config);
 
     let stream = send_request(
         &server.socket,
         &permission_request("s1", "request-1", Duration::from_millis(1)),
     );
-    was_asked
-        .recv_timeout(PATIENCE)
-        .expect("the responder was asked");
+    pending.is_dropped_promptly();
     // The connection still reads: this batch is stored after the request is dropped.
     (&stream)
         .write_all(&line(event("s1", "later", 20)))
@@ -296,11 +371,73 @@ fn a_request_past_its_timeout_is_dropped_unanswered() {
     drop(stream);
 
     let (stats, _) = server.stop();
-    assert!(dropped.load(Ordering::SeqCst), "the request was dropped");
     assert_eq!((stats.responses, stats.requests_dropped), (0, 1));
     assert_eq!(
         stored_ids(&config.database_path, "s1"),
         ["attention", "later"]
+    );
+}
+
+// A request may not wait longer than the app's ceiling, whatever it asks: the longest
+// `timeout_ms` is clamped to `max_request_wait`.
+#[test]
+fn a_request_waits_no_longer_than_the_ceiling() {
+    let dir = TempDir::new().unwrap();
+    let mut config = config(dir.path());
+    config.max_request_wait = Duration::from_millis(20);
+    let (server, pending) = start_pending(&config);
+
+    let mut batch = permission_request("s1", "request-1", LONG);
+    batch.request.as_mut().expect("a request").timeout_ms = u32::MAX;
+    let stream = send_request(&server.socket, &batch);
+    pending.is_dropped_promptly();
+    let mut reader = BufReader::new(&stream);
+    assert!(
+        rest_after_close(&stream, &mut reader).is_empty(),
+        "nothing written"
+    );
+    drop(stream);
+
+    let (stats, _) = server.stop();
+    assert_eq!((stats.responses, stats.requests_dropped), (0, 1));
+}
+
+// When the store cannot commit a request's batch, the request is answered `unavailable`, without
+// asking the responder, and the connection goes on.
+#[test]
+fn a_request_whose_batch_cannot_be_stored_is_answered_unavailable() {
+    let dir = TempDir::new().unwrap();
+    let config = config(dir.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = IngestServer::bind(&config)
+        .expect("bind")
+        .with_responder(allowing(Arc::clone(&seen)));
+    let server = start_server(server, &config, |_| {});
+    // Every insert into the events table fails from here on.
+    rusqlite::Connection::open(&config.database_path)
+        .expect("open")
+        .execute_batch(
+            "CREATE TRIGGER fail_inserts BEFORE INSERT ON events \
+             BEGIN SELECT RAISE(ABORT, 'test: inserts fail'); END;",
+        )
+        .expect("trigger");
+
+    let stream = send_request(&server.socket, &permission_request("s1", "request-1", LONG));
+    let mut reader = BufReader::new(&stream);
+    let response = read_response(&mut reader).expect("a response");
+    assert_eq!(response.id, "request-1");
+    let ResponseBody::Rejected(rejection) = response.body else {
+        panic!("not rejected: {response:?}");
+    };
+    assert_eq!(rejection.reason, RejectReason::Unavailable);
+    assert!(rest_after_close(&stream, &mut reader).is_empty());
+    drop(stream);
+
+    let (stats, _) = server.stop();
+    assert_eq!((stats.store_errors, stats.responses), (1, 1));
+    assert!(
+        seen.lock().expect("seen").is_empty(),
+        "the responder was not asked"
     );
 }
 

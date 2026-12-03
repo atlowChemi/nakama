@@ -25,8 +25,9 @@ pub struct Request {
     /// The producer's id for this request, unique for each request. The response carries it back.
     pub id: String,
     /// How long the producer waits for the response, in milliseconds, counted from when it has
-    /// written the request. The app stops working on the request once this has passed, or once the
-    /// producer closes the connection, and then writes nothing.
+    /// written the request. The app stops working on the request once this has passed (or
+    /// [`crate::limits::MAX_REQUEST_WAIT_MS`], if sooner), or once the producer closes the
+    /// connection, and then writes nothing.
     pub timeout_ms: u32,
     /// What the producer asks for.
     pub body: RequestBody,
@@ -136,8 +137,9 @@ pub struct Rejection {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum RejectReason {
-    /// The line is not a valid batch: not matching the schema, or written with a schema version
-    /// the app does not accept. Its messages were not stored.
+    /// The line is not a valid batch (not matching the schema, or written with a schema version
+    /// the app does not accept), and its messages were not stored; or the producer sent more on
+    /// the connection before its answer, which the app then closes.
     Invalid,
     /// The app does not answer this kind of request.
     Unsupported,

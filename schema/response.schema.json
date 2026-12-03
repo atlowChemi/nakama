@@ -38,7 +38,7 @@
       "oneOf": [
         {
           "const": "invalid",
-          "description": "The line is not a valid batch: not matching the schema, or written with a schema version\nthe app does not accept. Its messages were not stored.",
+          "description": "The line is not a valid batch (not matching the schema, or written with a schema version\nthe app does not accept), and its messages were not stored; or the producer sent more on\nthe connection before its answer, which the app then closes.",
           "type": "string"
         },
         {

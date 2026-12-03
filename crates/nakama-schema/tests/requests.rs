@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use nakama_schema::framing::{
     BatchReader, FrameError, ResponseError, decode_batch, decode_response, encode_batch,
-    encode_response, read_response, request_id, write_batch, write_response,
+    encode_response, read_response, request_header, write_batch, write_response,
 };
 use nakama_schema::limits::{MAX_LINE_BYTES, REJECTION_MESSAGE_CHARS};
 use nakama_schema::{
@@ -336,16 +336,27 @@ fn requests_are_validated_with_the_batch() {
 }
 
 #[test]
-fn an_invalid_request_still_names_its_id() {
+fn an_invalid_request_still_names_its_id_and_version() {
     let mut line = serde_json::to_value(common::permission_request("request-7")).expect("json");
     line["request"]["body"]["kind"] = "approve_all".into();
     let bytes = line.to_string().into_bytes();
     assert!(matches!(decode_batch(&bytes), Err(FrameError::Invalid(_))));
-    assert_eq!(request_id(&bytes).as_deref(), Some("request-7"));
+    let header = request_header(&bytes).expect("a header");
+    assert_eq!(header.id, "request-7");
+    assert_eq!(header.schema_version, Some(u64::from(SCHEMA_VERSION)));
+    assert_eq!(header.response_version(), SCHEMA_VERSION);
 
     let mut crlf = bytes.clone();
     crlf.extend_from_slice(b"\r");
-    assert_eq!(request_id(&crlf).as_deref(), Some("request-7"));
+    assert_eq!(request_header(&crlf), Some(header));
+
+    // A version the app does not accept, or none, is answered in the app's own version.
+    for version in [json!(SCHEMA_VERSION + 1), json!(0), json!("1"), Value::Null] {
+        let mut line = line.clone();
+        line["request"]["schema_version"] = version.clone();
+        let header = request_header(line.to_string().as_bytes()).expect("a header");
+        assert_eq!(header.response_version(), SCHEMA_VERSION, "{version}");
+    }
 
     for unanswerable in [
         &b"not json"[..],
@@ -355,7 +366,7 @@ fn an_invalid_request_still_names_its_id() {
         br#"[{"request":{"id":"r"}}]"#,
     ] {
         assert_eq!(
-            request_id(unanswerable),
+            request_header(unanswerable),
             None,
             "{}",
             String::from_utf8_lossy(unanswerable)
