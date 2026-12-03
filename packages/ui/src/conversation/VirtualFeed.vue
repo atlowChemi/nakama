@@ -38,7 +38,7 @@ defineExpose({ scrollToBottom, reset, following });
 <template>
   <!-- A long list of items of different heights, of which only those near the visible part are
        rendered (PRD 08 FR-7). It follows its bottom as items arrive, until the user scrolls up;
-       then "Jump to latest" brings it back (FR-6). The element scrolls itself: give it a height
+       then "Jump to latest", under the list, brings it back (FR-6). The element scrolls itself: give it a height
        (flex: 1 in a column, or a max-height). Other attributes (data-test) go to the scroller. -->
   <div class="virtual-feed">
     <div ref="scroller" class="virtual-feed-scroller" tabindex="0">
@@ -72,7 +72,6 @@ defineExpose({ scrollToBottom, reset, following });
 
 <style scoped>
 .virtual-feed {
-  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -109,10 +108,11 @@ defineExpose({ scrollToBottom, reset, following });
 }
 
 .virtual-feed-latest {
-  position: absolute;
-  inset-block-end: 12px;
-  inset-inline-start: 50%;
-  translate: -50% 0;
+  /* Under the list, not over it: it never covers an item's controls (Q31). */
+  position: relative;
+  flex: none;
+  align-self: center;
+  margin-block-start: 8px;
   min-height: 32px;
   padding: 6px 14px;
   border: 1px solid var(--color-border);

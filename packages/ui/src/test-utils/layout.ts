@@ -137,10 +137,7 @@ function nearAnEdge(control: HTMLElement, view: HTMLElement): boolean {
   const margin = MIN_HIT_PX;
   const edges = [new DOMRectReadOnly(0, 0, view.clientWidth, view.clientHeight)];
   for (let node = control.parentElement; node && node !== view; node = node.parentElement) {
-    const { overflowX, overflowY } = getComputedStyle(node);
-    if (overflowX !== 'visible' || overflowY !== 'visible') {
-      edges.push(node.getBoundingClientRect());
-    }
+    if (scrolls(node)) edges.push(node.getBoundingClientRect());
   }
   return edges.some(
     (edge) =>
@@ -149,6 +146,21 @@ function nearAnEdge(control: HTMLElement, view: HTMLElement): boolean {
       rect.bottom > edge.bottom - margin ||
       rect.right > edge.right - margin,
   );
+}
+
+/** Whether `node` clips and scrolls what it holds: a pane that scrolls apart. */
+function scrolls(node: Element): boolean {
+  const { overflowX, overflowY } = getComputedStyle(node);
+  return overflowX !== 'visible' || overflowY !== 'visible';
+}
+
+/** The closest scroll container around `element`, or null for the page itself. */
+function paneOf(element: Element): Element | null {
+  const view = element.ownerDocument.documentElement;
+  for (let node = element.parentElement; node && node !== view; node = node.parentElement) {
+    if (scrolls(node)) return node;
+  }
+  return null;
 }
 
 /** How far the page and every scroll container around `element` are scrolled, added up. */
@@ -165,8 +177,13 @@ function scrolled(element: Element): { x: number; y: number } {
 /** A control's hit area: where the pointer hits it, measured through its center (up to MAX_SCAN_PX each way). */
 export interface HitBox {
   readonly control: HTMLElement;
-  /** In content coordinates (scrolling added back), so boxes measured apart compare. */
+  /**
+   * In content coordinates (scrolling added back), so boxes measured apart compare: within one
+   * {@link pane} only, since panes scroll apart.
+   */
   readonly box: DOMRectReadOnly;
+  /** The closest scroll container around the control; null for the page. */
+  readonly pane: Element | null;
   /** Other controls drawn over part of this one's own box, which take its clicks there. */
   readonly coveredBy: readonly Element[];
 }
@@ -221,7 +238,7 @@ export function hitBox(control: HTMLElement): HitBox {
       }
     }
   }
-  return { control, box, coveredBy: [...coveredBy] };
+  return { control, box, pane: paneOf(control), coveredBy: [...coveredBy] };
 }
 
 /**
@@ -259,6 +276,11 @@ function sizeOf({ box }: HitBox): string {
  * Q31's hit-area rules for every control in `root`: at least MIN_HIT_PX both ways, never
  * overlapping a neighbour's hit area, and never drawn over another control.
  *
+ * Overlaps are compared within one scroll pane: two panes scroll apart, so their content
+ * coordinates do not compare. Across a pane's edge, a neighbour's hit area that reaches in takes
+ * the pointer there, which shrinks the control's own measured hit area, so the size rule still
+ * catches it; a control drawn over another is caught wherever it is.
+ *
  * `exempt` lists selectors of controls known to be too small, each waiting on its own fix. Every
  * one must still match a control and that control must still be too small, so an exemption fails
  * once it is no longer needed and has to be removed.
@@ -286,6 +308,7 @@ export function hitAreaProblems(root: ParentNode, exempt: readonly string[] = []
   measured.forEach((one, index) => {
     for (const other of measured.slice(index + 1)) {
       if (one.control.contains(other.control) || other.control.contains(one.control)) continue;
+      if (one.pane !== other.pane) continue;
       if (intersects(one.box, other.box)) {
         found.push(`hit areas of ${describe(one.control)} and ${describe(other.control)} overlap`);
       }
