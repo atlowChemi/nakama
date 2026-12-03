@@ -115,6 +115,13 @@ export const commands = {
 	 *  it, up to its limit (see [`place`]), keeping its top where it is.
 	 */
 	popoverResize: (height: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("popover_resize", { height }, options),
+	/**  Lists the pending permissions, the oldest first. */
+	listPendingPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PendingPermission[]>("list_pending_permissions", undefined, options),
+	/**
+	 *  Answers the pending permission `id`: the session's hook gets the decision at once. Rejects
+	 *  with a `DecideError` when it is no longer pending.
+	 */
+	decidePermission: (id: string, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, choice }, options),
 };
 
 /** Events */
@@ -122,6 +129,7 @@ export const events = {
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
 	destinationRequested: makeEvent<DestinationRequested, DestinationRequested>("destination-requested"),
+	pendingPermissionsChanged: makeEvent<PendingPermissionsChanged, PendingPermissionsChanged>("pending-permissions-changed"),
 	popoverShown: makeEvent<PopoverShown, PopoverShown>("popover-shown"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
 	sessionsRemoved: makeEvent<SessionsRemoved, SessionsRemoved>("sessions-removed"),
@@ -256,6 +264,14 @@ export type ConnectionStatus = {
 	 */
 	planned_for: PlannedFor | null,
 };
+
+/**  Why `decide_permission` did nothing. */
+export type DecideError = 
+/**
+ *  The request is no longer pending: it was answered in the session, the session moved on,
+ *  or it was answered here already. The card resolves with the session's next change.
+ */
+{ kind: "not_pending" };
 
 /**  Where to open the main window. */
 export type Destination = 
@@ -481,6 +497,36 @@ export type NotificationPermission =
 "not_determined" | 
 /**  This build has no notification center: it does not run from an `.app` bundle. */
 "unavailable";
+
+/**  A held permission request the user can answer from Nakama. */
+export type PendingPermission = {
+	/**  What `decide_permission` takes: the id of the request's `attention.requested` event. */
+	id: string,
+	/**  The session that asks. */
+	session: SessionKey,
+	/**
+	 *  The sub-agent that asks; `None` for the main agent. The session's open permission
+	 *  attention with the same `agent_id` is this request's.
+	 */
+	agent_id: string | null,
+	/**  The tool the permission is for. */
+	tool_name: string | null,
+	/**  When the session asked, in microseconds since 1970: the attention's `since`. */
+	asked: Timestamp,
+};
+
+/**  The pending permissions changed: replace the whole list with `pending`. */
+export type PendingPermissionsChanged = {
+	/**  Every pending permission, the oldest first. */
+	pending: PendingPermission[],
+};
+
+/**  The user's answer to a pending permission. Allowing is for this one call only (PRD 09 FR-3). */
+export type PermissionChoice = 
+/**  "Allow once": run the tool call. */
+"allow" | 
+/**  Do not run it. */
+"deny";
 
 /**  A project pinned on Home. */
 export type PinnedProject = {

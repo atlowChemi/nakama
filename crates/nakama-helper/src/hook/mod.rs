@@ -9,6 +9,10 @@
 //!
 //! The time budgets depend on the hook ([`Budgets::for_hook`], spec question Q33): short for the
 //! hooks Claude Code waits for, long for the ones it runs `async`.
+//!
+//! `PermissionRequest` is the one hook whose stdout Claude Code reads. A permission is held for
+//! the app's decision until the user answers ([`permission`], RPL-1); anything else prints
+//! [`permission::NO_DECISION`] at once.
 
 mod attention;
 mod desktop;
@@ -17,6 +21,7 @@ mod guards;
 mod lenient;
 mod mapping;
 mod payload;
+mod permission;
 mod summary;
 mod surrogates;
 
@@ -34,15 +39,9 @@ use self::mapping::Envelope;
 use self::payload::HookPayload;
 use self::surrogates::replace_lone_surrogates;
 
-/// The hook whose stdout is read as a permission decision (PRD 04 FR-4).
-const PERMISSION_REQUEST: &str = "PermissionRequest";
-
-/// What `PermissionRequest` prints: no decision. Permission hooks may fail closed on empty
-/// stdout, so it is printed on every path, before anything that could fail.
-const NO_DECISION: &[u8] = b"{}";
-
 /// Runs one hook: reads the payload, maps it and sends it. Never fails, and prints nothing except
-/// [`NO_DECISION`] for `PermissionRequest`.
+/// for `PermissionRequest`: its decision, after a hold ([`permission`]), or
+/// [`permission::NO_DECISION`].
 pub fn run(hook_name: &str) {
     // The guard `exec`s the helper, so its parent is the agent (FR-5). Read first: an async hook
     // can wait seconds for stdin, and an agent that exits meanwhile leaves `launchd` as the parent.
@@ -50,11 +49,8 @@ pub fn run(hook_name: &str) {
     // When Claude Code ran the hook, not when its payload was read: an async hook's stdin can
     // take seconds, and the backend orders `PreToolUse` and `PermissionRequest` by these stamps.
     let timestamp = Timestamp::now();
-    if hook_name == PERMISSION_REQUEST {
-        let mut stdout = io::stdout().lock();
-        // A closed stdout is Claude Code's concern; the helper still exits 0.
-        let _ = stdout.write_all(NO_DECISION).and_then(|()| stdout.flush());
-    }
+    // `PermissionRequest` prints exactly one answer, on every path ([`Answer`]).
+    let mut answer = Answer::for_hook(hook_name);
     let budgets = Budgets::for_hook(Some(hook_name));
     let Some(payload) = read_payload(budgets.stdin) else {
         return;
@@ -65,6 +61,14 @@ pub fn run(hook_name: &str) {
         payload.session_id.as_deref(),
         guards::Process::of,
     );
+    let hold = answer
+        .is_owed()
+        .then(|| permission::hold_for(&origin.tool, payload.tool_name.as_deref()))
+        .flatten();
+    if hold.is_none() {
+        // Not held: no decision, at once, before the event is sent.
+        answer.print(None);
+    }
     let envelope = Envelope {
         id: event_id(),
         timestamp,
@@ -77,8 +81,55 @@ pub fn run(hook_name: &str) {
     let Some(path) = transport::socket_path() else {
         return;
     };
-    // Nakama may be closed, slow or stuck; the event is simply not delivered.
-    let _ = transport::send_batch(path, &Batch::from(event), &budgets);
+    match hold {
+        // Nakama may be closed, slow or stuck; the event is simply not delivered.
+        None => {
+            let _ = transport::send_batch(path, &Batch::from(event), &budgets);
+        }
+        Some(permission::Hold::Permission) => {
+            let decision = permission::hold(path, event, &budgets, permission::hold_time());
+            answer.print(decision.as_deref());
+        }
+    }
+}
+
+/// What a `PermissionRequest` run prints: one answer, at most once. Dropped without one, it prints
+/// [`permission::NO_DECISION`], so every path that returns early gives Claude Code its neutral
+/// answer. Other hooks print nothing.
+struct Answer {
+    pending: bool,
+}
+
+impl Answer {
+    /// Owed by `PermissionRequest` only, whose stdout Claude Code reads (PRD 04 FR-4).
+    fn for_hook(hook_name: &str) -> Self {
+        Self {
+            pending: hook_name == permission::HOOK,
+        }
+    }
+
+    /// Whether the run still owes Claude Code an answer.
+    const fn is_owed(&self) -> bool {
+        self.pending
+    }
+
+    /// Prints `decision`, or [`permission::NO_DECISION`] for `None`, unless already printed.
+    fn print(&mut self, decision: Option<&[u8]>) {
+        if !std::mem::take(&mut self.pending) {
+            return;
+        }
+        let mut stdout = io::stdout().lock();
+        // A closed stdout is Claude Code's concern; the helper still exits 0.
+        let _ = stdout
+            .write_all(decision.unwrap_or(permission::NO_DECISION))
+            .and_then(|()| stdout.flush());
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.print(None);
+    }
 }
 
 /// Reads stdin into the payload allowlist. Stdin must close within `budget` ([`Budgets::stdin`]):

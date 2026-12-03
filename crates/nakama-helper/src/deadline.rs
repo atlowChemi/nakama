@@ -28,6 +28,9 @@
 //! The watchdog is the sum of the steps and a margin, so it ends only a run that a step's timeout
 //! failed to end: 50 ms for the waited-for hooks, whose payloads are small, and 1.5 s for the async
 //! hooks, to parse a multi-MiB payload that arrived late in the stdin budget.
+//!
+//! A `PermissionRequest` held for the app's decision (RPL-1) keeps these budgets up to the hold,
+//! which then moves the watchdog out by its own length ([`crate::watchdog::extend`]).
 
 use std::time::Duration;
 

@@ -2,6 +2,7 @@
 //! server that receives agent events.
 
 mod commands;
+mod decisions;
 mod destination;
 mod ignore;
 mod ingest;
@@ -51,6 +52,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             popover::popover_open::<tauri::Wry>,
             popover::popover_quit::<tauri::Wry>,
             popover::popover_resize::<tauri::Wry>,
+            decisions::list_pending_permissions,
+            decisions::decide_permission,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
@@ -59,6 +62,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             installer::ConnectionMenuPicked,
             destination::DestinationRequested,
             popover::PopoverShown,
+            decisions::PendingPermissionsChanged,
         ])
 }
 
@@ -126,8 +130,12 @@ pub fn run() {
                 installer::start_checks(app.handle(), installer);
             }
             app.manage(installer::InstallerState(installer));
+            // Held permission requests (RPL-1): empty, and never answered, without a server.
+            let decisions = nakama_core::replies::permission::Decisions::new();
+            decisions::emit_changes(app.handle(), &decisions);
+            app.manage(decisions.clone());
             if let (Some(server), Some(database_path)) = (server, database_path) {
-                start_sessions(app, server, &database_path, ignore);
+                start_sessions(app, server, &database_path, ignore, &decisions);
             } else {
                 app.manage(sessions::SessionReader::unavailable());
                 app.manage(sessions::SeenSessions::unavailable());
@@ -176,12 +184,14 @@ fn install_shell(app: &tauri::App) {
 
 /// Starts the sessions bridge on a bound ingest server whose database is at `database_path`: the
 /// reader the commands use, the change events, the menu bar count, the notifications, where
-/// sessions are marked read, and the server itself.
+/// sessions are marked read, the held permission requests (`decisions`, RPL-1), and the server
+/// itself.
 fn start_sessions(
     app: &tauri::App,
     server: nakama_core::ingest::IngestServer,
     database_path: &std::path::Path,
     ignore: std::sync::Arc<nakama_core::ignore::Ignore>,
+    decisions: &nakama_core::replies::permission::Decisions,
 ) {
     // The server has opened the database and brought it up to date.
     // Resolves project folders (git repositories and worktrees) on threads of their own,
@@ -205,11 +215,22 @@ fn start_sessions(
         .with_ignore(ignore);
     let handle = app.handle().clone();
     let removed_handle = app.handle().clone();
-    let (on_change, on_removed) = sessions::changes(
+    let (mut on_change, mut on_removed) = sessions::changes(
         &reader,
         move |changed| sessions_changed(&handle, &changed),
         move |removed| sessions_removed(&removed_handle, &removed),
     );
+    // A held request ends once its session moves on without it, or is deleted.
+    let (changed, removed) = (decisions.clone(), decisions.clone());
+    let on_change = move |states: Vec<nakama_core::reducer::SessionState>| {
+        changed.sessions_changed(&states);
+        on_change(states);
+    };
+    let on_removed = move |keys: Vec<nakama_schema::SessionKey>| {
+        removed.sessions_removed(&keys);
+        on_removed(keys);
+    };
+    let server = server.with_responder(decisions.responder());
     tray::count_from(app.handle(), reader.clone());
     notify::restore_from(app.handle(), reader.clone());
     app.manage(reader);
