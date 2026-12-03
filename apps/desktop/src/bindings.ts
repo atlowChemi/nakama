@@ -555,7 +555,8 @@ export type ProcessLiveness =
 "exited" | 
 /**
  *  Nakama does not follow this process: another agent's PID (which may be a short-lived
- *  shell), or a session that ended for another reason (its process may host the next one).
+ *  shell), one liveness could not watch ([`Places::following`]), or a session that ended for
+ *  another reason (its process may host the next one).
  */
 "unknown";
 
@@ -645,7 +646,10 @@ export type RevealError =
 message: string } | 
 /**  Nakama has no such session (or the ignore list hides it). */
 { kind: "no_session" } | 
-/**  The session's agent reported no transcript file, or not as an absolute path. */
+/**
+ *  The session's agent reported no transcript file, or not as an absolute `.jsonl` path with
+ *  no `..`.
+ */
 { kind: "no_transcript" } | 
 /**  The transcript file is not there (deleted, or not written yet). */
 { kind: "missing"; 
@@ -845,8 +849,8 @@ export type SessionSummary = {
 	 */
 	error: TurnError | null,
 	/**
-	 *  The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
-	 *  one.
+	 *  The agent's current plan with its progress (Claude Desktop's `update_plan`, Claude Code's
+	 *  `TodoWrite`), if it shared one.
 	 */
 	plan: Plan | null,
 	/**

@@ -39,22 +39,26 @@ function isRevealError(cause: unknown): cause is RevealError {
 export function useReveal(session: Readonly<Ref<SessionSummary | null>>): Reveal {
   const error = ref<string | null>(null);
 
+  /** The open session's id: another session's failure is not this one's. */
+  const openId = () => (session.value ? sessionId(session.value.key) : null);
+
   // Another session: the last one's failure is not this one's.
-  watch(
-    () => (session.value ? sessionId(session.value.key) : null),
-    () => {
-      error.value = null;
-    },
-  );
+  watch(openId, () => {
+    error.value = null;
+  });
 
   async function reveal(): Promise<void> {
     const target = session.value;
     if (!target) return;
+    const id = sessionId(target.key);
     error.value = null;
     try {
       await commands.revealTranscript(target.key);
     } catch (cause) {
-      error.value = isRevealError(cause) ? revealErrorText(cause) : String(cause);
+      // Only while that session is still the open one.
+      if (openId() === id) {
+        error.value = isRevealError(cause) ? revealErrorText(cause) : String(cause);
+      }
     }
   }
 

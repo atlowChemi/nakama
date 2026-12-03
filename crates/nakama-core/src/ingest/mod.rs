@@ -288,6 +288,7 @@ impl IngestServer {
                 queue: writer::Queue::new(),
                 answer_unreminded: config.answer_unreminded,
                 reminders: Reminders::default(),
+                unwatched: Arc::default(),
             }),
             shutdown_grace: config.shutdown_grace,
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
@@ -305,6 +306,13 @@ impl IngestServer {
     #[must_use]
     pub fn seen_writer(&self) -> SeenWriter {
         self.retention.queue.seen_writer()
+    }
+
+    /// Whether liveness follows a session's process, shared with the caller: it answers from
+    /// when liveness starts, and says no for every session when liveness is off or cannot start.
+    #[must_use]
+    pub fn liveness(&self) -> Arc<liveness::Unwatched> {
+        Arc::clone(&self.retention.unwatched)
     }
 
     /// When this server last received a valid batch, shared with the caller: the installer's
@@ -533,6 +541,8 @@ struct Retention {
     answer_unreminded: Option<Duration>,
     /// Whether permission prompts are reminded ([`IngestServer::reminders`]).
     reminders: Reminders,
+    /// The sessions liveness could not watch ([`IngestServer::liveness`]).
+    unwatched: Arc<liveness::Unwatched>,
 }
 
 impl Retention {
@@ -556,6 +566,7 @@ impl Retention {
             queue,
             answer_unreminded,
             reminders,
+            unwatched,
         } = self;
         let callbacks = writer::Callbacks {
             on_change,
@@ -563,7 +574,7 @@ impl Retention {
         };
         // Without a kqueue the server still runs: sessions then end by their hooks alone.
         let (tracker, waiter, unwatched) = match liveness
-            .map(|liveness| liveness::new(&liveness, Box::new(liveness::LiveTable)))
+            .map(|liveness| liveness::new(&liveness, Box::new(liveness::LiveTable), unwatched))
             .transpose()
         {
             Ok(Some((tracker, waiter, unwatched))) => {

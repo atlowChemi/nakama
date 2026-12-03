@@ -49,7 +49,7 @@ use nakama_schema::{
 };
 
 use super::lenient;
-use super::payload::{HookPayload, ToolInput};
+use super::payload::{HookPayload, PlanItem, ToolInput};
 
 /// The host app's id for the session running this process: Desktop's `local_<uuid>`.
 pub const HOST_SESSION_ID_ENV: &str = "CLAUDE_CODE_HOST_SESSION_ID";
@@ -154,23 +154,8 @@ pub fn body(payload: HookPayload) -> Option<EventBody> {
 /// carries neither. Steps with no text or an unknown status are skipped.
 fn plan_update(input: &ToolInput) -> Option<SessionUpdated> {
     if let Some(items) = input.items.as_deref() {
-        let steps = items
-            .iter()
-            .filter_map(|item| {
-                let status = match item.status.as_deref()? {
-                    "pending" => PlanStepStatus::Pending,
-                    "in_progress" => PlanStepStatus::InProgress,
-                    "completed" => PlanStepStatus::Completed,
-                    _ => return None,
-                };
-                Some(PlanStep {
-                    content: item.content.clone()?,
-                    status,
-                })
-            })
-            .collect();
         return Some(SessionUpdated {
-            plan: Some(Plan { steps }),
+            plan: Some(plan(items)),
             ..SessionUpdated::default()
         });
     }
@@ -183,6 +168,28 @@ fn plan_update(input: &ToolInput) -> Option<SessionUpdated> {
         plan_change: Some(change),
         ..SessionUpdated::default()
     })
+}
+
+/// A whole plan from its steps (`update_plan`'s `items`, `TodoWrite`'s `todos`): each step's
+/// text and status, `pending`, `in_progress` or `completed`. Steps with no text or an unknown
+/// status are skipped.
+pub(super) fn plan(items: &[PlanItem]) -> Plan {
+    let steps = items
+        .iter()
+        .filter_map(|item| {
+            let status = match item.status.as_deref()? {
+                "pending" => PlanStepStatus::Pending,
+                "in_progress" => PlanStepStatus::InProgress,
+                "completed" => PlanStepStatus::Completed,
+                _ => return None,
+            };
+            Some(PlanStep {
+                content: item.content.clone()?,
+                status,
+            })
+        })
+        .collect();
+    Plan { steps }
 }
 
 /// Whether `tool_name` is one of [`START_SESSION_TOOLS`].

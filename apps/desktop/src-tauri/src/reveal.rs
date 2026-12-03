@@ -3,11 +3,11 @@
 //!
 //! The webview names the session, never a path: the command looks the session up through the
 //! [`SessionReader`] (so an ignored session has none) and takes the transcript path its events
-//! reported. Only an absolute path to a file that exists is shown, and Finder only selects it:
-//! nothing is opened or read. Showing it is [`Finder`]'s job, which the app sets to `AppKit`'s
+//! reported. Only an absolute path to a `.jsonl` file that exists, with no `..` in it, is shown,
+//! and Finder only selects it: nothing is opened or read. Showing it is [`Finder`]'s job, which the app sets to `AppKit`'s
 //! `NSWorkspace` ([`Finder::for_this_app`]) and tests replace.
 
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -86,7 +86,8 @@ pub enum RevealError {
     },
     /// Nakama has no such session (or the ignore list hides it).
     NoSession,
-    /// The session's agent reported no transcript file, or not as an absolute path.
+    /// The session's agent reported no transcript file, or not as an absolute `.jsonl` path with
+    /// no `..`.
     NoTranscript,
     /// The transcript file is not there (deleted, or not written yet).
     Missing {
@@ -109,15 +110,22 @@ impl From<SessionsError> for RevealError {
     }
 }
 
-/// The transcript file to reveal for `session`: the absolute path its agent reported, when a file
-/// is there.
+/// The transcript file to reveal for `session`: the path its agent reported, when it is an
+/// absolute path to a `.jsonl` file with no `..` in it, and a file is there.
 fn transcript_of(session: Option<SessionSummary>) -> Result<PathBuf, RevealError> {
     let reported = session
         .ok_or(RevealError::NoSession)?
         .transcript_path
         .ok_or(RevealError::NoTranscript)?;
     let path = PathBuf::from(&reported);
-    if !path.is_absolute() {
+    let transcript = path.is_absolute()
+        && path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        && !path
+            .components()
+            .any(|component| component == Component::ParentDir);
+    if !transcript {
         return Err(RevealError::NoTranscript);
     }
     if !path.is_file() {

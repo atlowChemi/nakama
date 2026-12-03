@@ -61,6 +61,7 @@ use std::time::Duration;
 use nakama_core::ignore::{Ignore, Matcher};
 use nakama_core::ingest::{MarkSeenError, SeenWriter};
 use nakama_core::launcher::{Launcher, LauncherKind};
+use nakama_core::liveness::Unwatched;
 use nakama_core::reducer::{OrderKey, SessionFacts, SessionState, Status};
 use nakama_core::store::{FolderMemory, PinnedProject, Store, StoreError};
 use nakama_core::worktree::{Look, Resolution, Worktrees};
@@ -116,7 +117,8 @@ pub enum ProcessLiveness {
     /// The session ended because its process exited.
     Exited,
     /// Nakama does not follow this process: another agent's PID (which may be a short-lived
-    /// shell), or a session that ended for another reason (its process may host the next one).
+    /// shell), one liveness could not watch ([`Places::following`]), or a session that ended for
+    /// another reason (its process may host the next one).
     Unknown,
 }
 
@@ -309,8 +311,8 @@ pub struct SessionSummary {
     /// The error of the last turn, if it failed and nothing ran since. Never set on an Ended
     /// session.
     pub error: Option<TurnError>,
-    /// The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
-    /// one.
+    /// The agent's current plan with its progress (Claude Desktop's `update_plan`, Claude Code's
+    /// `TodoWrite`), if it shared one.
     pub plan: Option<Plan>,
     /// The agent's permission mode, as it names it (`default`, `plan`, `auto`,
     /// `bypassPermissions`); `null` when it has not reported one.
@@ -408,6 +410,12 @@ impl SessionSummary {
     pub fn resolved(state: &SessionState, places: &Places) -> Self {
         let mut summary = Self::from(state);
         summary.project = placement(state, places).map(|(_, location)| location);
+        if let Some(process) = &mut summary.process
+            && process.liveness == ProcessLiveness::Running
+            && !places.follows(state)
+        {
+            process.liveness = ProcessLiveness::Unknown;
+        }
         summary
     }
 
@@ -457,6 +465,8 @@ pub struct Places {
     forgotten: Mutex<DeletedKeys>,
     /// Folders a session is never placed by, though it worked in them ([`Self::passing_over`]).
     passed_over: PassedOver,
+    /// Which sessions' processes liveness follows ([`Self::following`]).
+    liveness: Option<Arc<Unwatched>>,
 }
 
 /// Folders [`first_repository`] passes over (spec question Q83): Claude's own folders, which a
@@ -774,6 +784,7 @@ impl Places {
             memory: None,
             forgotten: Mutex::default(),
             passed_over: PassedOver::default(),
+            liveness: None,
         }
     }
 
@@ -783,6 +794,23 @@ impl Places {
     pub fn passing_over(mut self, claude: Vec<PathBuf>, ignore: Option<Arc<Ignore>>) -> Self {
         self.passed_over = PassedOver { claude, ignore };
         self
+    }
+
+    /// Summaries say a session's process runs only while `liveness` follows it, not when
+    /// liveness could not watch it or does not run ([`ProcessLiveness`]). Without it, every
+    /// [`nakama_core::liveness::watchable`] session's process counts as followed.
+    #[must_use]
+    pub fn following(mut self, liveness: Arc<Unwatched>) -> Self {
+        self.liveness = Some(liveness);
+        self
+    }
+
+    /// Whether liveness follows `state`'s process.
+    fn follows(&self, state: &SessionState) -> bool {
+        self.liveness.as_ref().map_or_else(
+            || nakama_core::liveness::watchable(state),
+            |liveness| liveness.watches(state),
+        )
     }
 
     /// Places resolved through `worktrees`, with the placements saved in the folder database
@@ -840,6 +868,7 @@ impl Places {
             memory,
             forgotten: Mutex::default(),
             passed_over: PassedOver::default(),
+            liveness: None,
         }
     }
 

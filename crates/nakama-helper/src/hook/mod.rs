@@ -19,6 +19,7 @@ mod mapping;
 mod payload;
 mod summary;
 mod surrogates;
+mod todos;
 
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};

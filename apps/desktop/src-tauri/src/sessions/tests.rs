@@ -507,6 +507,21 @@ fn summaries_carry_the_details_rail_facts() {
             .map(|process| process.liveness),
         Some(ProcessLiveness::Unknown)
     );
+    // Liveness does not run, or could not watch it: not followed either.
+    let mut store = Store::open_in_memory().unwrap();
+    store.append(&started).unwrap();
+    let state = &store.sessions().unwrap()[0];
+    let liveness = |places: &Places| {
+        SessionSummary::resolved(state, places)
+            .process
+            .map(|process| process.liveness)
+    };
+    assert_eq!(
+        liveness(&Places::default().following(Arc::default())),
+        Some(ProcessLiveness::Unknown)
+    );
+    assert_eq!(liveness(&Places::default()), Some(ProcessLiveness::Running));
+
     // No PID: no process.
     let no_pid = SessionEvent {
         pid: None,

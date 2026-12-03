@@ -21,6 +21,7 @@ function part(canvas: HTMLElement, test: string): HTMLElement | null {
 
 interface Args {
   readonly row: AgentRow;
+  readonly mode?: string | null;
   readonly error?: string | null;
   readonly onMark?: () => unknown;
 }
@@ -32,6 +33,7 @@ function header(width: string) {
       h('div', { style: { width } }, [
         h(ConversationHeader, {
           row: args.row,
+          mode: args.mode ?? null,
           error: args.error ?? null,
           onMark: () => {
             args.onMark?.();
@@ -60,6 +62,15 @@ export const Default: Story = {
   play: async ({ canvasElement }) => {
     await expect(part(canvasElement, 'conversation-title')?.textContent?.trim()).not.toBe('');
     await expect(part(canvasElement, 'mark-read')).toBeNull();
+  },
+};
+
+/** A Claude Desktop session waiting on the user, in auto mode, as on the Agents board. */
+export const DesktopAuto: Story = {
+  args: { row: row('a-perm'), mode: 'auto mode' },
+  play: async ({ canvasElement }) => {
+    await expect(part(canvasElement, 'conversation-mode')?.textContent).toContain('auto mode');
+    await expect(part(canvasElement, 'conversation-status')?.textContent).toMatch(/^Needs you/);
   },
 };
 

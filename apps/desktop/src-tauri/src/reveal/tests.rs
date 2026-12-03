@@ -83,14 +83,24 @@ fn reveals_the_transcript_the_session_reported() {
 fn says_why_when_there_is_nothing_to_reveal() {
     let dir = TempDir::new().unwrap();
     let gone = dir.path().join("gone.jsonl");
+    // Files that are there, but no transcript, or not named straight.
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "").unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("session.jsonl"), "{}\n").unwrap();
+    let around = dir.path().join("sub").join("..").join("session.jsonl");
+    // A folder is not a transcript file, whatever its name.
+    let folder = dir.path().join("folder.jsonl");
+    std::fs::create_dir(&folder).unwrap();
     let (app, selected) = app_with(
         dir.path(),
         &[
             started("none", None),
             started("relative", Some("projects/session.jsonl")),
             started("gone", Some(gone.to_str().unwrap())),
-            // A folder is not a transcript file.
-            started("folder", Some(dir.path().to_str().unwrap())),
+            started("notes", Some(notes.to_str().unwrap())),
+            started("around", Some(around.to_str().unwrap())),
+            started("folder", Some(folder.to_str().unwrap())),
         ],
         Ok(()),
     );
@@ -98,6 +108,8 @@ fn says_why_when_there_is_nothing_to_reveal() {
     assert_eq!(reveal(&app, "unknown"), Err(RevealError::NoSession));
     assert_eq!(reveal(&app, "none"), Err(RevealError::NoTranscript));
     assert_eq!(reveal(&app, "relative"), Err(RevealError::NoTranscript));
+    assert_eq!(reveal(&app, "notes"), Err(RevealError::NoTranscript));
+    assert_eq!(reveal(&app, "around"), Err(RevealError::NoTranscript));
     assert_eq!(
         reveal(&app, "gone"),
         Err(RevealError::Missing {

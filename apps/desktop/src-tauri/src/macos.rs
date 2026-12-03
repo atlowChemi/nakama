@@ -1,10 +1,11 @@
 //! The macOS calls Tauri does not wrap: where the app runs from, the Apple event that launched it,
-//! the end of a full screen exit, the login item (`SMAppService`), and the popover's corners, the
-//! Control key, the app that was in front of it, and selecting a file in Finder. The workspace denies `unsafe_code`; this module
-//! and the notification center ([`crate::notify`]'s `center.rs`) are the only places that allow
-//! it, because the `ServiceManagement`, notification observer and `UserNotifications` bindings and
-//! `AppKit` messages are `unsafe`. Keep it small: the decisions live in [`crate::login_item`],
-//! [`crate::window`] and [`crate::popover`], which test them without macOS.
+//! the end of a full screen exit, the login item (`SMAppService`), the popover's corners, the
+//! Control key, the app that was in front of it, and selecting a file in Finder. The workspace
+//! denies `unsafe_code`; this module and the notification center ([`crate::notify`]'s `center.rs`)
+//! are the only places that allow it, because the `ServiceManagement`, notification observer and
+//! `UserNotifications` bindings and `AppKit` messages are `unsafe`. Keep it small: the decisions
+//! live in [`crate::login_item`], [`crate::window`] and [`crate::popover`], which test them without
+//! macOS.
 
 #![allow(unsafe_code)]
 

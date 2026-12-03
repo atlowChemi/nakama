@@ -159,14 +159,22 @@ pub fn watchable(state: &SessionState) -> bool {
 }
 
 /// The [`watchable`] sessions liveness could not watch (past the cap, or the watch failed), which
-/// staleness then covers. Shared by the store thread, which keeps it, and the retention thread.
+/// staleness then covers. Shared by the store thread, which keeps it, the retention thread, and
+/// readers that say whether a session's process is followed ([`crate::ingest::IngestServer::liveness`]).
 #[derive(Debug, Default)]
-pub(crate) struct Unwatched(Mutex<HashSet<SessionKey>>);
+pub struct Unwatched {
+    keys: Mutex<HashSet<SessionKey>>,
+    /// Whether liveness started: until it does, and when it cannot, it watches nothing.
+    running: AtomicBool,
+}
 
 impl Unwatched {
-    /// Whether liveness watches `state`: [`watchable`], and not one it failed to watch.
-    pub(crate) fn watches(&self, state: &SessionState) -> bool {
-        watchable(state) && !self.keys().contains(state.key())
+    /// Whether liveness watches `state`: it runs, `state` is [`watchable`], and not one it failed
+    /// to watch.
+    pub fn watches(&self, state: &SessionState) -> bool {
+        self.running.load(Ordering::Relaxed)
+            && watchable(state)
+            && !self.keys().contains(state.key())
     }
 
     fn set(&self, key: &SessionKey, unwatched: bool) {
@@ -180,7 +188,7 @@ impl Unwatched {
 
     fn keys(&self) -> std::sync::MutexGuard<'_, HashSet<SessionKey>> {
         // A panic while holding the lock leaves a set that is still whole.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -418,7 +426,8 @@ fn tolerance_micros() -> u64 {
 }
 
 /// The two halves of liveness: the [`Tracker`] for the store thread and the [`Waiter`] for the
-/// liveness thread, sharing one kqueue, and the set of sessions it could not watch.
+/// liveness thread, sharing one kqueue, and `unwatched`, the set of sessions it could not watch,
+/// which from now on says liveness runs.
 ///
 /// # Errors
 ///
@@ -426,9 +435,10 @@ fn tolerance_micros() -> u64 {
 pub(crate) fn new(
     config: &LivenessConfig,
     table: Box<dyn ProcessTable>,
+    unwatched: Arc<Unwatched>,
 ) -> std::io::Result<(Tracker, Waiter, Arc<Unwatched>)> {
     let queue = Arc::new(Kqueue::new()?);
-    let unwatched = Arc::new(Unwatched::default());
+    unwatched.running.store(true, Ordering::Relaxed);
     let tracker = Tracker {
         queue: Arc::clone(&queue),
         table,

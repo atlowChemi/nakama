@@ -162,6 +162,9 @@ pub struct ToolInput {
     /// Desktop's `update_plan` ([`super::desktop::UPDATE_PLAN`]): the whole plan.
     #[serde(deserialize_with = "lenient::list")]
     pub items: Option<Vec<PlanItem>>,
+    /// Claude Code's `TodoWrite` ([`super::todos::TODO_WRITE`]): the whole todo list, as a plan.
+    #[serde(deserialize_with = "lenient::list")]
+    pub todos: Option<Vec<PlanItem>>,
     /// Desktop's `update_plan`: complete the step in progress and start the next.
     #[serde(deserialize_with = "lenient::flag")]
     pub advance: Option<bool>,
@@ -239,7 +242,7 @@ pub struct BackgroundTask {
     pub agent_type: Option<String>,
 }
 
-/// One step of Desktop's `update_plan`.
+/// One step of Desktop's `update_plan`, or one todo of Claude Code's `TodoWrite`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct PlanItem {

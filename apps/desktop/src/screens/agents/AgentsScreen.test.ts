@@ -23,6 +23,16 @@ let markError: { kind: 'storage'; message: string } | null = null;
 let revealed: string[] = [];
 /** `reveal_transcript` rejects with this while set. */
 let revealError: RevealError | null = null;
+/** `reveal_transcript` answers once this settles, while set. */
+let revealGate: Promise<void> | null = null;
+
+/** `reveal_transcript`'s answer: after {@link revealGate}, {@link revealError} or nothing. */
+async function answerReveal(): Promise<null> {
+  await revealGate;
+  // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+  if (revealError) throw revealError;
+  return null;
+}
 
 /**
  * Mocks the backend: `list_sessions` answers `sessions`, or rejects with `error`.
@@ -39,9 +49,7 @@ function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; mess
       }
       if (cmd === 'reveal_transcript') {
         revealed.push(keyId(args));
-        // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
-        if (revealError) throw revealError;
-        return null;
+        return answerReveal();
       }
       if (cmd === 'mark_session_read') {
         const { id, through } = markArgs(args);
@@ -165,6 +173,7 @@ afterEach(() => {
   markError = null;
   revealed = [];
   revealError = null;
+  revealGate = null;
   // Back to jsdom's own answer.
   Reflect.deleteProperty(document, 'visibilityState');
   resetTooltips();
@@ -743,6 +752,22 @@ describe('the Agents screen', () => {
       expect(view.find('[data-test="reveal-error"]').text()).toBe(
         'The transcript file is not there any more.',
       );
+    });
+
+    it('does not show a failed reveal on the session opened meanwhile', async () => {
+      const { view, router } = await render(DESKTOP);
+      const gate = Promise.withResolvers<void>();
+      revealGate = gate.promise;
+      revealError = { kind: 'missing', path: '/gone.jsonl' };
+      await view.find('[data-test="reveal-transcript"]').trigger('click');
+
+      await router.push(sessionPath('claude-code', 'g-idle'));
+      await flushPromises();
+      gate.resolve();
+      await flushPromises();
+
+      expect(revealed).toEqual(['a-perm']);
+      expect(view.find('[data-test="reveal-error"]').exists()).toBe(false);
     });
 
     it('offers no reveal for a session that reported no transcript', async () => {

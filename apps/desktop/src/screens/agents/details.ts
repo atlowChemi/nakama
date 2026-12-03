@@ -128,9 +128,9 @@ const STEP_STATE: Readonly<Record<PlanStepStatus, PlanStepState>> = {
 
 /**
  * The plan the rail shows (PRD 04 FR-9): its steps with their state, or null when the session
- * shared none. Today only Claude Desktop's `update_plan` reaches Nakama this way; the transcript
- * reader (CNV-1) will produce the same `Plan` from the CLI's own todo tools. Blank steps are left
- * out.
+ * shared none. Claude Desktop's `update_plan` and Claude Code's `TodoWrite` reach Nakama this way;
+ * the transcript reader (CNV-1) will produce the same `Plan` from `TaskCreate` and `TaskUpdate`.
+ * Blank steps are left out.
  */
 export function railPlan(plan: Plan | null): PlanStepView[] | null {
   const steps = (plan?.steps ?? [])

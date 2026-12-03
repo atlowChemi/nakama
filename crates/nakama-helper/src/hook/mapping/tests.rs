@@ -19,7 +19,7 @@ use nakama_schema::framing::encode_batch;
 use nakama_schema::limits::{ELLIPSIS, HOST_TITLE_CHARS, PROMPT_PREVIEW_CHARS};
 use nakama_schema::{
     AttentionRequest, AttentionRequested, AttentionResolved, Batch, EventBody, PlanChange,
-    QuestionOrigin, ReportingTool, SubagentActivity, SubagentState, ToolOutcome,
+    PlanStepStatus, QuestionOrigin, ReportingTool, SubagentActivity, SubagentState, ToolOutcome,
 };
 use serde_json::{Value, json};
 
@@ -1322,6 +1322,62 @@ fn update_plan_sends_the_plan_or_its_change() {
         json!({"items": 7}),
     ] {
         assert_eq!(call(input).body.kind(), "tool.started");
+    }
+}
+
+#[test]
+fn todo_write_sends_the_todo_list_as_the_plan() {
+    let call = |input: Value, agent_id: Option<&str>| {
+        let mut payload = json!({
+            "session_id": "s",
+            "tool_name": "TodoWrite",
+            "tool_use_id": "toolu_t",
+            "tool_input": input,
+        });
+        if let Some(agent_id) = agent_id {
+            payload["agent_id"] = json!(agent_id);
+        }
+        map_json("PreToolUse", &payload).unwrap()
+    };
+    let event = call(
+        json!({"todos": [
+            {"content": "Read the code", "status": "completed", "activeForm": "Reading the code"},
+            {"content": "Write it", "status": "in_progress", "activeForm": "Writing it"},
+            {"content": "Odd", "status": "blocked"},
+            {"status": "pending"},
+            {"content": "Test it", "status": "pending", "id": "3"},
+        ]}),
+        None,
+    );
+    assert_only_allowlisted(&event, "TodoWrite");
+    let EventBody::SessionUpdated(body) = &event.body else {
+        panic!("{event:?}");
+    };
+    let plan = body.plan.as_ref().unwrap();
+    let steps: Vec<_> = plan
+        .steps
+        .iter()
+        .map(|step| (step.content.as_str(), step.status))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("Read the code", PlanStepStatus::Completed),
+            ("Write it", PlanStepStatus::InProgress),
+            ("Test it", PlanStepStatus::Pending),
+        ]
+    );
+    // An emptied list clears the plan's steps.
+    let EventBody::SessionUpdated(body) = call(json!({"todos": []}), None).body else {
+        panic!("an empty list");
+    };
+    assert_eq!(body.plan.unwrap().steps, []);
+
+    // A sub-agent's own list, and a call with no list: ordinary tool calls.
+    let list = json!({"todos": [{"content": "Its own", "status": "pending"}]});
+    assert_eq!(call(list, Some("agent-1")).body.kind(), "tool.started");
+    for input in [json!({}), json!({"todos": 7})] {
+        assert_eq!(call(input, None).body.kind(), "tool.started");
     }
 }
 
