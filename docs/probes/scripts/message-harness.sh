@@ -5,10 +5,10 @@
 #
 # Usage: message-harness.sh SOCKET [TRANSCRIPT]
 #
-#   SOCKET      the target session's inbox socket. In the session, run
-#               `echo $CLAUDE_CODE_MESSAGING_SOCKET` (`!` in the CLI, or ask Desktop to run it);
-#               Nakama also stores it as the session's `inbox_socket`. It is /tmp/cc-socks/<pid>.sock,
-#               where <pid> is the session's Claude Code process.
+#   SOCKET      the target session's inbox socket, /tmp/cc-socks/<pid>.sock, where <pid> is the
+#               session's Claude Code process (the module checks that this process listens on it).
+#               In the session, run `echo $CLAUDE_CODE_MESSAGING_SOCKET` (`!` in the CLI, or ask
+#               Desktop to run it); Nakama also stores it as the session's `inbox_socket`.
 #   TRANSCRIPT  optional: the session's transcript (.jsonl). With it, the script waits for the
 #               message and the reply to show there; without it, watch the session yourself.
 #
@@ -25,20 +25,20 @@ socket=$1 transcript=${2:-}
 [ -z "$transcript" ] || [ -f "$transcript" ] || { echo "no transcript at $transcript" >&2; exit 2; }
 
 # Which Claude Code owns the socket: the executable's path (Desktop's copy has the version in it)
-# and its --version. Process names only, never arguments.
+# and, only when the process is `claude`, its --version. Process names only, never arguments.
 pid=$(basename "$socket" .sock)
 case "$pid" in
-  '' | *[!0-9]*) echo "Claude Code: unknown (the socket is not named after a PID)" ;;
-  *)
-    exe=$(ps -o comm= -p "$pid" 2>/dev/null || true)
-    if [ -n "$exe" ]; then
-      echo "Claude Code process $pid: $exe"
-      [ ! -x "$exe" ] || echo "Claude Code version: $("$exe" --version 2>/dev/null || echo unknown)"
-    else
-      echo "Claude Code: no process $pid (the session ended?)"
-    fi
-    ;;
+  '' | *[!0-9]*) echo "the socket is not named after a PID: not a Claude Code inbox socket" >&2; exit 2 ;;
 esac
+exe=$(ps -o comm= -p "$pid" 2>/dev/null || true)
+if [ -z "$exe" ]; then
+  echo "Claude Code: no process $pid (the session ended?)"
+else
+  echo "Claude Code process $pid: $exe"
+  if [ "$(basename "$exe")" = claude ] && [ -x "$exe" ]; then
+    echo "Claude Code version: $("$exe" --version 2>/dev/null || echo unknown)"
+  fi
+fi
 
 code=nkh-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 upper=$(printf '%s' "$code" | tr '[:lower:]' '[:upper:]')
@@ -48,7 +48,7 @@ repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cargo build --quiet --locked --manifest-path "$repo/Cargo.toml" -p nakama-core --example post-message
 target=${CARGO_TARGET_DIR:-$repo/target}
 posted_at=$(date +%s)
-"$target/debug/examples/post-message" "$socket" "$text"
+"$target/debug/examples/post-message" "$socket" "$pid" "$text"
 echo "Posted code $code at $(date -r "$posted_at" '+%H:%M:%S')."
 
 if [ -z "$transcript" ]; then
