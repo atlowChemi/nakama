@@ -73,6 +73,9 @@ HOOK_EVENTS = [
 PERMISSION_TIMEOUT = 180
 OTHER_TIMEOUT = 15
 MAX_HOLD = 150
+# An armed hold no request took within this long is dropped, so one left behind at a pause never
+# catches a request in a later sitting.
+ARM_TTL = 600
 # Held cross-session messages expire after this in the isolated config (the default is 5 min).
 DIALOG_EXPIRY = "60s"
 
@@ -170,7 +173,8 @@ def now():
 
 
 def clock(t):
-    return datetime.datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3]
+    # With the date: a sitting may span days.
+    return datetime.datetime.fromtimestamp(t).strftime("%m-%d %H:%M:%S.%f")[:-3]
 
 
 def write_private(path, data, exclusive=False):
@@ -276,6 +280,13 @@ def claim_control(p, tool):
         with open(p.control, encoding="utf-8") as f:
             control = json.load(f)
     except (OSError, ValueError):
+        return None
+    if now() - float(control.get("armed_at", 0)) > ARM_TTL:
+        try:
+            os.rename(p.control, "%s.expired-%d" % (p.control, os.getpid()))
+            log_event(p, now(), "control", "armed hold expired unused (armed over %d min ago): dropped" % (ARM_TTL // 60))
+        except OSError:
+            pass
         return None
     if control.get("tool") not in (tool, "*"):
         return None
@@ -758,8 +769,11 @@ def cmd_status(_args):
     print("Desktop hooks: %s" % ("yes (%s)" % p.desktop_settings if os.path.exists(p.desktop_settings) else "no"))
     try:
         with open(p.control) as f:
-            print("armed: %s" % f.read().strip().replace("\n", " "))
-    except OSError:
+            control = json.load(f)
+        age = now() - float(control.get("armed_at", 0))
+        state = "expired, will be dropped" if age > ARM_TTL else "expires in %d s" % (ARM_TTL - age)
+        print("armed: hold %gs then %s for %s (%s; `disarm` clears it)" % (control.get("hold", 0), control.get("answer"), control.get("tool"), state))
+    except (OSError, ValueError):
         print("armed: nothing")
     check_real_files(p)
 
@@ -801,26 +815,38 @@ def cmd_collect(_args):
         dest = os.path.join(p.transcripts, safe_name(label) + ".jsonl")
         entry = {"session_id": s["session_id"], "launcher": s.get("launcher"), "source": path, "copy": os.path.basename(dest)}
         try:
-            shutil.copyfile(path, dest)
-            os.chmod(dest, 0o600)
+            # Copy to a temporary name first, so a failed copy never replaces an earlier one.
+            shutil.copyfile(path, dest + ".new")
+            os.chmod(dest + ".new", 0o600)
+            os.replace(dest + ".new", dest)
+        except OSError as err:
+            if os.path.isfile(dest):
+                # Collected on an earlier day, gone since (or unreadable now): keep that copy.
+                entry["note"] = "source unreadable now (%s); kept the earlier copy" % err
+            else:
+                entry["error"] = str(err)
+        if os.path.isfile(dest):
             with open(dest, "rb") as f:
                 entry["lines"] = sum(1 for _ in f)
-        except OSError as err:
-            entry["error"] = str(err)
         side = path[: -len(".jsonl")]
+        side_dest = os.path.join(p.transcripts, safe_name(label))
         if os.path.isdir(side):  # sub-agent transcripts and tool results
-            side_dest = os.path.join(p.transcripts, safe_name(label))
             try:
+                if os.path.exists(side_dest + ".new"):
+                    shutil.rmtree(side_dest + ".new")
+                shutil.copytree(side, side_dest + ".new")
                 if os.path.exists(side_dest):
                     shutil.rmtree(side_dest)
-                shutil.copytree(side, side_dest)
-                entry["side_dir"] = os.path.basename(side_dest)
+                os.rename(side_dest + ".new", side_dest)
             except (OSError, shutil.Error) as err:
                 entry["side_dir_error"] = str(err)
+        if os.path.isdir(side_dest):
+            entry["side_dir"] = os.path.basename(side_dest)
         manifest.append(entry)
     write_json_atomic(os.path.join(p.transcripts, "manifest.json"), manifest)
     for e in manifest:
-        print("%-8s %s  %s" % (e.get("launcher"), e["session_id"][:8], ("%d lines" % e["lines"]) if "lines" in e else e.get("error")))
+        status = ("%d lines" % e["lines"]) if "lines" in e else e.get("error")
+        print("%-8s %s  %s%s" % (e.get("launcher"), e["session_id"][:8], status, ("  (" + e["note"] + ")") if "note" in e else ""))
     print("copied %d transcripts to %s" % (len(manifest), p.transcripts))
 
 

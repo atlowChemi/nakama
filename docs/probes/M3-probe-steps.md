@@ -14,6 +14,51 @@ The four M3 probes, run by hand in one sitting with the kit
 (Terminal or iTerm, not a Claude session), Claude Desktop, a browser to sign in, and this branch.
 **Nothing here needs Nakama:** it can be running or not.
 
+## Pausing
+
+You can split the sitting across breaks or days.
+
+**Safe to stop between tables**, after the whole of a table (Setup counts as one).
+
+- The capture stays in `~/nakama-m3-probe/capture/` until cleanup. It is not a temporary folder, so
+  a restart keeps it.
+- The hooks run only for sessions in the probe config and the probe folder, so nothing else is
+  recorded meanwhile.
+- Before a long break, run `m3 collect`. It copies the transcripts so far, and a later `collect`
+  keeps those copies even if a transcript has gone by then.
+
+**Don't stop:**
+
+- **In the middle of a row.** Above all, not during an RPL-P1 hold: between `m3 hold` and the
+  `HOLD answered` line. If you must, run `m3 disarm`. A hold that no request took is dropped after
+  10 minutes anyway.
+- **Between RPL-P2's B-D2 and B-D3.** The wait of 6 minutes or more is the measurement. If it is
+  cut short, run B-D2 again when you resume.
+- **Before the end, never run `m3 cleanup`.** It closes the capture, and the kit refuses to go on
+  after it.
+
+**To resume:**
+
+1. **Control:** `cd <checkout> && git switch probe/m3`. Then run the `alias m3=…` line from S2
+   again: a new tab has no alias. The hooks run their own copy of the script in
+   `~/nakama-m3-probe/bin`, so the branch you used in between does not matter to them.
+2. **Control:** `m3 status`. It should say `armed: nothing` (otherwise run `m3 disarm`) and
+   `Desktop hooks: yes`.
+3. **Watch:** if the tab is closed, run `~/nakama-m3-probe/bin/m3probe.py watch` again.
+4. **CLI:** if `claude` is still running in the CLI tab, keep using it. Otherwise start a new one
+   from the checkout:
+   - `docs/probes/scripts/m3probe.py cli`;
+   - or `docs/probes/scripts/m3probe.py cli --bypass` if you are inside RPL-P2, after B-1.
+
+   You don't sign in again: the separate login stays until cleanup. Any table can start in a new
+   session.
+
+5. **Desktop:** keep using the probe session if it is still in the sidebar. Otherwise open a new one
+   on `play-desktop`, as in S8 (or as in B-D1, inside RPL-P2).
+6. **Before any `m3 send`:** type `Say hi` in each session you will message. A restarted or resumed
+   session has a new inbox socket, and the hooks learn it from the session's next hook. Then
+   `m3 sessions` must show that session ending `inbox ok`.
+
 ## What the kit does
 
 Everything lives in one throwaway folder, `~/nakama-m3-probe/`:
