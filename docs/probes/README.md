@@ -97,3 +97,18 @@ it on each new Claude Code version, in Desktop and the CLI, with
 The version works when the message starts a turn and Claude replies with the code. If it does not,
 the composer's "Messaging unavailable" path is what users see (PRD 09 FR-13): record the version
 and what happened in a spec question.
+
+## M3 probe kit (CNV-P1, RPL-P1, RPL-P2, RPL-P3)
+
+The M3 probes run in one sitting with [`m3probe.py`](scripts/m3probe.py), a standard-library
+script, by the steps in [M3-probe-steps.md](M3-probe-steps.md). Unlike the captures above, it
+needs no Nakama build and installs nothing in `~/.claude`: terminal sessions run with their own
+`CLAUDE_CONFIG_DIR` (and their own login) under `~/nakama-m3-probe`, and Desktop sessions get the
+hooks from that folder's project settings. Its hooks record each run, can hold a
+`PermissionRequest` and then answer it, and `m3probe.py send` posts a peer message to a probe
+session's inbox socket without the token, as Nakama does.
+
+The first run (2026-12-03) is written up in [CNV-P1](CNV-P1-transcripts.md),
+[RPL-P1](RPL-P1-permission-hold.md), [RPL-P2](RPL-P2-bypass-messages.md) and
+[RPL-P3](RPL-P3-askuserquestion.md). The steps' follow-up rows (P1-8, Q-6 to Q-9) are probe
+RPL-P4, not run yet.

@@ -100,8 +100,9 @@ so plainly when managed settings block it.
   (theme: Light, System, Dark). This PRD adds an Integrations section: each integration with health
   (installed, connected, last event received, any problem such as managed settings, a missing helper
   or a drifted entry) and Connect or Disconnect.
-- **FR-20** Settings also holds the session ignore list (PRD 03, FR-18), retention, the permission
-  hold time (PRD 09), start at login (PRD 06) and backup restore.
+- **FR-20** Settings also holds the session ignore list (PRD 03, FR-18), retention, start at login
+  (PRD 06) and backup restore. It has no permission hold time: the hold lasts until answered (spec
+  question Q82).
 - **FR-21** Onboarding and the Settings sections beyond Appearance have no design yet. A design task
   adds them, in dark and light, before their UI is built.
 

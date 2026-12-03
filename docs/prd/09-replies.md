@@ -19,27 +19,29 @@ acting in the session itself.
 
 ### Channels (spec: Replying to agents)
 
-| Channel              | Mechanism                                                            | Can do                                                             | Cannot do                                                      |
-| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------- |
-| Permission decisions | `PermissionRequest` hook: the helper holds it and returns a decision | Allow or deny one tool call, as you                                | Wait indefinitely; after the hold it hands back to the session |
-| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`)          | Send free text; start a turn if idle, or arrive between tool calls | Approve anything, change config, or count as typed by you      |
-| Quick replies        | A message whose text is the chosen option                            | Answer Desktop's next-step questions and `AskUserQuestion` prompts | Press Desktop's own buttons                                    |
+| Channel              | Mechanism                                                            | Can do                                                              | Cannot do                                                      |
+| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Permission decisions | `PermissionRequest` hook: the helper holds it and returns a decision | Allow or deny one tool call, as you; answer `AskUserQuestion` (Q84) | Wait past Claude Code's hook timeout (one day, set by Nakama)  |
+| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`)          | Send free text; start a turn if idle, or arrive between tool calls  | Approve anything, change config, or count as typed by you      |
+| Quick replies        | A message whose text is the chosen option                            | Answer Desktop's next-step questions and questions in Claude's text | Press Desktop's own buttons; answer `AskUserQuestion` (RPL-P3) |
 
 ### Permission decisions
 
 - **FR-1** On `PermissionRequest`, the helper sends the attention event and keeps the connection
-  open, waiting for a decision for the hold time (default 20 seconds, configurable in Settings; the
-  default is set by the permission hold probe).
+  open until the user answers, in Nakama or in the session's own prompt, which RPL-P1 found is
+  open the whole time (spec question Q82, answered). The hold also ends when the turn or session
+  ends. Nakama adds no cap of its own. Its installed `PermissionRequest` hook entry sets Claude Code's hook timeout to one day (`timeout` 86400), because Claude Code's default would otherwise end the hold at 600 s. That day is a technical ceiling, not a product cap.
 - **FR-2** It returns allow, deny or no decision in Claude Code's `PermissionRequest` hook output
   format. No decision, a timeout, or Nakama not running means it returns a neutral output (`{}`),
-  never empty output: prior art reports that permission hooks fail closed on empty stdout (to confirm
-  in RPL-P1). The session then shows its own prompt as if Nakama did not exist.
+  never empty output. Prior art reported that permission hooks fail closed on empty stdout; RPL-P1
+  found Claude Code 2.1.332 and 2.1.334 treat it like `{}`, but `{}` stays the output. The session then shows its own prompt as if Nakama did not exist.
 - **FR-3** Allowing is always for this one call. Nakama never writes permission rules.
-- **FR-4** The card shows the remaining hold time. After the hold, the card says the session is now
-  asking in its own window, and its buttons are disabled.
-- **FR-5** If the request is answered in the session itself, the card resolves when the next event
-  shows it (tool finished, turn finished, or a new attention). (How Claude Code reports resolution:
-  spec question Q7.)
+- **FR-4** The card shows no remaining time. It says the session is also asking in its own window,
+  and resolves when the request is answered in either place or the hold ends.
+- **FR-5** If the request is answered in the session itself, the card resolves at once: Claude Code
+  stops the waiting helper when the user answers there (RPL-P1), and the helper's connection closes.
+  Otherwise it resolves when the next event shows the request is over (the tool finished, the turn
+  finished, or a new attention). (How Claude Code reports resolution: spec question Q7.)
 - **FR-6** Decisions are available from the Home card, the popover and the conversation, and all
   three reflect the same state.
 
@@ -56,19 +58,24 @@ acting in the session itself.
   **Not delivered** with the reason when known.
 - **FR-11** Composer: "Message this session", with the helper text "Arrives as a message from another
   session. It can't approve permissions; use the cards for those."
-- **FR-12** For sessions that bypass permission prompts, the composer warns that peer messages are
-  held for approval and may expire, according to the probe's findings.
+- **FR-12** Sessions that bypass permission prompts hold Nakama's messages (RPL-P2): a terminal
+  session until the user approves in its own window, a Desktop session until it drops the message
+  unseen. A warning before sending is deferred, not part of M3 (spec question Q85, answered). The
+  standing rule: Nakama never declares a permission class to get past the hold, never sends an auth
+  line or the token, and never uses the peer path to ask for a permission change.
 - **FR-13** If the socket is missing or the format stops working, the composer shows "Messaging
   unavailable" and everything else keeps working.
 
 ### Quick replies
 
 - **FR-14** A question's options (Desktop's `wrap_up` options and `AskUserQuestion` options) are
-  buttons that send the option text as a message. They appear on the Home card, the popover and in
-  the conversation.
-- **FR-15** For `AskUserQuestion`, which blocks mid-turn, quick replies are enabled only if the probe
-  shows a peer message answers it (spec question Q8). Otherwise the card says to answer in the
-  session, and offers Open conversation.
+  buttons on the Home card, the popover and in the conversation. For end-of-turn questions they send
+  the option text as a message; for `AskUserQuestion`, see FR-15.
+- **FR-15** For `AskUserQuestion`, which blocks mid-turn, a peer message does not answer it: it
+  queues and arrives after the question closes (RPL-P3, spec question Q8). Nakama answers it through
+  its `PermissionRequest` hook instead: allow with `updatedInput` holding the picked option in
+  `answers` (spec question Q84, answered; to be confirmed by RPL-P4). If RPL-P4 rejects that, the
+  card says to answer in the session and offers Open conversation.
 
 ### Not in v1
 
@@ -77,9 +84,9 @@ acting in the session itself.
 
 ## Acceptance criteria
 
-- **AC-1** With a fake backend that answers allow, the helper prints the allow output and exits 0
-  within the hold; with no answer, it prints `{}` after the hold; with no backend, it prints `{}` and
-  exits at once.
+- **AC-1** With a fake backend that answers allow, the helper prints the allow output and exits 0;
+  when the backend closes the request with no decision, it prints `{}`; on `SIGTERM` it exits at once
+  with no output; with no backend, it prints `{}` and exits at once.
 - **AC-2** In a real Claude Code session using the default permission mode, Allow once from Nakama
   runs the tool and Deny blocks it, and no permission rule is written to any settings file.
 - **AC-3** A message sent to an idle Desktop session starts a turn; the message goes from Sent to
@@ -103,13 +110,21 @@ acting in the session itself.
 
 ## Untested assumptions it depends on
 
-- **Permission hold:** while a `PermissionRequest` hook waits, does Desktop show its own prompt, or
-  only after the hook returns? Decides the default hold time.
-- **Messages to bypass-permissions sessions:** are they held, and can Nakama tell that they were?
-- Not in the spec's list, but needed: does a peer message answer a pending `AskUserQuestion`, or
-  queue behind it (spec question Q8)?
+The first three were tested on 2026-12-03:
+
+- **Permission hold:** Desktop and the terminal show their own prompt at once, during the hold
+  ([RPL-P1](../probes/RPL-P1-permission-hold.md)).
+- **Messages to bypass-permissions sessions:** held; the terminal reports it, Desktop does not
+  ([RPL-P2](../probes/RPL-P2-bypass-messages.md)).
+- **A peer message and a pending `AskUserQuestion`:** it queues behind the question and does not
+  answer it ([RPL-P3](../probes/RPL-P3-askuserquestion.md)).
+- **Answering `AskUserQuestion` through the permission hook:** allow with `updatedInput` holding
+  `answers` returns that answer. Not tested yet: RPL-P4.
 
 ## Open questions
 
-- Q7 (attention resolution and interrupts), Q8 (`AskUserQuestion` replies),
-  Q18 ("Allow once" wording).
+- Q7 (attention resolution and interrupts), Q18 ("Allow once" wording), Q86 (the held-message
+  reminder).
+- Answered: Q8 (`AskUserQuestion` replies, by RPL-P3), Q82 (the hold time), Q84 (answering
+  `AskUserQuestion` through the permission hook, pending RPL-P4), Q85 (messages to sessions that
+  skip permission prompts: deferred).
