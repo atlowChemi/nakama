@@ -76,6 +76,39 @@ export const Selected: Story = {
   },
 };
 
+/**
+ * An Unread session open while marking it read has not answered yet: the header shows the tool
+ * (not Claude Code), the launcher, the Unread pill with its age, and Mark as read (SHL-D2 board).
+ * Once marked, both go.
+ */
+export const UnreadOpen: Story = {
+  args: { session: { source: 'opencode', id: 'o-unread' } },
+  beforeEach: () =>
+    fakeBackend({
+      sessions: liveSessions(agentsFixture(), NOW_MS),
+      pending: ['mark_session_read'],
+    }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(part(canvasElement, 'mark-read')).toBeTruthy(), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const header = part(canvasElement, 'conversation-header');
+    await expect(header.textContent).toContain('OpenCode');
+    await expect(part(canvasElement, 'conversation-status').textContent).toMatch(/^Unread/);
+  },
+};
+
+/** Opening an Unread session marks it read: the header has no Unread pill or Mark as read. */
+export const UnreadMarkedOnOpen: Story = {
+  args: { session: { source: 'opencode', id: 'o-unread' } },
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(selectedRow(canvasElement)?.dataset['status']).toBe('idle'), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    await expect(canvasElement.querySelector('[data-test="mark-read"]')).toBeNull();
+  },
+};
+
 /** The route names a session Nakama does not have (deleted after it ended, or ignored). */
 export const Missing: Story = {
   args: { session: { source: 'claude-code', id: 'gone' } },

@@ -22,19 +22,22 @@ import {
   agentRows,
   capEnded,
   ENDED_PAGE,
-  FILTERS,
+  type FilterCounts,
   filterCounts,
   holdRows,
   inFilter,
   liveCount,
   type RoutedSession,
   selectedId,
+  shownChips,
   type ShownRow,
 } from './list';
 
 export interface AgentsList {
   /** The chip in effect. */
   readonly filter: Ref<AgentFilter>;
+  /** How many sessions each chip shows. */
+  readonly counts: ComputedRef<FilterCounts>;
   /** The chips with their counts. */
   readonly chips: ComputedRef<readonly FilterChip[]>;
   /**
@@ -75,9 +78,7 @@ export function useAgentsList(
 ): AgentsList {
   const filter = ref<AgentFilter>('all');
   const counts = computed(() => filterCounts(sessions.sessions.value));
-  const chips = computed(() =>
-    FILTERS.map(({ id, label }) => ({ id, label, count: counts.value[id] })),
-  );
+  const chips = computed(() => shownChips(counts.value, filter.value));
   const limit = ref(ENDED_PAGE);
   const selected = computed(() => selectedId(toValue(routed)));
   const capped = computed(() =>
@@ -117,6 +118,7 @@ export function useAgentsList(
 
   return {
     filter,
+    counts,
     chips,
     rows,
     hidden,
@@ -137,6 +139,8 @@ export function useAgentsList(
 export interface HeldRows {
   /** The rows shown, with those that left the list while the hold was on kept in place. */
   readonly items: Readonly<Ref<readonly ShownRow[]>>;
+  /** The chips shown: the Unread chip stays while the hold is on, even once nothing is Unread. */
+  readonly chips: Readonly<Ref<readonly FilterChip[]>>;
   /** Bind on the list's section: see {@link useHold}. */
   readonly hold: Pick<Hold, 'onPointer' | 'onFocus'>;
 }
@@ -146,8 +150,8 @@ export interface HeldRows {
  * so a row does not move or leave under the user (PRD 07 FR-8): a row whose session changed
  * status out of the chip, or was removed, stays in its place, marked as left, and new rows join
  * at the end; once the hold ends, the rows are put in order. Picking a chip or showing more ended
- * rows is the user's own change, and shows the rows in order at once. Call it in a component's
- * setup.
+ * rows is the user's own change, and shows the rows in order at once. The Unread chip holds its
+ * place the same way: it stays, at zero, until the hold ends. Call it in a component's setup.
  */
 export function useHeldRows(
   list: AgentsList,
@@ -166,7 +170,13 @@ export function useHeldRows(
     items.value = holdRows(items.value, list.rows.value, keep, list.latest);
   });
 
-  return { items, hold: { onPointer, onFocus } };
+  const chips = shallowRef<readonly FilterChip[]>(list.chips.value);
+  watch([list.counts, list.filter, held], () => {
+    const unreadShown = chips.value.some((chip) => chip.id === 'unread');
+    chips.value = shownChips(list.counts.value, list.filter.value, held.value && unreadShown);
+  });
+
+  return { items, chips, hold: { onPointer, onFocus } };
 }
 
 /**

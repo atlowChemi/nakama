@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { agoUs, summary } from '../home/fixtures';
-import { agentsFixture } from './fixtures';
+import { agentsFixture, allReadFixture } from './fixtures';
 import {
+  type AgentFilter,
   type AgentRow,
   agentRow,
   agentRows,
@@ -19,6 +20,7 @@ import {
   moreWaitsText,
   previewOf,
   selectedId,
+  shownChips,
 } from './list';
 
 /** The preview of the fixture's session `id`. */
@@ -64,17 +66,18 @@ describe('the Agents list', () => {
   it('counts each chip as exactly the rows it shows (PRD 08 AC-5)', () => {
     const sessions = agentsFixture();
     const counts = filterCounts(sessions);
-    expect(counts).toEqual({ all: 10, needs_you: 2, working: 3, idle: 4, ended: 1 });
+    expect(counts).toEqual({ all: 10, needs_you: 2, working: 3, unread: 1, idle: 3, ended: 1 });
     for (const { id } of FILTERS) {
       expect(agentRows(sessions, id)).toHaveLength(counts[id]);
     }
   });
 
-  it('shows every session under All, Ended ones included, and one status under each chip', () => {
+  it('shows every session under All, Ended ones included, and each other under one chip', () => {
     expect(ids('needs_you')).toEqual(['a-question', 'a-perm']);
     expect(ids('working')).toEqual(['a-work-old', 'b-work', 'a-work-new']);
-    // Unread is a kind of Idle: it shows under Idle, first, as on Home.
-    expect(ids('idle')).toEqual(['o-unread', 'n-idle', 'a-idle', 'g-idle']);
+    // Unread sessions are Idle with a message you have not seen: under Unread, not Idle (FR-2a).
+    expect(ids('unread')).toEqual(['o-unread']);
+    expect(ids('idle')).toEqual(['n-idle', 'a-idle', 'g-idle']);
     expect(ids('all')).toEqual([
       'a-question',
       'a-perm',
@@ -89,16 +92,47 @@ describe('the Agents list', () => {
     ]);
     expect(ids('ended')).toEqual(['b-ended']);
     expect(inFilter(summary('x', { status: 'ended' }), 'idle')).toBe(false);
+    expect(inFilter(summary('x', { status: 'idle', unread: true }), 'idle')).toBe(false);
+    expect(inFilter(summary('x', { status: 'idle' }), 'unread')).toBe(false);
   });
 
-  it('puts the Ended chip after Idle (Q81)', () => {
+  it('puts Unread between Working and Idle (SHL-D2), and Ended after Idle (Q81)', () => {
     expect(FILTERS.map(({ label }) => label)).toEqual([
       'All',
       'Needs you',
       'Working',
+      'Unread',
       'Idle',
       'Ended',
     ]);
+  });
+
+  it('hides the Unread chip while it has nothing, unless it is the chip in effect', () => {
+    const read = allReadFixture();
+    const labels = (filter: AgentFilter) =>
+      shownChips(filterCounts(read), filter).map(({ label }) => label);
+    expect(labels('all')).not.toContain('Unread');
+    expect(labels('unread')).toContain('Unread');
+    expect(shownChips(filterCounts(agentsFixture()), 'all')).toContainEqual({
+      id: 'unread',
+      label: 'Unread',
+      count: 1,
+    });
+  });
+
+  it('keeps the Unread chip at zero while the list holds its place', () => {
+    const counts = filterCounts(allReadFixture());
+    expect(shownChips(counts, 'all', true)).toContainEqual({
+      id: 'unread',
+      label: 'Unread',
+      count: 0,
+    });
+  });
+
+  it('counts every session under All and exactly one other chip', () => {
+    const counts = filterCounts(agentsFixture());
+    const { all, ...each } = counts;
+    expect(Object.values(each).reduce((sum, count) => sum + count, 0)).toBe(all);
   });
 
   it('counts the sessions that have not ended as live', () => {

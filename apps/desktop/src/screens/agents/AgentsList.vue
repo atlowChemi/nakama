@@ -11,10 +11,10 @@ import { type AgentsList, useHeldRows, useRevealSelected } from './useAgentsList
 
 const props = defineProps<{ list: AgentsList }>();
 
-const { filter, chips, hidden, showMore, live, selected, any, loading, error } = props.list;
+const { filter, hidden, showMore, live, selected, any, loading, error } = props.list;
 const heading = useTemplateRef<HTMLElement>('heading');
 const rowList = useTemplateRef<HTMLElement>('rowList');
-const { items, hold } = useHeldRows(props.list, useTemplateRef<HTMLElement>('section'));
+const { items, chips, hold } = useHeldRows(props.list, useTemplateRef<HTMLElement>('section'));
 
 // One tab stop for the rows, Up and Down between them (as the sidebar). A focused row that moved
 // when the hold ended keeps focus; when it left, focus goes to the row in its place, else the

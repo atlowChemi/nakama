@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import type { FilterChip } from './chips';
+import { useTemplateRef } from 'vue';
 
-defineProps<{
+import type { FilterChip } from './chips';
+import { useFocusInPlace } from './useFocusInPlace';
+
+const props = defineProps<{
   /** The chips, in order. */
   chips: readonly FilterChip[];
   /** The chip in effect. */
@@ -11,12 +14,15 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{ pick: [id: string] }>();
+
+// A chip that goes while it has focus hands focus to the chip in its place.
+useFocusInPlace(useTemplateRef<HTMLElement>('group'), () => props.chips.map((chip) => chip.id));
 </script>
 
 <template>
   <!-- Toggle buttons, one pressed at a time (the Agents board's chips). Each says its count, so a
        screen reader hears "Needs you 3" as on screen. -->
-  <div class="filter-chips" role="group" :aria-label="label" data-test="filter-chips">
+  <div ref="group" class="filter-chips" role="group" :aria-label="label" data-test="filter-chips">
     <button
       v-for="chip in chips"
       :key="chip.id"
@@ -24,6 +30,7 @@ const emit = defineEmits<{ pick: [id: string] }>();
       class="filter-chip"
       :aria-pressed="chip.id === selected ? 'true' : 'false'"
       :data-chip="chip.id"
+      :data-id="chip.id"
       data-test="filter-chip"
       @click="emit('pick', chip.id)"
     >

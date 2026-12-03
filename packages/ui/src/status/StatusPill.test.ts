@@ -27,6 +27,15 @@ describe('StatusPill', () => {
     expect(dot.attributes('aria-hidden')).toBe('true');
   });
 
+  it('shows what its slot holds after the label', () => {
+    const wrapper = mount(StatusPill, {
+      props: { status: 'idle', unread: true },
+      slots: { default: () => ' · 8m' },
+    });
+
+    expect(wrapper.text()).toBe('Unread · 8m');
+  });
+
   it('ignores unread on statuses other than Idle', () => {
     const wrapper = mount(StatusPill, { props: { status: 'working', unread: true } });
 

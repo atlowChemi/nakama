@@ -23,24 +23,32 @@ import {
  * output: render it as text only, never as HTML.
  */
 
-/** A filter chip: every session, or the sessions in one status. */
-export type AgentFilter = 'all' | SessionStatus;
+/** A filter chip: every session, the Unread ones, or the sessions in one status. */
+export type AgentFilter = 'all' | 'unread' | SessionStatus;
 
-/** The chips, in the order the design shows them, and Ended after Idle (spec question Q81). */
+/**
+ * The chips, in the order the design shows them: Unread between Working and Idle (SHL-D2 board),
+ * and Ended after Idle (spec question Q81).
+ */
 export const FILTERS: readonly { readonly id: AgentFilter; readonly label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'needs_you', label: 'Needs you' },
   { id: 'working', label: 'Working' },
+  { id: 'unread', label: 'Unread' },
   { id: 'idle', label: 'Idle' },
   { id: 'ended', label: 'Ended' },
 ];
 
 /**
- * Whether `session` shows under `filter`. All shows every session, Ended ones last (Q81); a status
- * chip shows that status only. Unread sessions are Idle: they show under Idle, as Home counts them.
+ * Whether `session` shows under `filter`. All shows every session, Ended ones last (Q81). Unread
+ * shows the sessions with a message you have not seen (PRD 08 FR-2a), and Idle the other Idle
+ * ones, as the rows show them: each session is under exactly one chip besides All.
  */
 export function inFilter(session: SessionSummary, filter: AgentFilter): boolean {
-  return filter === 'all' || session.status === filter;
+  if (filter === 'all') return true;
+  if (filter === 'unread') return session.unread;
+  if (filter === 'idle') return session.status === 'idle' && !session.unread;
+  return session.status === filter;
 }
 
 /** How many sessions each chip shows. */
@@ -52,6 +60,7 @@ export function filterCounts(sessions: readonly SessionSummary[]): FilterCounts 
     all: 0,
     needs_you: 0,
     working: 0,
+    unread: 0,
     idle: 0,
     ended: 0,
   };
@@ -59,6 +68,22 @@ export function filterCounts(sessions: readonly SessionSummary[]): FilterCounts 
     for (const { id } of FILTERS) if (inFilter(session, id)) counts[id] += 1;
   }
   return counts;
+}
+
+/**
+ * The chips to show, with their counts: every one, except Unread while it has nothing and is not
+ * the chip in effect (SHL-D2 board), so the row of chips does not change for most people, and the
+ * chip in effect never goes from under the pointer. `keepUnread` keeps it at zero too: while the
+ * user points at or works in the list, the chips hold their places as the rows do (PRD 07 FR-8).
+ */
+export function shownChips(
+  counts: FilterCounts,
+  filter: AgentFilter,
+  keepUnread = false,
+): { readonly id: AgentFilter; readonly label: string; readonly count: number }[] {
+  return FILTERS.filter(
+    ({ id }) => id !== 'unread' || counts.unread > 0 || filter === 'unread' || keepUnread,
+  ).map(({ id, label }) => ({ id, label, count: counts[id] }));
 }
 
 /** How many sessions are live: every one that has not ended. */
@@ -206,6 +231,10 @@ export const EMPTY_FILTER: Readonly<Record<AgentFilter, { title: string; hint: s
     hint: 'Sessions waiting on a permission or a question show up here.',
   },
   working: { title: 'Nothing working', hint: 'Sessions running a turn show up here.' },
+  unread: {
+    title: 'Nothing unread',
+    hint: 'Sessions whose agent posted a message you have not seen show up here.',
+  },
   idle: { title: 'Nothing idle', hint: 'Sessions that finished their turn show up here.' },
   ended: {
     title: 'Nothing ended',

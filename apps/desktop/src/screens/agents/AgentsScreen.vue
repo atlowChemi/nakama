@@ -2,10 +2,11 @@
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import { computed } from 'vue';
 
-import { sessionTitle } from '../home/projects';
 import AgentsList from './AgentsList.vue';
-import { CONVERSATION, type RoutedSession } from './list';
+import ConversationHeader from './ConversationHeader.vue';
+import { agentRow, CONVERSATION, type RoutedSession } from './list';
 import { useAgentsList } from './useAgentsList';
+import { useMarkSeen } from './useMarkSeen';
 
 const props = defineProps<{
   /** The session the route selects (`#/agents/<source>/<id>`); none on `#/agents`. */
@@ -21,24 +22,22 @@ const pane = computed(() => {
   if (selected.value) return CONVERSATION.coming;
   return loading.value ? null : CONVERSATION.missing;
 });
-const title = computed(() => (selected.value ? sessionTitle(selected.value) : null));
+/** The open session's header, as its row names it. */
+const header = computed(() => (selected.value ? agentRow(selected.value) : null));
+// Opening a conversation marks it seen; Mark as read covers a reply read elsewhere (FR-2a).
+const { error: markError, markRead } = useMarkSeen(selected);
 </script>
 
 <template>
   <!-- PRD 08: the session list beside the conversation. Both routes of the screen render this one
-       component, so the chip in effect stays while rows are picked. The details rail joins with
-       CNV-4. -->
+       component, so the chip in effect stays while rows are picked. The open session's header
+       heads the conversation; the details rail joins with CNV-4. -->
   <div class="agents-frame" data-test="agents-screen">
     <div class="agents">
       <AgentsList class="agents-side" :list />
       <section class="agents-conversation" aria-labelledby="conversation-heading">
-        <h2
-          id="conversation-heading"
-          :class="{ 'visually-hidden': !title }"
-          data-test="conversation-title"
-        >
-          {{ title ?? 'Conversation' }}
-        </h2>
+        <ConversationHeader v-if="header" :row="header" :error="markError" @mark="markRead" />
+        <h2 v-else id="conversation-heading" class="visually-hidden">Conversation</h2>
         <EmptyState
           v-if="pane"
           class="agents-pane"
@@ -83,10 +82,6 @@ const title = computed(() => (selected.value ? sessionTitle(selected.value) : nu
   overflow: auto;
   padding: 18px 28px;
   overscroll-behavior: contain;
-}
-
-.agents-conversation h2 {
-  font-size: var(--text-lg);
 }
 
 .agents-pane {

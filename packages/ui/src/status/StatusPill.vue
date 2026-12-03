@@ -8,8 +8,9 @@ const appearance = useStatusAppearance(props);
 </script>
 
 <template>
+  <!-- The default slot follows the label, for what the pill adds to it: "Needs you · 4m". -->
   <span class="pill" :class="`pill--${appearance.tone}`">
-    <StatusDot :status="status" :unread="unread" decorative />{{ appearance.label }}
+    <StatusDot :status="status" :unread="unread" decorative />{{ appearance.label }}<slot />
   </span>
 </template>
 
