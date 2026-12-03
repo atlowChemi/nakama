@@ -8,6 +8,7 @@ import { sessionPath } from '../../shell/router';
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
 import { NOW_MS } from '../home/fixtures';
 import AgentsScreen from './AgentsScreen.vue';
+import { conversationFixture } from './conversationFixtures';
 import { agentsFixture, manySessions } from './fixtures';
 import type { RoutedSession } from './list';
 
@@ -37,16 +38,20 @@ function part(canvas: HTMLElement, test: string): HTMLElement {
 }
 
 /**
- * The Agents screen (CNV-2): the session list beside the conversation area, which says what is
- * coming until the conversation view (CNV-3) is built. The route selects a session (PRD 08 FR-2);
- * here the story goes to that route and passes its session as the screen's prop.
+ * The Agents screen (PRD 08): the session list beside the open session's conversation and its
+ * details rail. The route selects a session (PRD 08 FR-2); here the story goes to that route and
+ * passes its session as the screen's prop.
  */
 const meta = {
   title: 'Screens/Agents',
   component: AgentsScreen,
   args: { session: null },
   parameters: { appRouter: true, padded: false },
-  beforeEach: () => fakeBackend({ sessions: liveSessions(agentsFixture(), NOW_MS) }),
+  beforeEach: () =>
+    fakeBackend({
+      sessions: liveSessions(agentsFixture(), NOW_MS),
+      conversations: { 'claude-code:a-perm': conversationFixture() },
+    }),
   render: screen({ height: '760px' }),
 } satisfies Meta<typeof AgentsScreen>;
 
@@ -73,6 +78,10 @@ export const Selected: Story = {
     });
     await expect(selectedRow(canvasElement)?.textContent).toContain('Hook helper');
     await expect(part(canvasElement, 'conversation-title').textContent?.trim()).toBe('Hook helper');
+    // Its conversation reads under the header.
+    await waitFor(() => expect(part(canvasElement, 'conversation-feed')).toBeTruthy(), {
+      timeout: LOAD_MARGIN_MS,
+    });
   },
 };
 

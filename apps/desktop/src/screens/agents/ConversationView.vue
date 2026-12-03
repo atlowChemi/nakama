@@ -1,0 +1,119 @@
+<script setup lang="ts">
+import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
+import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
+import { computed, toRef } from 'vue';
+
+import type { SessionSummary } from '../../bindings';
+import { CONVERSATION_TEXT, unavailableText } from './conversation';
+import ConversationItem from './ConversationItem.vue';
+import { useConversation } from './useConversation';
+
+const props = defineProps<{
+  /** The open session. Its conversation is read from its transcript while this shows. */
+  session: SessionSummary;
+}>();
+
+const conversation = useConversation(toRef(props, 'session'));
+const { number, items, keys, state, error, expanded, setExpanded, openLink } = conversation;
+
+/** The block shown in place of the feed, when there are no items to show. */
+const block = computed(() => {
+  if (error.value) return error.value;
+  if (items.value.length > 0) return null;
+  if (state.value.unavailable) return unavailableText(state.value.unavailable);
+  return state.value.loaded ? CONVERSATION_TEXT.empty : null;
+});
+
+/** Still reading, with nothing to show yet. */
+const reading = computed(
+  () => !block.value && items.value.length === 0 && !state.value.loaded && number.value !== null,
+);
+</script>
+
+<template>
+  <!-- The open session's conversation (PRD 08 FR-5 to FR-8): its items as they are written, in a
+       feed that follows the bottom until scrolled up. When the transcript cannot be read, a block
+       says so, and what was read before stays. -->
+  <div class="conversation" data-test="conversation">
+    <EmptyState
+      v-if="block"
+      class="conversation-block"
+      :title="block.title"
+      :hint="block.hint"
+      tone="plain"
+      role="status"
+      data-test="conversation-block"
+    />
+    <p
+      v-else-if="reading"
+      class="conversation-reading"
+      role="status"
+      data-test="conversation-reading"
+    >
+      {{ CONVERSATION_TEXT.loading }}
+    </p>
+    <template v-else>
+      <p
+        v-if="state.unavailable"
+        class="conversation-stale"
+        role="status"
+        data-test="conversation-stale"
+      >
+        {{ CONVERSATION_TEXT.stale }}
+      </p>
+      <VirtualFeed
+        :key="number ?? 0"
+        class="conversation-feed"
+        :keys
+        label="Conversation"
+        :busy="!state.loaded"
+        data-test="conversation-feed"
+      >
+        <template #default="{ index }">
+          <ConversationItem
+            v-if="items[index]"
+            :item="items[index]"
+            :expanded="expanded(items[index].id)"
+            @update:expanded="setExpanded(items[index].id, $event)"
+            @open-link="openLink"
+          />
+        </template>
+      </VirtualFeed>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.conversation {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.conversation-block {
+  flex: 1;
+  justify-content: center;
+}
+
+.conversation-reading {
+  margin: auto;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.conversation-stale {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--color-amber-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-amber-bg);
+  font-size: var(--text-sm);
+}
+
+.conversation-feed {
+  flex: 1;
+  min-height: 0;
+}
+</style>

@@ -1,0 +1,194 @@
+import { LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
+import type { Meta, StoryObj } from '@storybook/vue3-vite';
+import { expect, userEvent, waitFor } from 'storybook/test';
+import { h } from 'vue';
+
+import type { SessionSummary } from '../../bindings';
+import { fakeBackend } from '../../test-utils/backend';
+import { summary } from '../home/fixtures';
+import { conversationFixture, HOSTILE_REPLY, longConversation } from './conversationFixtures';
+import ConversationView from './ConversationView.vue';
+
+const SESSION = summary('s1', { transcript_path: '/Users/dev/.claude/projects/s1.jsonl' });
+
+function feed(canvas: HTMLElement): HTMLElement {
+  const found = canvas.querySelector<HTMLElement>('[data-test="conversation-feed"] [tabindex="0"]');
+  if (!found) throw new Error('no feed');
+  return found;
+}
+
+/** The kinds of the items rendered now, top to bottom. */
+function kinds(canvas: HTMLElement): string[] {
+  return [...canvas.querySelectorAll<HTMLElement>('[data-test="conversation-item"]')].map(
+    (item) => item.dataset['kind'] ?? '',
+  );
+}
+
+/** Whether `part` appears in `whole` in order, without gaps. */
+function runOf(part: readonly string[], whole: readonly string[]): boolean {
+  return whole.some((_, start) => part.every((kind, offset) => whole[start + offset] === kind));
+}
+
+/**
+ * The open session's conversation (PRD 08 FR-5 to FR-8): every item kind as @nakama/ui draws it,
+ * in a feed that follows the bottom while new items arrive.
+ */
+const meta = {
+  title: 'Screens/Agents/ConversationView',
+  component: ConversationView,
+  args: { session: SESSION },
+  beforeEach: () => fakeBackend({ conversations: { 'claude-code:s1': conversationFixture() } }),
+  render: (args: { session: SessionSummary }) => ({
+    setup: () => () =>
+      h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', height: '640px', maxWidth: '760px' } },
+        [h(ConversationView, args)],
+      ),
+  }),
+} satisfies Meta<typeof ConversationView>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/**
+ * One item of every kind. It opens at the bottom; what is rendered is always a run of the
+ * conversation in order, from the top as from the bottom.
+ */
+export const EveryKind: Story = {
+  play: async ({ canvasElement }) => {
+    const all = conversationFixture().map((item) => item.kind);
+    await waitFor(() => expect(kinds(canvasElement)).toContain('recap'), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    await expect(runOf(kinds(canvasElement), all)).toBe(true);
+    const scroller = feed(canvasElement);
+    await waitFor(() =>
+      expect(scroller.scrollTop + scroller.clientHeight).toBeGreaterThanOrEqual(
+        scroller.scrollHeight - 2,
+      ),
+    );
+
+    scroller.scrollTop = 0;
+    await waitFor(() => expect(kinds(canvasElement)[0]).toBe('prompt'));
+    await expect(runOf(kinds(canvasElement), all)).toBe(true);
+  },
+};
+
+/** A tool call opens and closes from the keyboard, and keeps its state. */
+export const ExpandByKeyboard: Story = {
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () => expect(canvasElement.querySelector('[data-test="tool-call"] button')).not.toBeNull(),
+      {
+        timeout: LOAD_MARGIN_MS,
+      },
+    );
+    feed(canvasElement).scrollTop = 0;
+    const toggle = () =>
+      canvasElement.querySelector<HTMLButtonElement>('[data-test="tool-call"] button')!;
+    await waitFor(() => expect(toggle()).not.toBeNull());
+    toggle().focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-expanded', 'true'));
+    await expect(canvasElement.querySelector('[data-test="tool-call"]')?.textContent).toContain(
+      'reads CRLF lines',
+    );
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-expanded', 'false'));
+  },
+};
+
+/** An agent's reply quoting a script, an image with a handler and a script link: all text (AC-4). */
+export const HostileReply: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      conversations: {
+        'claude-code:s1': [
+          {
+            id: 'x',
+            kind: 'text',
+            text: HOSTILE_REPLY,
+            response: { message_id: null, model: null },
+          },
+        ],
+      },
+    }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(kinds(canvasElement)).toEqual(['text']), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const item = canvasElement.querySelector('[data-test="conversation-item"]')!;
+    await expect(item.textContent).toContain('<img src="x" onerror="window.hostile = true">');
+    await expect(item.querySelectorAll('script, img, iframe, a')).toHaveLength(0);
+    await expect('hostile' in window).toBe(false);
+  },
+};
+
+/** Thousands of items: only those near the visible part are in the page. */
+export const Long: Story = {
+  beforeEach: () => fakeBackend({ conversations: { 'claude-code:s1': longConversation(3000) } }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(canvasElement.textContent).toContain('Prompt 2999'), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    await expect(kinds(canvasElement).length).toBeLessThan(100);
+  },
+};
+
+/** Still reading the transcript. */
+export const Reading: Story = {
+  beforeEach: () => fakeBackend({ pending: ['open_conversation'] }),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(canvasElement.querySelector('[data-test="conversation-reading"]')).not.toBeNull(),
+      { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
+
+/** The transcript file is gone (FR-8). */
+export const TranscriptMissing: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      conversationChanges: [{ event: 'reset' }, { event: 'unavailable', reason: 'missing' }],
+    }),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(
+          canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
+        ).toContain('The transcript is gone'),
+      { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
+
+/** The agent has not said where its transcript is. */
+export const NoTranscript: Story = {
+  beforeEach: () => fakeBackend({ conversationError: { kind: 'no_transcript' } }),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(
+          canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
+        ).toContain('No transcript yet'),
+      { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
+
+/** Opened, and nothing said yet. */
+export const Empty: Story = {
+  beforeEach: () => fakeBackend(),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(
+          canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
+        ).toContain('Nothing said yet'),
+      { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
