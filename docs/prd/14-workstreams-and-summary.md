@@ -27,6 +27,13 @@ now, and the next step, with the source of every fact visible.
 - **FR-4** Precedence: synced facts win over agent reports, which win over inferences. A user
   confirmation turns an inference into a user fact. A dismissed inference is never proposed again for
   the same item.
+- **FR-4a A task container with typed links (V2 preparation).** Storage models the workstream as a
+  container with typed links, each with its source (FR-3): container to ticket or milestone, ticket to
+  ticket with the relation type (PRD 13 FR-13), container to session, container to pull request, and
+  panel to session. A v1 workstream is then a container with one ticket, milestone or inferred
+  project, and v1's screens, wording and FR-1 to FR-19 stay as they are. The spec's
+  [V2 direction](../spec.md#v2-direction) turns these containers into tasks. Pending Q65, Q69 and
+  Q70; until they are answered, nothing in v1 depends on how V2 groups sessions.
 
 ### Linking, in order of trust
 
@@ -100,6 +107,8 @@ now, and the next step, with the source of every fact visible.
 ## Open questions
 
 - Q22 (next step source and the Linear phase format).
+- V2, not blocking: Q65 (next step without phases), Q69 (milestone and inferred workstreams as
+  tasks), Q70 (blocks relations).
 
 ## Design references
 

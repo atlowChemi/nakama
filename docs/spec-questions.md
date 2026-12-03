@@ -552,6 +552,319 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
+## V2 direction
+
+Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on
+the design canvas (Q60 to Q80). V2 is not v1 scope: none of these blocks a v1 task, and every proposal keeps v1
+as it is specified. Where a question touches v1, it is only through the four "do now" notes in PRDs
+06, 08, 13 and 14.
+
+### Q60 · "Observe, never own" and starting sessions
+
+- **Spec:** The principle "Observe, never own. Nakama never launches or wraps agents", and "Starting
+  new sessions from Nakama" under Out of scope. **V2:** "Observe every session, own only the ones
+  started in Nakama", with New session (⌘N) and owned sessions.
+- **Issue:** V2 reverses a product principle and an out-of-scope line. Owning a process means
+  Nakama's bugs and updates can now stop an agent's work, which the v1 principle rules out.
+- **Options:**
+  1. Keep the v1 principle; V2 adds no owned sessions (Open in… only).
+  2. Adopt the V2 principle, with owned sessions held to their own rule: a Nakama crash or update
+     never stops them (the supervisor, Q61).
+- **Proposal:** v1 keeps the principle and the out-of-scope line unchanged, and nothing in v1
+  assumes ownership. Whether V2 adopts option 2 is the maintainer's call when V2 is planned; if it
+  does, the principle and Out of scope are rewritten then, in one change.
+- **Affects:** None in v1.
+
+### Q61 · A runtime for owned sessions, and the supervisor
+
+- **Spec:** The architecture table rejects a Node sidecar ("ships V8") and a separate LaunchAgent
+  daemon ("more moving parts with no benefit"). **V2:** Claude Code runs through the Claude Agent
+  SDK, which needs a JavaScript or Python runtime, under a supervisor that outlives the app and
+  survives updates, which is a daemon.
+- **Issue:** Owned sessions as described need both things the architecture rejected.
+- **Options:**
+  1. Ship a runtime (Node or Python) with the SDK, started by the supervisor.
+  2. Drive the `claude` CLI directly from Rust with its streaming JSON input and output, which is
+     what the SDK wraps: no extra runtime, but Nakama follows the CLI's protocol itself.
+  3. For the supervisor: a LaunchAgent, the macOS way to outlive the app and an update; or a
+     detached child process, which survives closing the window but not every update path.
+- **Proposal:** No change to v1's architecture. If V2 adopts owned sessions, decide it in an ADR
+  before any code, weighing option 2 first since it adds no runtime and no new dependency, and
+  amend the two rejected rows then.
+- **Affects:** None in v1.
+
+### Q62 · Slack messages and network egress
+
+- **Spec:** "No network egress except GitHub and Linear APIs (and the aggregator's own Claude Code
+  run)"; Q13 extends that to update checks on GitHub Releases. **V2:** an optional Slack message,
+  drafted by Claude, when requesting a review.
+- **Issue:** Sending to Slack is a new egress host, and drafting the message is a new model call.
+- **Options:**
+  1. Slack's Web API, an opt-in integration listed on the privacy page.
+  2. No Slack API: Nakama drafts the text and opens Slack (a deep link) or copies it, and the user
+     sends it, so Nakama itself never reaches Slack.
+  3. No Slack in V2.
+- **Proposal:** v1's egress rule stays as is. For V2, option 2 first, since it needs no token and
+  no new host; option 1 only as an explicit opt-in, decided with Q74.
+- **Affects:** None in v1.
+
+### Q63 · Asking on quit when the quit cannot be intercepted
+
+- **Spec:** Q41: ⌘Q, the Dock's Quit and logout all end in one AppKit call that Tauri cannot
+  intercept; only the app menu's Quit item can be replaced. **V2:** "Quitting Nakama asks whether
+  to stop owned sessions or leave them running."
+- **Issue:** On the Dock's Quit and at logout there is no chance to ask.
+- **Options:**
+  1. Ask where the quit can be intercepted (the menu bar menu's Quit, a replaced app menu item);
+     elsewhere, leave owned sessions running under the supervisor.
+  2. Never ask; a setting chooses stop or leave running.
+- **Proposal:** Q41's proposal stands for v1. For V2, option 1: leaving sessions running is the
+  safe default, because the supervisor outlives the app and nothing is lost.
+- **Affects:** None in v1.
+
+### Q64 · "Allow for this session"
+
+- **Spec:** "Allowing is always for this one call. Nakama never writes permission rules"; Q18 names
+  the button "Allow once" for that reason. **Design:** the Owned session board offers Allow once,
+  Allow for this session and Deny.
+- **Issue:** "For this session" is a standing decision, which v1 never makes.
+- **Options:**
+  1. Owned sessions offer only Allow once and Deny, as v1.
+  2. For owned sessions only, "for this session" is held in Nakama's memory for that session and
+     never written to any settings file.
+  3. It writes a session-scoped rule through Claude Code.
+- **Proposal:** v1 keeps Allow once only, for every session. For V2, option 2, limited to owned
+  sessions, and Q18's reasoning is restated then.
+- **Affects:** None in v1.
+
+### Q65 · The next step for a task without phases
+
+- **Spec:** Q22 proposes the next step from rules over a workstream's phases (PRD 14 FR-11),
+  replaced by the aggregator's suggestion when present. **V2:** tasks, often without a ticket, show
+  "the latest meaningful event or next step".
+- **Issue:** A task with no ticket has no phases, so the rule has nothing to work from.
+- **Options:**
+  1. Phases stay, as optional facts of a ticket link; with none, the row shows the latest
+     meaningful event from its sessions (a wait, a merged pull request, a failing check).
+  2. The aggregator always supplies the next step, marked Inferred.
+- **Proposal:** Q22 stands for v1. For V2, option 1, with the aggregator's suggestion on top when
+  it runs, as Q22 already allows.
+- **Affects:** None in v1 (SUM-4 keeps Q22).
+
+### Q66 · The Home V2 board has no Pull requests item and no review count
+
+- **V2:** Pull requests is a sidebar screen, and Home shows waiting reviews as a separate count.
+  **Design:** The Home V2 board's sidebar has no Pull requests item and its Home has no review
+  count; the New session, Owned session and Pull requests boards do show the item.
+- **Proposal:** The text wins; the Home V2 board gains the sidebar item and the review count when
+  the V2 design is next revised.
+- **Affects:** None in v1 (design only).
+
+### Q67 · Removed pull requests: restore by hand, or only when something happens
+
+- **V2:** A removed pull request "stays hidden until something new happens on it". **Design:** the
+  Pull requests board has a "Show N removed" control that brings every removed one back.
+- **Issue:** The text has no manual restore; the board has no automatic one.
+- **Options:**
+  1. Both: removed pull requests come back on new activity, and a "Show removed" list restores
+     one by hand.
+  2. Only automatic resurfacing, as the text says.
+- **Proposal:** Option 1, restoring one pull request at a time rather than all at once. A restored
+  pull request has no AI review, since removing it discarded the review.
+- **Affects:** None in v1.
+
+### Q68 · The Needs you preview: on hover, or on focus only
+
+- **V2:** "Hovering or focusing the card opens a popover", and in the same bullet, "opens on
+  keyboard focus too, never on hover alone".
+- **Issue:** The two sentences disagree on whether hover alone opens it.
+- **Options:**
+  1. Hover (after a short delay) or keyboard focus opens it; it stays open while the pointer is
+     over it and closes with Escape (WCAG 1.4.13).
+  2. Only keyboard focus or an explicit control on the card opens it; hover never does.
+- **Proposal:** Option 1, since the popover's actions are the point and a pointer user should not
+  need a second click. v1 is unaffected, except that SHL-5's popover becomes a shared component
+  (PRD 06 FR-5a) that does not assume it fills its own window.
+- **Affects:** None in v1 beyond PRD 06 FR-5a.
+
+### Q69 · Milestone and inferred workstreams as tasks
+
+- **Spec:** A workstream is "a Linear ticket, a GitHub milestone, or an inferred project". **V2:**
+  "A v1 workstream is then simply a task with one ticket."
+- **Issue:** That covers ticket workstreams only; milestones and inferred projects have no ticket.
+- **Options:**
+  1. A milestone is one more link target (task to milestone); an inferred project is a task with
+     no ticket whose grouping is Inferred.
+  2. Milestones and inferred projects disappear in V2; their sessions regroup by the five steps.
+- **Proposal:** Option 1, so SUM-1's container can hold every v1 tracker from the start: its link
+  kinds include a milestone, and a task's grouping has a source like every other fact.
+- **Affects:** SUM-1, SUM-2.
+
+### Q70 · What "actively worked on" means for blocks relations
+
+- **V2:** Tickets linked by blocks or blocked by group "only while both tickets are actively worked
+  on".
+- **Issue:** "Actively worked on" is not defined.
+- **Options:**
+  1. The tracker says so: both tickets are in a started state.
+  2. Nakama sees it: each ticket has a live session or an open pull request, or had one in the last
+     few days.
+  3. Either.
+- **Also open:** the parent that defines a task ("the top-most active parent") is often a ticket
+  not assigned to the user, which v1's sync never fetches. v1 stores only the related ticket's id
+  (PRD 13 FR-13); whether and how V2 fetches such tickets, and how far up a chain, belongs to this
+  question.
+- **Proposal:** Option 3, with "recent" meaning the last 7 days, matching event retention. v1 only
+  stores the relation and the tickets' states (SYN-2, SYN-3), which any option needs. For parents,
+  V2 fetches the chain of parents of tickets the user works on, on demand and cached, since they
+  change rarely.
+- **Affects:** None in v1 beyond storing relations.
+
+### Q71 · Owned Claude Code sessions and Nakama's own hooks
+
+- **V2:** Owned sessions count toward Needs you, Working and Usage "like any other session".
+- **Issue:** If an owned session loads the user's settings (which it needs for their memory files,
+  permissions and other hooks), Nakama's hooks fire in it too. Nakama would then hear about one
+  session twice, from its own stream and from the hook helper, and could count it twice or show two
+  rows.
+- **Options:**
+  1. One session per Claude Code session id, whichever path reports it; the stream and the hooks
+     update the same row.
+  2. Owned sessions start with an environment variable that the helper sees, so it drops or marks
+     their hook events.
+  3. Owned sessions do not load the user's settings.
+- **Proposal:** Options 1 and 2 together: one row keyed by the session id, as v1 already keys
+  sessions, and hook events from owned sessions marked so the reducer prefers the stream. Option 3
+  would make an owned session behave differently from the same session started in a terminal
+  (without the user's memory files, permissions and other hooks), so starting in Nakama would
+  change what the agent does.
+- **Affects:** None in v1 (sessions stay keyed by source and session id).
+
+### Q72 · Who owns a session after "Resume in terminal"
+
+- **V2:** Owned sessions "can be … resumed in a terminal (`claude --resume <id>`)".
+- **Issue:** If Nakama's process for the session is still running, two processes would write one
+  transcript; if it stops, it is unclear whether the session is still owned.
+- **Options:**
+  1. Resume in terminal stops Nakama's process first; the session becomes an observed one, and
+     loses its Owned label.
+  2. Both run, and Nakama keeps ownership.
+- **Proposal:** Option 1. Starting it again from Nakama later makes it owned again under the same
+  id.
+- **Affects:** None in v1.
+
+### Q73 · "Open in…" a terminal without AppleScript
+
+- **Spec:** Not in v1: "any reply path that injects input into a terminal (AppleScript,
+  accessibility APIs)". **V2:** "Open in… a new terminal tab, or the user's launcher."
+- **Issue:** Opening a tab that runs a command in many terminals needs AppleScript, and therefore
+  the Automation permission.
+- **Options:**
+  1. No AppleScript: a terminal's own command line or URL scheme where it has one, else a
+     `.command` file opened with `open`, which starts a new window.
+  2. AppleScript only to open a new tab with a command, never to type into an existing session.
+  3. Copy the command for the user to paste.
+- **Proposal:** v1 unchanged. For V2, option 1 with option 3 as the fallback, so AppleScript stays
+  out entirely.
+- **Affects:** None in v1.
+
+### Q74 · Slack authentication and token storage
+
+- **V2:** Slack messages need "a connected Slack integration".
+- **Issue:** If Nakama uses Slack's API (Q62 option 1), how it signs in and where it keeps the
+  credential are not said. With Q62's deep link (option 2) there is no credential at all.
+- **Options:**
+  1. A token the user creates in their own Slack app and pastes in Settings, kept in the Keychain
+     under the same rules as the Linear key (PRD 13 FR-7).
+  2. OAuth through an app Nakama registers, which needs a client secret that a local app cannot
+     keep private.
+- **Proposal:** Only if Q62 chooses the API: option 1, never option 2.
+- **Affects:** None in v1.
+
+### Q75 · Cost and model for drafted messages and AI reviews
+
+- **V2:** Claude drafts the Slack message; the AI review runs one or more tools, each with a model
+  the user picks, and "its cost lands on Usage".
+- **Issue:** Which model drafts messages, and whether these runs have limits like the aggregator's,
+  are not said.
+- **Proposal:** Both run through the user's own agent CLIs, like the aggregator, so no API key is
+  needed. Drafts use a small model by default, configurable; reviews use the models the user picks.
+  Both show on Usage under their own label. Reviews need no daily cap since each is started by
+  hand, but the New review form shows the models chosen before starting.
+- **Affects:** None in v1.
+
+### Q76 · Where AI-review worktrees live, and their cleanup
+
+- **V2:** The review runs "in a temporary worktree at the pull request's exact head commit".
+- **Issue:** Where the worktree goes, when it is removed, and what happens for a pull request added
+  by URL from a repository with no local clone are not said.
+- **Proposal:** A detached worktree of the user's clone under Nakama's support directory, removed
+  when the review finishes (the findings are kept, the checkout is not) and pruned at launch. With
+  no local clone, Nakama offers a shallow clone into the same place, removed with the review.
+  Read-only is enforced by the session's permission mode and tool list, not only by the prompt.
+- **Affects:** None in v1.
+
+### Q77 · `gh` scopes, several accounts, and writing to GitHub
+
+- **V2:** Review requests to teams, and "several GitHub accounts … each through its own gh login".
+- **Issues:**
+  1. Listing a user's teams and requesting a team review may need scopes (such as `read:org`) that
+     a given `gh` login lacks.
+  2. Which account serves which repository is not said, and `gh auth switch` changes the user's
+     active account for every other tool.
+  3. V2 writes to GitHub (review requests, and findings posted as comments), while PRD 14 lists
+     "Editing tickets or PRs from Nakama" as out of scope and v1 only reads.
+- **Proposal:** Check scopes when the integration is connected and say which are missing, rather
+  than failing on the first request. For accounts, read each login's token without switching
+  (`gh auth token --user`), use the first that can read a repository's owner, remember it, and let
+  Settings change it. v1's sync (SYN-2) uses the active account, as now. v1 stays read-only; if V2
+  adopts the two writes, they are limited to those actions, each confirmed by the user, and PRD
+  14's out-of-scope line is narrowed then.
+- **Affects:** None in v1.
+
+### Q78 · Where templates are stored
+
+- **V2:** New session has "template buttons for repeated prompts".
+- **Issue:** Where they live, and whether they are per tool or per repository, is not said.
+- **Options:**
+  1. In Nakama's own store, edited in Settings.
+  2. As the agents' own reusable prompts (for example Claude Code's custom commands), which would
+     mean writing into another tool's config.
+- **Proposal:** Option 1, global with an optional repository filter. It keeps Nakama out of other
+  tools' config beyond what the installer rules allow.
+- **Affects:** None in v1.
+
+### Q79 · Order and milestones for V2
+
+- **V2:** The section describes a calmer Home with tasks, a Pull requests screen and owned sessions,
+  with no order between them.
+- **Proposal:** No V2 milestones, stages, labels or issues until v1 ships and these questions are
+  answered. v1 carries only the four "do now" notes in PRDs 06, 08, 13 and 14, inside their
+  existing tasks. A suggested V2 order: tasks and the calmer Home first (they build on v1's data),
+  then Pull requests, then owned sessions, which change a principle and the architecture.
+- **Affects:** None in v1.
+
+### Q80 · Renaming `workstream_report`, and aggregator tools for tasks
+
+- **Spec:** PRD 12 ships `workstream_report`; Q11 proposes aggregator-only tools (`note_upsert`,
+  `phase_propose`, `session_link_propose`). **V2:** "`workstream_report` (later `task_report`)",
+  the aggregator proposes groupings, and the user merges, splits and renames tasks.
+- **Issues:**
+  1. Renaming the tool breaks agents whose instructions or memory files already name
+     `workstream_report`.
+  2. Grouping, merging, splitting and renaming tasks go beyond `session_link_propose`, and the
+     aggregator must never undo a user's correction.
+- **Options:**
+  1. Keep `workstream_report` as the only name, with task meaning.
+  2. Add `task_report` and keep accepting `workstream_report` as an alias for the same handler;
+     the `SessionStart` reminder names only the new one.
+  3. Rename outright.
+- **Proposal:** v1 ships `workstream_report` as specified, and AGG-2 keeps Q11's tools. For V2,
+  option 2, plus aggregator-only `task_group_propose`, `task_merge_propose`, `task_split_propose`
+  and `task_rename_propose`, all writing source Inferred under Q11's rules, and refused for any
+  task or link a user correction already decided.
+- **Affects:** None in v1.
+
 ## Answered
 
 ### Q2 · Socket framing and the return channel

@@ -42,6 +42,11 @@ session and a details rail, without Nakama ever copying a transcript into its da
 - **FR-7** Long conversations stay smooth: lines are parsed incrementally and the list is virtualized.
 - **FR-8** If the transcript is missing or unreadable, the view says so and still shows the details
   rail.
+- **FR-8a Rendering independent of the event source (V2 preparation).** The conversation components
+  render a stream of conversation items and do not know where the items come from. The transcript
+  reader (FR-3, FR-4) is one producer of that stream; the spec's
+  [V2 direction](../spec.md#v2-direction) adds an owned session's live stream as another (Q60,
+  Q61). This changes no v1 behaviour.
 
 ### Header and details rail
 
@@ -89,6 +94,7 @@ session and a details rail, without Nakama ever copying a transcript into its da
 ## Open questions
 
 - Q17 (the design says "Sent from the dashboard"; proposed "Sent from Nakama").
+- V2, not blocking: Q60, Q61 (owned sessions, the second source FR-8a allows for).
 
 ## Design references
 
