@@ -514,27 +514,6 @@ All answered.
   ([ignore list](ignore-list.md)).
 - **Affects:** ING-7, INS-7b.
 
-### Q86 · The held-message reminder
-
-- **Spec:** `Notification` (`permission_prompt`) maps to `attention.requested` (permission), as a
-  reminder that joins the newest wait of its prompt, or opens one when there is none (Q4, HKH-3).
-- **Issue:** a terminal session that holds a peer message (Q85) fires `Notification`
-  (`permission_prompt`) about 6 s later, with `message` "A message from another session needs your
-  approval" and no `PermissionRequest` ([RPL-P2](probes/RPL-P2-bypass-messages.md)). Today it opens
-  a permission wait with no tool. RPL-2 would offer Allow and Deny on it, which can do nothing: no
-  helper holds a request. In a session that also has a permission prompt open, it would join that
-  wait and keep it open. A tool permission's reminder says "Claude needs your permission"
-  (terminal) or "Claude needs your permission to use <tool>" (Desktop).
-- **Options:**
-  1. Leave it: the session does need the user, and Claude Code's message says why.
-  2. Tell it apart by its `message`: a held-message reminder opens its own kind of wait ("A message
-     from another session needs your approval in the session"), with no Allow or Deny and never
-     joined to a permission wait, and RPL-4 marks the sent message as held.
-- **Proposal:** option 2, matching the message text exactly, with today's behavior for any other
-  text. The text may change between versions; the launch check (Q51) can flag it.
-- **Affects:** HKH-3's reminder mapping, ING-1, RPL-2, RPL-4, Q54 (such a reminder is no sign of a
-  pending tool call).
-
 ## V2 direction
 
 Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on
@@ -1805,3 +1784,32 @@ as it is specified. Where a question touches v1, it is only through the four "do
   a permission class, never sends an auth line or the token, and never uses the peer path to ask
   for a permission change.
 - **Affects:** RPL-4 (the rule; no warning in M3), PRD 09 FR-9 and FR-12.
+
+### Q86 · The held-message reminder
+
+- **Spec:** `Notification` (`permission_prompt`) maps to `attention.requested` (permission), as a
+  reminder that joins the newest wait of its prompt, or opens one when there is none (Q4, HKH-3).
+- **Issue:** a terminal session that holds a peer message (Q85) fires `Notification`
+  (`permission_prompt`) about 6 s later, with `message` "A message from another session needs your
+  approval" and no `PermissionRequest` ([RPL-P2](probes/RPL-P2-bypass-messages.md)). Today it opens
+  a permission wait with no tool. RPL-2 would offer Allow and Deny on it, which can do nothing: no
+  helper holds a request. In a session that also has a permission prompt open, it would join that
+  wait and keep it open. A tool permission's reminder says "Claude needs your permission"
+  (terminal) or "Claude needs your permission to use <tool>" (Desktop).
+- **Options:**
+  1. Leave it: the session does need the user, and Claude Code's message says why.
+  2. Tell it apart by its `message`: a held-message reminder opens its own kind of wait ("A message
+     from another session needs your approval in the session"), with no Allow or Deny and never
+     joined to a permission wait, and RPL-4 marks the sent message as held.
+- **Proposal:** option 2, matching the message text exactly, with today's behavior for any other
+  text. The text may change between versions; the launch check (Q51) can flag it.
+- **Answer (2026-12-03):** yes, show it: option 2 for the reminder itself. A `Notification`
+  (`permission_prompt`) whose `message` is exactly "A message from another session needs your
+  approval" opens a wait of its own kind, never joined to a permission wait, and any other text
+  keeps today's behavior. Its card says "A message from another session needs your approval in the session", with no Allow or Deny, since the approval happens in
+  the session itself, and offers Open conversation. It closes on the session's next event, as other
+  waits do (Q7). This is not deferred with Q85: the reminder fires whatever Nakama does before
+  sending. Marking the sent message itself as held in the composer (RPL-4) stays deferred with
+  Q85. Only the terminal fires it; Desktop holds such messages silently (RPL-P2). RPL-2 builds it.
+- **Affects:** RPL-2 (the mapping and the card), HKH-3's reminder mapping, the attention schema,
+  ING-1, Q54 (such a reminder is no sign of a pending tool call).
