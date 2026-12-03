@@ -61,6 +61,10 @@ options where the spec leaves a choice, and design references. Requirements trac
 
 The design canvas is the visual reference for every screen, in dark and light. Its boards: Home,
 Summary, Agents, Usage, Stats, Settings (Appearance), Connect Claude Code (the installer's review
-diff), and the Icon. The menu bar popover, the search palette, onboarding, the rest of Settings, and
-confirming or dismissing inferred facts have no design yet; the plans that need them start with a
-design task.
+diff), and the Icon. Drafts for the menu bar popover and the ⌘K search palette (SHL-D1), and for
+Unread and tool labels (SHL-D2), followed in M2. Onboarding, the rest of Settings, and confirming or
+dismissing inferred facts have no design yet; the plans that need them start with a design task.
+
+A separate V2 direction page on the canvas holds draft boards for after v1: Home V2, Pull requests,
+New session and Owned session, each in dark and light. They are not v1 scope and no PRD builds them;
+see the spec's [V2 direction](../spec.md#v2-direction).

@@ -87,7 +87,7 @@ Nakama lives in the menu bar and opens a window with five screens; the design ca
 - **Menu bar first.** Nakama starts at login, has no Dock icon, and keeps running when its window is closed.
 - **Menu bar icon** shows the Needs you count. Its popover lists those sessions, each with its ask and inline actions, and a link to open the window.
 - **Notifications** fire when a session enters Needs you, naming the session and the ask. Clicking one opens that session. Nothing notifies on Idle.
-- **Sidebar** with Home, Summary, Agents, Usage and Stats. Collapsible to an icon rail; the choice persists. Home shows the Needs you count as a badge. The footer lists connected sources.
+- **Sidebar** with Home, Summary, Agents, Usage and Stats, and Settings at the bottom. Collapsible to an icon rail; the choice persists. Home shows the Needs you count as a badge. The footer lists connected sources.
 - **Search** (⌘K) finds sessions and projects from anywhere.
 
 ### Home: what needs me right now?
@@ -126,6 +126,11 @@ Nakama lives in the menu bar and opens a window with five screens; the design ca
 - **Co-authors:** one bubble per co-author sized by shared commits, marked agent or pairing.
 - **Reviews:** who you approved and who approved you, with counts.
 - Stats compare you only with your own past, never with teammates.
+
+### Settings
+
+- **Theme:** Light, System or Dark. System is the default, follows the Mac's appearance live, and says which of the two it currently resolves to.
+- **Every other preference** this spec mentions lives here too: integrations (see Onboarding), start at login ([PRD 06](prd/06-app-shell.md) FR-3), the permission hold time, the ignore list, the Linear API key ([PRD 13](prd/13-git-github-linear-sync.md) FR-7), the aggregator's switch and limits, and data retention.
 
 ### Onboarding
 
@@ -494,3 +499,95 @@ Nakama depends on several behaviours that are real today but not all documented,
 | Status line `rate_limits`                                                               | Documented, but missing in some versions                          | Usage shows the last known value with its age, then "unknown"                        |
 | Codex `rollout-*.jsonl` `token_count` events                                            | Undocumented                                                      | Codex usage shows "unknown"                                                          |
 | pnpm Cargo support (`cargo.enabled`)                                                    | Documented, experimental                                          | Fall back to plain Cargo; `Cargo.lock` stays valid either way                        |
+
+## V2 direction
+
+**Not v1 scope.** This section records where Nakama may go after v1, so v1 is built in a way that does not block it. Nothing above changes to match it: where it conflicts with the sections above or with a spec question's answer, the v1 text stands until the maintainer answers the questions under [V2 direction](spec-questions.md#v2-direction) (Q60 to Q80). Draft boards for it are on the design canvas's V2 direction page: Home V2, Pull requests, New session and Owned session, each in dark and light.
+
+### Why
+
+v1's Home shows everything that is true: counts, waiting cards, workstreams, projects, panels and usage. For a tool meant to reduce mental load, that is too many moving parts. V2's Home shows only what the user has to decide next, and keeps the rest one click away.
+
+### A calmer Home
+
+- **Two cards,** Needs you and Working, each opening Agents with that filter. Idle gets no card: idle is the absence of news.
+- **Needs you previews in place.** Hovering or focusing the Needs you card opens a popover listing the waiting sessions with the menu bar popover's actions (allow, deny, quick replies); it is the same component as the menu bar popover. A click still opens the filtered list. The source text also says it never opens on hover alone (Q68).
+- **The user's tasks** below the cards, one row per task: its name, how it was grouped, a rollup of its agents' statuses, pull request progress, and the latest meaningful event or the next step (Q65).
+- **Usage only as a warning,** when a window is on pace to run out before it resets. Otherwise usage lives on the Usage screen.
+- **Projects leave Home.** Grouping by project folder becomes a grouping option on Agents.
+- **Panels live inside their task,** since every panel belongs to a session and every session to a task. Home shows at most that a panel updated.
+
+### Tasks replace workstreams
+
+A task is a unit of work the user is carrying, whether or not a ticket exists for it. It can hold tickets, sessions, pull requests and panels. For example, three agents, one adding an export endpoint, one adding the matching import and one exposing both in the web app, form one task, "Bulk export and import". Summary becomes the task's detail view, opened from its row. Many users have one repository and no ticket tracker, so a task cannot depend on tickets or folders. How v1's milestone and inferred workstreams map to tasks is Q69.
+
+### Grouping sessions into tasks
+
+The cheapest and most reliable signal comes first; each step fills only what the earlier ones leave open.
+
+1. **Explicit:** a ticket id in the branch name, or the agent's own report (`workstream_report`, later `task_report`; Q80).
+2. **Ticket relations** in Linear or GitHub (below).
+3. **Structural:** the same branch family, worktrees off the same branch, or stacked pull requests.
+4. **Semantic:** the aggregator compares session titles, prompts and touched files and proposes a grouping, marked Inferred (Q80).
+5. **User corrections:** merge, split or rename a task in one gesture. Corrections are ground truth, and the aggregator never undoes them.
+
+### Ticket relations
+
+Relations do not all mean "the same task", so each type has its own weight.
+
+| Relation                                           | Weight | Rule                                                                                                                                       |
+| -------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Parent and sub-issue (Linear or GitHub sub-issues) | Strong | The top-most active parent defines the task; its sub-issues belong to it                                                                   |
+| Blocks and blocked by                              | Medium | Grouped only while both tickets are actively worked on (Q70); otherwise shown as a dependency, so a long chain never merges unrelated work |
+| Related, duplicate                                 | Weak   | A hint for the aggregator; never groups on its own                                                                                         |
+| A pull request closes or references an issue       | Strong | The pull request joins the issue's task                                                                                                    |
+
+### Pull requests
+
+Pull requests are the other big source of "something is waiting on me", so V2 adds a Pull requests screen to the sidebar (Q66).
+
+- **One list,** as in Agents, with filter chips and counts for All, Yours, Assigned to you and Review requested. The role is a chip on each row, not a group. Yours are also labelled with their task. Review requested covers requests to the user and to teams they belong to, labelled You or with the team's name.
+- **Add by URL** any pull request from a repository the user can read, choosing its role as it is added.
+- **Remove from view.** A removed pull request stays hidden until something new happens on it (a new review request, a new commit after the user's review), and removing it discards its stored AI review (Q67).
+- **On Home,** waiting reviews are a separate count, never part of Needs you, which stays reserved for blocked agents.
+- **The pull request view** shows unresolved review threads (file, line, author and latest reply, linking to GitHub); CI checks, failing first, each linking to its log; review state, approvals and merge blockers (conflicts, a branch behind its base, missing required checks or reviews); and the AI review, if there is one.
+- **Requesting a review** on the user's own pull requests: on GitHub, from suggested reviewers (those already requested, those who requested changes and can be re-requested, and code owners of the touched paths), people or teams, as a normal review request (Q77). Optionally also a Slack message to a person or a channel, drafted by Claude from the pull request (what it does, what changed since the last review, what it is stacked on) and editable before sending; it needs a connected Slack integration (Q62, Q74, Q75). Nothing is requested or sent until the user confirms, in one action that does both.
+- **AI review,** only when the user clicks New review, never automatically. The user picks one or more connected tools (Claude Code, Codex, OpenCode) and a model for each; findings from several are merged and deduplicated. It runs locally and read-only, in a temporary worktree at the pull request's head commit (Q76), as a tracked session: it shows in Agents while it works and its cost lands on Usage (Q75). It is stored locally with the commit it reviewed; new commits mark it Outdated, with a one-click rerun; it is deleted when the pull request is merged, closed or removed from view. It never posts to GitHub on its own: each finding has an explicit Post as comment, with a confirmation.
+- **Sync** through the user's `gh` authentication, with batched GraphQL queries polled every few minutes, so rate limits are not a concern. Several GitHub accounts (for example work and personal) are supported, each through its own `gh` login (Q77).
+
+### Starting sessions: Nakama as the hub
+
+Without this, Nakama only helps finish work started elsewhere. In V2 it becomes the place where agent work starts, runs, is watched and is answered.
+
+- **Principle change.** "Observe, never own" becomes "observe every session, own only the ones started in Nakama" (Q60). Sessions started elsewhere keep working exactly as in v1.
+- **Two ways to start,** chosen per session:
+
+  |             | Start here                                                                                                             | Open in…                                                       |
+  | ----------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+  | Runs        | As a process Nakama owns: Claude Code through the Claude Agent SDK, OpenCode and Codex through their server APIs (Q61) | In its usual home: a new terminal tab, or a launcher app (Q73) |
+  | Messages    | Sent as the user, not as a peer                                                                                        | Peer messages, as in v1                                        |
+  | Permissions | Asked by the session directly and answered in Nakama, with no hold timeout (Q64)                                       | Through the `PermissionRequest` hook, as in v1                 |
+  | Window      | Agents is the session's whole window                                                                                   | Observed, as in v1                                             |
+
+- **New session** (in Agents, ⌘N, and the menu bar) opens an empty conversation, not a form. Its empty state holds a prompt box, which is the whole start (sending the first message starts the session); four compact pickers above it, for tool, model, permissions and repository, each defaulting to the last used; and template buttons for repeated prompts (Q78). Nothing else is asked up front: a worktree or branch is something the session sets up when the prompt asks for it, and the session is grouped into a task afterwards like any other.
+- **Owned sessions** render everything a terminal shows (streaming text, tool calls with their output, diffs, permission prompts and questions). They can be interrupted, stopped, and resumed in a terminal (`claude --resume <id>`), since owned and observed sessions share Claude Code's transcripts (Q72). They run under a small supervisor process that outlives the window and survives an app update, so closing or updating Nakama never stops running work; quitting Nakama asks whether to stop owned sessions or leave them running (Q63). They count toward Needs you, Working and Usage like any other session, with a small Owned label (Q71).
+
+### What v1 does now so V2 is not a migration
+
+Four small choices inside v1's existing tasks, none of which adds a v1 feature:
+
+1. **A task container with typed links.** Model the entity as a container with typed links (task to ticket, ticket to ticket with its relation type, task to session, task to pull request, panel to session), each with provenance. A v1 workstream is then a task with one ticket ([PRD 14](prd/14-workstreams-and-summary.md)).
+2. **Store ticket relations during sync:** parent and sub-issue, blocks, related and duplicate, and pull requests' closing references, although v1's screens do not use them ([PRD 13](prd/13-git-github-linear-sync.md)).
+3. **One Needs you popover component,** used by the menu bar in v1 and by Home in V2 ([PRD 06](prd/06-app-shell.md)).
+4. **Conversation rendering independent of the event source,** so the same components can render an owned session's live stream ([PRD 08](prd/08-conversation-view.md)).
+
+### Where V2 conflicts with v1 decisions
+
+Each is an open question; until it is answered, the v1 text stands.
+
+- "Observe, never own" and "Starting new sessions" out of scope (Q60).
+- The architecture's rejected Node sidecar and separate LaunchAgent daemon, against the Agent SDK's runtime and the supervisor (Q61).
+- No network egress except GitHub and Linear (and Q13), against Slack messages (Q62).
+- Q41 (the Dock's Quit and logout cannot be intercepted), against asking on quit (Q63).
+- "Allowing is always for this one call" (Replying to agents › Permission decisions, and Q18), against the Owned session board's "Allow for this session" (Q64).
+- Q22 (the next step comes from phases), against tasks without phases (Q65).
