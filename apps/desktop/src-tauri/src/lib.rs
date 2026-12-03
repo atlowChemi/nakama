@@ -278,6 +278,11 @@ fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunE
         // First: the main thread now waits for the change task below, so nothing may queue work
         // for it from there (`tray.rs`).
         tray::stop(app);
+        // Held permission requests get `undecided` now, so their helpers print the neutral
+        // answer and hang up instead of holding the stop below for its grace (RPL-1).
+        if let Some(decisions) = app.try_state::<nakama_core::replies::permission::Decisions>() {
+            decisions.end_all();
+        }
         // Commit every batch already received before the process ends.
         if let Some(ingest) = app.try_state::<ingest::Running>() {
             ingest.stop();

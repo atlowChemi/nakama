@@ -125,6 +125,8 @@ fn assert_printed(output: &Output, expected: &str) {
 enum Backend {
     /// Writes this answer.
     Answer(ResponseBody),
+    /// Writes this answer after a while.
+    AnswerAfter(Duration, ResponseBody),
     /// Never answers, and keeps the connection open until the helper closes it.
     Silent,
     /// Closes the connection without answering.
@@ -149,6 +151,13 @@ fn fake_app(socket: &Path, backend: Backend) -> mpsc::Receiver<Seen> {
         let batch = decode_batch(line.strip_suffix(b"\n").unwrap()).unwrap();
         let request = batch.request.clone();
         sender.send(Seen::Batch(batch)).unwrap();
+        let backend = match backend {
+            Backend::AnswerAfter(wait, body) => {
+                thread::sleep(wait);
+                Backend::Answer(body)
+            }
+            backend => backend,
+        };
         match backend {
             Backend::Answer(body) => {
                 let request = request.expect("a request");
@@ -157,7 +166,7 @@ fn fake_app(socket: &Path, backend: Backend) -> mpsc::Receiver<Seen> {
                     .write_all(&encode_response(&response).unwrap())
                     .unwrap();
             }
-            Backend::Silent => {}
+            Backend::Silent | Backend::AnswerAfter(..) => {}
             Backend::Close => return,
         }
         // The helper must not send more before its answer; it only closes the connection.
@@ -215,6 +224,23 @@ fn an_allow_prints_the_allow_output() {
         1,
         "only the socket"
     );
+}
+
+/// With the real step budgets, the hold outlasts the helper's usual watchdog: an answer that
+/// takes longer than every budget still reaches the session.
+#[test]
+fn the_hold_outlasts_the_usual_watchdog() {
+    let dir = TempDir::new();
+    let wait = Duration::from_millis(1_500);
+    let _seen = fake_app(
+        &dir.socket(),
+        Backend::AnswerAfter(wait, decision(Decision::Allow)),
+    );
+    let mut command = permission_hook(&dir.0, &dir.socket());
+    command.env_remove("NAKAMA_HOOK_DEADLINE_MS");
+    let (output, elapsed) = run(command, &fixture("PermissionRequest-Bash.json"));
+    assert_printed(&output, ALLOW);
+    assert!(elapsed >= wait, "answered after {elapsed:?}");
 }
 
 #[test]

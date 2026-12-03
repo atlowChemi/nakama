@@ -14,16 +14,23 @@
 //! - the session moved on without it ([`Decisions::sessions_changed`]): its attention closed
 //!   (the call finished or failed, the turn ended or was interrupted, a newer wait, the session
 //!   ended) or the session was deleted. The helper gets `undecided`, prints the neutral answer and
-//!   exits, if Claude Code had not ended it already.
+//!   exits, if Claude Code had not ended it already;
+//! - the app quits ([`Decisions::end_all`]): every helper gets `undecided` at once.
+//!
+//! A request is held only while its session waits on it. [`Decisions`] keeps each session's open
+//! permission waits as [`Decisions::sessions_changed`] reports them, and the ingest server reports
+//! a batch's sessions before it asks for the batch's answer. So a request whose wait another
+//! connection's batch closed in between (the call finished, the turn ended) is answered
+//! `undecided` at once instead of being offered. The waits and the pending decisions share one
+//! lock, so a batch committed while a request is being held either ends it or comes after it.
+//! A session the ignore list hides never reaches `on_change`, so it has no waits: its requests
+//! are answered `undecided` at once, and the user answers in the session.
 //!
 //! There is no time limit of Nakama's own: Claude Code bounds the hold (spec question Q82).
 //!
 //! Only permissions for a tool call are held. Questions (`AskUserQuestion`, end-of-turn
 //! questions, MCP forms) and reminders are answered `undecided` at once; the helper never asks
 //! for them.
-//!
-//! A held request of a session the ignore list hides is kept like any other: its events are not
-//! stored, so the UI never offers it, and it ends when the user answers in the session.
 //!
 //! The ingest server does not learn whether an answer reached the helper (SCH-4): a decision made
 //! in the instant the helper gives up is lost, and the session's next event shows what happened.
@@ -109,10 +116,65 @@ pub struct Decisions {
 
 #[derive(Default)]
 struct Shared {
-    pending: Mutex<HashMap<String, Entry>>,
+    /// Locked after `listener` when both are needed ([`Decisions::changed`]), never before.
+    book: Mutex<Book>,
     listener: Mutex<Option<Listener>>,
     /// Tells two entries of the same id apart, so a dropped answer removes only its own.
     serial: AtomicU64,
+}
+
+/// The pending decisions and the waits they belong to, under one lock.
+#[derive(Default)]
+struct Book {
+    pending: HashMap<String, Entry>,
+    /// Each session's open permission waits, as the last committed batch left them. Sessions
+    /// with none are left out.
+    waits: HashMap<SessionKey, Vec<Wait>>,
+}
+
+impl Book {
+    /// Whether `decision`'s session still waits on it: an open permission wait of the same agent,
+    /// asked no later than the request. An agent waits on one thing at a time, so a newer wait
+    /// of it closes this one.
+    fn waits_on(&self, decision: &PendingDecision) -> bool {
+        self.waits.get(&decision.session).is_some_and(|waits| {
+            waits
+                .iter()
+                .any(|wait| wait.agent_id == decision.agent_id && wait.since <= decision.asked)
+        })
+    }
+
+    /// Removes and returns the entries `ended` picks.
+    fn take_where(&mut self, ended: impl Fn(&Self, &PendingDecision) -> bool) -> Vec<Entry> {
+        let ids: Vec<String> = self
+            .pending
+            .values()
+            .filter(|entry| ended(self, &entry.decision))
+            .map(|entry| entry.decision.id.clone())
+            .collect();
+        ids.iter()
+            .filter_map(|id| self.pending.remove(id))
+            .collect()
+    }
+}
+
+/// An open permission attention: which agent asks, and since when.
+struct Wait {
+    agent_id: Option<String>,
+    since: Timestamp,
+}
+
+/// `state`'s open permission waits.
+fn waits(state: &SessionState) -> Vec<Wait> {
+    state
+        .attentions()
+        .iter()
+        .filter(|attention| matches!(attention.request, AttentionRequest::Permission { .. }))
+        .map(|attention| Wait {
+            agent_id: attention.agent_id.clone(),
+            since: attention.since(),
+        })
+        .collect()
 }
 
 struct Entry {
@@ -147,7 +209,8 @@ impl Decisions {
     /// The pending decisions, oldest first.
     #[must_use]
     pub fn pending(&self) -> Vec<PendingDecision> {
-        let mut pending: Vec<_> = lock(&self.shared.pending)
+        let mut pending: Vec<_> = lock(&self.shared.book)
+            .pending
             .values()
             .map(|entry| entry.decision.clone())
             .collect();
@@ -168,7 +231,8 @@ impl Decisions {
     ///
     /// [`DecideError::NotPending`] when no held request has that id.
     pub fn decide(&self, id: &str, choice: Choice) -> Result<(), DecideError> {
-        let entry = lock(&self.shared.pending)
+        let entry = lock(&self.shared.book)
+            .pending
             .remove(id)
             .ok_or(DecideError::NotPending)?;
         // The helper may have hung up an instant ago; its answer is then lost (SCH-4).
@@ -181,30 +245,54 @@ impl Decisions {
     /// call finished or failed, the turn ended, a newer wait, or the session ended. Their helpers
     /// get `undecided`. Call it with every batch's changed sessions (the ingest server's
     /// `on_change`).
+    ///
+    /// The ingest server calls it before it asks for a batch's answer, so a request is held only
+    /// while the session, as last committed, still waits on it.
     pub fn sessions_changed(&self, changed: &[SessionState]) {
-        self.end_where(|decision| {
-            changed
-                .iter()
-                .find(|state| state.key() == &decision.session)
-                .is_some_and(|state| !waits_on(state, decision))
-        });
+        let ended = {
+            let mut book = lock(&self.shared.book);
+            for state in changed {
+                let open = waits(state);
+                if open.is_empty() {
+                    book.waits.remove(state.key());
+                } else {
+                    book.waits.insert(state.key().clone(), open);
+                }
+            }
+            book.take_where(|book, decision| {
+                changed.iter().any(|state| state.key() == &decision.session)
+                    && !book.waits_on(decision)
+            })
+        };
+        self.end(ended);
     }
 
     /// Takes the decisions of deleted sessions off offer; their helpers get `undecided`.
     pub fn sessions_removed(&self, removed: &[SessionKey]) {
-        self.end_where(|decision| removed.contains(&decision.session));
+        let ended = {
+            let mut book = lock(&self.shared.book);
+            for key in removed {
+                book.waits.remove(key);
+            }
+            book.take_where(|_, decision| removed.contains(&decision.session))
+        };
+        self.end(ended);
     }
 
-    fn end_where(&self, ended: impl Fn(&PendingDecision) -> bool) {
-        let entries: Vec<Entry> = {
-            let mut pending = lock(&self.shared.pending);
-            let ids: Vec<String> = pending
-                .values()
-                .filter(|entry| ended(&entry.decision))
-                .map(|entry| entry.decision.id.clone())
-                .collect();
-            ids.iter().filter_map(|id| pending.remove(id)).collect()
-        };
+    /// Takes every decision off offer; their helpers get `undecided` and print the neutral
+    /// answer. The app calls it as it quits, so stopping the ingest server need not wait for
+    /// held connections.
+    pub fn end_all(&self) {
+        let ended = lock(&self.shared.book)
+            .pending
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        self.end(ended);
+    }
+
+    /// Answers `entries` `undecided` and reports the change.
+    fn end(&self, entries: Vec<Entry>) {
         if entries.is_empty() {
             return;
         }
@@ -244,19 +332,27 @@ impl Decisions {
     }
 
     /// Adds `decision` and returns the future that answers it, which takes it off offer when it
-    /// is dropped unanswered.
+    /// is dropped unanswered. A request its session no longer waits on is answered `undecided`
+    /// at once: another batch closed the wait after this one's, or the session was never
+    /// reported (the ignore list hides it).
     fn hold(&self, decision: PendingDecision) -> ResponseFuture {
         let (sender, receiver) = oneshot::channel();
         let serial = self.shared.serial.fetch_add(1, Ordering::Relaxed);
         let id = decision.id.clone();
-        let replaced = lock(&self.shared.pending).insert(
-            id.clone(),
-            Entry {
-                decision,
-                serial,
-                answer: sender,
-            },
-        );
+        let replaced = {
+            let mut book = lock(&self.shared.book);
+            if !book.waits_on(&decision) {
+                return ready(answer(Decision::Undecided));
+            }
+            book.pending.insert(
+                id.clone(),
+                Entry {
+                    decision,
+                    serial,
+                    answer: sender,
+                },
+            )
+        };
         // The same event sent twice: the older wait is answered `undecided`.
         if let Some(replaced) = replaced {
             let _ = replaced.answer.send(Decision::Undecided);
@@ -277,7 +373,7 @@ impl Decisions {
     /// Removes `id`'s entry if it is still the one numbered `serial`: its helper stopped waiting.
     fn forget(&self, id: &str, serial: u64) {
         let removed = {
-            let mut pending = lock(&self.shared.pending);
+            let pending = &mut lock(&self.shared.book).pending;
             let current = pending.get(id).is_some_and(|entry| entry.serial == serial);
             current && pending.remove(id).is_some()
         };
@@ -286,10 +382,13 @@ impl Decisions {
         }
     }
 
+    /// Reports the pending set to the listener. The set is read with the listener's lock held,
+    /// so changes on different threads are reported in the order the set changed: the last
+    /// report is always the current set. Callers must not hold the book's lock.
     fn changed(&self) {
-        let pending = self.pending();
-        if let Some(listener) = lock(&self.shared.listener).as_ref() {
-            listener(pending);
+        let listener = lock(&self.shared.listener);
+        if let Some(listener) = listener.as_ref() {
+            listener(self.pending());
         }
     }
 }
@@ -317,17 +416,6 @@ fn held_permission(body: &AttentionRequested) -> Option<&str> {
         } if !body.reminder && body.tool_use_id.is_none() => Some(tool_name),
         _ => None,
     }
-}
-
-/// Whether `state` still waits on `decision`: an open permission attention of the same agent,
-/// asked no later than the request. An agent waits on one thing at a time, so a newer wait of
-/// it closes this one.
-fn waits_on(state: &SessionState, decision: &PendingDecision) -> bool {
-    state.attentions().iter().any(|attention| {
-        attention.agent_id == decision.agent_id
-            && matches!(attention.request, AttentionRequest::Permission { .. })
-            && attention.since() <= decision.asked
-    })
 }
 
 fn answer(decision: Decision) -> ResponseBody {

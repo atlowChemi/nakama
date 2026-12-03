@@ -9,7 +9,10 @@
 //!
 //! A pending request belongs to the session's open permission attention of the same agent
 //! (`agent_id`, `None` for the main agent): an agent asks for one thing at a time. An attention
-//! with no pending request can only be answered in the session.
+//! with no pending request can only be answered in the session, unless it was just decided here:
+//! after a decision the attention stays open until the session reports what followed (the call's
+//! `PostToolUse` once allowed, the turn's end once denied), so the UI must remember what it
+//! decided until then.
 
 use nakama_core::replies::permission::{self, Choice, Decisions, PendingDecision};
 use nakama_schema::{SessionKey, Timestamp};

@@ -120,7 +120,17 @@ fn request_for(event_id: &str) -> Request {
     }
 }
 
+/// The request as the ingest server makes it: `event` committed after [`before`] and reported,
+/// then its answer asked for.
 fn ask(decisions: &Decisions, event: &SessionEvent) -> ResponseFuture {
+    let mut events = before();
+    events.push(event.clone());
+    decisions.sessions_changed(&[state(&events)]);
+    respond(decisions, event)
+}
+
+/// Asks for `event`'s answer without reporting its batch first.
+fn respond(decisions: &Decisions, event: &SessionEvent) -> ResponseFuture {
     decisions.responder().respond(
         request_for(&event.id),
         vec![Message::SessionEvent(event.clone())],
@@ -335,7 +345,7 @@ fn a_request_without_its_attention_is_rejected() {
         "start",
         EventBody::SessionStarted(SessionStarted::default()),
     );
-    let mut answer = ask(&decisions, &not_attention);
+    let mut answer = respond(&decisions, &not_attention);
     assert!(matches!(poll(&mut answer), Some(ResponseBody::Rejected(_))));
     assert!(decisions.pending().is_empty());
 }
@@ -352,4 +362,117 @@ fn the_same_attention_twice_keeps_only_the_newer_wait() {
     assert_eq!(decisions.pending().len(), 1);
     decisions.decide("attention-1", Choice::Allow).unwrap();
     assert_eq!(poll(&mut newer), Some(decided(Decision::Allow)));
+}
+
+/// Another connection's batch closed the wait between the attention's batch and its request:
+/// answered at once, never offered.
+#[test]
+fn a_wait_closed_before_its_request_is_not_held() {
+    let decisions = Decisions::new();
+    let seen = recording(&decisions);
+    decisions.sessions_changed(&[after([])]);
+    decisions.sessions_changed(&[after([at(
+        50,
+        "post",
+        tool_finished(ToolOutcome::Succeeded),
+    )])]);
+    let mut answer = respond(&decisions, &attention());
+    assert_eq!(poll(&mut answer), Some(decided(Decision::Undecided)));
+    assert!(decisions.pending().is_empty());
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// A session never reported (the ignore list hides it) or deleted has no waits: its requests
+/// are answered at once.
+#[test]
+fn a_session_without_waits_is_not_held() {
+    let decisions = Decisions::new();
+    let mut answer = respond(&decisions, &attention());
+    assert_eq!(poll(&mut answer), Some(decided(Decision::Undecided)));
+    decisions.sessions_changed(&[after([])]);
+    decisions.sessions_removed(&[key()]);
+    let mut answer = respond(&decisions, &attention());
+    assert_eq!(poll(&mut answer), Some(decided(Decision::Undecided)));
+    assert!(decisions.pending().is_empty());
+}
+
+/// A newer wait of the same agent closes an older request's: the newer request is held, a
+/// request older than the open wait is not.
+#[test]
+fn only_the_current_wait_is_held() {
+    let decisions = Decisions::new();
+    decisions.sessions_changed(&[after([])]);
+    let mut current = respond(&decisions, &attention());
+    assert_eq!(poll(&mut current), None);
+    let mut older = respond(&decisions, &at(35, "attention-0", permission_request()));
+    assert_eq!(poll(&mut older), Some(decided(Decision::Undecided)));
+    assert_eq!(decisions.pending().len(), 1);
+}
+
+/// Quitting answers every held request at once.
+#[test]
+fn end_all_answers_every_held_request() {
+    let decisions = Decisions::new();
+    let seen = recording(&decisions);
+    let mut answer = ask(&decisions, &attention());
+    decisions.end_all();
+    assert_eq!(poll(&mut answer), Some(decided(Decision::Undecided)));
+    assert!(decisions.pending().is_empty());
+    drop(answer);
+    decisions.end_all();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![vec!["attention-1".to_owned()], Vec::new()]
+    );
+}
+
+/// Changes on several threads at once: the listener's last report is the set as it ends, so the
+/// webview never keeps a stale list.
+#[test]
+fn the_last_report_is_the_current_set() {
+    const THREADS: usize = 8;
+    const ROUNDS: usize = 200;
+    for _ in 0..ROUNDS {
+        let decisions = Decisions::new();
+        let seen = recording(&decisions);
+        let sessions: Vec<SessionState> = (0..THREADS)
+            .map(|thread| {
+                let mut events = before();
+                events.push(attention());
+                for event in &mut events {
+                    event.session.id = format!("session-{thread}");
+                }
+                state(&events)
+            })
+            .collect();
+        decisions.sessions_changed(&sessions);
+        let answers: Vec<ResponseFuture> = std::thread::scope(|scope| {
+            let handles: Vec<_> = sessions
+                .iter()
+                .map(|session| {
+                    let decisions = decisions.clone();
+                    scope.spawn(move || {
+                        let mut event = attention();
+                        event.session = session.key().clone();
+                        event.id = format!("attention-{}", session.key().id);
+                        let answer = respond(&decisions, &event);
+                        // Every other thread ends its request again.
+                        if session.key().id.ends_with(['0', '2', '4', '6']) {
+                            decisions.decide(&event.id, Choice::Deny).unwrap();
+                        }
+                        answer
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        let now: Vec<String> = decisions.pending().into_iter().map(|d| d.id).collect();
+        assert_eq!(last, now);
+        assert_eq!(now.len(), THREADS / 2);
+        drop(answers);
+    }
 }
