@@ -442,12 +442,108 @@ fn an_ended_session_says_why_until_it_resumes() {
 }
 
 #[test]
+fn summaries_carry_the_details_rail_facts() {
+    let event = |index: u64, body| SessionEvent {
+        id: format!("rail-{index}"),
+        timestamp: Timestamp::from_micros(index),
+        body,
+        ..scripted(0)
+    };
+    let started = event(
+        1,
+        EventBody::SessionStarted(SessionStarted {
+            transcript_path: Some("/work/.claude/projects/p/s0.jsonl".to_owned()),
+            permission_mode: Some("plan".to_owned()),
+            effort: Some("high".to_owned()),
+            ..SessionStarted::default()
+        }),
+    );
+    let (_, finals) = commit_each(std::slice::from_ref(&started));
+    let open = &finals[0];
+    assert_eq!(open.permission_mode.as_deref(), Some("plan"));
+    assert_eq!(open.effort.as_deref(), Some("high"));
+    assert_eq!(
+        open.transcript_path.as_deref(),
+        Some("/work/.claude/projects/p/s0.jsonl")
+    );
+    // Open, Claude Code's own PID: liveness follows it.
+    assert_eq!(
+        open.process,
+        Some(SessionProcess {
+            pid: 4242,
+            liveness: ProcessLiveness::Running
+        })
+    );
+
+    let ended = |reason: &str| {
+        let end = event(
+            2,
+            EventBody::SessionEnded(SessionEnded {
+                reason: Some(reason.to_owned()),
+            }),
+        );
+        commit_each(&[started.clone(), end]).1[0].process
+    };
+    // Ended by its exit, or for another reason (a process that may host the next session).
+    assert_eq!(
+        ended(nakama_core::liveness::PROCESS_EXITED_REASON).map(|process| process.liveness),
+        Some(ProcessLiveness::Exited)
+    );
+    assert_eq!(
+        ended("clear").map(|process| process.liveness),
+        Some(ProcessLiveness::Unknown)
+    );
+
+    // Another agent's PID may be a short-lived shell: not followed.
+    let other = SessionEvent {
+        tool: ReportingTool::OtherAgent {
+            name: "OpenCode".to_owned(),
+        },
+        ..started.clone()
+    };
+    assert_eq!(
+        commit_each(&[other]).1[0]
+            .process
+            .map(|process| process.liveness),
+        Some(ProcessLiveness::Unknown)
+    );
+    // Liveness does not run, or could not watch it: not followed either.
+    let mut store = Store::open_in_memory().unwrap();
+    store.append(&started).unwrap();
+    let state = &store.sessions().unwrap()[0];
+    let liveness = |places: &Places| {
+        SessionSummary::resolved(state, places)
+            .process
+            .map(|process| process.liveness)
+    };
+    assert_eq!(
+        liveness(&Places::default().following(Arc::default())),
+        Some(ProcessLiveness::Unknown)
+    );
+    assert_eq!(liveness(&Places::default()), Some(ProcessLiveness::Running));
+
+    // No PID: no process.
+    let no_pid = SessionEvent {
+        pid: None,
+        ..started
+    };
+    assert_eq!(commit_each(&[no_pid]).1[0].process, None);
+}
+
+#[test]
 fn the_serialized_summary_matches_the_generated_type() {
     let (_, finals) = commit_each(&script(3 * SESSIONS));
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 25, "{fields:?}");
+    assert_eq!(fields.len(), 29, "{fields:?}");
+    assert_eq!(
+        json["process"],
+        serde_json::json!({ "pid": 4242, "liveness": "running" })
+    );
+    assert!(json["permission_mode"].is_null());
+    assert!(json["effort"].is_null());
+    assert!(json["transcript_path"].is_null());
     assert_eq!(json["subagents"], serde_json::json!([]));
     // Needs you: never Unread (FR-18b), and no message yet.
     assert_eq!(json["unread"], false);

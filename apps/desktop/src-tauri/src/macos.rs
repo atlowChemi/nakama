@@ -1,10 +1,11 @@
 //! The macOS calls Tauri does not wrap: where the app runs from, the Apple event that launched it,
-//! the end of a full screen exit, the login item (`SMAppService`), and the popover's corners, the
-//! Control key and the app that was in front of it. The workspace denies `unsafe_code`; this module
-//! and the notification center ([`crate::notify`]'s `center.rs`) are the only places that allow
-//! it, because the `ServiceManagement`, notification observer and `UserNotifications` bindings and
-//! `AppKit` messages are `unsafe`. Keep it small: the decisions live in [`crate::login_item`],
-//! [`crate::window`] and [`crate::popover`], which test them without macOS.
+//! the end of a full screen exit, the login item (`SMAppService`), the popover's corners, the
+//! Control key, the app that was in front of it, and selecting a file in Finder. The workspace
+//! denies `unsafe_code`; this module and the notification center ([`crate::notify`]'s `center.rs`)
+//! are the only places that allow it, because the `ServiceManagement`, notification observer and
+//! `UserNotifications` bindings and `AppKit` messages are `unsafe`. Keep it small: the decisions
+//! live in [`crate::login_item`], [`crate::window`] and [`crate::popover`], which test them without
+//! macOS.
 
 #![allow(unsafe_code)]
 
@@ -247,5 +248,19 @@ pub fn return_to_front_app(_main_thread: MainThreadMarker) {
     };
     if !activated {
         tracing::debug!("the app in front before the popover did not take focus back");
+    }
+}
+
+/// Selects the file at `path` in a Finder window (`NSWorkspace`'s
+/// `selectFile:inFileViewerRootedAtPath:`, with no root, so Finder opens its folder). Opens
+/// nothing. Whether Finder showed it.
+pub fn select_in_finder(_main_thread: MainThreadMarker, path: &std::path::Path) -> bool {
+    let file = NSString::from_str(&path.to_string_lossy());
+    let root = NSString::from_str("");
+    // SAFETY: `NSWorkspace.sharedWorkspace` and `selectFile:inFileViewerRootedAtPath:`, with two
+    // retained strings, on the main thread.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![&*workspace, selectFile: &*file, inFileViewerRootedAtPath: &*root]
     }
 }

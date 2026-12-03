@@ -133,7 +133,7 @@ fn tracker_with(config: &LivenessConfig) -> Tracker {
 }
 
 fn tracker_reading(config: &LivenessConfig, table: Box<dyn ProcessTable>) -> Tracker {
-    super::new(config, table).expect("kqueue").0
+    super::new(config, table, Arc::default()).expect("kqueue").0
 }
 
 /// Applies `events` to `store` and has `tracker` follow what changed; returns the sessions whose

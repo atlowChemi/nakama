@@ -13,6 +13,7 @@ mod macos;
 mod notify;
 mod pins;
 mod popover;
+mod reveal;
 mod sessions;
 mod tray;
 mod window;
@@ -31,6 +32,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sessions::list_sessions,
             sessions::get_session,
             sessions::mark_session_read,
+            reveal::reveal_transcript,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
             pins::list_pinned_projects,
@@ -171,6 +173,8 @@ fn install_shell(app: &tauri::App) {
     // Notifications (SHL-4): the delegate is set here, while the app launches, so a click that
     // launched Nakama is delivered.
     notify::install(app.handle());
+    // Reveal transcript in Finder (PRD 08 FR-10).
+    app.manage(reveal::Finder::for_this_app(app.handle()));
     // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
     app.manage(login_item::LoginItem::for_this_app());
     // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or Disconnect
@@ -207,10 +211,12 @@ fn start_sessions(
     // Where sessions that joined another folder's repository were placed, read once here (one
     // small table).
     // Never placed by Claude's own folders, or by ignored ones (spec question Q83).
-    let places = sessions::Places::remembering(worktrees, memory).passing_over(
-        sessions::claude_folders_from_env(),
-        Some(std::sync::Arc::clone(&ignore)),
-    );
+    let places = sessions::Places::remembering(worktrees, memory)
+        .passing_over(
+            sessions::claude_folders_from_env(),
+            Some(std::sync::Arc::clone(&ignore)),
+        )
+        .following(server.liveness());
     let reader = sessions::SessionReader::open_with(database_path, std::sync::Arc::new(places))
         .with_ignore(ignore);
     let handle = app.handle().clone();

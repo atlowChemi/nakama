@@ -150,6 +150,42 @@ export const DeepLink: Story = {
   },
 };
 
+/**
+ * A wide window: the list, the conversation and the details rail side by side, as on the Agents
+ * board, each scrolling apart.
+ */
+export const WithRail: Story = {
+  args: { session: { source: 'claude-code', id: 'a-perm' } },
+  render: screen({ height: '760px', width: '1240px' }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(part(canvasElement, 'details-rail')).toBeTruthy(), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const list = part(canvasElement, 'agents-list').getBoundingClientRect();
+    const header = part(canvasElement, 'conversation-header').getBoundingClientRect();
+    const rail = part(canvasElement, 'details-rail').getBoundingClientRect();
+    await expect(header.left).toBeGreaterThanOrEqual(list.right);
+    await expect(rail.left).toBeGreaterThanOrEqual(header.right);
+    await expect(Math.round(rail.top)).toBe(Math.round(list.top));
+  },
+};
+
+/** A middle-sized main area: the rail goes under the conversation, beside the list. */
+export const RailUnder: Story = {
+  args: { session: { source: 'claude-code', id: 'a-perm' } },
+  render: screen({ height: '760px', width: '900px' }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(part(canvasElement, 'details-rail')).toBeTruthy(), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const list = part(canvasElement, 'agents-list').getBoundingClientRect();
+    const header = part(canvasElement, 'conversation-header').getBoundingClientRect();
+    const rail = part(canvasElement, 'details-rail').getBoundingClientRect();
+    await expect(rail.left).toBeGreaterThanOrEqual(list.right - 1);
+    await expect(rail.top).toBeGreaterThan(header.bottom);
+  },
+};
+
 /** A narrow main area (the sidebar expanded in a small window): the list stacks above. */
 export const Narrow: Story = {
   args: { session: { source: 'claude-code', id: 'a-perm' } },

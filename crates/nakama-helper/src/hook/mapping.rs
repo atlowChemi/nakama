@@ -32,6 +32,9 @@
 //! | `PreToolUse` for `wrap_up` with an `ask`  | `attention.requested` | end-of-turn question, its buttons   |
 //! | `PreToolUse` for `update_plan`            | `session.updated`     | the plan, or a change to its progress |
 //!
+//! Claude Code's `TodoWrite` ([`todos`]): its `PreToolUse` from the main agent sends the todo list
+//! as the session's plan (`session.updated`), as `update_plan` does.
+//!
 //! Tool events and requests also carry the prompt id, the sub-agent id (inside a sub-agent) and,
 //! for `PreToolUse` and `PermissionRequest`, a digest of the call's input ([`HookPayload`]).
 //! `PermissionRequest` cannot name its call, so the backend ties it to the `tool.started` with the
@@ -79,6 +82,7 @@ use super::guards::Origin;
 use super::lenient;
 use super::payload::{BackgroundTask, HookPayload, ToolInput};
 use super::summary::summary;
+use super::todos;
 
 /// Envelope fields that come from the helper's own process, not from the payload.
 #[derive(Debug)]
@@ -128,6 +132,8 @@ pub fn to_event(
         }
         // Desktop's turn tools: a question that ends the turn, and the plan (HKH-4).
         "PreToolUse" if desktop::enriches(&payload) => desktop::body(payload)?,
+        // Claude Code's own todo list, as the plan (PRD 04 FR-9).
+        "PreToolUse" if todos::enriches(&payload) => todos::body(payload)?,
         _ => body(hook_name, payload, envelope.in_desktop())?,
     };
     Some(event(envelope, session_id, cwd, body))
