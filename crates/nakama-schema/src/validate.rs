@@ -3,11 +3,15 @@
 //! [`validate_batch`] checks raw bytes in three steps, and only then deserializes with serde:
 //!
 //! 1. The bytes must be JSON.
-//! 2. Every message's `schema_version` must be one the app accepts: [`crate::SCHEMA_VERSION`] or
-//!    the one before it. This runs before the schema check, so a producer from a newer app is
+//! 2. Every message's `schema_version`, and the request's when the batch carries one
+//!    ([`crate::Request`]), must be one the app accepts: [`crate::SCHEMA_VERSION`] or the one
+//!    before it. This runs before the schema check, so a producer from a newer app is
 //!    told its version is unsupported rather than that its new fields are wrong.
 //! 3. The value must match [`crate::batch_schema`]. Errors name the failing JSON path and the
 //!    schema rule.
+//!
+//! A request is part of its batch, so it is validated the same way: an unknown request `kind` or a
+//! missing request field rejects the whole line.
 //!
 //! Nothing is rejected for its size (spec question Q30): the line cap lives in [`crate::framing`].
 //!
@@ -73,26 +77,37 @@ fn validator() -> &'static Validator {
     })
 }
 
-/// Rejects the first message whose `schema_version` is an integer the app does not accept. A
-/// missing or non-integer version is left to the schema check.
+/// Rejects the first message, or the request, whose `schema_version` is an integer the app does
+/// not accept. A missing or non-integer version is left to the schema check.
 ///
 /// An integral float such as `2.0` counts as an integer, as it does in JSON Schema.
 fn check_versions(batch: &Value) -> Result<(), ValidationError> {
-    let Some(messages) = batch.get("messages").and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (index, message) in messages.iter().enumerate() {
-        let Some(version) = message.get("schema_version").and_then(as_version) else {
-            continue;
-        };
-        if !u32::try_from(version).is_ok_and(is_supported_schema_version) {
-            return Err(ValidationError::UnsupportedVersion {
-                path: format!("/messages/{index}/schema_version"),
-                version,
-            });
-        }
+    let messages = batch
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, message)| (format!("/messages/{index}/schema_version"), message));
+    let request = batch
+        .get("request")
+        .map(|request| ("/request/schema_version".to_owned(), request));
+    for (path, value) in messages.chain(request) {
+        check_version(value, path)?;
     }
     Ok(())
+}
+
+/// Rejects `value`'s `schema_version` (at `path`) if it is an integer the app does not accept.
+pub(crate) fn check_version(value: &Value, path: String) -> Result<(), ValidationError> {
+    let Some(version) = value.get("schema_version").and_then(as_version) else {
+        return Ok(());
+    };
+    if u32::try_from(version).is_ok_and(is_supported_schema_version) {
+        Ok(())
+    } else {
+        Err(ValidationError::UnsupportedVersion { path, version })
+    }
 }
 
 /// A JSON number that is a non-negative integer, including an integral float such as `2.0`.

@@ -492,6 +492,45 @@ All answered.
   Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
+### Q82 · Who holds the permission hold time: the app or the helper
+
+- **Spec:** "The helper holds a `PermissionRequest` for a short window (default 20 seconds,
+  configurable)"; PRD 09 FR-1 puts the setting in Settings, and FR-4 has the card show the
+  remaining hold time. Q2: the helper's time limit for `PermissionRequest` is "the hold time plus
+  a margin".
+- **Issue:** Settings live in the app, but the helper is a separate process started by Claude
+  Code for each hook, and it must pick its time limit before it connects. Nothing says how the
+  helper learns the hold time the user set, or which side ends the hold.
+- **Options:**
+  1. The app holds it. The helper waits up to a fixed ceiling (the longest hold Settings offer,
+     plus Q2's margin), and says so in the request's `timeout_ms`. The app answers `undecided`
+     when the hold the user set ends, and shows the remaining time from its own setting. A
+     changed setting takes effect at once, with no file and nothing for the helper to read.
+  2. The helper holds it. The app writes the setting to a file next to the socket, the helper
+     reads it on every `PermissionRequest` and sends it as `timeout_ms`, and the card counts down
+     from that. One more file and format, read in the hook's time budget.
+  3. A fixed hold, not configurable: drop "configurable" from the spec.
+  4. Hold until the user answers in Nakama or in the session, if Claude Code still shows its own
+     prompt while the hook waits (the permission hold probe, RPL-P1, finds out).
+- **Proposal:** Option 1. If the app hangs, the session waits at most the ceiling; if the app
+  quits or crashes, the connection closes and the helper stops waiting at once.
+- **Open until RPL-P1:** the probe comes first; option 4 is in play if Claude Code keeps its own
+  prompt usable during the hold.
+- **Whichever option wins** needs three things:
+  1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
+     never kills a helper that is still waiting.
+  2. The app clamps a producer's `timeout_ms` to that ceiling, so no producer holds a pending
+     decision longer.
+  3. The app answers `undecided` a margin before `timeout_ms` passes, so the helper gets an
+     answer rather than a timeout, and the app knows the decision is no longer on offer.
+- **SCH-4 (2026-12-03):** the wire supports every option: a request carries the producer's
+  `timeout_ms`, the app drops it unanswered once that passes or the producer closes the
+  connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
+  `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
+  settles.
+- **Affects:** RPL-P1, RPL-1, RPL-2 (the card's remaining time), the installer's
+  `PermissionRequest` hook timeout, the Settings task that adds the hold time.
+
 ### Q50 · Are an ignored session's events stored?
 
 - **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from
