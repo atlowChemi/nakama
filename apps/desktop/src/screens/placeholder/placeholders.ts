@@ -1,5 +1,5 @@
 /** The screens the sidebar links to that later plans build. */
-export type PlannedScreen = 'summary' | 'agents' | 'usage' | 'stats';
+export type PlannedScreen = 'summary' | 'usage' | 'stats';
 
 export interface Placeholder {
   readonly title: string;
@@ -16,12 +16,6 @@ export const PLACEHOLDERS: Readonly<Record<PlannedScreen, Placeholder>> = {
     question: 'What am I in the middle of?',
     coming:
       'One card per workstream, with its phases, pull requests and next step, and short notes on what cuts across them.',
-  },
-  agents: {
-    title: 'Agents',
-    question: 'What is each session doing?',
-    coming:
-      'Every session in a list you can filter by status, with its conversation, the question or permission it is waiting on, and a composer to reply.',
   },
   usage: {
     title: 'Usage',
