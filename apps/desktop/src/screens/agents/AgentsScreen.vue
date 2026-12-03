@@ -4,6 +4,8 @@ import { computed } from 'vue';
 
 import AgentsList from './AgentsList.vue';
 import ConversationHeader from './ConversationHeader.vue';
+import { headerMode } from './details';
+import DetailsRail from './DetailsRail.vue';
 import { agentRow, CONVERSATION, type RoutedSession } from './list';
 import { useAgentsList } from './useAgentsList';
 import { useMarkSeen } from './useMarkSeen';
@@ -24,19 +26,20 @@ const pane = computed(() => {
 });
 /** The open session's header, as its row names it. */
 const header = computed(() => (selected.value ? agentRow(selected.value) : null));
+const mode = computed(() => (selected.value ? headerMode(selected.value) : null));
 // Opening a conversation marks it seen; Mark as read covers a reply read elsewhere (FR-2a).
 const { error: markError, markRead } = useMarkSeen(selected);
 </script>
 
 <template>
-  <!-- PRD 08: the session list beside the conversation. Both routes of the screen render this one
-       component, so the chip in effect stays while rows are picked. The open session's header
-       heads the conversation; the details rail joins with CNV-4. -->
+  <!-- PRD 08: the session list, the conversation, and the open session's details rail. Both routes
+       of the screen render this one component, so the chip in effect stays while rows are picked.
+       The open session's header heads the conversation. -->
   <div class="agents-frame" data-test="agents-screen">
-    <div class="agents">
+    <div class="agents" :class="{ 'agents--rail': selected && header }">
       <AgentsList class="agents-side" :list />
       <section class="agents-conversation" aria-labelledby="conversation-heading">
-        <ConversationHeader v-if="header" :row="header" :error="markError" @mark="markRead" />
+        <ConversationHeader v-if="header" :row="header" :mode :error="markError" @mark="markRead" />
         <h2 v-else id="conversation-heading" class="visually-hidden">Conversation</h2>
         <EmptyState
           v-if="pane"
@@ -47,14 +50,21 @@ const { error: markError, markRead } = useMarkSeen(selected);
           data-test="conversation-pane"
         />
       </section>
+      <DetailsRail
+        v-if="selected && header"
+        class="agents-rail"
+        :session="selected"
+        :row="header"
+      />
     </div>
   </div>
 </template>
 
 <style scoped>
 /*
- * Two panes that scroll apart, each in its own column: the list (280 to 340 px, as on the board)
- * and the conversation. In a narrow main area they stack, the list first.
+ * Panes that scroll apart, each in its own column: the list (280 to 340 px, as on the board), the
+ * conversation, and the open session's details rail (240 to 300 px). In a middle-sized main area
+ * the rail sits under the conversation; in a narrow one everything stacks, the list first.
  */
 .agents-frame {
   height: 100%;
@@ -89,15 +99,49 @@ const { error: markError, markRead } = useMarkSeen(selected);
   justify-content: center;
 }
 
+.agents--rail {
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) minmax(240px, 300px);
+}
+
+.agents-rail {
+  overflow: auto;
+  border-inline-start: 1px solid var(--color-border);
+  overscroll-behavior: contain;
+}
+
+@container (max-width: 1080px) {
+  .agents--rail {
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .agents--rail .agents-side {
+    grid-row: 1 / span 2;
+  }
+
+  .agents-rail {
+    max-height: 45vh;
+    border-block-start: 1px solid var(--color-border);
+    border-inline-start: 0;
+  }
+}
+
 @container (max-width: 620px) {
-  .agents {
+  .agents,
+  .agents--rail {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
+    grid-template-rows: auto;
     height: auto;
   }
 
+  .agents--rail .agents-side {
+    grid-row: auto;
+  }
+
   .agents-side,
-  .agents-conversation {
+  .agents-conversation,
+  .agents-rail {
+    max-height: none;
     overflow: visible;
   }
 

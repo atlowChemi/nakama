@@ -5,6 +5,7 @@ import {
   type ConnectionStatus,
   events,
   type InstallerError,
+  type RevealError,
   type Review,
   type SessionSummary,
 } from '../bindings';
@@ -29,6 +30,8 @@ export interface FakeBackend {
   readonly confirm?: () => ConfirmOutcome;
   /** The pinned projects' keys, the first pinned first; pin and unpin change a copy. */
   readonly pins?: readonly string[];
+  /** `reveal_transcript` rejects with this instead of selecting the file. */
+  readonly revealError?: RevealError;
   /** Commands that never answer, to show a screen while it loads. */
   readonly pending?: readonly string[];
 }
@@ -66,6 +69,12 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
         }
         case 'mark_session_read':
           markRead(sessions, args);
+          return null;
+        case 'reveal_transcript':
+          if (backend.revealError) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw backend.revealError;
+          }
           return null;
         case 'installer_status':
           if (backend.statusError) {

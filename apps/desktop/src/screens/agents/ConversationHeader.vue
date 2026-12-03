@@ -12,10 +12,12 @@ const props = withDefaults(
   defineProps<{
     /** The open session, as its row names it. */
     row: AgentRow;
+    /** Its permission mode as the header says it ("auto mode"); null when none is known. */
+    mode?: string | null;
     /** Why marking it read failed, in words; null when nothing failed. */
     error?: string | null;
   }>(),
-  { error: null },
+  { mode: null, error: null },
 );
 
 const emit = defineEmits<{ mark: [] }>();
@@ -27,9 +29,10 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
 </script>
 
 <template>
-  <!-- PRD 08 FR-2a: the open session's title, then its project, the tool when it is not Claude
-       Code, and the app that launched it; an Unread session says so, with Mark as read (SHL-D2
-       board). Session strings are agent output, shown as text only. -->
+  <!-- PRD 08 FR-9 and FR-2a: the open session's title, then its project, the tool when it is not
+       Claude Code, the app that launched it and its mode; the status pill with the time in status.
+       An Unread session offers Mark as read (SHL-D2 board). Session strings are agent output,
+       shown as text only. -->
   <header class="conversation-header" data-test="conversation-header">
     <div class="conversation-header-text">
       <h2
@@ -48,14 +51,21 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
           ><span aria-hidden="true">· </span><span class="visually-hidden">, </span
           >{{ row.launcher }}</span
         >
+        <span v-if="mode" data-test="conversation-mode"
+          ><span aria-hidden="true">· </span><span class="visually-hidden">, </span>{{ mode }}</span
+        >
       </span>
     </div>
-    <div v-if="unread" class="conversation-header-end">
-      <StatusPill status="idle" unread data-test="conversation-status"
-        ><span aria-hidden="true"> · </span><span class="visually-hidden">, </span
+    <div class="conversation-header-end">
+      <StatusPill
+        :status="row.status"
+        :unread="row.unread"
+        :data-status="row.display"
+        data-test="conversation-status"
+        ><span aria-hidden="true"> · </span><span class="visually-hidden">, for </span
         ><RelativeTime :since-us="row.sinceUs"
       /></StatusPill>
-      <MarkReadButton ref="markButton" :subject="row.title" @mark="emit('mark')" />
+      <MarkReadButton v-if="unread" ref="markButton" :subject="row.title" @mark="emit('mark')" />
     </div>
     <p v-if="error" class="conversation-header-error" role="alert" data-test="mark-read-error">
       {{ error }}

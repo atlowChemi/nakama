@@ -97,6 +97,47 @@ impl From<Status> for SessionStatus {
     }
 }
 
+/// The agent process of a session, as the details rail shows it (PRD 08 FR-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub struct SessionProcess {
+    /// The agent process's PID, from its newest event.
+    pub pid: u32,
+    /// Whether it still runs, as far as Nakama knows.
+    pub liveness: ProcessLiveness,
+}
+
+/// Whether a session's process still runs, as far as Nakama knows (PRD 03 FR-14 and FR-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessLiveness {
+    /// The session is open and liveness follows its process ([`nakama_core::liveness::watchable`]):
+    /// its exit would end the session, so it runs.
+    Running,
+    /// The session ended because its process exited.
+    Exited,
+    /// Nakama does not follow this process: another agent's PID (which may be a short-lived
+    /// shell), or a session that ended for another reason (its process may host the next one).
+    Unknown,
+}
+
+impl SessionProcess {
+    /// The process of `state`, when its events named one.
+    fn of(state: &SessionState) -> Option<Self> {
+        let pid = *state.facts().pid.get()?;
+        let liveness = if nakama_core::liveness::watchable(state) {
+            ProcessLiveness::Running
+        } else if state.status() == Status::Ended
+            && state.facts().end_reason.get().map(String::as_str)
+                == Some(nakama_core::liveness::PROCESS_EXITED_REASON)
+        {
+            ProcessLiveness::Exited
+        } else {
+            ProcessLiveness::Unknown
+        };
+        Some(Self { pid, liveness })
+    }
+}
+
 /// The tool call a session is running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct RunningTool {
@@ -271,6 +312,16 @@ pub struct SessionSummary {
     /// The agent's current plan with its progress (Claude Desktop's `update_plan`), if it shared
     /// one.
     pub plan: Option<Plan>,
+    /// The agent's permission mode, as it names it (`default`, `plan`, `auto`,
+    /// `bypassPermissions`); `null` when it has not reported one.
+    pub permission_mode: Option<String>,
+    /// The agent's reasoning effort, as it names it (`high`); `null` when it has not reported one.
+    pub effort: Option<String>,
+    /// The agent process and whether it still runs; `null` when no event named a PID.
+    pub process: Option<SessionProcess>,
+    /// The transcript file the agent reported, as it wrote the path; `null` when it reported none.
+    /// Nakama never reads it here; `reveal_transcript` shows it in Finder.
+    pub transcript_path: Option<String>,
     /// The sub-agents the session is running, by id. A background sub-agent stays here after
     /// the turn that started it ended, until it stops. Empty on an Ended session.
     pub subagents: Vec<Subagent>,
@@ -320,6 +371,10 @@ impl From<&SessionState> for SessionSummary {
             attention: state.attention().as_ref().map(Attention::from),
             attentions: state.attentions().iter().map(Attention::from).collect(),
             plan: facts.current_plan(),
+            permission_mode: facts.permission_mode.get().cloned(),
+            effort: facts.effort.get().cloned(),
+            process: SessionProcess::of(state),
+            transcript_path: facts.transcript_path.get().cloned(),
             subagents: state
                 .running_subagents()
                 .into_iter()
@@ -1242,8 +1297,12 @@ impl SessionReader {
             .collect())
     }
 
-    /// One session, or `None` when there is no session with that key.
-    async fn get(&self, key: SessionKey) -> Result<Option<SessionSummary>, SessionsError> {
+    /// One session, or `None` when there is no session with that key (or the ignore list hides
+    /// it).
+    pub(crate) async fn get(
+        &self,
+        key: SessionKey,
+    ) -> Result<Option<SessionSummary>, SessionsError> {
         let state = self.read(move |store| store.session(&key)).await?;
         // Before queueing the folder: see `list`.
         self.report_seen(state.iter().cloned().collect());

@@ -128,6 +128,29 @@ function controlAt(document: Document, x: number, y: number): Element | null {
   return document.elementFromPoint(x, y)?.closest(CONTROL) ?? null;
 }
 
+/**
+ * Whether `control` is within MIN_HIT_PX of an edge of the window, or of a scroll container around
+ * it (a pane that scrolls apart), or outside one: its hit area may be cut off there.
+ */
+function nearAnEdge(control: HTMLElement, view: HTMLElement): boolean {
+  const rect = control.getBoundingClientRect();
+  const margin = MIN_HIT_PX;
+  const edges = [new DOMRectReadOnly(0, 0, view.clientWidth, view.clientHeight)];
+  for (let node = control.parentElement; node && node !== view; node = node.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(node);
+    if (overflowX !== 'visible' || overflowY !== 'visible') {
+      edges.push(node.getBoundingClientRect());
+    }
+  }
+  return edges.some(
+    (edge) =>
+      rect.top < edge.top + margin ||
+      rect.left < edge.left + margin ||
+      rect.bottom > edge.bottom - margin ||
+      rect.right > edge.right - margin,
+  );
+}
+
 /** How far the page and every scroll container around `element` are scrolled, added up. */
 function scrolled(element: Element): { x: number; y: number } {
   let x = 0;
@@ -158,16 +181,7 @@ export interface HitBox {
 export function hitBox(control: HTMLElement): HitBox {
   const { ownerDocument: document } = control;
   const view = document.documentElement;
-  const first = control.getBoundingClientRect();
-  const margin = MIN_HIT_PX;
-  if (
-    first.top < margin ||
-    first.left < margin ||
-    first.bottom > view.clientHeight - margin ||
-    first.right > view.clientWidth - margin
-  ) {
-    control.scrollIntoView({ block: 'center', inline: 'center' });
-  }
+  if (nearAnEdge(control, view)) control.scrollIntoView({ block: 'center', inline: 'center' });
   const rect = control.getBoundingClientRect();
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;

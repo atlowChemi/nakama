@@ -30,6 +30,12 @@ export const commands = {
 	 *  unknown session. Rejects with a `SessionsError` when sessions are unavailable or saving fails.
 	 */
 	markSessionRead: (key: SessionKey, through: Timestamp | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_session_read", { key, through }, options),
+	/**
+	 *  Selects the session's transcript file in Finder (PRD 08 FR-10, AC-7): the file its agent
+	 *  reported, which must exist. Opens and reads nothing. Rejects with a `RevealError` saying why
+	 *  it could not.
+	 */
+	revealTranscript: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_transcript", { key }, options),
 	/**  The ignore list in effect. Empty until the user adds something. */
 	getIgnoreList: (options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("get_ignore_list", undefined, options),
 	/**
@@ -538,6 +544,21 @@ export type ProbeHooksNote = {
 	events: string[],
 };
 
+/**  Whether a session's process still runs, as far as Nakama knows (PRD 03 FR-14 and FR-15). */
+export type ProcessLiveness = 
+/**
+ *  The session is open and liveness follows its process ([`nakama_core::liveness::watchable`]):
+ *  its exit would end the session, so it runs.
+ */
+"running" | 
+/**  The session ended because its process exited. */
+"exited" | 
+/**
+ *  Nakama does not follow this process: another agent's PID (which may be a short-lived
+ *  shell), or a session that ended for another reason (its process may host the next one).
+ */
+"unknown";
+
 /**
  *  Where Home puts a session, as the backend resolved its project folder (`project_dir`, else
  *  `start_cwd`).
@@ -613,6 +634,27 @@ name: string } |
 { kind: "unknown"; 
 /**  The process name, when it could be read. */
 process_name?: string | null };
+
+/**  Why the transcript could not be revealed. */
+export type RevealError = 
+/**  The session database could not be opened at startup. */
+{ kind: "unavailable" } | 
+/**  Reading the database failed. */
+{ kind: "storage"; 
+/**  What went wrong. */
+message: string } | 
+/**  Nakama has no such session (or the ignore list hides it). */
+{ kind: "no_session" } | 
+/**  The session's agent reported no transcript file, or not as an absolute path. */
+{ kind: "no_transcript" } | 
+/**  The transcript file is not there (deleted, or not written yet). */
+{ kind: "missing"; 
+/**  The path the agent reported. */
+path: string } | 
+/**  Finder could not show it. */
+{ kind: "failed"; 
+/**  What went wrong. */
+message: string };
 
 /**  A preview for the review screen. Confirm it with its `id`. */
 export type Review = {
@@ -707,6 +749,14 @@ export type SessionKey = {
 	id: string,
 };
 
+/**  The agent process of a session, as the details rail shows it (PRD 08 FR-10). */
+export type SessionProcess = {
+	/**  The agent process's PID, from its newest event. */
+	pid: number,
+	/**  Whether it still runs, as far as Nakama knows. */
+	liveness: ProcessLiveness,
+};
+
 /**
  *  A session's status (spec: Data model and schema › Session status). Unread (PRD 03 FR-18b) is
  *  a presentation state layered on Idle, not a status.
@@ -799,6 +849,20 @@ export type SessionSummary = {
 	 *  one.
 	 */
 	plan: Plan | null,
+	/**
+	 *  The agent's permission mode, as it names it (`default`, `plan`, `auto`,
+	 *  `bypassPermissions`); `null` when it has not reported one.
+	 */
+	permission_mode: string | null,
+	/**  The agent's reasoning effort, as it names it (`high`); `null` when it has not reported one. */
+	effort: string | null,
+	/**  The agent process and whether it still runs; `null` when no event named a PID. */
+	process: SessionProcess | null,
+	/**
+	 *  The transcript file the agent reported, as it wrote the path; `null` when it reported none.
+	 *  Nakama never reads it here; `reveal_transcript` shows it in Finder.
+	 */
+	transcript_path: string | null,
 	/**
 	 *  The sub-agents the session is running, by id. A background sub-agent stays here after
 	 *  the turn that started it ended, until it stops. Empty on an Ended session.

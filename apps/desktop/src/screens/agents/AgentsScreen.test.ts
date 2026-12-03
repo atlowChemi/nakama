@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { h } from 'vue';
 import { createMemoryHistory, type Router, RouterView } from 'vue-router';
 
-import { events, type SessionSummary } from '../../bindings';
+import { events, type RevealError, type SessionSummary } from '../../bindings';
 import { createAppRouter, sessionPath } from '../../shell/router';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
-import { agentsFixture } from './fixtures';
+import { agentsFixture, DESKTOP_PID } from './fixtures';
 import { ENDED_PAGE } from './list';
 
 let wrapper: VueWrapper | null = null;
@@ -19,6 +19,10 @@ let wrapper: VueWrapper | null = null;
 let marked: { id: string; through: number | null }[] = [];
 /** `mark_session_read` rejects with this while set. */
 let markError: { kind: 'storage'; message: string } | null = null;
+/** The sessions `reveal_transcript` was asked for, by id. */
+let revealed: string[] = [];
+/** `reveal_transcript` rejects with this while set. */
+let revealError: RevealError | null = null;
 
 /**
  * Mocks the backend: `list_sessions` answers `sessions`, or rejects with `error`.
@@ -32,6 +36,12 @@ function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; mess
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         if (error) throw error;
         return sessions;
+      }
+      if (cmd === 'reveal_transcript') {
+        revealed.push(keyId(args));
+        // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+        if (revealError) throw revealError;
+        return null;
       }
       if (cmd === 'mark_session_read') {
         const { id, through } = markArgs(args);
@@ -53,18 +63,21 @@ function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; mess
 }
 
 /** The arguments of `mark_session_read`. */
-function markArgs(args: unknown): { id: string; through: number | null } {
-  if (typeof args === 'object' && args !== null && 'key' in args && 'through' in args) {
-    const { key, through } = args;
-    if (
-      typeof key === 'object' &&
-      key !== null &&
-      'id' in key &&
-      typeof key.id === 'string' &&
-      (through === null || typeof through === 'number')
-    ) {
-      return { id: key.id, through };
+/** The id of the session key a command was called with. */
+function keyId(args: unknown): string {
+  if (typeof args === 'object' && args !== null && 'key' in args) {
+    const { key } = args;
+    if (typeof key === 'object' && key !== null && 'id' in key && typeof key.id === 'string') {
+      return key.id;
     }
+  }
+  throw new Error('the command needs a session key');
+}
+
+function markArgs(args: unknown): { id: string; through: number | null } {
+  if (typeof args === 'object' && args !== null && 'through' in args) {
+    const { through } = args;
+    if (through === null || typeof through === 'number') return { id: keyId(args), through };
   }
   throw new Error('mark_session_read needs a key and through');
 }
@@ -102,6 +115,8 @@ async function render(
   return { view: wrapper, router };
 }
 
+const rail = (view: VueWrapper) => view.find('[data-test="details-rail"]');
+const railValue = (view: VueWrapper, id: string) => rail(view).find(`dd[data-id="${id}"]`).text();
 const rows = (view: VueWrapper) => view.findAll<HTMLElement>('[data-test="agent-row"]');
 const titles = (view: VueWrapper) =>
   rows(view).map((row) => row.find('[data-test="agent-row-title"]').text());
@@ -148,6 +163,8 @@ afterEach(() => {
   wrapper = null;
   marked = [];
   markError = null;
+  revealed = [];
+  revealError = null;
   // Back to jsdom's own answer.
   Reflect.deleteProperty(document, 'visibilityState');
   resetTooltips();
@@ -522,7 +539,7 @@ describe('the Agents screen', () => {
       // Nothing is unread now: the chip goes, and the header has no Mark as read.
       expect(chip(view, 'unread').exists()).toBe(false);
       expect(chipCount(view, 'idle')).toBe(4);
-      expect(view.find('[data-test="conversation-status"]').exists()).toBe(false);
+      expect(view.find('[data-test="conversation-status"]').attributes('data-status')).toBe('idle');
       expect(view.find('[data-test="mark-read"]').exists()).toBe(false);
     });
 
@@ -569,7 +586,7 @@ describe('the Agents screen', () => {
       setVisible(true);
       await flushPromises();
       expect(marked).toEqual([{ id: 'o-unread', through: unreadMessageAt() }]);
-      expect(view.find('[data-test="conversation-status"]').exists()).toBe(false);
+      expect(view.find('[data-test="conversation-status"]').text()).toMatch(/^Idle/);
     });
 
     it('marks it read with Mark as read in the header, and keeps focus there', async () => {
@@ -631,6 +648,119 @@ describe('the Agents screen', () => {
     it('does not mark a session that is not Unread', async () => {
       await render(sessionPath('claude-code', 'g-idle'));
       expect(marked).toEqual([]);
+    });
+  });
+
+  describe('the header and details rail (PRD 08 FR-9, FR-10)', () => {
+    const DESKTOP = sessionPath('claude-code', 'a-perm');
+
+    it('heads the conversation with title, project, launcher, mode and the status pill', async () => {
+      const { view } = await render(DESKTOP);
+      const header = view.find('[data-test="conversation-header"]');
+
+      expect(header.find('[data-test="conversation-title"]').text()).toBe('Hook helper');
+      expect(header.find('[data-test="conversation-project"]').text()).toBe('alpha');
+      expect(header.find('[data-test="conversation-launcher"]').text()).toContain('Claude Desktop');
+      expect(header.find('[data-test="conversation-mode"]').text()).toContain('auto mode');
+      const pill = header.find('[data-test="conversation-status"]');
+      expect(pill.attributes('data-status')).toBe('needs_you');
+      expect(pill.text()).toMatch(/^Needs you · /);
+    });
+
+    it('lists the session’s facts from its summary', async () => {
+      const { view } = await render(DESKTOP);
+
+      expect(rail(view).attributes('aria-label')).toBe('Session details');
+      expect(railValue(view, 'state')).toMatch(/^Needs you · /);
+      expect(railValue(view, 'launcher')).toBe('Claude Desktop');
+      // No home folder in this test: the path shows in full.
+      expect(railValue(view, 'directory')).toBe('/Users/dev/work/alpha');
+      expect(railValue(view, 'mode')).toBe('auto · high effort');
+      expect(railValue(view, 'process')).toBe(`PID ${DESKTOP_PID} · alive`);
+      expect(railValue(view, 'started')).not.toBe('');
+    });
+
+    it('shows the plan with its progress, and says when there is none', async () => {
+      const { view, router } = await render(DESKTOP);
+      const plan = rail(view).find('[data-test="rail-plan"]');
+
+      expect(plan.find('h2').text()).toBe('Plan · step 2 of 4');
+      expect(
+        plan.findAll('[data-test="plan-step"]').map((step) => step.attributes('data-state')),
+      ).toEqual(['done', 'current', 'next', 'next']);
+
+      await router.push(sessionPath('claude-code', 'g-idle'));
+      await flushPromises();
+      const none = rail(view).find('[data-test="rail-plan"]');
+      expect(none.find('h2').text()).toBe('Plan');
+      expect(none.find('[data-test="rail-no-plan"]').text()).toContain('No plan shared');
+    });
+
+    it('follows the plan as it advances', async () => {
+      const { view } = await render(DESKTOP);
+      const session = agentsFixture().find((each) => each.key.id === 'a-perm')!;
+      await events.sessionsChanged.emit({
+        sessions: [
+          {
+            ...session,
+            plan: {
+              steps: session.plan!.steps.map((step, index) => ({
+                content: step.content,
+                status: index < 2 ? 'completed' : index === 2 ? 'in_progress' : 'pending',
+              })),
+            },
+          },
+        ],
+      });
+      await flushPromises();
+      expect(rail(view).find('[data-test="rail-plan"] h2').text()).toBe('Plan · step 3 of 4');
+    });
+
+    it('keeps a designed slot for the session’s usage', async () => {
+      const { view } = await render(DESKTOP);
+      const usage = rail(view).find('[data-test="rail-usage"]');
+      expect(usage.find('h2').text()).toBe('Session usage');
+      expect(usage.findAll('[data-test="stat-tile"]').map((tile) => tile.text())).toEqual([
+        'Tokens—not available',
+        'API-equivalent—not available',
+      ]);
+    });
+
+    it('reveals the transcript by the session’s key, and says why when it cannot (AC-7)', async () => {
+      const { view } = await render(DESKTOP);
+      const button = view.find('[data-test="reveal-transcript"]');
+      expect(button.text()).toBe('Reveal transcript in Finder');
+      expect(button.attributes('aria-disabled')).toBeUndefined();
+
+      await button.trigger('click');
+      await flushPromises();
+      expect(revealed).toEqual(['a-perm']);
+      expect(view.find('[data-test="reveal-error"]').exists()).toBe(false);
+
+      revealError = { kind: 'missing', path: '/gone.jsonl' };
+      await button.trigger('click');
+      await flushPromises();
+      expect(view.find('[data-test="reveal-error"]').text()).toBe(
+        'The transcript file is not there any more.',
+      );
+    });
+
+    it('offers no reveal for a session that reported no transcript', async () => {
+      const { view } = await render(sessionPath('claude-code', 'g-idle'));
+      const button = view.find('[data-test="reveal-transcript"]');
+
+      expect(button.attributes('aria-disabled')).toBe('true');
+      expect(view.find(`#${button.attributes('aria-describedby')}`).text()).toBe(
+        'This session reported no transcript file.',
+      );
+      await button.trigger('click');
+      await flushPromises();
+      expect(revealed).toEqual([]);
+    });
+
+    it('shows no rail without a session', async () => {
+      const { view } = await render('/agents');
+      expect(rail(view).exists()).toBe(false);
     });
   });
 
