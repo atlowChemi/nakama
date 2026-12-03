@@ -64,3 +64,7 @@ Summary, Agents, Usage, Stats, Settings (Appearance), Connect Claude Code (the i
 diff), and the Icon. The menu bar popover, the search palette, onboarding, the rest of Settings, and
 confirming or dismissing inferred facts have no design yet; the plans that need them start with a
 design task.
+
+A separate V2 direction page on the canvas holds draft boards for after v1: Home V2, Pull requests,
+New session and Owned session, each in dark and light. They are not v1 scope and no PRD builds them;
+see the spec's [V2 direction](../spec.md#v2-direction).
