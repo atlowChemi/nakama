@@ -55,6 +55,18 @@ directly.
   numbers that depend on it.
 - **FR-12** No network access except to the GitHub and Linear APIs.
 
+### Ticket relations (V2 preparation)
+
+- **FR-13** Sync stores, for the tickets and pull requests it already fetches, their relations even
+  though v1's screens do not use them: parent and sub-issue (Linear and GitHub), blocks and blocked
+  by, related and duplicate, and the issues a pull request closes or references. Each relation keeps
+  its type, its source and its sync time, like any synced fact (FR-10). The spec's
+  [V2 direction](../spec.md#v2-direction) groups sessions into tasks from them (Q70). No extra
+  requests beyond what one sync of those items needs, and no new hosts. So for now only the related
+  ticket's id is stored: a parent or a blocking ticket that is not assigned to the user is not
+  fetched, although V2 needs the top-most active parent. Whether and how to fetch it is part of
+  Q70.
+
 ## Acceptance criteria
 
 - **AC-1** Trailer parsing tests cover multiple trailers, mixed case, agent and human co-authors, and
@@ -66,6 +78,7 @@ directly.
   contain it (test scans for the fixture key).
 - **AC-5** With the network off, the app keeps working and shows the last sync time per source.
 - **AC-6** A network capture during a sync shows connections only to GitHub and Linear API hosts.
+- **AC-7** Against recorded responses, sync stores each relation of FR-13 with its type and source.
 
 ## Out of scope
 
@@ -92,3 +105,5 @@ directly.
 ## Open questions
 
 - Q19 (which identities and agents count), Q22 (Linear phase format).
+- V2, not blocking: Q70 (what "actively worked on" means for blocks relations); FR-13 only stores
+  what any answer needs.

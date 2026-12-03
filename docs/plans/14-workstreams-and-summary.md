@@ -10,7 +10,8 @@ Milestone: [14 Workstreams and Summary](https://github.com/atlowChemi/nakama/mil
 - **Stage:** M8
 - **Blocked by:** ING-2
 - **Build:** `workstreams`, `phases` and `links` tables; every fact with its source; precedence and
-  confirm and dismiss rules as pure functions.
+  confirm and dismiss rules as pure functions. `links` are typed per PRD 14 FR-4a, so a workstream
+  is a container that V2 can turn into a task without a migration (pending Q65, Q69, Q70).
 - **Touches:** `crates/nakama-core/src/workstreams/**`
 - **Tests:** PRD 14 AC-1.
 - **Done when:** Facts from any source merge with the right precedence.

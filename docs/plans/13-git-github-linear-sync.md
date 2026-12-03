@@ -50,9 +50,11 @@ Milestone: [13 Git, GitHub and Linear sync](https://github.com/atlowChemi/nakama
 - **Blocked by:** SYN-D1, ING-2
 - **Build:** Your PRs, CI status, reviews and approvals in both directions, through `gh`
   authentication; polling at most every few minutes with backoff and rate-limit handling; manual
-  refresh.
+  refresh. Also the relations of PRD 13 FR-13 that GitHub provides: the issues each pull request
+  closes or references, and sub-issue and blocking links of those issues where the same query
+  returns them.
 - **Touches:** `crates/nakama-core/src/sync/github*`
-- **Tests:** PRD 13 AC-3 against recorded responses.
+- **Tests:** PRD 13 AC-3 and AC-7 against recorded responses.
 - **Done when:** GitHub facts are stored and refreshed.
 
 ### SYN-3 · Linear key and sync
@@ -62,9 +64,10 @@ Milestone: [13 Git, GitHub and Linear sync](https://github.com/atlowChemi/nakama
 - **Stage:** M8
 - **Blocked by:** SYN-P1, INS-7
 - **Build:** Settings entry for the Linear API key stored in the Keychain; assigned issues with state,
-  team and description phases (format per Q22); polling with backoff.
+  team and description phases (format per Q22); polling with backoff. Also the tickets' relations
+  (PRD 13 FR-13): parent and sub-issue, blocks and blocked by, related and duplicate.
 - **Touches:** `crates/nakama-core/src/sync/linear*`, `apps/desktop/src/screens/settings/linear*`
-- **Tests:** PRD 13 AC-4; phase parsing tests.
+- **Tests:** PRD 13 AC-4 and AC-7; phase parsing tests.
 - **Done when:** Linear tickets are stored and refreshed.
 
 ### SYN-4 · Sync status and egress check
