@@ -87,7 +87,8 @@ usual.
   without asking. Spec question
   [Q84](../spec-questions.md#q84--answering-askuserquestion-through-the-permission-hook) is
   answered (2026-12-03): this is the way, still to be confirmed by probe RPL-P4 (rows Q-6 to Q-9 of
-  the [M3 steps](M3-probe-steps.md), not run yet). RPL-1 now holds `AskUserQuestion` too.
+  the [M3 steps](M3-probe-steps.md), not run yet). RPL-1 still prints `{}` at once for
+  `AskUserQuestion`; holding and answering it is added after RPL-P4, by RPL-5.
 
 ## Consequences
 

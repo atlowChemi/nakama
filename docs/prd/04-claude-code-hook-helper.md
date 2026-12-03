@@ -30,9 +30,10 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
   - Hooks Claude Code waits for (`Stop`, `StopFailure`, `SessionEnd`, `PermissionRequest`) and
     unknown hook names: 150 ms stdin, 100 ms connect, 100 ms write, 400 ms watchdog. The helper
     exits within a few hundred milliseconds in every case: socket missing, connection refused,
-    Nakama slow, malformed stdin. The one exception is `PermissionRequest`, which may wait up to the
-    permission hold time plus a small margin once it waits for a decision (PRD 09; spec question
-    Q2).
+    Nakama slow, malformed stdin. The one exception is `PermissionRequest`, which waits for a
+    decision until the user answers, in Nakama or in the session, or Claude Code's hook timeout
+    ends it (one day, set by Nakama's entry); it has no limit of Nakama's own (PRD 09 FR-1; spec
+    questions Q2 and Q82).
   - Hooks installed `async` (Claude Code does not wait for them): 5 s stdin, 500 ms connect,
     500 ms write, 7.5 s watchdog. A multi-MiB payload, or a burst of hook runs past the socket's
     accept backlog, never loses the event, and a stuck caller or app still never leaves a helper

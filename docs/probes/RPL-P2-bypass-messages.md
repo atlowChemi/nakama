@@ -63,7 +63,8 @@ Deny (drop it and tell the sender), deliver it to Claude, and always deliver (wh
 **Desktop (D2).** The message was held with no dialog; Desktop cannot show one (documented). The
 session showed "message not yet delivered", and by the owner's check 15 minutes later "not
 delivered — approval timed out · Message from another session. Claude has not seen it: the sender
-did not state its permission mode." No hook fired for D2 after the send, and its transcript has no
+did not state its permission mode." No hook about the message fired for D2 after the send (only
+`SessionEnd`, when the session was archived), and its transcript has no
 line about the message at all: no `queue-operation`, no `informational` line. The probe did not
 time the expiry; the documented default is 5 minutes.
 
@@ -117,8 +118,9 @@ in the receiving session turns the hold off; `"hold"` holds every peer message.
   `from-mode`, no auth line, no token. It has no permission mode of its own, and declaring `bypass`
   would deliver unreviewed text to a session that runs tools without asking. Q85 keeps this as a
   standing rule, warning or not.
-- **HKH-3 and Q54:** a `permission_prompt` reminder can come with no `PermissionRequest`. The
-  attention mapping must read the `message`: "A message from another session needs your approval"
-  is a held message, not a tool permission, and must not open or keep a permission wait for a call.
-  It is still a real "needs you": the session waits for the user's approval.
+- **HKH-3 and Q54:** a `permission_prompt` reminder can come with no `PermissionRequest`. Proposed
+  (spec question Q86, still open): the attention mapping reads the `message`, and "A message from
+  another session needs your approval" counts as a held message, not a tool permission, so it does
+  not open or keep a permission wait for a call. Either way it is a real "needs you": the session
+  waits for the user's approval.
 - **RPL-1:** nothing to hold in `bypassPermissions`.

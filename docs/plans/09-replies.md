@@ -21,8 +21,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   own prompt at once and keep it usable during the hold; the hook's answer closes it. Answering in
   the session kills the hook with `SIGTERM`. The documented decision object is honoured, and empty
   stdout means no decision, like `{}`. Spec question Q82 (answered): the helper holds until the
-  user answers in either place, with no time limit of Nakama's own; Claude Code's hook timeout,
-  which Nakama's entry sets to one day, is the outer limit.
+  user answers in either place, and Nakama adds no cap of its own. Its hook entry sets Claude
+  Code's hook timeout to one day, a technical ceiling, not a product cap.
 
 ### RPL-P2 · Probe: messages to bypass-permissions sessions
 
@@ -89,22 +89,19 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Stage:** M3
 - **Blocked by:** SCH-4, HKH-3, RPL-P1
 - **Build:** On `PermissionRequest`, send the attention as a request and wait for the app's decision
-  until the user answers, with no time limit of Nakama's own (Q82). Print Claude Code's decision
+  until the user answers; Nakama adds no cap of its own (Q82). Print Claude Code's decision
   output for allow or deny, `{}` otherwise; print `{}` and exit at once when the app is not running.
   Exit at once with no output on `SIGTERM` (the user answered in the session) or when the agent
   process goes away. App side: pending decisions keyed by attention, resolved by a decision, by the
   helper's connection closing, or by the turn ending.
-  - **Hook timeout:** Claude Code cancels a command hook after 600 s by default. The installer's
-    `PermissionRequest` entry sets `timeout` to 86400 (one day), and Nakama owns `timeout` on that
-    entry only; on its other entries a user's `timeout` stays untouched (INS-2's owned fields).
+  - **Hook timeout:** Nakama adds no cap of its own. Its installed `PermissionRequest` hook entry sets Claude Code's hook timeout to one day (`timeout` 86400), because Claude Code's default would otherwise end the hold at 600 s. That day is a technical ceiling, not a product cap. Nakama owns `timeout` on that entry only; on its
+    other entries a user's `timeout` stays untouched (INS-2's owned fields).
   - **The app's ceiling:** raise `MAX_REQUEST_WAIT_MS` for permission requests to the hook timeout,
     or the app drops a held request after 10 minutes. The helper sends a `timeout_ms` a margin under
     the hook timeout.
-  - **`AskUserQuestion`** (Q84): Claude Code fires `PermissionRequest` for it too (HKH-P1b). It is a
-    question, not a permission (HKH-3), so it never gets Allow or Deny. The helper holds it like a
-    permission and answers a picked option with allow and `updatedInput` = the original `tool_input`
-    plus `answers` keyed by the question's text. This part follows RPL-P4: if RPL-P4 rejects it, the
-    helper prints `{}` at once for `AskUserQuestion` and never holds it.
+  - **`AskUserQuestion`:** Claude Code fires `PermissionRequest` for it too (HKH-P1b), but it is a
+    question, not a permission (HKH-3). RPL-1 prints `{}` at once for it and never holds it. Holding
+    and answering it (Q84) is added after RPL-P4, by RPL-5.
 - **Touches:** `crates/nakama-helper/src/hook/permission*`, `crates/nakama-core/src/replies/**`,
   `crates/nakama-core/src/installer/targets/claude_hooks*`, `crates/nakama-schema/src/limits.rs`
 - **Note (SCH-4):** the ingest server's responder does not learn whether its answer reached the
@@ -193,13 +190,17 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Issue:** [#67](https://github.com/atlowChemi/nakama/issues/67)
 - **Kind:** task
 - **Stage:** M3
-- **Blocked by:** RPL-3, HOM-3, RPL-P3, HKH-4, RPL-P4
+- **Blocked by:** RPL-1, RPL-3, HOM-3, RPL-P3, HKH-4, RPL-P4
 - **Build:** Question options as buttons, on Home, in the popover and in the conversation. For
   end-of-turn questions they send the option text as a message. For `AskUserQuestion` they answer
-  through the permission hook (RPL-1, Q84).
-- **Touches:** Home cards, conversation, popover
+  through the permission hook (Q84): the helper holds `AskUserQuestion`'s `PermissionRequest` with
+  RPL-1's hold, instead of printing `{}` at once, and answers a picked option with allow and
+  `updatedInput` = the original `tool_input` plus `answers` keyed by the question's text.
+- **Touches:** Home cards, conversation, popover, `crates/nakama-helper/src/hook/permission*`,
+  `crates/nakama-core/src/replies/**`
 - **Tests:** PRD 09 AC-6.
 - **Done when:** A Desktop question can be answered from Nakama in one click.
 - **Note (RPL-P3, Q84):** a message does not answer `AskUserQuestion`, so its buttons go through
   the permission hook. If RPL-P4 rejects that, the card shows the options with "Answer in the
-  session" and Open conversation instead (FR-15), and Q84 reopens.
+  session" and Open conversation instead (FR-15), the helper keeps printing `{}` for it, and Q84
+  reopens.

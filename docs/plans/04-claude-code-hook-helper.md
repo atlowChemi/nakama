@@ -31,7 +31,8 @@ Milestone: [04 Claude Code hook helper](https://github.com/atlowChemi/nakama/mil
   costs about 18 times the payload in memory. The hooks Claude Code waits for keep HKH-1's 400 ms
   watchdog, and async hooks get a longer one that matches their 5 s stdin budget (HKH-8). The task
   that makes `PermissionRequest` wait for a decision (HKH-3 or RPL-1) must still exempt it from the
-  400 ms watchdog, since it holds for the permission hold time (spec question Q2).
+  400 ms watchdog, since it holds until the user answers or Claude Code's hook timeout ends it
+  (spec questions Q2 and Q82).
 - **Touches:** `crates/nakama-helper/src/hook/**`, fixtures
 - **Tests:** Golden tests per hook from sanitized fixtures; 1 MB `PostToolUse` output stripped; no
   field outside the allowlist; PID test running the guard through `sh -c`.

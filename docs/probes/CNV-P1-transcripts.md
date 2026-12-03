@@ -88,7 +88,9 @@ Other `user` lines with string content, all to be hidden or shown as small notes
 A `tool_use` block (`id`, `name`, `input`) is answered by a later `user` line holding a
 `tool_result` block with the same `tool_use_id`, plus `toolUseResult` (the tool's structured
 result, as in `PostToolUse`'s `tool_response`) and `sourceToolAssistantUUID`. A failed call has
-`is_error: true`; its content is the error text (C-2: `Exit code 1` and the shell's message). C-6's
+`is_error: true`; its content is the error text (C-2: `Exit code 1` and the shell's message). Its
+hook is `PostToolUseFailure`, not `PostToolUse`, in both launchers, with `error` (the same text),
+`is_interrupt: false` and `duration_ms`. C-6's
 blocked `sleep` came back as `<tool_use_error>Blocked: …`, and Claude retried it with
 `run_in_background`.
 
@@ -112,7 +114,9 @@ a hook's decision. Desktop's `tool_result` lines add `toolResultScreened`.
 Sub-agents ran in the background by default (C-4) in both launchers. The `Agent` call returned at
 once with `toolUseResult: {isAsync: true, status: "async_launched", agentId, description, …}`; the
 parent's turn ended, and when the sub-agent finished, a new turn began with a `task-notification`
-prompt:
+prompt. The hooks come in this order in both launchers: the parent's `Stop` first, while the
+sub-agent still runs; then the sub-agent's tool hooks and its `SubagentStop`; then the new turn's
+`UserPromptSubmit` with the notification, under a new `prompt_id`. The notification:
 
 ```xml
 <task-notification>
@@ -150,7 +154,9 @@ The transcript keeps the **wrapped** text the model saw, not the raw message:
   arrives, then `remove` with `reason: "absorbed_mid_turn"`, and an `attachment` of type
   `queued_command` holding the raw `prompt`, its `origin` and a `delivery_id`. The model saw it
   inside a `<system-reminder>`: "Another Claude session sent a message while you were working:",
-  the text, and the same paragraph. No `user` line is written for it.
+  the text, and the same paragraph. No `user` line is written for it. Its `UserPromptSubmit` fires
+  0.1 s after the running tool's `PostToolUse`, with the same `prompt_id` as the turn it joined,
+  and the turn ends with one `Stop` (terminal only; see Not tested).
 - **A real peer's message (C-7, `SendMessage`):** `origin` adds `from: "uds:…sock"` (its reply
   address), `name` (the sender's session name), `msg_id`, `fromMode` (`prompting`), `body` (the raw
   text), `hopChain` and `verifiedLocal: true`. The content is wrapped in
@@ -167,7 +173,10 @@ what the model reads.
 `subtype: "compact_boundary"`, `content: "Conversation compacted"`, `logicalParentUuid` and
 `compactMetadata` (`trigger`, `preTokens`, `postTokens`, and more); then a `user` line with
 `isCompactSummary: true` and `isVisibleInTranscriptOnly: true`, holding the summary. Lines before
-the boundary stay in the file.
+the boundary stay in the file. The hooks, in both launchers: `PreCompact` (`trigger: "manual"`),
+then a `SubagentStop` with an empty `agent_type` and no `SubagentStart` before it, then
+`SessionStart` with `source: "compact"`, then `PostCompact`. A `SubagentStop` with no matching
+`SubagentStart` is not a sub-agent of the conversation.
 
 ### Plans and todos
 
@@ -203,6 +212,11 @@ The model is `message.model`; the terminal and Desktop have the same fields.
   `auto_mode`, `auto_mode_exit`, `thinking_drop`, `credential_org`, `remote_session_change`,
   `prompt_snapshot`, and tool, skill, agent and MCP listings. Only `queued_command` belongs in the
   conversation; the rest are context.
+
+### Not tested
+
+- C-6 (a message during a busy turn) ran in the terminal only, not in Desktop.
+- C-7 (a real peer's `SendMessage`) ran in the terminal only, as the steps planned.
 
 ## Answer
 

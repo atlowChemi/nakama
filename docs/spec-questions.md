@@ -1648,7 +1648,9 @@ as it is specified. Where a question touches v1, it is only through the four "do
   questions, and `AskUserQuestion` cards say to answer in the session.
 - **HKH-P1b (2026-11-30):** `AskUserQuestion` also fires a `PermissionRequest` for the same call
   (2 to 5 ms after `PreToolUse`). It is the same question: RPL-1 does not hold it, and RPL-2
-  offers its options, never Allow or Deny. Allowing it would answer nothing.
+  offers its options, never Allow or Deny. Allowing it would answer nothing. (Overridden by
+  [Q84](#q84--answering-askuserquestion-through-the-permission-hook): allowing it with
+  `updatedInput` holding `answers` answers it; RPL-5 adds that after RPL-P4.)
 - **RPL-P3 (2026-12-03):** a peer message with an option's text does not answer `AskUserQuestion`,
   in either launcher. It queues behind the open question and arrives in the same turn after the
   user answers or dismisses it, so Claude reads it as a peer's note
@@ -1686,8 +1688,9 @@ as it is specified. Where a question touches v1, it is only through the four "do
   the session, Claude Code stops the hook with `SIGTERM` within about 2 s and the user's answer
   stands. Holds of 5, 20 and 60 s all worked; longer ones and a hold that ends with `{}` after
   waiting were not tried ([RPL-P1](probes/RPL-P1-permission-hold.md)).
-- **Proposal (after RPL-P1, for the user to confirm):** option 4, with option 1's mechanics. Hold
-  until the user answers in Nakama or in the session, up to a cap the app owns: 10 minutes, the
+- **Proposal (after RPL-P1; superseded by the answer below, which has no cap of Nakama's own):**
+  option 4, with option 1's mechanics. Hold until the user answers in Nakama or in the session, up
+  to a cap the app owns: 10 minutes, the
   SCH-4 ceiling (`MAX_REQUEST_WAIT_MS`). The helper says so in `timeout_ms`; the app answers
   `undecided` at the cap, and the session goes on asking in its own window. A hold costs the user
   nothing, since the session asks at the same time, so no Settings value is needed in v1. The card
@@ -1707,7 +1710,7 @@ as it is specified. Where a question touches v1, it is only through the four "do
   connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
   `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
   settles.
-- **Answer (2026-12-03):** option 4, with no time limit of Nakama's own. The helper holds the
+- **Answer (2026-12-03):** option 4. Nakama adds no cap of its own. The helper holds the
   `PermissionRequest` until the user answers, in Nakama or in the session's own prompt (where
   Claude Code stops the hook with `SIGTERM`). The only other limits are the turn or session ending
   (the helper also stops when its agent process goes away) and Claude Code's hook timeout. There is
@@ -1715,8 +1718,10 @@ as it is specified. Where a question touches v1, it is only through the four "do
   - **Hook timeout:** a command hook's default is 600 s ("Defaults: 600 for `command`", Claude
     Code's hooks reference); the docs name no other default for `PermissionRequest`. An entry's
     `timeout` field ("Seconds before canceling") raises it, and the docs give no maximum. Nakama's
-    `PermissionRequest` entry sets `timeout` to 86400 (one day). Today `timeout` on Nakama's
-    entries is the user's and stays untouched; RPL-1 makes it Nakama's on that entry only.
+    installed `PermissionRequest` entry sets `timeout` to 86400 (one day), because the default
+    would otherwise end the hold at 600 s. That day is a technical ceiling, not a product cap.
+    Today `timeout` on Nakama's entries is the user's and stays untouched; RPL-1 makes it Nakama's
+    on that entry only.
   - **When the timeout passes:** Claude Code cancels the hook and discards its output, so it makes
     no decision (documented). What `PermissionRequest` then does is not documented. RPL-P1 showed
     the session's own prompt is open for the whole hold, and an answer with no decision leaves it
@@ -1754,12 +1759,12 @@ as it is specified. Where a question touches v1, it is only through the four "do
   behave in both launchers, and Desktop's question to close when the hook answers. Multi-select
   answers need their own row.
 - **Answer (2026-12-03):** option 2 is the chosen way, still to be confirmed by probe RPL-P4 (rows
-  Q-6 to Q-9 of the [M3 steps](probes/M3-probe-steps.md), in both launchers). RPL-1 holds
-  `AskUserQuestion`'s `PermissionRequest` like a permission, with Q82's hold, and answers a picked
-  option with allow and `updatedInput` = the original `tool_input` plus `answers`. RPL-2 and RPL-5
-  are blocked by RPL-P4. If RPL-P4 shows it does not work, the card falls back to option 1 and this
+  Q-6 to Q-9 of the [M3 steps](probes/M3-probe-steps.md), in both launchers). RPL-1 still prints
+  `{}` at once for `AskUserQuestion`. After RPL-P4, RPL-5 makes the helper hold its
+  `PermissionRequest` with Q82's hold and answer a picked option with allow and `updatedInput` =
+  the original `tool_input` plus `answers`. RPL-2 and RPL-5 are blocked by RPL-P4. If RPL-P4 shows it does not work, the card falls back to option 1 and this
   question reopens.
-- **Affects:** RPL-P4, RPL-1 (holds `AskUserQuestion` too), RPL-2 (the question's card gets working option
+- **Affects:** RPL-P4, RPL-5 (the helper holds `AskUserQuestion` too), RPL-2 (the question's card gets working option
   buttons), RPL-5, PRD 09 FR-14 and FR-15, Q8.
 
 ### Q85 · Messages to sessions that skip permission prompts

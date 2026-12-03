@@ -29,9 +29,8 @@ acting in the session itself.
 
 - **FR-1** On `PermissionRequest`, the helper sends the attention event and keeps the connection
   open until the user answers, in Nakama or in the session's own prompt, which RPL-P1 found is
-  open the whole time (spec question Q82, answered). Nakama sets no time limit of its own. The hold
-  also ends when the turn or session ends, or when Claude Code's hook timeout passes: Nakama's
-  `PermissionRequest` entry sets it to one day (the default is 600 s).
+  open the whole time (spec question Q82, answered). The hold also ends when the turn or session
+  ends. Nakama adds no cap of its own. Its installed `PermissionRequest` hook entry sets Claude Code's hook timeout to one day (`timeout` 86400), because Claude Code's default would otherwise end the hold at 600 s. That day is a technical ceiling, not a product cap.
 - **FR-2** It returns allow, deny or no decision in Claude Code's `PermissionRequest` hook output
   format. No decision, a timeout, or Nakama not running means it returns a neutral output (`{}`),
   never empty output. Prior art reported that permission hooks fail closed on empty stdout; RPL-P1
@@ -39,10 +38,10 @@ acting in the session itself.
 - **FR-3** Allowing is always for this one call. Nakama never writes permission rules.
 - **FR-4** The card shows no remaining time. It says the session is also asking in its own window,
   and resolves when the request is answered in either place or the hold ends.
-- **FR-5** If the request is answered in the session itself, the card resolves when the next event
-  shows it, or at once when Claude Code stops the waiting helper, which it does when the user
-  answers there (RPL-P1) (tool finished, turn finished, or a new attention). (How Claude Code reports resolution:
-  spec question Q7.)
+- **FR-5** If the request is answered in the session itself, the card resolves at once: Claude Code
+  stops the waiting helper when the user answers there (RPL-P1), and the helper's connection closes.
+  Otherwise it resolves when the next event shows the request is over (the tool finished, the turn
+  finished, or a new attention). (How Claude Code reports resolution: spec question Q7.)
 - **FR-6** Decisions are available from the Home card, the popover and the conversation, and all
   three reflect the same state.
 

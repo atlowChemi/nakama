@@ -62,7 +62,9 @@ from someone at the session.
 **Answering in the session ends the hold.** When the owner answered in the session during a hold
 (P1-4, P1-D4), Claude Code sent the hook `SIGTERM` within about 2 s and went on with the owner's
 answer. The hook's later output, had there been any, would have been ignored: the first answer wins.
-No hook reports the owner's answer, and a denied call fires neither `Post*` nor `Stop` (HKH-P1).
+No hook reports the owner's answer, and when the owner denies, neither `Post*` nor `Stop` fires
+(HKH-P1). A hook's deny is different: the denied call fires no `Post*`, but the turn goes on and
+ends with `Stop` (P1-2, P1-D2).
 
 **The honoured output.** The documented decision object works in both launchers, printed to stdout
 with exit 0:
@@ -98,10 +100,10 @@ or the mode. A hook's deny has `toolDenialKind: "permission-rule"` and the resul
 - **Empty stdout:** the same as `{}`, no decision. Nakama still prints `{}` (PRD 09 FR-2).
 - **Default hold time:** the hold no longer costs the user anything, so the question is not how
   short to make it. Spec question [Q82](../spec-questions.md#q82--who-holds-the-permission-hold-time-the-app-or-the-helper)
-  is answered (2026-12-03): hold until the user answers in Nakama or in the session, with no time
-  limit of Nakama's own. The outer limit is Claude Code's hook timeout: 600 s by default for a
-  command hook, raised by the entry's `timeout` field, which Nakama's `PermissionRequest` entry sets
-  to one day. When it passes, Claude Code discards the hook's output (documented), so it makes no
+  is answered (2026-12-03): hold until the user answers in Nakama or in the session. Nakama adds
+  no cap of its own. Its installed `PermissionRequest` entry sets Claude Code's hook timeout to one
+  day, because the default (600 s for a command hook) would otherwise end the hold; that day is a
+  technical ceiling, not a product cap. When it passes, Claude Code discards the hook's output (documented), so it makes no
   decision and the session most likely goes on asking in its own prompt.
 
 Not tested: a hold that ends with `{}` after waiting (only `{}` at once was tried; row P1-8 of

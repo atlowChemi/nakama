@@ -226,7 +226,7 @@ Nakama replies to Claude Code sessions through two supported channels with diffe
 
 ### Permission decisions
 
-- The helper holds a `PermissionRequest` while Nakama shows the card, until the user answers there or in the session's own prompt, which stays open the whole time (RPL-P1, Q82). Nakama sets no time limit of its own; its `PermissionRequest` hook entry sets Claude Code's hook timeout to one day. It returns allow, deny or no decision.
+- The helper holds a `PermissionRequest` while Nakama shows the card, until the user answers there or in the session's own prompt, which stays open the whole time (RPL-P1, Q82). Nakama adds no cap of its own. Its installed `PermissionRequest` hook entry sets Claude Code's hook timeout to one day (`timeout` 86400), because Claude Code's default would otherwise end the hold at 600 s. That day is a technical ceiling, not a product cap. It returns allow, deny or no decision.
 - No decision, or Nakama not running, means the session goes on with its own prompt as if Nakama did not exist.
 - `AskUserQuestion` also fires `PermissionRequest`. Nakama answers it there, allowing with the picked option in `answers` (Q84, to be confirmed by probe RPL-P4); a message cannot answer it (RPL-P3).
 - Allowing is always for this one call. Nakama never writes permission rules.
@@ -470,13 +470,12 @@ The core bet, that Claude Code sessions in Desktop can be observed and messaged 
 
 Each item below is a short probe, ideally run before the feature that depends on it is built.
 
-- **Permission hold:** while a `PermissionRequest` hook waits, does Desktop show its own prompt, or only after the hook returns? Decides the default hold time.
+Since tested (2026-12-03): the permission hold ([RPL-P1](probes/RPL-P1-permission-hold.md)), transcript line types ([CNV-P1](probes/CNV-P1-transcripts.md)) and messages to bypass-permissions sessions ([RPL-P2](probes/RPL-P2-bypass-messages.md)).
+
 - **Permission events in Desktop:** the probed sessions ran in `auto` mode and raised none; repeat in a session using the default permission mode.
 - **`agent_needs_input`:** does this notification fire at the same moment as Desktop's `wrap_up` question? If so, it replaces the internal tool.
 - **Desktop start tools:** the hooks reference leaves an MCP tool's `tool_response` shape to the tool. The helper reads the started session's id from a string or from `text` content blocks (bare or under `content`); record a sanitized `PostToolUse` of `mcp__ccd_session__start_session` and `hand_off_to_session` to confirm which form Desktop sends.
-- **Transcripts:** which line types Desktop writes, and whether they differ from the CLI's. Sample real lines before writing the parser.
 - **Session end and liveness in Desktop:** does closing a Desktop session fire `SessionEnd`, and does kqueue see the Claude Code process exit under Desktop's `disclaimer` wrapper?
-- **Messages to bypass-permissions sessions:** are they held, and can Nakama tell that they were?
 - **Usage limits:** do `rate_limits` reach the status line on the owner's plan in the current Claude Code version, and does the forwarder wrap an existing status line command without visible change?
 - **Installer:** merging into the owner's real `~/.claude/settings.json` (existing hooks, status line, MCP servers) and Disconnect restoring it exactly.
 - **OpenCode:** plugin events and the reply API; nothing has been run yet.
