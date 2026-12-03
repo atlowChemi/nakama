@@ -983,7 +983,7 @@ struct Trace<'r> {
 impl Trace<'_> {
     /// Pushes `body`, from the current process's project folder, with the shell in one of its
     /// subfolders: the project folder changes only with a new process, the `cwd` with any event.
-    fn push(&mut self, body: EventBody) {
+    fn push(&mut self, mut body: EventBody) {
         self.now += 1 + self.rng.below(3) as u64;
         if matches!(body, EventBody::SessionStarted(_)) {
             self.process += 1;
@@ -993,6 +993,16 @@ impl Trace<'_> {
             0 => project.clone(),
             n => format!("{project}/sub-{n}"),
         };
+        // The folders a call names (spec question Q83): a few shared by several calls, so their
+        // order and the cap are exercised too. Each process has its own, like its `cwd`s: a
+        // value seen in an earlier run too is ordered by its newest event when its run's start
+        // arrives late ([`super::Seen`]).
+        if let EventBody::ToolStarted(started) = &mut body {
+            started.folders = (0..self.rng.below(3))
+                .map(|_| format!("/repos/p{}-r{}", self.process, self.rng.below(12)))
+                .collect();
+            started.folders.dedup();
+        }
         match &body {
             EventBody::SessionStarted(_) => {
                 self.tool = match self.rng.below(4) {
@@ -1036,6 +1046,7 @@ impl Trace<'_> {
             prompt_id: self.prompt_id(),
             agent_id: agent.map(str::to_owned),
             input_digest: Some(digest.to_owned()),
+            folders: Vec::new(),
         })
     }
 
@@ -1795,6 +1806,60 @@ fn the_folders_worked_in_are_kept_oldest_first_whatever_the_arrival_order() {
             ["/scratch/s1", "/repos/app/src", "/repos/other"]
         );
     }
+}
+
+/// `tool.started` in `cwd` naming `folders` ([`ToolStarted::folders`]).
+fn calling(micros: u64, id: &str, cwd: &str, folders: &[&str]) -> SessionEvent {
+    in_folder(
+        micros,
+        EventBody::ToolStarted(ToolStarted {
+            tool_use_id: Some(id.to_owned()),
+            tool_name: "Read".to_owned(),
+            folders: folders.iter().map(|folder| (*folder).to_owned()).collect(),
+            ..Default::default()
+        }),
+        Some("/scratch/s1"),
+        cwd,
+    )
+}
+
+#[test]
+fn the_folders_tool_calls_name_join_the_folders_worked_in_whatever_the_arrival_order() {
+    // Claude Desktop keeps the shell in the session's own folder: the calls reach the
+    // repositories through absolute paths only (spec question Q83).
+    let events = [
+        in_folder(10, session_started(), Some("/scratch/s1"), "/scratch/s1"),
+        calling(20, "a", "/scratch/s1", &["/repos/app/src"]),
+        // One call naming two folders: those first seen in the same event are ordered by name.
+        calling(30, "b", "/scratch/s1", &["/repos/other", "/repos/app"]),
+        calling(40, "c", "/scratch/s1", &["/repos/app/src"]),
+    ];
+    for order in every_order(&events) {
+        assert_eq!(
+            cwds(&run(&order)),
+            [
+                "/scratch/s1",
+                "/repos/app/src",
+                "/repos/app",
+                "/repos/other"
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_call_names_at_most_the_schemas_cap_of_folders() {
+    let folders: Vec<String> = (0..nakama_schema::limits::TOOL_FOLDERS + 2)
+        .map(|index| format!("/repos/r{index:02}"))
+        .collect();
+    let named: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let state = run(&[
+        in_folder(10, session_started(), Some("/scratch/s1"), "/scratch/s1"),
+        calling(20, "a", "/scratch/s1", &named),
+    ]);
+    let mut kept = cwds(&state);
+    kept.retain(|folder| folder.starts_with("/repos/"));
+    assert_eq!(kept, named[..nakama_schema::limits::TOOL_FOLDERS]);
 }
 
 #[test]

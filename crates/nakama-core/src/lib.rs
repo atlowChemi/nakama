@@ -11,6 +11,7 @@ pub mod installer;
 pub mod launcher;
 pub mod liveness;
 pub mod reducer;
+pub mod replies;
 pub mod retention;
 pub mod store;
 pub mod worktree;

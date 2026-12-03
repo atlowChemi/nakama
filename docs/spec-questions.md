@@ -492,6 +492,45 @@ All answered.
   Background shells are not tracked. Home does not show the running sub-agents yet.
 - **Affects:** HKH-3, HKH-6, ING-1 (prompt previews, and closing attentions).
 
+### Q82 · Who holds the permission hold time: the app or the helper
+
+- **Spec:** "The helper holds a `PermissionRequest` for a short window (default 20 seconds,
+  configurable)"; PRD 09 FR-1 puts the setting in Settings, and FR-4 has the card show the
+  remaining hold time. Q2: the helper's time limit for `PermissionRequest` is "the hold time plus
+  a margin".
+- **Issue:** Settings live in the app, but the helper is a separate process started by Claude
+  Code for each hook, and it must pick its time limit before it connects. Nothing says how the
+  helper learns the hold time the user set, or which side ends the hold.
+- **Options:**
+  1. The app holds it. The helper waits up to a fixed ceiling (the longest hold Settings offer,
+     plus Q2's margin), and says so in the request's `timeout_ms`. The app answers `undecided`
+     when the hold the user set ends, and shows the remaining time from its own setting. A
+     changed setting takes effect at once, with no file and nothing for the helper to read.
+  2. The helper holds it. The app writes the setting to a file next to the socket, the helper
+     reads it on every `PermissionRequest` and sends it as `timeout_ms`, and the card counts down
+     from that. One more file and format, read in the hook's time budget.
+  3. A fixed hold, not configurable: drop "configurable" from the spec.
+  4. Hold until the user answers in Nakama or in the session, if Claude Code still shows its own
+     prompt while the hook waits (the permission hold probe, RPL-P1, finds out).
+- **Proposal:** Option 1. If the app hangs, the session waits at most the ceiling; if the app
+  quits or crashes, the connection closes and the helper stops waiting at once.
+- **Open until RPL-P1:** the probe comes first; option 4 is in play if Claude Code keeps its own
+  prompt usable during the hold.
+- **Whichever option wins** needs three things:
+  1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
+     never kills a helper that is still waiting.
+  2. The app clamps a producer's `timeout_ms` to that ceiling, so no producer holds a pending
+     decision longer.
+  3. The app answers `undecided` a margin before `timeout_ms` passes, so the helper gets an
+     answer rather than a timeout, and the app knows the decision is no longer on offer.
+- **SCH-4 (2026-12-03):** the wire supports every option: a request carries the producer's
+  `timeout_ms`, the app drops it unanswered once that passes or the producer closes the
+  connection, and a permission decision can be `undecided`. The app clamps `timeout_ms` to
+  `MAX_REQUEST_WAIT_MS` (10 minutes for now, `nakama_schema::limits`), the ceiling this question
+  settles.
+- **Affects:** RPL-P1, RPL-1, RPL-2 (the card's remaining time), the installer's
+  `PermissionRequest` hook timeout, the Settings task that adds the hold time.
+
 ### Q50 · Are an ignored session's events stored?
 
 - **Spec:** "An ignore list (by working directory prefix or launcher) hides matching sessions from
@@ -1513,3 +1552,105 @@ as it is specified. Where a question touches v1, it is only through the four "do
   Built so in SHL-5; a reply box comes with RPL-5.
 - **Affects:** SHL-5, RPL-5.
 - **Answer (2026-12-02):** Accepted as proposed.
+
+### Q81 · Ended sessions in the Agents list
+
+- **Spec:** "filter chips (All, Needs you, Working, Idle) with counts" and a live count ("9
+  live") (Experience › Agents; PRD 08 FR-1). Home drops a session an hour after it ends and leaves
+  the rest to "the store and the Agents list" (PRD 07 FR-5).
+- **Design:** The Agents board shows nine sessions, none ended: All 9 and "9 live" are the same
+  number, so it does not say whether All includes Ended sessions or what "live" counts.
+- **Issue:** Every `/clear` and every closed terminal ends a session, so ended sessions outnumber
+  live ones within a day. Leaving them out of the list hides them everywhere once they leave Home,
+  and a link to one (a notification, Home's row in its last hour) selects nothing. Showing them
+  everywhere buries the live ones.
+- **Options:**
+  1. All shows every session the store keeps, Ended ones last (most recently ended first), and
+     counts them; the status chips never show them; "N live" counts the sessions that have not
+     ended. No Ended chip.
+  2. As 1, plus an Ended chip after Idle.
+  3. The list shows live sessions only; an ended one is reached only by a link to it.
+- **Proposal:** Option 1: the four designed chips, nothing hidden, the live sessions first. With
+  retention (ING-6) the ended rows stay bounded. Unread sessions are Idle, so they count under Idle
+  until CNV-6 adds the Unread chip.
+- **Affects:** CNV-2, CNV-6.
+- **Answer (2026-12-03):** Option 2, with an Ended chip after Idle. Built so in CNV-2.
+
+### Q83 · Placing a session by the folders its tool calls name
+
+- **Spec:** A session belongs to the folder it was started in. A Claude Desktop session started
+  outside any repository joins the first repository among the `cwd`s of its current run (PRD 07
+  FR-5); every other session stays on its project folder's card.
+- **Issue:** A Desktop session started from a chat with no folder starts in a per-session folder
+  and reaches repositories by absolute paths only: `cd /abs/repo && …` in Bash, and Read, Edit,
+  Write, Glob and Grep with absolute paths. The repository is not one of the session's folders, so
+  Desktop puts the shell back in the per-session folder after every command, and every hook's
+  `cwd` is that folder. Home never sees the session in the repository and shows it on a card of
+  its own. A terminal session started in a folder in no repository (the home folder, `~/notes`)
+  that works by absolute paths has the same problem, and so does a `claude -p` started from the
+  per-session folder.
+- **Options:**
+  1. Read the folders tool calls name, for Desktop sessions only, as today's rule.
+  2. Read them for every session whose project folder is in no repository, whatever started it.
+- **Proposal:** Option 2. The rule:
+  1. **Folders a call names.** The helper reads them from `PreToolUse`'s `tool_input` and sends
+     them in `tool.started`'s `folders`:
+     - Read, Edit, MultiEdit and Write: the folder holding `file_path`. NotebookEdit: the folder
+       holding `notebook_path`, that tool's name for it.
+     - Glob and Grep: `path` itself, the folder searched. A Grep `path` that names a file resolves
+       from the file up, to the same repository.
+     - Bash: the folder of each `cd <folder>` at the start of the command, or right after `&&`,
+       `;` or a newline. A `;` or newline inside quotes or a comment starts nothing, and the scan
+       stops at a here-document (`<<`). The folder must be one plain word or one quoted word,
+       followed only by the end of that command (`;`, `&&`, `||`, `|`, `)`, a newline, a comment,
+       or the end).
+     - Only absolute paths count, read as written. Nothing is expanded or run, so these name no
+       folder: a relative path, `~`, `$VAR`, a backquote, a backslash, a glob or brace character
+       (in a `cd`), and any path with a `..` component. Paths are cleaned lexically only
+       (repeated slashes, `.` components, a trailing `/`), and `/` itself names no folder.
+     - Other tools (MCP tools, WebFetch, LS, Task, …) name no folder.
+     - A call names each folder once and at most 8 (`limits::TOOL_FOLDERS`). The backend reads no
+       more than that. The helper sends nothing else from the input: no file contents and no
+       other lines of the command.
+  2. **Candidates of a run.** These are the hook `cwd`s and the folders calls name, from the
+     newest `session.started` on. Each folder is ordered by the first event of the run that
+     carried it, by event order (timestamp, then hook precedence), whatever order the events
+     arrive in. Folders first carried by the same event are ordered by name, not by where the
+     call names them (`cd /z && …; cd /a` ranks `/a` first): the order within one event is not
+     kept. A session keeps the 16 folders it worked in most recently, `cwd`s and call folders
+     together, as for `cwd`s today. A candidate is looked at as soon as it arrives, so the session
+     is placed before newer folders can push it out of the list. Only a candidate still waiting
+     behind stuck mounts while 16 newer folders arrive can be lost; the session then joins the
+     first repository among those kept. One limit is unchanged: when a run's `session.started`
+     arrives after other events of that run, a folder also seen in an earlier run is ordered by
+     its newest event.
+  3. **Placement.** A session whose project folder is in a repository is placed by it, never by
+     its calls. Any other session joins the first candidate of its current run that is in a
+     repository. That covers Claude Desktop, a terminal, a `claude -p` nested in another
+     session's shell, and other agents. Claude's own folders never place a session, whether the
+     candidate or the repository it is in lies in them: Claude Code's config folder (`~/.claude`,
+     and `CLAUDE_CONFIG_DIR` when the app sees it set) and Claude Desktop's support folder
+     (`~/Library/Application Support/Claude`). A session reads skills, memory and plugin files
+     there before it works in its repository, and plugin marketplaces are git clones there.
+     Neither do folders the ignore list matches (PRD 03 FR-18), as the list is when the session
+     is placed; they are passed over, not waited for. Today's rules all hold: it waits on its own card while an
+     older candidate has not been looked at, passes over unreadable folders and stuck mounts
+     after 10 seconds, and once on a repository's card stays there until a resume changes its
+     project folder. A placement made through another folder is saved, so a restart keeps it.
+     Resolution stays on the resolver threads, off the ingest path.
+- **Trade-off:** Covering every session follows the maintainer's "regardless of how Claude started
+  it". It places a terminal session started in `~` that works in `~/code/app`, and a `claude -p`
+  run from a Desktop per-session folder, which a Desktop-only rule would leave on a card of their
+  own. The cost: a session in a plain folder that touches a repository in passing (one Read of
+  another project's README, a `cd` to look around) moves to that repository's card for good,
+  until a resume moves its project folder. A session that never names a folder in a repository
+  stays on its own card, so a `~/notes` session that only reads and edits notes stays on `notes`.
+  Nested sessions are no longer an exception: they are placed by the same rule, so a saved
+  placement is kept when a session is later found nested. Sessions started in a repository are
+  unaffected.
+- **Affects:** PRD 04 FR-7 (the helper), the schema (`tool.started`), PRD 07 FR-5 (Home ›
+  Projects).
+- **Answer (2026-12-03):** Nakama should attribute such a session to the relevant repository,
+  regardless of how Claude started it. Built as proposed. The stored state's shape is unchanged:
+  the folders join the session's existing list of folders worked in. Events stored before this
+  change name none, so a rebuild gives the same states, and saved placements keep their format.

@@ -78,6 +78,26 @@ prints counts, timings, field names per hook, `CLAUDE*` variable names, Claude C
 process chains, without payload text; it does print tool names (`tool_name`), which include the
 names of MCP servers and connectors, so check its output before sharing it.
 
+## Checking the message line on a new Claude Code version (RPL-3)
+
+Nakama messages a session by posting one JSON line to its inbox socket
+(`crates/nakama-core/src/replies/message.rs`). The line format is not in Anthropic's docs, so check
+it on each new Claude Code version, in Desktop and the CLI, with
+[`message-harness.sh`](scripts/message-harness.sh):
+
+1. Start a session for the purpose in a scratch folder and let it go idle.
+2. Get its inbox socket: run `echo $CLAUDE_CODE_MESSAGING_SOCKET` in it (`!` in the CLI), or read
+   the session's `inbox_socket` from Nakama. Use a session in the default permission mode: one that
+   bypasses permission prompts holds peer messages (RPL-P2).
+3. Run `docs/probes/scripts/message-harness.sh SOCKET [TRANSCRIPT]`. It prints the Claude Code
+   version that owns the socket, posts a message through the module (the `post-message` example of
+   `nakama-core`) asking for a code in upper case, and, given the transcript, waits up to two
+   minutes for the message and the reply to show there.
+
+The version works when the message starts a turn and Claude replies with the code. If it does not,
+the composer's "Messaging unavailable" path is what users see (PRD 09 FR-13): record the version
+and what happened in a spec question.
+
 ## M3 probe kit (CNV-P1, RPL-P1, RPL-P2, RPL-P3)
 
 The M3 probes run in one sitting with [`m3probe.py`](scripts/m3probe.py), a standard-library

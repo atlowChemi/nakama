@@ -222,3 +222,9 @@ Milestone: [06 App shell](https://github.com/atlowChemi/nakama/milestone/6)
   status shapes' screenshots differ in grayscale; every story passes in WebKit in both themes.
 - **Done when:** `pnpm verify` runs the story tests in WebKit locally and in CI, and the SHL-1
   components have stories.
+
+## Follow-ups
+
+- **Code theme picker (Shiki themes):** Settings › Appearance offers Shiki's bundled code themes as
+  light and dark pairs, loaded on demand; the default stays the CSS-variables theme
+  ([ADR 0003](../adr/0003-markdown-rendering.md#code-themes)).

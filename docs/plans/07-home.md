@@ -12,8 +12,8 @@ Milestone: [07 Home](https://github.com/atlowChemi/nakama/milestone/7)
 - **Build:** The Home screen's Projects section: sessions grouped by project folder (every folder
   in a git repository, linked worktrees and folders inside them included, under the repository's
   main worktree, also once a worktree is deleted; rows labelled with the worktree's branch; a
-  Claude Desktop session's project folder in no repository gives way, once and for good, to the
-  first repository its current run works in), each project with name, path and status summary,
+  session's project folder in no repository gives way, once and for good, to the first repository
+  its current run works in, by its `cwd`s and the folders its tool calls name, spec question Q83), each project with name, path and status summary,
   each row with status pill, title, meta (the current tool, or the last event's kind when none
   runs, and the end reason on an Ended row) and time in status, updating live from
   `sessions_changed`. Sessions started from another one nest under it in the same card, or name it

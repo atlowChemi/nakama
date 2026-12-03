@@ -134,3 +134,39 @@ pub fn bodies() -> Vec<EventBody> {
         }),
     ]
 }
+
+/// A permission request as the hook helper sends it: the `attention.requested` event, and a
+/// `permission_decision` request naming it.
+#[allow(dead_code, reason = "not every test binary sends requests")]
+pub fn permission_request(request_id: &str) -> nakama_schema::Batch {
+    let attention = event(
+        "attention-1",
+        EventBody::AttentionRequested(AttentionRequested {
+            request: AttentionRequest::Permission {
+                tool_name: Some("Bash".to_owned()),
+                summary: Some("cargo clean".to_owned()),
+                message: None,
+            },
+            prompt_id: Some("prompt-1".to_owned()),
+            input_digest: Some("0".repeat(nakama_schema::INPUT_DIGEST_HEX)),
+            ..AttentionRequested::new(AttentionRequest::Permission {
+                tool_name: None,
+                summary: None,
+                message: None,
+            })
+        }),
+    );
+    nakama_schema::Batch::with_request(
+        vec![attention.into()],
+        nakama_schema::Request {
+            schema_version: SCHEMA_VERSION,
+            id: request_id.to_owned(),
+            timeout_ms: 20_000,
+            body: nakama_schema::RequestBody::PermissionDecision(
+                nakama_schema::PermissionDecisionRequest {
+                    event_id: "attention-1".to_owned(),
+                },
+            ),
+        },
+    )
+}

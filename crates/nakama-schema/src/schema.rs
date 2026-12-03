@@ -11,6 +11,7 @@
 use serde_json::Value;
 
 use crate::batch::Batch;
+use crate::request::Response;
 
 /// The JSON Schema (draft 2020-12) for one [`Batch`], the content of one framed line.
 ///
@@ -24,6 +25,19 @@ use crate::batch::Batch;
 #[must_use]
 pub fn batch_schema() -> Value {
     let mut schema = schemars::schema_for!(Batch).to_value();
+    strip_doc_links(&mut schema);
+    schema
+}
+
+/// The JSON Schema (draft 2020-12) for one [`Response`], the line the app writes back for a
+/// request ([`crate::request`]), with the same rules as [`batch_schema`].
+///
+/// For producers in other languages. Rust producers read responses with
+/// [`crate::framing::decode_response`], which deserializes with serde (the same structure rules)
+/// and checks the schema version, without compiling a validator in a short-lived process.
+#[must_use]
+pub fn response_schema() -> Value {
+    let mut schema = schemars::schema_for!(Response).to_value();
     strip_doc_links(&mut schema);
     schema
 }
@@ -93,7 +107,9 @@ mod tests {
 
     #[test]
     fn no_description_has_a_doc_link() {
-        let schema = batch_schema().to_string();
-        assert!(!schema.contains("[`"), "{schema}");
+        for schema in [batch_schema(), response_schema()] {
+            let schema = schema.to_string();
+            assert!(!schema.contains("[`"), "{schema}");
+        }
     }
 }
