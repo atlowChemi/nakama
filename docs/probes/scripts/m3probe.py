@@ -904,6 +904,14 @@ def project_slug(path):
     return "".join(c if c.isalnum() and c.isascii() else "-" for c in path)
 
 
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def is_session_id(sid):
+    """Claude Code session ids are lowercase UUIDs. Nothing else is ever put in a delete path."""
+    return isinstance(sid, str) and UUID_RE.fullmatch(sid) is not None
+
+
 def desktop_sessions(p):
     """The probe's Desktop sessions: seen by the hooks, launched by Desktop, run in play-desktop."""
     return [
@@ -939,6 +947,9 @@ def desktop_transcripts(p):
     delete, kept = [], []
     for s in desktop_sessions(p):
         sid = s["session_id"]
+        if not is_session_id(sid):
+            kept.append("%r: not a session id (UUID)" % (sid,))
+            continue
         path = s.get("transcript_path")
         if not path:
             kept.append("%s: no transcript path in the hooks" % sid)
@@ -963,7 +974,7 @@ def desktop_transcripts(p):
 def desktop_other_files(p):
     """Other per-session files under ~/.claude named after a probe Desktop session's id (file
     history and the like). Listed separately from the transcripts."""
-    ids = [s["session_id"] for s in desktop_sessions(p)]
+    ids = [s["session_id"] for s in desktop_sessions(p) if is_session_id(s["session_id"])]
     found = []
     if ids and os.path.isdir(REAL_CLAUDE_DIR):
         for top in sorted(os.listdir(REAL_CLAUDE_DIR)):
@@ -1027,7 +1038,11 @@ def cmd_cleanup(_args):
         print("The probe's Desktop sessions' transcripts under ~/.claude/projects (copied to capture/transcripts). Only these would be deleted:")
         for path in delete:
             print("  " + path)
-        if ask("Delete exactly these %d paths?" % len(delete)):
+        parents = sorted({os.path.dirname(path) for path in delete})
+        print("Then each of these project folders is removed too, only if nothing else is left in it:")
+        for folder in parents:
+            print("  " + folder)
+        if ask("Delete exactly these %d paths, and the folders above if then empty?" % len(delete)):
             folders = set()
             for path in delete:
                 remove(path)
