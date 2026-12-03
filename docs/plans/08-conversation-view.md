@@ -25,7 +25,7 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Blocked by:** FND-D1
 - **Build:** ADR choosing between a UI-side CommonMark parser with an allowlist sanitizer and a
   Rust-side AST sent as structured nodes (PRD 08 open option), covering panel markdown too.
-- **Touches:** `docs/adr/0002-markdown-rendering.md`
+- **Touches:** `docs/adr/0003-markdown-rendering.md`
 - **Tests:** None (decision record).
 - **Done when:** The maintainer has approved the ADR.
 
