@@ -382,6 +382,19 @@
         }
       ]
     },
+    "PermissionDecisionRequest": {
+      "description": "Body of a `permission_decision` request.",
+      "properties": {
+        "event_id": {
+          "description": "The id of the `attention.requested` event, sent in the same batch, whose permission\nrequest this asks about.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id"
+      ],
+      "type": "object"
+    },
     "Plan": {
       "description": "An agent's plan: its steps in order, each with a status.",
       "properties": {
@@ -544,6 +557,57 @@
                 "string",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "description": "A request attached to a `Batch`: the app answers it with one `Response` line on the\nsame connection, after the batch's messages are stored.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/RequestBody",
+          "description": "What the producer asks for."
+        },
+        "id": {
+          "description": "The producer's id for this request, unique for each request. The response carries it back.",
+          "type": "string"
+        },
+        "schema_version": {
+          "description": "Schema version the request was written with (`SCHEMA_VERSION`). The app answers\nin the same version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "description": "How long the producer waits for the response, in milliseconds, counted from when it has\nwritten the request. The app stops working on the request once this has passed (or\n`MAX_REQUEST_WAIT_MS`, if sooner), or once the producer closes the\nconnection, and then writes nothing.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "id",
+        "timeout_ms",
+        "body"
+      ],
+      "type": "object"
+    },
+    "RequestBody": {
+      "description": "What a `Request` asks for, tagged by `kind`.\n\nMCP relays (PRD 12) join as a further kind.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PermissionDecisionRequest",
+          "description": "The user's decision on a permission request (PRD 09 FR-1), answered with\n`PermissionDecision`.",
+          "properties": {
+            "kind": {
+              "const": "permission_decision",
+              "type": "string"
             }
           },
           "required": [
@@ -1054,11 +1118,22 @@
   "description": "One or more messages a producer sends together, framed as one line (`framing`).\n\nThere is no cap on the number of messages; only the framed line as a whole is capped, for\nmemory protection (`MAX_LINE_BYTES`).",
   "properties": {
     "messages": {
-      "description": "The messages, in the order the producer saw them.",
+      "description": "The messages, in the order the producer saw them. May be empty when the batch only carries\na request.",
       "items": {
         "$ref": "#/$defs/Message"
       },
       "type": "array"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Request"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A request the app answers with one `Response` line on the same connection, once\nthe messages are stored. Absent for a batch that needs no answer."
     }
   },
   "required": [

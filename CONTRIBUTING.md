@@ -182,10 +182,12 @@ own.
 `pnpm codegen` writes every generated file from the Rust types:
 
 - `schema/batch.schema.json`: the JSON Schema for the wire contract (schemars, `nakama-schema`).
+- `schema/response.schema.json`: the JSON Schema for the response line the app writes back for a
+  request.
 - `packages/schema-ts/src/index.ts`: its TypeScript types, imported as `@nakama/schema-ts`
   (specta).
-- `packages/schema-ts/tests/samples.ts`: real serde output for every event kind, which the
-  schema-ts type tests in `pnpm test` type-check against those types.
+- `packages/schema-ts/tests/samples.ts`: real serde output for every event kind, a request and
+  each response kind, which the schema-ts type tests in `pnpm test` type-check against those types.
 - `apps/desktop/src/bindings.ts`: the app's typed Tauri commands and events (tauri-specta).
 
 `pnpm test` fails when any of them is stale, and CI also regenerates them and fails on a diff.

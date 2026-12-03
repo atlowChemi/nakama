@@ -114,8 +114,16 @@ export type BackgroundSubagent = {
  *  memory protection (`MAX_LINE_BYTES`).
  */
 export type Batch = {
-	/**  The messages, in the order the producer saw them. */
+	/**
+	 *  The messages, in the order the producer saw them. May be empty when the batch only carries
+	 *  a request.
+	 */
 	messages: Message[],
+	/**
+	 *  A request the app answers with one `Response` line on the same connection, once
+	 *  the messages are stored. Absent for a batch that needs no answer.
+	 */
+	request?: Request | null,
 };
 
 /**  A host app session that another session started (`child_session`). */
@@ -128,6 +136,18 @@ export type ChildSession = {
 	 */
 	title?: string | null,
 };
+
+/**
+ *  The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one
+ *  call (PRD 09 FR-3).
+ */
+export type Decision = 
+/**  Run the tool call. */
+"allow" | 
+/**  Do not run the tool call. */
+"deny" | 
+/**  No decision from Nakama: the session asks in its own prompt, as if Nakama were not there. */
+"undecided";
 
 /**  What happened in a session, tagged by `kind` and nested under the envelope's `body`. */
 export type EventBody = 
@@ -183,6 +203,21 @@ export type Message =
 	type: "session_event",
 } & SessionEvent;
 
+/**  Body of a `permission_decision` response. */
+export type PermissionDecision = {
+	/**  What the user decided. */
+	decision: Decision,
+};
+
+/**  Body of a `permission_decision` request. */
+export type PermissionDecisionRequest = {
+	/**
+	 *  The id of the `attention.requested` event, sent in the same batch, whose permission
+	 *  request this asks about.
+	 */
+	event_id: string,
+};
+
 /**  An agent's plan: its steps in order, each with a status. */
 export type Plan = {
 	/**  The steps, in order. */
@@ -232,6 +267,27 @@ export type QuestionOrigin =
 /**  An MCP server's dialog (`Elicitation`). */
 "mcp_elicitation";
 
+/**  Why the app rejected a request. */
+export type RejectReason = 
+/**
+ *  The line is not a valid batch (not matching the schema, or written with a schema version
+ *  the app does not accept), and its messages were not stored; or the producer sent more on
+ *  the connection before its answer, which the app then closes.
+ */
+"invalid" | 
+/**  The app does not answer this kind of request. */
+"unsupported" | 
+/**  The app cannot answer now, such as when its store has stopped. */
+"unavailable";
+
+/**  Body of a `rejected` response: why the app will not answer a request. */
+export type Rejection = {
+	/**  Why, as a code the producer can act on. */
+	reason: RejectReason,
+	/**  Why, in words, for the producer's log. Cut to `REJECTION_MESSAGE_CHARS`. */
+	message: string,
+};
+
 /**
  *  The tool whose hook produced an event (PRD 04 FR-12 and FR-13, spec question Q28).
  * 
@@ -256,6 +312,67 @@ name: string } |
 { kind: "unknown"; 
 /**  The process name, when it could be read. */
 process_name?: string | null };
+
+/**
+ *  A request attached to a `Batch`: the app answers it with one `Response` line on the
+ *  same connection, after the batch's messages are stored.
+ */
+export type Request = {
+	/**
+	 *  Schema version the request was written with (`SCHEMA_VERSION`). The app answers
+	 *  in the same version.
+	 */
+	schema_version: number,
+	/**  The producer's id for this request, unique for each request. The response carries it back. */
+	id: string,
+	/**
+	 *  How long the producer waits for the response, in milliseconds, counted from when it has
+	 *  written the request. The app stops working on the request once this has passed (or
+	 *  `MAX_REQUEST_WAIT_MS`, if sooner), or once the producer closes the
+	 *  connection, and then writes nothing.
+	 */
+	timeout_ms: number,
+	/**  What the producer asks for. */
+	body: RequestBody,
+};
+
+/**
+ *  What a `Request` asks for, tagged by `kind`.
+ * 
+ *  MCP relays (PRD 12) join as a further kind.
+ */
+export type RequestBody = 
+/**
+ *  The user's decision on a permission request (PRD 09 FR-1), answered with
+ *  `PermissionDecision`.
+ */
+{
+	kind: "permission_decision",
+} & PermissionDecisionRequest;
+
+/**  The app's one answer to a `Request`, written as one line on the request's connection. */
+export type Response = {
+	/**  Schema version of the response: the request's own (`schema_version`). */
+	schema_version: number,
+	/**  The id of the request this answers: the request's own `id`. */
+	id: string,
+	/**  The answer. */
+	body: ResponseBody,
+};
+
+/**
+ *  What a `Response` says, tagged by `kind`: the answer of the request's kind, or why the app did
+ *  not answer it.
+ */
+export type ResponseBody = 
+/**  The answer to a `permission_decision` request. */
+{
+	kind: "permission_decision",
+} & PermissionDecision | 
+/**  The app read the request but will not answer it. */
+{
+	kind: "rejected",
+} & Rejection;
 
 /**  Body of `session.ended`. */
 export type SessionEnded = {

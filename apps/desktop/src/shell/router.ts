@@ -6,6 +6,7 @@ import {
   type RouterHistory,
 } from 'vue-router';
 
+import AgentsScreen from '../screens/agents/AgentsScreen.vue';
 import PlaceholderScreen from '../screens/placeholder/PlaceholderScreen.vue';
 import SettingsScreen from '../screens/settings/SettingsScreen.vue';
 import { readPreference, STORAGE_KEYS, writePreference } from './storage';
@@ -49,7 +50,7 @@ export function sessionPath(source: string, id: string): string {
  * by name, and Home's session rows link them as plain `#/…` hrefs.
  *
  * Home and Connect render through small views that take the shell's state (`shell/context.ts`);
- * Summary, Agents, Usage and Stats are placeholders until their plans build them.
+ * Summary, Usage and Stats are placeholders until their plans build them.
  */
 export function createAppRouter(history: RouterHistory = createWebHashHistory()): Router {
   return createRouter({
@@ -68,19 +69,20 @@ export function createAppRouter(history: RouterHistory = createWebHashHistory())
         props: { screen: 'summary' },
         meta: { section: 'summary', restorable: true },
       },
+      // Both render the one Agents screen, so moving between sessions keeps it (and its filter);
+      // the second selects a session (PRD 08 FR-2).
       {
         path: '/agents',
         name: ROUTES.agents,
-        component: PlaceholderScreen,
-        props: { screen: 'agents' },
+        component: AgentsScreen,
+        props: { session: null },
         meta: { section: 'agents', restorable: true },
       },
       {
         path: '/agents/:source/:id',
         name: ROUTES.session,
-        component: PlaceholderScreen,
+        component: AgentsScreen,
         props: (route) => ({
-          screen: 'agents',
           session: { source: String(route.params['source']), id: String(route.params['id']) },
         }),
         meta: { section: 'agents', restorable: true },

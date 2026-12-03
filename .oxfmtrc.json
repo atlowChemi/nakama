@@ -16,6 +16,8 @@
     "packages/schema-ts/src/index.ts",
     "packages/schema-ts/tests/samples.ts",
     "schema/batch.schema.json",
+    "schema/response.schema.json",
+    "crates/nakama-schema/tests/fixtures",
     "crates/nakama-core/src/installer/json_edit/fixtures"
   ]
 }

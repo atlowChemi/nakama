@@ -49,8 +49,22 @@
 //!
 //! A valid batch goes to the store as one transaction ([`Store::append_all`]), and the connection
 //! reads its next line only once that batch is committed. One connection's batches are therefore
-//! stored in the order they were sent, and a request (spec question Q2, arriving with SCH-4) can
-//! answer with the outcome on the same connection.
+//! stored in the order they were sent.
+//!
+//! # Requests
+//!
+//! A batch that carries a [`Request`](nakama_schema::Request) (spec question Q2) is answered with
+//! exactly one response line on the same connection, once its batch is committed: the server's
+//! [`Responder`] gives the answer ([`IngestServer::with_responder`]; without one, every request is
+//! rejected as unsupported at once). While the responder works, the connection is watched, and
+//! the request is dropped unanswered when the producer closes it or the request's own timeout
+//! passes, which is clamped to [`IngestConfig::max_request_wait`]. Bytes that arrive before the
+//! answer are a protocol error: the request is answered `rejected` and the connection closed.
+//! A line that fails validation is answered with a `rejected` response when its request's id can
+//! be read. A batch without a request gets nothing back, as it always has.
+//!
+//! The responder does not learn whether its answer reached the producer: a producer that gives up
+//! just as the answer is written loses it.
 //!
 //! # The store thread
 //!
@@ -107,6 +121,7 @@
 mod connection;
 mod line;
 mod live;
+mod respond;
 mod socket;
 mod writer;
 
@@ -134,6 +149,7 @@ use crate::retention::{self, RetentionConfig};
 use crate::store::{self, Intake, NoIntake, Store, StoreError};
 
 pub use live::LiveIntake;
+pub use respond::{Responder, ResponseFuture, Unsupported};
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
 pub use writer::{MarkSeenError, SeenWriter};
 
@@ -149,6 +165,11 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
 /// How long, by default, a started line may go without new bytes before its connection is closed
 /// ([`IngestConfig::line_progress_timeout`]).
 pub const DEFAULT_LINE_PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest a request waits for its answer by default ([`IngestConfig::max_request_wait`]):
+/// [`nakama_schema::limits::MAX_REQUEST_WAIT_MS`].
+pub const DEFAULT_MAX_REQUEST_WAIT: Duration =
+    Duration::from_millis(nakama_schema::limits::MAX_REQUEST_WAIT_MS as u64);
 
 /// Where the ingest server listens and stores, and how it shuts down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +187,10 @@ pub struct IngestConfig {
     /// How long a line that has started may go without new bytes before its connection is closed
     /// and the partial line dropped. Idle time between lines never times out.
     pub line_progress_timeout: Duration,
+    /// The longest a request waits for its answer: a request's own
+    /// [`timeout_ms`](nakama_schema::Request::timeout_ms) is clamped to it, so no producer holds a
+    /// connection slot and a pending answer longer.
+    pub max_request_wait: Duration,
     /// Retention and staleness ([`crate::retention`]), or `None` to keep everything.
     pub retention: Option<RetentionConfig>,
     /// Liveness ([`crate::liveness`]): sessions end when their process exits. `None` to watch
@@ -180,7 +205,8 @@ pub struct IngestConfig {
 
 impl IngestConfig {
     /// A configuration with the given paths and the defaults: [`DEFAULT_SHUTDOWN_GRACE`],
-    /// [`DEFAULT_MAX_CONNECTIONS`] and [`DEFAULT_LINE_PROGRESS_TIMEOUT`], with no retention and no
+    /// [`DEFAULT_MAX_CONNECTIONS`], [`DEFAULT_LINE_PROGRESS_TIMEOUT`] and
+    /// [`DEFAULT_MAX_REQUEST_WAIT`], with no retention and no
     /// liveness (set [`IngestConfig::retention`] and [`IngestConfig::liveness`] to turn them on;
     /// [`IngestConfig::default_paths`] does).
     #[must_use]
@@ -191,6 +217,7 @@ impl IngestConfig {
             shutdown_grace: Some(DEFAULT_SHUTDOWN_GRACE),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             line_progress_timeout: DEFAULT_LINE_PROGRESS_TIMEOUT,
+            max_request_wait: DEFAULT_MAX_REQUEST_WAIT,
             retention: None,
             liveness: None,
             answer_unreminded: None,
@@ -224,6 +251,9 @@ pub struct IngestServer {
     line_progress_timeout: Duration,
     /// What the store asks about each event beyond the event ([`IngestServer::with_intake`]).
     intake: Box<dyn Intake + Send>,
+    /// Who answers requests ([`IngestServer::with_responder`]), and how long they may wait.
+    /// Boxed, like `retention`, to keep the server small to move.
+    requests: Box<respond::Requests>,
     /// When the last valid batch arrived ([`IngestServer::activity`]).
     activity: Activity,
     // Last: removes the socket file, then releases the lock, after everything above is closed.
@@ -263,6 +293,7 @@ impl IngestServer {
             max_connections: config.max_connections.clamp(1, Semaphore::MAX_PERMITS),
             line_progress_timeout: config.line_progress_timeout,
             intake: Box::new(NoIntake),
+            requests: Box::new(respond::Requests::new(config.max_request_wait)),
             activity: Activity::default(),
             socket,
         })
@@ -296,6 +327,14 @@ impl IngestServer {
     #[must_use]
     pub fn with_intake(mut self, intake: impl Intake + Send + 'static) -> Self {
         self.intake = Box::new(intake);
+        self
+    }
+
+    /// Has `responder` answer the requests producers send (spec question Q2). Without one, every
+    /// request is rejected as unsupported at once ([`Unsupported`]).
+    #[must_use]
+    pub fn with_responder(mut self, responder: impl Responder + 'static) -> Self {
+        self.requests.responder = Arc::new(responder);
         self
     }
 
@@ -374,6 +413,7 @@ impl IngestServer {
             max_connections,
             line_progress_timeout,
             intake,
+            requests,
             activity,
             mut socket,
         } = self;
@@ -388,13 +428,8 @@ impl IngestServer {
             liveness,
             answering,
         } = (*retention).start(store, intake, Box::new(on_change), &counters)?;
-        let mut connections = Connections {
-            tasks: JoinSet::new(),
-            next_id: 0,
-            writer: writer.handle(),
-            counters: Arc::clone(&counters),
-            progress: line_progress_timeout,
-        };
+        let mut connections =
+            Connections::new(writer.handle(), &counters, *requests, line_progress_timeout);
         let permits = Arc::new(Semaphore::new(max_connections));
         tracing::info!(socket = %socket.path().display(), "ingest server listening");
 
@@ -637,10 +672,31 @@ struct Connections {
     next_id: u64,
     writer: writer::WriterHandle,
     counters: Arc<Counters>,
-    progress: Duration,
+    responder: Arc<dyn Responder>,
+    timeouts: connection::Timeouts,
 }
 
 impl Connections {
+    /// No connections yet; each one will store through `writer` and answer with `requests`.
+    fn new(
+        writer: writer::WriterHandle,
+        counters: &Arc<Counters>,
+        requests: respond::Requests,
+        progress: Duration,
+    ) -> Self {
+        Self {
+            tasks: JoinSet::new(),
+            next_id: 0,
+            writer,
+            counters: Arc::clone(counters),
+            responder: requests.responder,
+            timeouts: connection::Timeouts {
+                progress,
+                max_request_wait: requests.max_wait,
+            },
+        }
+    }
+
     /// Starts a task for `stream`, holding `permit` (its slot under the connection cap) until the
     /// connection closes.
     fn spawn(&mut self, stream: UnixStream, permit: Option<OwnedSemaphorePermit>) {
@@ -651,7 +707,8 @@ impl Connections {
             self.next_id,
             self.writer.clone(),
             Arc::clone(&self.counters),
-            self.progress,
+            Arc::clone(&self.responder),
+            self.timeouts,
         );
         self.tasks.spawn(async move {
             handle.await;
@@ -723,6 +780,11 @@ pub struct IngestStats {
     /// Connections closed because a partial line made no progress for
     /// [`IngestConfig::line_progress_timeout`].
     pub stalled: u64,
+    /// Response lines written, one per answered request.
+    pub responses: u64,
+    /// Requests left unanswered: the producer closed the connection or the request's timeout
+    /// passed before the answer, or the answer could not be written.
+    pub requests_dropped: u64,
 }
 
 /// Running totals, shared by the connection tasks and the store thread.
@@ -737,6 +799,8 @@ struct Counters {
     batches_lost: AtomicU64,
     on_change_panics: AtomicU64,
     stalled: AtomicU64,
+    responses: AtomicU64,
+    requests_dropped: AtomicU64,
     activity: Activity,
 }
 
@@ -820,6 +884,8 @@ impl Counters {
             batches_lost: get(&self.batches_lost),
             on_change_panics: get(&self.on_change_panics),
             stalled: get(&self.stalled),
+            responses: get(&self.responses),
+            requests_dropped: get(&self.requests_dropped),
         }
     }
 }

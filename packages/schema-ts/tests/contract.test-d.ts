@@ -13,14 +13,23 @@ import type {
   BackgroundSubagent,
   Batch,
   ChildSession,
+  Decision,
   EventBody,
   Message,
+  PermissionDecision,
+  PermissionDecisionRequest,
   Plan,
   PlanChange,
   PlanStep,
   PlanStepStatus,
   QuestionOrigin,
+  RejectReason,
+  Rejection,
   ReportingTool,
+  Request,
+  RequestBody,
+  Response,
+  ResponseBody,
   SessionEvent,
   SessionKey,
   Source,
@@ -34,8 +43,8 @@ import type {
 type Body<K extends EventBody['kind']> = Extract<EventBody, { kind: K }>;
 
 describe('batch and messages', () => {
-  test('a batch is a list of messages', () => {
-    expectTypeOf<Batch>().toEqualTypeOf<{ messages: Message[] }>();
+  test('a batch is a list of messages, with an optional request', () => {
+    expectTypeOf<Batch>().toEqualTypeOf<{ messages: Message[]; request?: Request | null }>();
   });
 
   test('messages are tagged by type', () => {
@@ -266,5 +275,46 @@ describe('types inside bodies', () => {
       label: string;
       description?: string | null;
     }>();
+  });
+});
+
+describe('requests and responses', () => {
+  test('a request has a version, an id, a timeout and a body', () => {
+    expectTypeOf<Request>().toEqualTypeOf<{
+      schema_version: number;
+      id: string;
+      timeout_ms: number;
+      body: RequestBody;
+    }>();
+  });
+
+  test('request kinds are tagged by kind', () => {
+    expectTypeOf<RequestBody['kind']>().toEqualTypeOf<'permission_decision'>();
+    expectTypeOf<Extract<RequestBody, { kind: 'permission_decision' }>>().branded.toEqualTypeOf<
+      { kind: 'permission_decision' } & PermissionDecisionRequest
+    >();
+    expectTypeOf<PermissionDecisionRequest>().toEqualTypeOf<{ event_id: string }>();
+  });
+
+  test('a response has a version, the request id and a body', () => {
+    expectTypeOf<Response>().toEqualTypeOf<{
+      schema_version: number;
+      id: string;
+      body: ResponseBody;
+    }>();
+  });
+
+  test('response kinds are an answer or a rejection, tagged by kind', () => {
+    expectTypeOf<ResponseBody['kind']>().toEqualTypeOf<'permission_decision' | 'rejected'>();
+    expectTypeOf<Extract<ResponseBody, { kind: 'permission_decision' }>>().branded.toEqualTypeOf<
+      { kind: 'permission_decision' } & PermissionDecision
+    >();
+    expectTypeOf<Extract<ResponseBody, { kind: 'rejected' }>>().branded.toEqualTypeOf<
+      { kind: 'rejected' } & Rejection
+    >();
+    expectTypeOf<PermissionDecision>().toEqualTypeOf<{ decision: Decision }>();
+    expectTypeOf<Decision>().toEqualTypeOf<'allow' | 'deny' | 'undecided'>();
+    expectTypeOf<Rejection>().toEqualTypeOf<{ reason: RejectReason; message: string }>();
+    expectTypeOf<RejectReason>().toEqualTypeOf<'invalid' | 'unsupported' | 'unavailable'>();
   });
 });
