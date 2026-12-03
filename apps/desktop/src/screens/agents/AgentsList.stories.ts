@@ -4,9 +4,10 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
-import { NOW_MS } from '../home/fixtures';
+import { agoUs, NOW_MS, summary } from '../home/fixtures';
 import AgentsList from './AgentsList.vue';
 import { agentsFixture } from './fixtures';
+import { ENDED_PAGE } from './list';
 import { useAgentsList } from './useAgentsList';
 
 function rowCount(canvas: HTMLElement): number {
@@ -56,6 +57,50 @@ export const Filtered: Story = {
     await userEvent.click(chip(canvasElement, 'working'));
     await expect(rowCount(canvasElement)).toBe(3);
     await expect(chip(canvasElement, 'working').textContent?.trim()).toBe('Working 3');
+  },
+};
+
+/** Ended alone: the session that ended, kept until retention removes it (Q81). */
+export const Ended: Story = {
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(rowCount(canvasElement)).toBe(10), { timeout: LOAD_MARGIN_MS });
+    await userEvent.click(chip(canvasElement, 'ended'));
+    await expect(rowCount(canvasElement)).toBe(1);
+    await expect(chip(canvasElement, 'ended').textContent?.trim()).toBe('Ended 1');
+  },
+};
+
+/**
+ * Many ended sessions: a page of them at first, then a page more with each press of the button,
+ * which is drawn 36 px tall with a 44 px hit area.
+ */
+export const ShowMore: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      sessions: liveSessions(
+        [
+          summary('live', { status: 'working', title: 'Live one' }),
+          ...Array.from({ length: ENDED_PAGE + 10 }, (_, index) =>
+            summary(`e${index}`, {
+              status: 'ended',
+              status_since: agoUs(60 * (index + 1)),
+              title: `Ended session ${index + 1}`,
+            }),
+          ),
+        ],
+        NOW_MS,
+      ),
+    }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(rowCount(canvasElement)).toBe(1 + ENDED_PAGE), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const more = canvasElement.querySelector<HTMLButtonElement>('[data-test="agents-more"]')!;
+    await expect(more.textContent?.trim()).toBe('Show 10 more ended');
+    await expect(more.getBoundingClientRect().height).toBe(36);
+    await userEvent.click(more);
+    await expect(rowCount(canvasElement)).toBe(1 + ENDED_PAGE + 10);
+    await expect(canvasElement.querySelector('[data-test="agents-more"]')).toBeNull();
   },
 };
 

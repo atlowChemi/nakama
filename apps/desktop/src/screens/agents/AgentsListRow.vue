@@ -8,13 +8,19 @@ import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 
 import { ROUTES } from '../../shell/router';
-import type { AgentRow } from './list';
+import { SUB_AGENT } from '../home/needs';
+import { type AgentRow, LEFT_LABEL, LEFT_NOTE, moreWaitsLabel, moreWaitsText } from './list';
 
-const props = defineProps<{
-  row: AgentRow;
-  /** Whether the route selects this session: its conversation is the one open. */
-  selected: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    row: AgentRow;
+    /** Whether the route selects this session: its conversation is the one open. */
+    selected: boolean;
+    /** Whether the row left the list while the pointer or focus kept it in place (FR-8). */
+    left?: boolean;
+  }>(),
+  { left: false },
+);
 
 const tone = computed(() => STATUS_APPEARANCE[props.row.display].tone);
 const to = computed(() => ({
@@ -26,14 +32,19 @@ const to = computed(() => ({
 <template>
   <!-- A row as on the Agents board: status dot, title and time, the status with project, tool and
        launcher, then a one-line preview. A link to the session's route; the selected one is the
-       current page (aria-current), highlighted. -->
+       current page (RouterLink sets aria-current), highlighted. -->
   <li>
     <RouterLink
       class="agent-row"
-      :class="{ 'agent-row--selected': selected, 'agent-row--unread': row.display === 'unread' }"
+      :class="{
+        'agent-row--selected': selected,
+        'agent-row--unread': row.display === 'unread',
+        'agent-row--left': left,
+      }"
       :to
-      :aria-current="selected ? 'page' : undefined"
+      :data-id="row.id"
       :data-status="row.display"
+      :data-left="left || undefined"
       data-test="agent-row"
     >
       <StatusDot class="agent-row-dot" :status="row.status" :unread="row.unread" decorative />
@@ -52,7 +63,15 @@ const to = computed(() => ({
               row.title
             }}</span>
           </Tooltip>
-          <RelativeTime class="agent-row-time" :since-us="row.sinceUs" data-test="agent-row-time" />
+          <span v-if="left" class="agent-row-time" data-test="agent-row-left"
+            >{{ LEFT_LABEL }}<span class="visually-hidden">. {{ LEFT_NOTE }}</span></span
+          >
+          <RelativeTime
+            v-else
+            class="agent-row-time"
+            :since-us="row.sinceUs"
+            data-test="agent-row-time"
+          />
         </span>
         <span class="agent-row-meta" data-test="agent-row-meta">
           <span class="agent-row-status" :class="`tone--${tone}`" data-test="agent-row-status">{{
@@ -68,11 +87,22 @@ const to = computed(() => ({
             >{{ row.launcher }}</span
           >
         </span>
-        <Tooltip v-slot="tip" :text="row.preview" mode="redundant" only-when-truncated>
-          <span :ref="tip.trigger" class="agent-row-preview" data-test="agent-row-preview">{{
-            row.preview
-          }}</span>
-        </Tooltip>
+        <!-- While it needs you: which wait the ask is (a sub-agent's is tagged), and how many more
+             the session has (Q53: each is a card of its own on Home). -->
+        <span class="agent-row-line">
+          <span v-if="row.subAgent" class="agent-row-tag" data-test="agent-row-sub-agent"
+            >{{ SUB_AGENT }}<span class="visually-hidden">: </span></span
+          >
+          <Tooltip v-slot="tip" :text="row.preview" mode="redundant" only-when-truncated>
+            <span :ref="tip.trigger" class="agent-row-preview" data-test="agent-row-preview">{{
+              row.preview
+            }}</span>
+          </Tooltip>
+          <span v-if="row.moreWaits > 0" class="agent-row-more" data-test="agent-row-more"
+            ><span aria-hidden="true">{{ moreWaitsText(row.moreWaits) }}</span
+            ><span class="visually-hidden">, {{ moreWaitsLabel(row.moreWaits) }}</span></span
+          >
+        </span>
       </span>
     </RouterLink>
   </li>
@@ -187,7 +217,33 @@ const to = computed(() => ({
   color: var(--color-text);
 }
 
+/* A row that left the list: quiet until the hold ends and it goes. */
+.agent-row--left .agent-row-title {
+  color: var(--color-muted);
+}
+
+.agent-row-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-row-tag,
+.agent-row-more {
+  flex: none;
+  color: var(--color-muted);
+  font-size: var(--text-2xs);
+}
+
+.agent-row-tag {
+  padding: 0 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+}
+
 .agent-row-preview {
+  min-width: 0;
   overflow: hidden;
   color: var(--color-muted);
   font-size: var(--text-xs);

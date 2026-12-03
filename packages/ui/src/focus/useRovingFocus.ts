@@ -10,6 +10,12 @@ export interface RovingFocusOptions {
   readonly onActivate?: (index: number) => void;
   /** Focus was in the list, and its last row went away: there is no row left to move it to. */
   readonly onEmptied?: () => void;
+  /**
+   * What identifies a row across updates, such as its `data-id`. With it, a focused row that was
+   * moved (taken out of the document and put back elsewhere, which drops focus) gets focus back,
+   * rather than the row that took its old place.
+   */
+  readonly key?: (row: HTMLElement) => string | undefined;
 }
 
 export interface RovingFocus {
@@ -32,7 +38,8 @@ export interface RovingFocus {
  * `onActivate`.
  *
  * Rows come and go: when the focused row leaves the list, focus moves to the row that took its
- * place (the next one), or the new last row, or `onEmptied` when none is left.
+ * place (the next one), or the new last row, or `onEmptied` when none is left. With `key`, a
+ * focused row that only moved keeps focus.
  */
 export function useRovingFocus(
   list: Readonly<ShallowRef<HTMLElement | null>>,
@@ -41,6 +48,8 @@ export function useRovingFocus(
   const current = ref(0);
   /** The row focus was in, while focus is in the list; null when it is elsewhere. */
   let focusedRow: number | null = null;
+  /** That row's key, when rows have one. */
+  let focusedKey: string | undefined;
 
   function rows(): HTMLElement[] {
     return list.value ? [...list.value.querySelectorAll<HTMLElement>(options.rows)] : [];
@@ -100,6 +109,7 @@ export function useRovingFocus(
     const index = rowOf(event.target);
     if (index < 0) return;
     focusedRow = index;
+    focusedKey = options.key?.(rows()[index]!);
     if (index !== current.value) {
       current.value = index;
       sync();
@@ -111,6 +121,7 @@ export function useRovingFocus(
     // has no related target and is handled when the row goes.
     if (event.relatedTarget instanceof Node && !list.value?.contains(event.relatedTarget)) {
       focusedRow = null;
+      focusedKey = undefined;
     }
   }
 
@@ -124,6 +135,7 @@ export function useRovingFocus(
       if (index >= 0) {
         current.value = index;
         focusedRow = index;
+        focusedKey = options.key?.(rows()[index]!);
       }
       sync();
       return;
@@ -131,8 +143,13 @@ export function useRovingFocus(
     sync();
     if (focusedRow === null) return;
     const lost = focusedRow;
+    const lostKey = focusedKey;
     focusedRow = null;
-    if (!focusRow(lost)) options.onEmptied?.();
+    focusedKey = undefined;
+    const moved =
+      lostKey === undefined ? -1 : rows().findIndex((row) => options.key?.(row) === lostKey);
+    if (moved >= 0) focusRow(moved);
+    else if (!focusRow(lost)) options.onEmptied?.();
   }
 
   let observer: MutationObserver | null = null;

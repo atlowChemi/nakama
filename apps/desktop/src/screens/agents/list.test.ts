@@ -3,13 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { agoUs, summary } from '../home/fixtures';
 import { agentsFixture } from './fixtures';
 import {
+  type AgentRow,
   agentRow,
   agentRows,
+  capEnded,
+  ENDED_PAGE,
   FILTERS,
   filterCounts,
+  holdRows,
   inFilter,
   liveCount,
   liveText,
+  moreEndedText,
+  moreWaitsLabel,
+  moreWaitsText,
   previewOf,
   selectedId,
 } from './list';
@@ -19,20 +26,36 @@ function preview(id: string): string {
   return previewOf(agentsFixture().find((session) => session.key.id === id)!);
 }
 
-/** A session waiting on a permission `request`. */
-function waiting(request: { tool_name: string | null; message?: string | null }) {
+/** A session waiting on a permission `request`, from `agents` (null: the main agent). */
+function waiting(
+  request: { tool_name: string | null; message?: string | null },
+  agents: (string | null)[] = [null],
+) {
   return summary('w', {
     status: 'needs_you',
-    attentions: [
-      {
-        request: { type: 'permission', ...request },
-        since: agoUs(5),
-        agent_id: null,
-        mcp_server: null,
-      },
-    ],
+    attentions: agents.map((agent, index) => ({
+      request: { type: 'permission' as const, ...request },
+      since: agoUs(50 - index),
+      agent_id: agent,
+      mcp_server: null,
+    })),
   });
 }
+
+/** `count` ended sessions after one working session, as rows in list order. */
+function withEnded(count: number): AgentRow[] {
+  return agentRows(
+    [
+      summary('live', { status: 'working' }),
+      ...Array.from({ length: count }, (_, index) =>
+        summary(`e${index}`, { status: 'ended', status_since: agoUs(index + 1) }),
+      ),
+    ],
+    'all',
+  );
+}
+
+const rowIds = (shown: readonly { row: AgentRow }[]) => shown.map((item) => item.row.key.id);
 
 const ids = (filter: Parameters<typeof agentRows>[1]) =>
   agentRows(agentsFixture(), filter).map((row) => row.key.id);
@@ -41,7 +64,7 @@ describe('the Agents list', () => {
   it('counts each chip as exactly the rows it shows (PRD 08 AC-5)', () => {
     const sessions = agentsFixture();
     const counts = filterCounts(sessions);
-    expect(counts).toEqual({ all: 10, needs_you: 2, working: 3, idle: 4 });
+    expect(counts).toEqual({ all: 10, needs_you: 2, working: 3, idle: 4, ended: 1 });
     for (const { id } of FILTERS) {
       expect(agentRows(sessions, id)).toHaveLength(counts[id]);
     }
@@ -64,7 +87,18 @@ describe('the Agents list', () => {
       'g-idle',
       'b-ended',
     ]);
+    expect(ids('ended')).toEqual(['b-ended']);
     expect(inFilter(summary('x', { status: 'ended' }), 'idle')).toBe(false);
+  });
+
+  it('puts the Ended chip after Idle (Q81)', () => {
+    expect(FILTERS.map(({ label }) => label)).toEqual([
+      'All',
+      'Needs you',
+      'Working',
+      'Idle',
+      'Ended',
+    ]);
   });
 
   it('counts the sessions that have not ended as live', () => {
@@ -129,6 +163,58 @@ describe('the Agents list', () => {
       last_event_kind: 'turn.started',
     });
     expect(previewOf(session)).toBe('started a turn');
+  });
+
+  it('tags a sub-agent’s wait, and counts the other waits (Q53)', () => {
+    const main = agentRow(waiting({ tool_name: 'Bash' }));
+    expect(main).toMatchObject({ subAgent: false, moreWaits: 0 });
+    // The oldest wait is the sub-agent's; the main agent waits too.
+    const both = agentRow(waiting({ tool_name: 'Bash' }, ['helper', null, 'other']));
+    expect(both).toMatchObject({ subAgent: true, moreWaits: 2 });
+    expect(moreWaitsText(2)).toBe('+2 more');
+    expect(moreWaitsLabel(1)).toBe('1 more wait');
+    expect(moreWaitsLabel(2)).toBe('2 more waits');
+  });
+
+  it('builds a row once per summary, so unchanged sessions keep their row', () => {
+    const session = summary('same', { status: 'idle' });
+    expect(agentRow(session)).toBe(agentRow(session));
+    expect(agentRow({ ...session })).not.toBe(agentRow(session));
+    expect(agentRow({ ...session })).toEqual(agentRow(session));
+  });
+
+  it('shows a page of Ended rows at a time, and always the selected one', () => {
+    const rows = withEnded(ENDED_PAGE + 30);
+    const first = capEnded(rows, ENDED_PAGE, null);
+    expect(first.shown).toHaveLength(1 + ENDED_PAGE);
+    expect(first.hidden).toBe(30);
+    expect(moreEndedText(first.hidden)).toBe('Show 30 more ended');
+    expect(moreEndedText(120)).toBe(`Show ${ENDED_PAGE} more ended`);
+
+    expect(capEnded(rows, ENDED_PAGE * 2, null)).toEqual({ shown: rows, hidden: 0 });
+    // A link to an ended row past the page shows the rows through it.
+    const linked = capEnded(rows, ENDED_PAGE, rows[60]!.id);
+    expect(linked.shown.at(-1)).toBe(rows[60]);
+    expect(linked.hidden).toBe(rows.length - 61);
+    // Live rows always show.
+    expect(capEnded(withEnded(0), 0, null).hidden).toBe(0);
+    expect(capEnded(withEnded(3), 0, null).shown.map((row) => row.key.id)).toEqual(['live']);
+  });
+
+  it('keeps rows in place while held: left rows stay marked, new rows join at the end', () => {
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => agentRow(summary(id)));
+    const shown = holdRows([], [a!, b!, c!], false);
+    expect(rowIds(shown)).toEqual(['a', 'b', 'c']);
+
+    const changedB = agentRow(summary('b', { title: 'New title' }));
+    const held = holdRows(shown, [d!, changedB, a!], true, (id) => (id === 'c' ? c : undefined));
+    expect(rowIds(held)).toEqual(['a', 'b', 'c', 'd']);
+    expect(held.map((item) => item.left)).toEqual([false, false, true, false]);
+    // Kept rows show their session as it now is.
+    expect(held[1]!.row).toBe(changedB);
+
+    // The hold ends: the live order, without the row that left.
+    expect(rowIds(holdRows(held, [d!, changedB, a!], false))).toEqual(['d', 'b', 'a']);
   });
 
   it('reads the selection from the route', () => {
