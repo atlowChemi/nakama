@@ -118,9 +118,10 @@ in the receiving session turns the hold off; `"hold"` holds every peer message.
   `from-mode`, no auth line, no token. It has no permission mode of its own, and declaring `bypass`
   would deliver unreviewed text to a session that runs tools without asking. Q85 keeps this as a
   standing rule, warning or not.
-- **HKH-3 and Q54:** a `permission_prompt` reminder can come with no `PermissionRequest`. Proposed
-  (spec question Q86, still open): the attention mapping reads the `message`, and "A message from
-  another session needs your approval" counts as a held message, not a tool permission, so it does
-  not open or keep a permission wait for a call. Either way it is a real "needs you": the session
+- **HKH-3 and Q54:** a `permission_prompt` reminder can come with no `PermissionRequest`. Spec
+  question Q86 (answered 2026-12-03): the attention mapping reads the `message`, and "A message
+  from another session needs your approval" counts as a held message, not a tool permission, so it
+  does not open or keep a permission wait for a call. Nakama shows it with no Allow or Deny
+  (RPL-2). Either way it is a real "needs you": the session
   waits for the user's approval.
 - **RPL-1:** nothing to hold in `bypassPermissions`.

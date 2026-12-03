@@ -158,7 +158,7 @@ Claude Code fires the same hooks in the terminal, IDEs and the Desktop app, from
 | `PreToolUse`                                              | `tool.started` (tool, one-line summary, folders it names)    | Working                                     |
 | `PreToolUse` for `AskUserQuestion`                        | `attention.requested` (question, options)                    | Needs you                                   |
 | `PostToolUse`, `PostToolUseFailure`                       | `tool.finished` (session started, for Desktop's start tools) | Working                                     |
-| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)                           | Needs you                                   |
+| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission; a held message, Q86)      | Needs you                                   |
 | `Stop`                                                    | `turn.finished` (`last_assistant_message` as preview)        | Idle, or Needs you after a Desktop question |
 | `StopFailure`                                             | `turn.failed`                                                | Idle with error                             |
 | `SessionEnd`                                              | `session.ended`                                              | Ended                                       |
@@ -236,7 +236,7 @@ Nakama replies to Claude Code sessions through two supported channels with diffe
 - The helper captures the session's socket path from its environment on the first event. Nakama never derives the path itself.
 - Nakama posts one newline-delimited JSON line: `{"type":"user","message":{"role":"user","content":"…"}}`. This line format is known from Claude Code's own debug output and community use but is not yet in Anthropic's docs, so it lives in one small module, covered by a test run against each new Claude Code version.
 - Nakama posts as an ordinary peer. It never sends the session's `CLAUDE_CODE_MESSAGING_TOKEN`, which would make the message count as the session's own child process and skip the inbound holds that protect sessions running without permission prompts.
-- Sessions that bypass permission prompts hold peer messages for approval, and Desktop cannot show that dialog, so those messages expire (RPL-P2). A composer warning for such sessions is deferred (Q85). Nakama never declares a permission class to get past the hold.
+- Sessions that bypass permission prompts hold peer messages for approval, and Desktop cannot show that dialog, so those messages expire (RPL-P2). A composer warning for such sessions is deferred (Q85). Nakama never declares a permission class to get past the hold. When a terminal session holds a message, its reminder ("A message from another session needs your approval") shows as its own kind of Needs you: "A message from another session needs your approval in the session", with no Allow or Deny, since the approval happens in the session (Q86).
 - The socket returns nothing. Delivery is confirmed by watching the transcript: a message moves from **Sent** to **Delivered** when it appears there, and Claude's response streams in after it.
 
 ### Not in v1

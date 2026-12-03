@@ -130,8 +130,15 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   No remaining time: the hold has no limit of Nakama's own (Q82). Never for an `AskUserQuestion`
   attention: it is a question (HKH-3, Q8) and shows its options, not Allow or Deny; they answer it
   through the permission hook (Q84, RPL-5).
-- **Touches:** Home cards, conversation, popover
-- **Tests:** PRD 09 AC-2 and AC-7.
+  - **Held-message reminder** (Q86, PRD 09 FR-16): a `Notification` (`permission_prompt`) whose
+    `message` is exactly "A message from another session needs your approval" maps to an attention
+    of its own kind, not a permission, and never joins or keeps open a permission wait. Its card
+    says "A message from another session needs your approval in the session", with no Allow or Deny, and offers Open conversation. Any other reminder text keeps
+    today's mapping.
+- **Touches:** Home cards, conversation, popover, the reminder mapping in
+  `crates/nakama-helper/src/hook/attention.rs`, the attention kinds in
+  `crates/nakama-schema/src/event.rs`
+- **Tests:** PRD 09 AC-2, AC-7 and AC-8; a mapping test from the `rpl-p2` fixtures.
 - **Note (RPL-P1):** the session asks in its own window from the start, not only after the hold.
   The card says so while it waits ("Also asking in the session"), and resolves as soon as the
   helper's connection closes because the user answered there.

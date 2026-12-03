@@ -65,6 +65,12 @@ acting in the session itself.
   line or the token, and never uses the peer path to ask for a permission change.
 - **FR-13** If the socket is missing or the format stops working, the composer shows "Messaging
   unavailable" and everything else keeps working.
+- **FR-16** When a terminal session holds a message for approval, it fires a `permission_prompt`
+  reminder with the message "A message from another session needs your approval" and no
+  `PermissionRequest` (RPL-P2). Nakama shows it as its own kind of Needs you, never as a
+  permission: "A message from another session needs your approval in the session", with no Allow or Deny, since the approval happens in the session, and Open
+  conversation. It never joins or keeps open a permission wait. Any other reminder text is treated
+  as before. (Spec question Q86, answered.)
 
 ### Quick replies
 
@@ -97,6 +103,9 @@ acting in the session itself.
 - **AC-6** Clicking a Desktop question option sends exactly that text and the session leaves Needs
   you when the new turn starts.
 - **AC-7** A decision made in the session's own prompt resolves the Nakama card without user action.
+- **AC-8** The `rpl-p2` held-message reminder fixture produces a Needs you card with the held-message
+  text and no Allow or Deny; with a permission wait open in the same session, that wait is not
+  joined.
 
 ## Out of scope
 
@@ -123,8 +132,8 @@ The first three were tested on 2026-12-03:
 
 ## Open questions
 
-- Q7 (attention resolution and interrupts), Q18 ("Allow once" wording), Q86 (the held-message
-  reminder).
+- Q7 (attention resolution and interrupts), Q18 ("Allow once" wording).
 - Answered: Q8 (`AskUserQuestion` replies, by RPL-P3), Q82 (the hold time), Q84 (answering
   `AskUserQuestion` through the permission hook, pending RPL-P4), Q85 (messages to sessions that
-  skip permission prompts: deferred).
+  skip permission prompts: deferred), Q86 (the held-message reminder: shown, with no Allow or
+  Deny).
