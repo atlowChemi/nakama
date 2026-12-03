@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { h } from 'vue';
 
+import RelativeTime from '../time/RelativeTime.vue';
 import StatusPill from './StatusPill.vue';
 
 /** The status pill (SHL-1): a dot of its own shape and the status's label. */
@@ -29,6 +30,21 @@ export const Ended: Story = { args: { status: 'ended' } };
 
 /** Unread never wins over another status: a Working session with a new message stays Working. */
 export const UnreadOnWorking: Story = { args: { status: 'working', unread: true } };
+
+/**
+ * With the time in the status after the label, as the conversation header shows it (PRD 08 FR-9):
+ * "Needs you · 4m". The slot holds whatever follows the label.
+ */
+export const WithTime: Story = {
+  render: (args) => ({
+    setup: () => () =>
+      h(StatusPill, args, () => [
+        h('span', { 'aria-hidden': 'true' }, ' · '),
+        h('span', { class: 'visually-hidden' }, ', '),
+        h(RelativeTime, { sinceUs: (Date.now() - 4 * 60_000) * 1000 }),
+      ]),
+  }),
+};
 
 /** Every display status side by side, as a list would show them. */
 export const AllStates: Story = {

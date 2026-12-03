@@ -15,19 +15,71 @@ import { ENDED_PAGE } from './list';
 
 let wrapper: VueWrapper | null = null;
 
-/** Mocks the backend: `list_sessions` answers `sessions`, or rejects with `error`. */
+/** Each `mark_session_read` the screen sent: the session's id and `through`. */
+let marked: { id: string; through: number | null }[] = [];
+/** `mark_session_read` rejects with this while set. */
+let markError: { kind: 'storage'; message: string } | null = null;
+
+/**
+ * Mocks the backend: `list_sessions` answers `sessions`, or rejects with `error`.
+ * `mark_session_read` is recorded in {@link marked} and, as the backend does, clears Unread through
+ * the session's newest message and says so in `sessions_changed`.
+ */
 function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; message: string }) {
   mockIPC(
-    (cmd) => {
+    (cmd, args) => {
       if (cmd === 'list_sessions') {
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         if (error) throw error;
         return sessions;
       }
+      if (cmd === 'mark_session_read') {
+        const { id, through } = markArgs(args);
+        marked.push({ id, through });
+        // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+        if (markError) throw markError;
+        const index = sessions.findIndex((session) => session.key.id === id);
+        const session = sessions[index];
+        if (session?.unread && through !== null && (session.last_message_at ?? 0) <= through) {
+          sessions[index] = { ...session, unread: false };
+          void events.sessionsChanged.emit({ sessions: [sessions[index]] });
+        }
+        return null;
+      }
       return undefined;
     },
     { shouldMockEvents: true },
   );
+}
+
+/** The arguments of `mark_session_read`. */
+function markArgs(args: unknown): { id: string; through: number | null } {
+  if (typeof args === 'object' && args !== null && 'key' in args && 'through' in args) {
+    const { key, through } = args;
+    if (
+      typeof key === 'object' &&
+      key !== null &&
+      'id' in key &&
+      typeof key.id === 'string' &&
+      (through === null || typeof through === 'number')
+    ) {
+      return { id: key.id, through };
+    }
+  }
+  throw new Error('mark_session_read needs a key and through');
+}
+
+/** The unread session's newest message, as the fixture has it. */
+const unreadMessageAt = () =>
+  agentsFixture().find((session) => session.key.id === 'o-unread')!.last_message_at;
+
+/** Sets what the page says about being shown, as macOS does when the window hides or shows. */
+function setVisible(visible: boolean): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => (visible ? 'visible' : 'hidden'),
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
 }
 
 /** Mounts the app's routes on `path`, in memory, with only the routed screen rendered. */
@@ -94,6 +146,10 @@ const socketIdle = () =>
 afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
+  marked = [];
+  markError = null;
+  // Back to jsdom's own answer.
+  Reflect.deleteProperty(document, 'visibilityState');
   resetTooltips();
   clearMocks();
 });
@@ -108,11 +164,12 @@ describe('the Agents screen', () => {
       'All 10',
       'Needs you 2',
       'Working 3',
-      'Idle 4',
+      'Unread 1',
+      'Idle 3',
       'Ended 1',
     ]);
 
-    for (const id of ['needs_you', 'working', 'idle', 'ended', 'all']) {
+    for (const id of ['needs_you', 'working', 'unread', 'idle', 'ended', 'all']) {
       // oxlint-disable-next-line no-await-in-loop -- one chip at a time
       await chip(view, id).trigger('click');
       expect(chip(view, id).attributes('aria-pressed')).toBe('true');
@@ -290,7 +347,7 @@ describe('the Agents screen', () => {
     await flushPromises();
 
     expect(chipCount(view, 'needs_you')).toBe(3);
-    expect(chipCount(view, 'idle')).toBe(3);
+    expect(chipCount(view, 'idle')).toBe(2);
     expect(chipCount(view, 'all')).toBe(10);
     expect(titles(view)).toEqual(['Stream review', 'Hook helper', 'Vault backup PR']);
     expect(rows(view)[2]!.find('[data-test="agent-row-preview"]').text()).toBe('Merge it?');
@@ -380,8 +437,8 @@ describe('the Agents screen', () => {
 
       await chip(view, 'idle').trigger('click');
       expect(rows(view)).toHaveLength(chipCount(view, 'idle'));
-      // In Idle's order: Unread first, then the most recent.
-      expect(titles(view).slice(0, 2)).toEqual(['Tidy the stories', 'Socket server']);
+      // In Idle's order: the most recent first.
+      expect(titles(view)[0]).toBe('Socket server');
     });
 
     it('moves focus to the row in a left row’s place, then to the heading', async () => {
@@ -415,10 +472,141 @@ describe('the Agents screen', () => {
     });
   });
 
+  describe('Unread (PRD 08 FR-2a)', () => {
+    const UNREAD = sessionPath('opencode', 'o-unread');
+
+    it('counts the Unread chip apart from Idle, and shows its rows', async () => {
+      const { view } = await render('/agents');
+
+      await chip(view, 'unread').trigger('click');
+      expect(chipCount(view, 'unread')).toBe(1);
+      expect(titles(view)).toEqual(['Tidy the stories']);
+      expect(rows(view)[0]!.attributes('data-status')).toBe('unread');
+      await chip(view, 'idle').trigger('click');
+      expect(titles(view)).not.toContain('Tidy the stories');
+      expect(rows(view)).toHaveLength(chipCount(view, 'idle'));
+    });
+
+    it('marks a session seen when its conversation opens, and clears Unread', async () => {
+      const { view } = await render('/agents');
+      expect(marked).toEqual([]);
+
+      await rowNamed(view, 'Tidy the stories').trigger('click');
+      await flushPromises();
+
+      expect(marked).toEqual([{ id: 'o-unread', through: unreadMessageAt() }]);
+      expect(rowNamed(view, 'Tidy the stories').attributes('data-status')).toBe('idle');
+      // Nothing is unread now: the chip goes, and the header has no Mark as read.
+      expect(chip(view, 'unread').exists()).toBe(false);
+      expect(chipCount(view, 'idle')).toBe(4);
+      expect(view.find('[data-test="conversation-status"]').exists()).toBe(false);
+      expect(view.find('[data-test="mark-read"]').exists()).toBe(false);
+    });
+
+    it('keeps the Unread chip while it is in effect, saying nothing is unread', async () => {
+      const { view, router } = await render('/agents');
+      await chip(view, 'unread').trigger('click');
+
+      await router.push(UNREAD);
+      await flushPromises();
+      // The row read while the pointer or focus is away from the list: it goes.
+      expect(chip(view, 'unread').attributes('aria-pressed')).toBe('true');
+      expect(chipCount(view, 'unread')).toBe(0);
+      expect(view.find('[data-test="agents-empty"]').text()).toContain('Nothing unread');
+    });
+
+    it('marks a newer message seen while the conversation stays open', async () => {
+      await render(UNREAD);
+      expect(marked).toEqual([{ id: 'o-unread', through: unreadMessageAt() }]);
+
+      const newer = agoUs(5);
+      await events.sessionsChanged.emit({
+        sessions: [
+          {
+            ...agentsFixture().find((session) => session.key.id === 'o-unread')!,
+            last_message_at: newer,
+          },
+        ],
+      });
+      await flushPromises();
+
+      expect(marked).toEqual([
+        { id: 'o-unread', through: unreadMessageAt() },
+        { id: 'o-unread', through: newer },
+      ]);
+    });
+
+    it('marks nothing while the window is hidden, and marks it once shown', async () => {
+      setVisible(false);
+      const { view } = await render(UNREAD);
+
+      expect(marked).toEqual([]);
+      expect(view.find('[data-test="conversation-status"]').text()).toMatch(/^Unread/);
+
+      setVisible(true);
+      await flushPromises();
+      expect(marked).toEqual([{ id: 'o-unread', through: unreadMessageAt() }]);
+      expect(view.find('[data-test="conversation-status"]').exists()).toBe(false);
+    });
+
+    it('marks it read with Mark as read in the header, and keeps focus there', async () => {
+      setVisible(false);
+      const { view } = await render(UNREAD);
+      const header = view.find('[data-test="conversation-header"]');
+      expect(header.find('[data-test="tool-tag-text"]').text()).toBe('OpenCode');
+      expect(header.find('[data-test="conversation-launcher"]').text()).toContain('Ghostty');
+      const button = header.find<HTMLElement>('[data-test="mark-read"]');
+      expect(button.attributes('aria-label')).toBe('Mark as read: Tidy the stories');
+
+      button.element.focus();
+      await button.trigger('click');
+      await flushPromises();
+
+      expect(marked).toEqual([{ id: 'o-unread', through: unreadMessageAt() }]);
+      expect(view.find('[data-test="mark-read"]').exists()).toBe(false);
+      expect(rowNamed(view, 'Tidy the stories').attributes('data-status')).toBe('idle');
+      expect(document.activeElement).toBe(view.find('#conversation-heading').element);
+    });
+
+    it('says why when marking fails, and Mark as read tries again', async () => {
+      markError = { kind: 'storage', message: 'database is locked' };
+      const { view } = await render(UNREAD);
+
+      expect(view.find('[data-test="mark-read-error"]').text()).toBe(
+        'The session could not be marked read: database is locked',
+      );
+      // Asked once for that message, not again at every update.
+      expect(marked).toHaveLength(1);
+
+      markError = null;
+      await view.find('[data-test="mark-read"]').trigger('click');
+      await flushPromises();
+      expect(marked).toHaveLength(2);
+      expect(view.find('[data-test="mark-read-error"]').exists()).toBe(false);
+      expect(view.find('[data-test="mark-read"]').exists()).toBe(false);
+    });
+
+    it('does not mark a session that is not Unread', async () => {
+      await render(sessionPath('claude-code', 'g-idle'));
+      expect(marked).toEqual([]);
+    });
+  });
+
   it(
     'has no axe violations, with a session selected',
     async () => {
       const { view } = await render(sessionPath('claude-code', 'a-perm'));
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    },
+    AXE_TIMEOUT_MS,
+  );
+
+  it(
+    'has no axe violations, with an Unread session open',
+    async () => {
+      setVisible(false);
+      const { view } = await render(sessionPath('opencode', 'o-unread'));
+      expect(view.find('[data-test="mark-read"]').exists()).toBe(true);
       expect(await axeViolations(rootElement(view))).toEqual([]);
     },
     AXE_TIMEOUT_MS,

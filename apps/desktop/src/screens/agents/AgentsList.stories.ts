@@ -6,7 +6,7 @@ import { h } from 'vue';
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
 import AgentsList from './AgentsList.vue';
-import { agentsFixture } from './fixtures';
+import { agentsFixture, allReadFixture } from './fixtures';
 import { ENDED_PAGE } from './list';
 import { useAgentsList } from './useAgentsList';
 
@@ -47,6 +47,38 @@ export const Default: Story = {
     await expect(canvasElement.querySelector('[data-test="agents-live"]')?.textContent).toBe(
       '9 live',
     );
+  },
+};
+
+/** The Unread chip (PRD 08 FR-2a), between Working and Idle: the sessions with a message unseen. */
+export const UnreadChip: Story = {
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(rowCount(canvasElement)).toBe(10), { timeout: LOAD_MARGIN_MS });
+    const labels = [...canvasElement.querySelectorAll('[data-test="filter-chip"]')].map((element) =>
+      element.textContent?.replaceAll(/\s+/g, ' ').trim(),
+    );
+    await expect(labels).toEqual([
+      'All 10',
+      'Needs you 2',
+      'Working 3',
+      'Unread 1',
+      'Idle 3',
+      'Ended 1',
+    ]);
+    await userEvent.click(chip(canvasElement, 'unread'));
+    await expect(rowCount(canvasElement)).toBe(1);
+  },
+};
+
+/** Nothing unread: the Unread chip stays out of the row of chips. */
+export const NothingUnread: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      sessions: liveSessions(allReadFixture(), NOW_MS),
+    }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(rowCount(canvasElement)).toBe(10), { timeout: LOAD_MARGIN_MS });
+    await expect(canvasElement.querySelector('[data-chip="unread"]')).toBeNull();
   },
 };
 

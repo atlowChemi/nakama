@@ -26,6 +26,13 @@ export function agentsFixture(): SessionSummary[] {
   ];
 }
 
+/** {@link agentsFixture} with every message seen: nothing is Unread. */
+export function allReadFixture(): SessionSummary[] {
+  const sessions = agentsFixture();
+  for (const session of sessions) session.unread = false;
+  return sessions;
+}
+
 /** `count` idle sessions, so the list scrolls. */
 export function manySessions(count: number): SessionSummary[] {
   return Array.from({ length: count }, (_, index) =>

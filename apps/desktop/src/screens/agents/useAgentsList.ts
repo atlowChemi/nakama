@@ -22,13 +22,13 @@ import {
   agentRows,
   capEnded,
   ENDED_PAGE,
-  FILTERS,
   filterCounts,
   holdRows,
   inFilter,
   liveCount,
   type RoutedSession,
   selectedId,
+  shownChips,
   type ShownRow,
 } from './list';
 
@@ -75,9 +75,7 @@ export function useAgentsList(
 ): AgentsList {
   const filter = ref<AgentFilter>('all');
   const counts = computed(() => filterCounts(sessions.sessions.value));
-  const chips = computed(() =>
-    FILTERS.map(({ id, label }) => ({ id, label, count: counts.value[id] })),
-  );
+  const chips = computed(() => shownChips(counts.value, filter.value));
   const limit = ref(ENDED_PAGE);
   const selected = computed(() => selectedId(toValue(routed)));
   const capped = computed(() =>
