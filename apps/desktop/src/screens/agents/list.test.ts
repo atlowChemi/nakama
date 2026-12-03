@@ -120,6 +120,15 @@ describe('the Agents list', () => {
     });
   });
 
+  it('keeps the Unread chip at zero while the list holds its place', () => {
+    const counts = filterCounts(allReadFixture());
+    expect(shownChips(counts, 'all', true)).toContainEqual({
+      id: 'unread',
+      label: 'Unread',
+      count: 0,
+    });
+  });
+
   it('counts every session under All and exactly one other chip', () => {
     const counts = filterCounts(agentsFixture());
     const { all, ...each } = counts;

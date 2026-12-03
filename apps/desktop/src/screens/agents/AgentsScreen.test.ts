@@ -441,6 +441,29 @@ describe('the Agents screen', () => {
       expect(titles(view)[0]).toBe('Socket server');
     });
 
+    it('keeps the Unread chip in place while focus is on it, then hands focus on', async () => {
+      const { view } = await render('/agents');
+      const unread = view.find<HTMLButtonElement>('[data-chip="unread"]');
+      unread.element.focus();
+      await unread.trigger('focusin');
+
+      // Read elsewhere (Home, the popover): the chip stays, at zero, while focus is on it.
+      await events.sessionsChanged.emit({
+        sessions: [
+          { ...agentsFixture().find((session) => session.key.id === 'o-unread')!, unread: false },
+        ],
+      });
+      await flushPromises();
+      expect(chipCount(view, 'unread')).toBe(0);
+      expect(document.activeElement).toBe(chip(view, 'unread').element);
+
+      // The hold lets go: the chip goes, and focus moves to the chip in its place.
+      vi.advanceTimersByTime(HOLD_MAX_MS + 1000);
+      await flushPromises();
+      expect(chip(view, 'unread').exists()).toBe(false);
+      expect(document.activeElement).toBe(chip(view, 'idle').element);
+    });
+
     it('moves focus to the row in a left row’s place, then to the heading', async () => {
       const { view } = await render('/agents');
       await chip(view, 'working').trigger('click');
@@ -584,6 +607,25 @@ describe('the Agents screen', () => {
       expect(marked).toHaveLength(2);
       expect(view.find('[data-test="mark-read-error"]').exists()).toBe(false);
       expect(view.find('[data-test="mark-read"]').exists()).toBe(false);
+    });
+
+    it('marks a session again when it opens again after marking failed', async () => {
+      markError = { kind: 'storage', message: 'database is locked' };
+      const { view, router } = await render(UNREAD);
+      expect(marked).toHaveLength(1);
+
+      await router.push(sessionPath('claude-code', 'g-idle'));
+      await flushPromises();
+      markError = null;
+      await router.push(UNREAD);
+      await flushPromises();
+
+      expect(marked).toEqual([
+        { id: 'o-unread', through: unreadMessageAt() },
+        { id: 'o-unread', through: unreadMessageAt() },
+      ]);
+      expect(view.find('[data-test="mark-read-error"]').exists()).toBe(false);
+      expect(rowNamed(view, 'Tidy the stories').attributes('data-status')).toBe('idle');
     });
 
     it('does not mark a session that is not Unread', async () => {

@@ -22,6 +22,7 @@ import {
   agentRows,
   capEnded,
   ENDED_PAGE,
+  type FilterCounts,
   filterCounts,
   holdRows,
   inFilter,
@@ -35,6 +36,8 @@ import {
 export interface AgentsList {
   /** The chip in effect. */
   readonly filter: Ref<AgentFilter>;
+  /** How many sessions each chip shows. */
+  readonly counts: ComputedRef<FilterCounts>;
   /** The chips with their counts. */
   readonly chips: ComputedRef<readonly FilterChip[]>;
   /**
@@ -115,6 +118,7 @@ export function useAgentsList(
 
   return {
     filter,
+    counts,
     chips,
     rows,
     hidden,
@@ -135,6 +139,8 @@ export function useAgentsList(
 export interface HeldRows {
   /** The rows shown, with those that left the list while the hold was on kept in place. */
   readonly items: Readonly<Ref<readonly ShownRow[]>>;
+  /** The chips shown: the Unread chip stays while the hold is on, even once nothing is Unread. */
+  readonly chips: Readonly<Ref<readonly FilterChip[]>>;
   /** Bind on the list's section: see {@link useHold}. */
   readonly hold: Pick<Hold, 'onPointer' | 'onFocus'>;
 }
@@ -144,8 +150,8 @@ export interface HeldRows {
  * so a row does not move or leave under the user (PRD 07 FR-8): a row whose session changed
  * status out of the chip, or was removed, stays in its place, marked as left, and new rows join
  * at the end; once the hold ends, the rows are put in order. Picking a chip or showing more ended
- * rows is the user's own change, and shows the rows in order at once. Call it in a component's
- * setup.
+ * rows is the user's own change, and shows the rows in order at once. The Unread chip holds its
+ * place the same way: it stays, at zero, until the hold ends. Call it in a component's setup.
  */
 export function useHeldRows(
   list: AgentsList,
@@ -164,7 +170,13 @@ export function useHeldRows(
     items.value = holdRows(items.value, list.rows.value, keep, list.latest);
   });
 
-  return { items, hold: { onPointer, onFocus } };
+  const chips = shallowRef<readonly FilterChip[]>(list.chips.value);
+  watch([list.counts, list.filter, held], () => {
+    const unreadShown = chips.value.some((chip) => chip.id === 'unread');
+    chips.value = shownChips(list.counts.value, list.filter.value, held.value && unreadShown);
+  });
+
+  return { items, chips, hold: { onPointer, onFocus } };
 }
 
 /**

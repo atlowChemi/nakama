@@ -73,14 +73,16 @@ export function filterCounts(sessions: readonly SessionSummary[]): FilterCounts 
 /**
  * The chips to show, with their counts: every one, except Unread while it has nothing and is not
  * the chip in effect (SHL-D2 board), so the row of chips does not change for most people, and the
- * chip in effect never goes from under the pointer.
+ * chip in effect never goes from under the pointer. `keepUnread` keeps it at zero too: while the
+ * user points at or works in the list, the chips hold their places as the rows do (PRD 07 FR-8).
  */
 export function shownChips(
   counts: FilterCounts,
   filter: AgentFilter,
+  keepUnread = false,
 ): { readonly id: AgentFilter; readonly label: string; readonly count: number }[] {
   return FILTERS.filter(
-    ({ id }) => id !== 'unread' || counts.unread > 0 || filter === 'unread',
+    ({ id }) => id !== 'unread' || counts.unread > 0 || filter === 'unread' || keepUnread,
   ).map(({ id, label }) => ({ id, label, count: counts[id] }));
 }
 

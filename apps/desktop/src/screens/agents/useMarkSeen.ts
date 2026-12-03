@@ -28,8 +28,9 @@ function usePageVisible(): Readonly<ShallowRef<boolean>> {
  * Opening a session's conversation marks it seen (PRD 08 FR-2a, PRD 03 FR-18b): while `session`
  * is open and the page is shown, an Unread session is marked read through the message its summary
  * names (`last_message_at`), so one that arrives meanwhile stays Unread, and a newer message that
- * arrives while it stays open is marked in turn. Each message is asked for once: when marking
- * fails, the error shows and Mark as read tries again. A window that is hidden marks nothing until
+ * arrives while it stays open is marked in turn. Each message is asked for once while the session
+ * stays open: when marking fails, the error shows and Mark as read tries again, as does opening the
+ * session again. A window that is hidden marks nothing until
  * it is shown again. Call it in a component's setup.
  */
 export function useMarkSeen(
@@ -60,7 +61,9 @@ export function useMarkSeen(
     ([open, shown]) => {
       const id = open ? sessionId(open.key) : null;
       if (id !== openId) {
+        // Another session: opening this one again asks again, even for the same message.
         openId = id;
+        asked = null;
         error.value = null;
       }
       if (!open?.unread || !shown) return;
