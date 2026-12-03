@@ -36,6 +36,7 @@ fn kind(item: &Item) -> &'static str {
         ItemBody::Interrupt => "interrupt",
         ItemBody::Compaction(_) => "compaction",
         ItemBody::SlashCommand(_) => "slash_command",
+        ItemBody::ShellCommand(_) => "shell_command",
         ItemBody::Notice(_) => "notice",
     }
 }

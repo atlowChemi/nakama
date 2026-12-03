@@ -54,6 +54,8 @@ pub enum ItemBody {
     Compaction(Compaction),
     /// A slash command typed in the session, and what it printed.
     SlashCommand(SlashCommand),
+    /// A shell command the user ran directly in the session (the terminal's `!` mode).
+    ShellCommand(ShellCommand),
     /// A notice the agent showed in the session.
     Notice(Notice),
 }
@@ -253,8 +255,12 @@ pub struct ToolCall {
     pub tool_use_id: String,
     /// The tool's name.
     pub name: String,
-    /// The tool's input, as the agent wrote it.
+    /// The tool's input, as the agent wrote it, with every string cut to [`MAX_INPUT_CHARS`]:
+    /// enough for a command, a path or a pattern, not a whole file being written.
     pub input: Value,
+    /// A string in [`Self::input`] was longer than [`MAX_INPUT_CHARS`].
+    #[serde(skip_serializing_if = "is_false")]
+    pub input_truncated: bool,
     /// The response it is part of.
     pub response: Response,
     /// Where it stands.
@@ -281,6 +287,9 @@ pub struct ToolCall {
 
 /// The most characters of a tool's output an item carries.
 pub const MAX_OUTPUT_CHARS: usize = 100_000;
+
+/// The most characters of each string in a tool's input an item carries.
+pub const MAX_INPUT_CHARS: usize = 4_096;
 
 /// One question of an `AskUserQuestion` call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -404,6 +413,20 @@ pub struct SlashCommand {
     pub output: Option<String>,
 }
 
+/// A shell command run directly in the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShellCommand {
+    /// The command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// What it printed, cut to [`MAX_OUTPUT_CHARS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// What it printed to standard error, cut to [`MAX_OUTPUT_CHARS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// A notice shown in the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {
@@ -496,6 +519,8 @@ pub struct ParseStats {
     pub unknown: BTreeMap<String, u64>,
     /// Lines that were not a JSON object.
     pub malformed: u64,
+    /// Lines longer than [`super::MAX_LINE_BYTES`], left unread.
+    pub oversized: u64,
 }
 
 impl ParseStats {

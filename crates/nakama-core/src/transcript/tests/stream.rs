@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::{CLI, prompt_line, tool_result_line, tool_use_line};
 use crate::transcript::{
-    Command, Conversation, Event, EventBody, ITEMS_PER_EVENT, ItemBody, ToolStatus,
-    TranscriptSource, Transcripts, Unavailable, subagent_meta, subagent_transcript,
+    Command, Conversation, ConversationMeta, Event, EventBody, ITEMS_PER_EVENT, ItemBody,
+    ToolStatus, TranscriptSource, Transcripts, Unavailable, subagent_meta, subagent_transcript,
 };
 
 fn append(path: &Path, lines: &[String]) {
@@ -48,7 +48,7 @@ fn the_first_poll_loads_every_item_then_says_loaded() {
     let events = conversation.poll();
     assert_eq!(appended(&events).len(), conversation.items().len());
     assert!(
-        matches!(events.last(), Some(EventBody::Loaded { stats }) if stats.unknown_total() == 1)
+        matches!(events.last(), Some(EventBody::Loaded { stats }) if stats.unknown_total() == 2)
     );
     assert!(
         events
@@ -136,9 +136,15 @@ fn a_missing_transcript_says_so_once_and_loads_when_it_appears() {
     let mut conversation = Conversation::open(&session(&path), None);
     assert_eq!(
         conversation.poll(),
-        [EventBody::Unavailable {
-            reason: Unavailable::Missing
-        }]
+        [
+            EventBody::Reset,
+            EventBody::Meta {
+                meta: ConversationMeta::default()
+            },
+            EventBody::Unavailable {
+                reason: Unavailable::Missing
+            }
+        ]
     );
     assert!(conversation.poll().is_empty());
     append(&path, &[prompt_line("p1", "here")]);
@@ -190,9 +196,15 @@ fn a_subagent_transcript_is_found_beside_its_session() {
     };
     assert_eq!(
         Conversation::open(&invalid, None).poll(),
-        [EventBody::Unavailable {
-            reason: Unavailable::Missing
-        }]
+        [
+            EventBody::Reset,
+            EventBody::Meta {
+                meta: ConversationMeta::default()
+            },
+            EventBody::Unavailable {
+                reason: Unavailable::Missing
+            }
+        ]
     );
 }
 
@@ -230,7 +242,7 @@ fn commands_and_events_have_a_stable_json_shape() {
 fn wait_for(
     events: &mpsc::Receiver<Event>,
     limit: Duration,
-    matches: impl Fn(&Event) -> bool,
+    mut matches: impl FnMut(&Event) -> bool,
 ) -> Option<Duration> {
     let start = Instant::now();
     while let Some(left) = limit.checked_sub(start.elapsed()) {
@@ -311,11 +323,115 @@ fn reopening_a_conversation_reads_the_new_source() {
         conversation: 3,
         source: session(&second),
     });
-    assert!(wait_for(&events, Duration::from_secs(5), |e| has_item(e, "b1")).is_some());
+    // The new source starts over: a reset comes before its first item.
+    let mut since_reset = None;
+    assert!(
+        wait_for(&events, Duration::from_secs(5), |e| {
+            if e.body == EventBody::Reset {
+                since_reset = Some(Vec::new());
+            } else if let Some(seen) = since_reset.as_mut() {
+                seen.push(has_item(e, "b1"));
+            }
+            has_item(e, "b1")
+        })
+        .is_some()
+    );
+    assert_eq!(since_reset, Some(vec![true]), "b1 right after a reset");
     append(&first, &[prompt_line("a2", "old source")]);
     assert_eq!(
         wait_for(&events, Duration::from_millis(300), |e| has_item(e, "a2")),
         None
     );
     drop(transcripts);
+}
+
+#[test]
+fn every_open_starts_with_a_reset_then_the_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, &[prompt_line("p1", "hello")]);
+    let events = Conversation::open(&session(&path), None).poll();
+    assert_eq!(events[0], EventBody::Reset);
+    assert!(matches!(events[1], EventBody::Items { .. }));
+    assert!(matches!(events[2], EventBody::Meta { .. }));
+    assert!(matches!(events[3], EventBody::Loaded { .. }));
+}
+
+#[test]
+fn a_line_cut_short_by_a_crash_does_not_hide_the_next_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, &[prompt_line("p1", "before")]);
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(br#"{"type":"user","message":{"ro"#).unwrap();
+    let mut conversation = Conversation::open(&session(&path), None);
+    assert_eq!(appended(&conversation.poll()), ["p1"]);
+    // The writer restarted and wrote whole lines after the fragment.
+    append(
+        &path,
+        &[prompt_line("p2", "after"), prompt_line("p3", "later")],
+    );
+    let events = conversation.poll();
+    assert_eq!(appended(&events), ["p2", "p3"]);
+    let Some(EventBody::Items { stats, .. }) = events.first() else {
+        panic!("items");
+    };
+    assert_eq!(stats.malformed, 1, "the joined fragment");
+}
+
+#[test]
+fn a_long_first_read_goes_on_over_several_polls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let text = "w".repeat(512 * 1024);
+    let lines: Vec<String> = (0..24)
+        .map(|n| prompt_line(&format!("p{n}"), &text))
+        .collect();
+    append(&path, &lines);
+    let mut conversation = Conversation::open(&session(&path), None);
+    let first = conversation.poll();
+    assert!(conversation.has_more());
+    assert!(
+        !first
+            .iter()
+            .any(|event| matches!(event, EventBody::Loaded { .. })),
+        "not loaded yet"
+    );
+    let mut ids = appended(&first);
+    while conversation.has_more() {
+        ids.extend(appended(&conversation.poll()));
+    }
+    assert_eq!(ids.len(), 24);
+    assert_eq!(conversation.items().len(), 24);
+}
+
+/// A close that returns while an event is being sent must wait for it: nothing is sent after.
+#[test]
+fn closing_waits_for_an_event_being_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, &[prompt_line("p1", "hello")]);
+    let (entered, sending) = mpsc::channel();
+    let entered = std::sync::Mutex::new(entered);
+    let sent_at = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = std::sync::Arc::clone(&sent_at);
+    let transcripts = Transcripts::new(move |_event| {
+        let _ = entered.lock().unwrap().send(());
+        std::thread::sleep(Duration::from_millis(100));
+        record.lock().unwrap().push(Instant::now());
+    });
+    transcripts.handle(Command::Open {
+        conversation: 1,
+        source: session(&path),
+    });
+    sending.recv_timeout(Duration::from_secs(5)).unwrap();
+    transcripts.handle(Command::Close { conversation: 1 });
+    let closed_at = Instant::now();
+    std::thread::sleep(Duration::from_millis(400));
+    let sent_at = sent_at.lock().unwrap();
+    assert!(!sent_at.is_empty());
+    assert!(
+        sent_at.iter().all(|at| *at <= closed_at),
+        "an event was sent after close returned"
+    );
 }

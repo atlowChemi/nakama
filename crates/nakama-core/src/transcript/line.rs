@@ -25,6 +25,7 @@ pub(super) struct Line {
     pub is_sidechain: Flag,
     pub is_meta: Flag,
     pub is_compact_summary: Flag,
+    pub repeats_compact_summary: Flag,
     pub message: Lenient<Message>,
     pub origin: Lenient<Origin>,
     pub sent_at_ms: Number,
@@ -73,8 +74,36 @@ pub(super) struct Block {
     pub name: Text,
     pub input: Option<Value>,
     pub tool_use_id: Text,
-    pub content: Option<Value>,
+    pub content: ResultContent,
     pub is_error: Flag,
+}
+
+/// A line's `type` alone: what a long line is read as first, so a kind the view skips is never
+/// read in full.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct KindOnly {
+    #[serde(rename = "type")]
+    pub kind: Text,
+}
+
+/// A tool result's `content`: a string, or blocks of which only the text is read. An image's data
+/// is skipped unread.
+#[derive(Debug, Default)]
+pub(super) enum ResultContent {
+    #[default]
+    None,
+    Text(String),
+    Blocks(Vec<ResultBlock>),
+}
+
+/// One block of a tool result.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ResultBlock {
+    #[serde(rename = "type")]
+    pub kind: Text,
+    pub text: Text,
 }
 
 /// Who wrote a prompt.
@@ -416,6 +445,53 @@ impl<'de> Deserialize<'de> for Content {
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Content, A::Error> {
                 drain_map(map).map(|()| Content::None)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+impl<'de> Deserialize<'de> for ResultContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ResultContent;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or content blocks")
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<ResultContent, E> {
+                Ok(ResultContent::Text(value.to_owned()))
+            }
+            fn visit_string<E: de::Error>(self, value: String) -> Result<ResultContent, E> {
+                Ok(ResultContent::Text(value))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ResultContent, A::Error> {
+                let mut blocks = Vec::new();
+                while let Some(block) = seq.next_element::<Lenient<ResultBlock>>()? {
+                    blocks.push(block.0.unwrap_or_default());
+                }
+                Ok(ResultContent::Blocks(blocks))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<ResultContent, E> {
+                Ok(ResultContent::None)
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<ResultContent, E> {
+                Ok(ResultContent::None)
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<ResultContent, E> {
+                Ok(ResultContent::None)
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<ResultContent, E> {
+                Ok(ResultContent::None)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<ResultContent, E> {
+                Ok(ResultContent::None)
+            }
+            fn visit_none<E: de::Error>(self) -> Result<ResultContent, E> {
+                Ok(ResultContent::None)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ResultContent, A::Error> {
+                drain_map(map).map(|()| ResultContent::None)
             }
         }
         deserializer.deserialize_any(V)

@@ -9,12 +9,12 @@ use serde_json::Value;
 
 use super::item::{
     Answer, AskedQuestion, AssistantText, Compaction, ConversationMeta, DecidedBy, Decision,
-    InboxPrompt, Item, ItemBody, MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage, PlanEdit,
-    PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome, QueuedPrompt, Recap, Response,
-    ResponseUsage, SlashCommand, SubagentLaunch, TaskKind, TaskResult, TaskUsage, ToolCall,
-    ToolStatus, Usage,
+    InboxPrompt, Item, ItemBody, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice, ParseStats,
+    PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome,
+    QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand, SlashCommand, SubagentLaunch,
+    TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
 };
-use super::line::{Block, Content, Line, Origin, RawUsage};
+use super::line::{Block, Content, KindOnly, Line, Origin, RawUsage};
 use super::text::{self, INTERRUPT_PREFIX, NO_PREFERENCE};
 
 /// Desktop's plan tool.
@@ -43,6 +43,21 @@ const SKIPPED_KINDS: [&str; 13] = [
     "mode",
 ];
 
+/// Line kinds the parser reads.
+const READ_KINDS: [&str; 8] = [
+    "user",
+    "assistant",
+    "system",
+    "attachment",
+    "queue-operation",
+    "custom-title",
+    "ai-title",
+    "permission-mode",
+];
+
+/// Lines longer than this are first read for their `type` only.
+const PREREAD_BYTES: usize = 64 * 1024;
+
 /// A prompt that arrived through the inbox, as RPL-4 matches it against what Nakama sent.
 #[derive(Debug, Clone, Copy)]
 pub struct InboxMessage<'a> {
@@ -58,6 +73,11 @@ pub struct InboxMessage<'a> {
 
 /// What Nakama sent, for marking a prompt "Sent from Nakama" (RPL-4 implements it; CNV-1 only
 /// asks).
+///
+/// The parser asks once per inbox prompt, when it reads the line. So RPL-4 must record a send
+/// before it posts the message: a prompt read before its record exists stays unmarked. Lines are
+/// read only while a conversation is open, so delivery is only observed then; a conversation
+/// opened later reads the line again and asks again, against the records kept by then.
 pub trait SentMessages: Send + Sync {
     /// Whether Nakama sent `message` to this session.
     fn sent_by_nakama(&self, message: &InboxMessage<'_>) -> bool;
@@ -110,6 +130,7 @@ pub struct Parser {
     usage_seen: HashSet<String>,
     usage: Vec<ResponseUsage>,
     last_command: Option<usize>,
+    last_shell: Option<usize>,
     last_compaction: Option<usize>,
     plan: Plan,
     meta: ConversationMeta,
@@ -160,6 +181,7 @@ impl Parser {
             usage_seen: HashSet::new(),
             usage: Vec::new(),
             last_command: None,
+            last_shell: None,
             last_compaction: None,
             plan: Plan::default(),
             meta: ConversationMeta::default(),
@@ -211,18 +233,38 @@ impl Parser {
         }
     }
 
-    /// Reads one line, without its newline. Empty lines are ignored.
-    pub fn push_line(&mut self, line: &[u8]) {
+    /// Reads one line, without its newline. Empty lines are ignored. Returns `false` when the
+    /// line was not a JSON object (counted as malformed).
+    pub fn push_line(&mut self, line: &[u8]) -> bool {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.iter().all(u8::is_ascii_whitespace) {
-            return;
+            return true;
         }
         self.stats.lines += 1;
+        if line.len() > PREREAD_BYTES {
+            // A long line of a kind the view does not read is counted from its `type` alone.
+            let Ok(kind) = serde_json::from_slice::<KindOnly>(line) else {
+                self.stats.malformed += 1;
+                return false;
+            };
+            let kind = kind.kind.as_deref().unwrap_or_default();
+            if !READ_KINDS.contains(&kind) {
+                self.count_kind(kind);
+                return true;
+            }
+        }
         let Ok(parsed) = serde_json::from_slice::<Line>(line) else {
             self.stats.malformed += 1;
-            return;
+            return false;
         };
         self.line(&parsed);
+        true
+    }
+
+    /// Counts a line longer than the reader takes, which it left unread.
+    pub fn push_oversized(&mut self) {
+        self.stats.lines += 1;
+        self.stats.oversized += 1;
     }
 
     /// The items added and changed since the last call.
@@ -272,11 +314,17 @@ impl Parser {
                     line.permission_mode.owned(),
                 );
             }
-            kind if SKIPPED_KINDS.contains(&kind) => self.skip(&[Some(kind)]),
-            kind => {
-                let name = text::kind_name(&[Some(kind)]);
-                *self.stats.unknown.entry(name).or_default() += 1;
-            }
+            kind => self.count_kind(kind),
+        }
+    }
+
+    /// Counts a line of a kind that is not read: skipped when the view does not show it, unknown
+    /// otherwise.
+    fn count_kind(&mut self, kind: &str) {
+        if SKIPPED_KINDS.contains(&kind) {
+            self.skip(&[Some(kind)]);
+        } else {
+            self.unknown(&[Some(kind)]);
         }
     }
 
@@ -411,35 +459,92 @@ impl Parser {
         if let Some(mode) = line.permission_mode.owned() {
             self.set_meta(|meta| &mut meta.permission_mode, Some(mode));
         }
-        match origin.and_then(|origin| origin.kind.as_deref()) {
-            Some("peer") => self.peer(source, content, origin),
-            Some("task-notification") => self.task_notification(source, content),
+        let origin_kind = origin.and_then(|origin| origin.kind.as_deref());
+        match origin_kind {
+            Some("peer") => return self.peer(source, content, origin),
+            Some("task-notification") => return self.task_notification(source, content),
+            _ => {}
+        }
+        if line.is_meta.0 {
+            self.skip(&[Some("user"), Some("meta"), origin_kind]);
+            return;
+        }
+        // Lines Claude Code writes itself, whatever origin they carry.
+        if self.harness(source, content) {
+            return;
+        }
+        if line.repeats_compact_summary.0 {
+            self.skip(&[Some("user"), Some("repeats-compact-summary")]);
+            return;
+        }
+        match origin_kind {
             Some("human") => self.prompt(source, content, PromptAuthor::Human),
-            Some(other) if !line.is_meta.0 => {
+            Some(other) => {
                 let author = PromptAuthor::Other {
                     name: text::kind_name(&[Some(other)]),
                 };
                 self.prompt(source, content, author);
             }
-            Some(other) => self.skip(&[Some("user"), Some("meta"), Some(other)]),
-            None => self.unattributed(source, content),
+            None => {
+                if content.trim_start().starts_with("<task-notification>") {
+                    self.task_notification(source, content);
+                } else if let Some(tag) = text::sole_tag(content) {
+                    // One tag and nothing else, and no origin saying a person typed it: a harness
+                    // line of a kind not known yet. (Typed markup with a human origin stays a
+                    // prompt.)
+                    self.unknown(&[Some("user"), Some("tag"), Some(tag)]);
+                } else {
+                    let author = self.author_without_origin();
+                    self.prompt(source, content, author);
+                }
+            }
         }
     }
 
-    /// A string prompt line with no `origin`: a slash command, its output, or a prompt.
-    fn unattributed(&mut self, source: Source<'_>, content: &str) {
-        if source.line.is_meta.0 {
-            self.skip(&[Some("user"), Some("meta")]);
-        } else if let Some((name, args)) = text::command(content) {
+    /// A line Claude Code wrote for the user to see: a slash command or its output, a shell
+    /// command or its output, or the caveat before them. Returns whether `content` was one.
+    fn harness(&mut self, source: Source<'_>, content: &str) -> bool {
+        if let Some((name, args)) = text::command(content) {
             self.slash_command(source, Some(name), args, None);
         } else if let Some(output) = text::command_output(content) {
             self.command_output(source, output);
-        } else if content.trim_start().starts_with("<task-notification>") {
-            self.task_notification(source, content);
+        } else if let Some(command) = text::shell_input(content) {
+            let index = self.push(
+                source.id.to_owned(),
+                source.at_ms,
+                ItemBody::ShellCommand(ShellCommand {
+                    command: Some(command),
+                    output: None,
+                    error: None,
+                }),
+            );
+            self.last_shell = Some(index);
+        } else if let Some((output, error)) = text::shell_output(content) {
+            let output = output.map(|text| text::cut(text, MAX_OUTPUT_CHARS).0);
+            let error = error.map(|text| text::cut(text, MAX_OUTPUT_CHARS).0);
+            if let Some(index) = self.last_shell.take()
+                && let ItemBody::ShellCommand(shell) = &mut self.items[index].body
+            {
+                shell.output = output;
+                shell.error = error;
+                self.touch(index);
+            } else {
+                self.push(
+                    source.id.to_owned(),
+                    source.at_ms,
+                    ItemBody::ShellCommand(ShellCommand {
+                        command: None,
+                        output,
+                        error,
+                    }),
+                );
+            }
+        } else if content.trim_start().starts_with("<local-command-caveat>") {
+            self.skip(&[Some("user"), Some("caveat")]);
         } else {
-            let author = self.author_without_origin();
-            self.prompt(source, content, author);
+            return false;
         }
+        true
     }
 
     fn prompt(&mut self, source: Source<'_>, content: &str, author: PromptAuthor) {
@@ -648,7 +753,7 @@ impl Parser {
                 } else {
                     ToolStatus::Succeeded
                 };
-                if let Some(output) = text::result_text(block.content.as_ref()) {
+                if let Some(output) = text::result_text(&block.content) {
                     let (output, truncated) = text::cut(output, MAX_OUTPUT_CHARS);
                     call.output = Some(output);
                     call.output_truncated = truncated;
@@ -765,7 +870,7 @@ impl Parser {
             return;
         };
         let name = block.name.owned().unwrap_or_default();
-        let input = block.input.clone().unwrap_or(Value::Null);
+        let mut input = block.input.clone().unwrap_or(Value::Null);
         let body = match name.as_str() {
             ASK_USER_QUESTION => ItemBody::Question(Question {
                 tool_use_id: tool_use_id.clone(),
@@ -796,6 +901,7 @@ impl Parser {
             _ => ItemBody::ToolCall(ToolCall {
                 tool_use_id: tool_use_id.clone(),
                 name,
+                input_truncated: text::cut_strings(&mut input, MAX_INPUT_CHARS),
                 input,
                 response: response.clone(),
                 status: ToolStatus::Running,
@@ -854,11 +960,7 @@ impl Parser {
                     at_ms,
                     mid_turn: false,
                 };
-                if let Some((name, args)) = text::command(content) {
-                    self.slash_command(source, Some(name), args, None);
-                } else if let Some(output) = text::command_output(content) {
-                    self.command_output(source, output);
-                } else {
+                if !self.harness(source, content) {
                     self.skip(&[Some("system"), Some("local_command")]);
                 }
             }
@@ -913,12 +1015,14 @@ impl Parser {
                 self.queue.pop_front();
             }
             Some("remove") => {
-                let position = line
+                // A remove names its prompt; one that matches nothing waiting changes nothing.
+                if let Some(position) = line
                     .content
                     .as_deref()
                     .and_then(|content| self.queue.iter().position(|q| q.text == content))
-                    .unwrap_or(0);
-                self.queue.remove(position);
+                {
+                    self.queue.remove(position);
+                }
             }
             other => {
                 self.unknown(&[Some("queue-operation"), other]);

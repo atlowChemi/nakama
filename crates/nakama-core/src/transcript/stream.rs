@@ -10,9 +10,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -21,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::item::{ConversationMeta, Item, ParseStats, ResponseUsage};
 use super::parse::{Parser, SentMessages, TranscriptKind};
 use super::subagent::subagent_transcript;
-use super::tail::{Chunk, Tail, Unavailable};
+use super::tail::{Chunk, Progress, Tail, Unavailable};
 
 /// How often an open transcript is checked for new lines: well inside PRD 08 AC-2's second.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -94,7 +93,11 @@ pub struct Event {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EventBody {
-    /// Forget every item: the transcript was replaced or rewritten, and its items follow again.
+    /// Forget every item, the conversation's facts and every usage record: what follows is the
+    /// whole conversation again. Every open starts with one (so a reused [`ConversationId`] starts
+    /// clean), and one follows when the transcript is replaced or rewritten. A [`Self::Meta`]
+    /// always follows a reset, and usage is reported again, so USG-5 must drop what it counted
+    /// for the conversation before.
     Reset,
     /// Items added or changed.
     Items {
@@ -112,7 +115,8 @@ pub enum EventBody {
         /// The facts now.
         meta: ConversationMeta,
     },
-    /// Every line written so far has been read: the first read is complete.
+    /// Every line written so far has been read: the first read is complete. A long transcript is
+    /// read over several polls, each sending its items, before this.
     Loaded {
         /// What was read.
         stats: ParseStats,
@@ -133,6 +137,10 @@ pub struct Conversation {
     parser: Parser,
     loaded: bool,
     unavailable: Option<Unavailable>,
+    /// No poll yet: the next one starts with a reset.
+    fresh: bool,
+    /// The last poll stopped before the end of what is written.
+    more: bool,
 }
 
 impl fmt::Debug for Conversation {
@@ -160,7 +168,15 @@ impl Conversation {
             sent,
             loaded: false,
             unavailable: None,
+            fresh: true,
+            more: false,
         }
+    }
+
+    /// Whether the last poll stopped before the end of what is written: poll again soon.
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.more
     }
 
     /// The items read so far.
@@ -172,23 +188,40 @@ impl Conversation {
     /// Reads what was written since the last poll and says what changed.
     pub fn poll(&mut self) -> Vec<EventBody> {
         let mut events = Vec::new();
+        let mut reset = std::mem::take(&mut self.fresh);
+        if reset {
+            events.push(EventBody::Reset);
+        }
         let Some(tail) = &mut self.tail else {
+            if reset {
+                events.push(EventBody::Meta {
+                    meta: self.parser.meta().clone(),
+                });
+            }
             self.mark_unavailable(Unavailable::Missing, &mut events);
             return events;
         };
-        let mut reset = false;
         let (kind, sent) = (self.kind, &self.sent);
         let parser = &mut self.parser;
         let read = tail.read(|chunk| match chunk {
             Chunk::Reset => {
                 *parser = new_parser(kind, sent.as_ref());
                 reset = true;
+                events.push(EventBody::Reset);
             }
-            Chunk::Line(line) => parser.push_line(line),
+            Chunk::Line(line) => {
+                parser.push_line(line);
+            }
+            Chunk::Rejoined { line, resumed_at } => {
+                // A writer that crashed mid-line leaves a fragment the next line is appended to:
+                // read the new part alone when the joined line is not valid.
+                let fresh = &line[resumed_at..];
+                if !parser.push_line(line) && fresh.first() == Some(&b'{') {
+                    parser.push_line(fresh);
+                }
+            }
+            Chunk::Oversized => parser.push_oversized(),
         });
-        if reset {
-            events.push(EventBody::Reset);
-        }
         let changes = self.parser.take_changes();
         let stats = self.parser.stats().clone();
         let mut appended = changes.appended;
@@ -202,11 +235,16 @@ impl Conversation {
                 stats: stats.clone(),
             });
         }
-        if let Some(meta) = changes.meta {
+        let meta = changes
+            .meta
+            .or_else(|| reset.then(|| self.parser.meta().clone()));
+        if let Some(meta) = meta {
             events.push(EventBody::Meta { meta });
         }
+        self.more = matches!(read, Ok(Progress::More));
         match read {
-            Ok(()) => {
+            Ok(Progress::More) => self.unavailable = None,
+            Ok(Progress::Done) => {
                 self.unavailable = None;
                 if !self.loaded {
                     self.loaded = true;
@@ -238,6 +276,10 @@ fn new_parser(kind: TranscriptKind, sent: Option<&Arc<dyn SentMessages>>) -> Par
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// Runs the conversations the UI has open.
+///
+/// The sink is called from the conversations' threads, one conversation's events in order. Once
+/// [`Command::Close`] (or a new [`Command::Open`] of the same conversation) returns, no event of
+/// what it closed is sent. The sink must not call back into this [`Transcripts`].
 pub struct Transcripts {
     sink: Sink,
     sent: Option<Arc<dyn SentMessages>>,
@@ -253,17 +295,22 @@ impl fmt::Debug for Transcripts {
     }
 }
 
-/// One conversation's thread: dropping `stop` ends it.
+/// One conversation's thread: dropping `stop` ends it. The thread sends events only while it
+/// holds `closed` and finds it false, so closing waits for a send under way.
 struct Watch {
     stop: mpsc::Sender<()>,
-    closed: Arc<AtomicBool>,
+    closed: Arc<Mutex<bool>>,
 }
 
 impl Watch {
     fn close(self) {
-        self.closed.store(true, Ordering::SeqCst);
+        *lock(&self.closed) = true;
         drop(self.stop);
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Transcripts {
@@ -306,7 +353,7 @@ impl Transcripts {
     fn open(&self, conversation: ConversationId, source: &TranscriptSource) {
         self.close(conversation);
         let (stop, stopped) = mpsc::channel::<()>();
-        let closed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(Mutex::new(false));
         let sink = Arc::clone(&self.sink);
         let interval = self.interval;
         let mut reader = Conversation::open(source, self.sent.clone());
@@ -315,11 +362,21 @@ impl Transcripts {
             .name("nakama-transcript".to_owned())
             .spawn(move || {
                 loop {
-                    for body in reader.poll() {
-                        if flag.load(Ordering::SeqCst) {
+                    let events = reader.poll();
+                    {
+                        let closed = lock(&flag);
+                        if *closed {
                             return;
                         }
-                        sink(Event { conversation, body });
+                        for body in events {
+                            sink(Event { conversation, body });
+                        }
+                    }
+                    if reader.has_more() {
+                        match stopped.try_recv() {
+                            Err(TryRecvError::Empty) => continue,
+                            Ok(()) | Err(TryRecvError::Disconnected) => return,
+                        }
                     }
                     match stopped.recv_timeout(interval) {
                         Err(RecvTimeoutError::Timeout) => {}
@@ -345,8 +402,8 @@ impl Transcripts {
         }
     }
 
-    fn watches(&self) -> std::sync::MutexGuard<'_, HashMap<ConversationId, Watch>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    fn watches(&self) -> MutexGuard<'_, HashMap<ConversationId, Watch>> {
+        lock(&self.open)
     }
 }
 

@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use super::line::ResultContent;
+
 /// The first line Claude Code puts before a message from another session.
 const PEER_PREFIX: &str = "Another Claude session sent a message:";
 /// The start of the paragraph Claude Code puts after a message from another session.
@@ -123,7 +125,7 @@ pub(super) fn unwrap_peer(text: &str) -> PeerText {
     let mut text = text;
     if let Some(rest) = text.strip_prefix(PEER_PREFIX) {
         text = rest.strip_prefix('\n').unwrap_or(rest);
-        if let Some(end) = text.find(PEER_PARAGRAPH) {
+        if let Some(end) = text.rfind(PEER_PARAGRAPH) {
             text = &text[..end];
         }
     }
@@ -196,6 +198,43 @@ pub(super) fn command_output(text: &str) -> Option<String> {
     Some(strip_ansi(body).trim().to_owned())
 }
 
+/// A shell command run in the terminal's `!` mode: `<bash-input>…</bash-input>`.
+pub(super) fn shell_input(text: &str) -> Option<String> {
+    if !text.trim_start().starts_with("<bash-input>") {
+        return None;
+    }
+    Some(tag(text, "bash-input", true)?.trim().to_owned())
+}
+
+/// A `!` command's output: `<bash-stdout>…</bash-stdout>`, `<bash-stderr>…</bash-stderr>`, or
+/// both, without terminal colours.
+pub(super) fn shell_output(text: &str) -> Option<(Option<String>, Option<String>)> {
+    let start = text.trim_start();
+    if !start.starts_with("<bash-stdout>") && !start.starts_with("<bash-stderr>") {
+        return None;
+    }
+    let part = |name: &str| {
+        tag(text, name, true)
+            .map(|body| strip_ansi(body).trim().to_owned())
+            .filter(|body| !body.is_empty())
+    };
+    Some((part("bash-stdout"), part("bash-stderr")))
+}
+
+/// The tag's name when `text` is one element and nothing else (`<name>…</name>`): how Claude Code
+/// writes its own lines. `None` for anything else.
+pub(super) fn sole_tag(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let rest = text.strip_prefix('<')?;
+    let end = rest.find('>')?;
+    let name = &rest[..end];
+    let valid = name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    (valid && text.ends_with(&format!("</{name}>"))).then_some(name)
+}
+
 /// `text` without terminal escape sequences (CSI, and OSC up to its terminator).
 pub(super) fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -232,21 +271,39 @@ pub(super) fn strip_ansi(text: &str) -> String {
 
 /// The text of a tool result's `content`: a string, or blocks whose text is joined. Images are
 /// written as `[image]`.
-pub(super) fn result_text(content: Option<&Value>) -> Option<String> {
-    match content? {
-        Value::String(text) => Some(text.clone()),
-        Value::Array(blocks) => {
+pub(super) fn result_text(content: &ResultContent) -> Option<String> {
+    match content {
+        ResultContent::Text(text) => Some(text.clone()),
+        ResultContent::Blocks(blocks) => {
             let parts: Vec<&str> = blocks
                 .iter()
-                .filter_map(|block| match block.get("type").and_then(Value::as_str) {
-                    Some("text") => block.get("text").and_then(Value::as_str),
+                .filter_map(|block| match block.kind.as_deref() {
+                    Some("text") => block.text.as_deref(),
                     Some("image") => Some("[image]"),
                     _ => None,
                 })
                 .collect();
             Some(parts.join("\n"))
         }
-        _ => None,
+        ResultContent::None => None,
+    }
+}
+
+/// Cuts every string in `value` to at most `max` characters, and says whether any was cut.
+pub(super) fn cut_strings(value: &mut Value, max: usize) -> bool {
+    match value {
+        Value::String(text) => {
+            let (cut_text, was_cut) = cut(std::mem::take(text), max);
+            *text = cut_text;
+            was_cut
+        }
+        Value::Array(values) => values
+            .iter_mut()
+            .fold(false, |any, value| cut_strings(value, max) | any),
+        Value::Object(map) => map
+            .values_mut()
+            .fold(false, |any, value| cut_strings(value, max) | any),
+        _ => false,
     }
 }
 

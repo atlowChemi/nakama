@@ -7,8 +7,8 @@ use nakama_schema::{PlanChange, PlanStepStatus};
 
 use super::{CLI, DESKTOP, DESKTOP_SUBAGENT, kind, parse};
 use crate::transcript::{
-    Answer, DecidedBy, Decision, InboxMessage, Item, ItemBody, Parser, PlanEdit, PromptAuthor,
-    QuestionOutcome, SentMessages, TaskKind, ToolCall, ToolStatus, TranscriptKind,
+    Answer, DecidedBy, Decision, InboxMessage, Item, ItemBody, MAX_INPUT_CHARS, Parser, PlanEdit,
+    PromptAuthor, QuestionOutcome, SentMessages, TaskKind, ToolCall, ToolStatus, TranscriptKind,
 };
 
 fn kinds(items: &[Item]) -> Vec<&'static str> {
@@ -60,8 +60,9 @@ fn cli_items_come_in_transcript_order() {
             "question",
             "question",
             "interrupt",
-            "slash_command",
             "compaction",
+            "slash_command",
+            "shell_command",
             "slash_command",
             "notice",
         ]
@@ -99,8 +100,8 @@ fn desktop_items_come_in_transcript_order() {
             "tool_call",
             "task_result",
             "text",
-            "slash_command",
             "compaction",
+            "slash_command",
         ]
     );
 }
@@ -110,15 +111,17 @@ fn unknown_and_malformed_lines_are_counted_not_fatal() {
     let parser = parse(CLI, TranscriptKind::Session);
     let stats = parser.stats();
     assert_eq!(stats.unknown.get("future-kind"), Some(&1));
-    assert_eq!(stats.unknown_total(), 1);
+    assert_eq!(stats.unknown.get("user:tag:future-harness-tag"), Some(&1));
+    assert_eq!(stats.unknown_total(), 2);
     assert_eq!(stats.malformed, 1);
-    assert_eq!(stats.lines, 56);
+    assert_eq!(stats.lines, 60);
     for kind in [
         "session-owner",
         "attachment:credential_org",
         "system:stop_hook_summary",
         "system:turn_duration",
         "user:meta",
+        "user:repeats-compact-summary",
         "last-prompt",
         "api-request",
     ] {
@@ -674,4 +677,148 @@ fn items_serialize_by_kind_for_the_ui() {
     assert_eq!(json["kind"], "prompt");
     assert_eq!(json["author"]["type"], "human");
     assert!(json["at_ms"].is_i64());
+}
+
+#[test]
+fn shell_mode_lines_are_one_command_with_its_output() {
+    let parser = parse(CLI, TranscriptKind::Session);
+    let shells = bodies(parser.items(), |body| match body {
+        ItemBody::ShellCommand(shell) => Some(shell),
+        _ => None,
+    });
+    assert_eq!(shells.len(), 1);
+    assert_eq!(shells[0].command.as_deref(), Some("ls"));
+    assert_eq!(shells[0].output.as_deref(), Some("notes.txt\nreadme.md"));
+    assert_eq!(shells[0].error, None);
+}
+
+#[test]
+fn a_prompt_repeated_after_compaction_is_not_a_new_prompt() {
+    let parser = parse(CLI, TranscriptKind::Session);
+    let asked = bodies(parser.items(), |body| match body {
+        ItemBody::Prompt(prompt) if prompt.text == "Ask me which color I prefer." => Some(prompt),
+        _ => None,
+    });
+    assert_eq!(asked.len(), 1, "only the prompt the user typed");
+    assert_eq!(
+        parser.stats().skipped.get("user:repeats-compact-summary"),
+        Some(&1)
+    );
+}
+
+/// Shell-mode lines are read before their origin, so a human origin does not make them prompts. A
+/// line that is one unknown tag is unknown, unless its origin says a person typed it.
+#[test]
+fn tagged_harness_lines_are_not_prompts() {
+    let line = |content: &str, origin: Option<&str>| {
+        let mut line = serde_json::json!({
+            "type": "user", "uuid": "u1", "timestamp": "2026-12-03T10:00:00.000Z",
+            "message": {"role": "user", "content": content},
+        });
+        if let Some(kind) = origin {
+            line["origin"] = serde_json::json!({ "kind": kind });
+        }
+        line.to_string()
+    };
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(line("<bash-input>pwd</bash-input>", Some("human")).as_bytes());
+    parser.push_line(
+        line(
+            "<bash-stdout></bash-stdout><bash-stderr>no such dir</bash-stderr>",
+            Some("human"),
+        )
+        .as_bytes(),
+    );
+    parser.push_line(line("<another-tag>new</another-tag>", None).as_bytes());
+    assert_eq!(kinds(parser.items()), ["shell_command"]);
+    let ItemBody::ShellCommand(shell) = &parser.items()[0].body else {
+        panic!("a shell command");
+    };
+    assert_eq!(shell.command.as_deref(), Some("pwd"));
+    assert_eq!(shell.output, None);
+    assert_eq!(shell.error.as_deref(), Some("no such dir"));
+    assert_eq!(parser.stats().unknown.get("user:tag:another-tag"), Some(&1));
+
+    parser.push_line(line("<b>typed</b>", Some("human")).as_bytes());
+    assert_eq!(kinds(parser.items()), ["shell_command", "prompt"]);
+}
+
+#[test]
+fn a_remove_that_matches_nothing_waiting_changes_nothing() {
+    let queue = |operation: &str, content: &str| {
+        serde_json::json!({
+            "type": "queue-operation", "operation": operation, "content": content,
+            "timestamp": "2026-12-03T10:00:00.000Z", "sessionId": "s1",
+        })
+        .to_string()
+    };
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(queue("remove", "never queued").as_bytes());
+    assert!(parser.meta().queued.is_empty());
+    parser.push_line(queue("enqueue", "first").as_bytes());
+    parser.push_line(queue("enqueue", "second").as_bytes());
+    parser.push_line(queue("remove", "not waiting").as_bytes());
+    let waiting: Vec<&str> = parser
+        .meta()
+        .queued
+        .iter()
+        .map(|q| q.text.as_str())
+        .collect();
+    assert_eq!(waiting, ["first", "second"]);
+    parser.push_line(queue("remove", "second").as_bytes());
+    assert_eq!(parser.meta().queued.len(), 1);
+    assert_eq!(parser.stats().unknown_total(), 0);
+}
+
+#[test]
+fn long_tool_inputs_are_cut_and_say_so() {
+    let content = "é".repeat(MAX_INPUT_CHARS + 10);
+    let line = serde_json::json!({
+        "type": "assistant", "uuid": "a1", "timestamp": "2026-12-03T10:00:00.000Z",
+        "message": {"id": "msg_1", "content": [{"type": "tool_use", "id": "t1", "name": "Write",
+            "input": {"file_path": "/work/example/a.txt", "content": content}}]},
+    })
+    .to_string();
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(line.as_bytes());
+    let call = calls(parser.items())[0];
+    assert!(call.input_truncated);
+    assert_eq!(call.input["file_path"], "/work/example/a.txt");
+    assert_eq!(
+        call.input["content"].as_str().unwrap().chars().count(),
+        MAX_INPUT_CHARS
+    );
+    let short = calls(parse(CLI, TranscriptKind::Session).items())
+        .iter()
+        .all(|call| !call.input_truncated);
+    assert!(short, "short inputs stay whole");
+}
+
+#[test]
+fn an_inbox_message_quoting_the_closing_paragraph_keeps_it() {
+    let quoted = "Forward this:\n\nThis came from another Claude session, it said.";
+    let content = format!(
+        "Another Claude session sent a message:\n{quoted}\n\nThis came from another Claude session — not typed by your user."
+    );
+    let line = serde_json::json!({
+        "type": "user", "uuid": "u1", "timestamp": "2026-12-03T10:00:00.000Z", "isMeta": true,
+        "message": {"role": "user", "content": content},
+        "origin": {"kind": "peer", "from": "unknown"},
+    })
+    .to_string();
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(line.as_bytes());
+    let ItemBody::Prompt(prompt) = &parser.items()[0].body else {
+        panic!("a prompt");
+    };
+    assert_eq!(prompt.text, quoted);
+}
+
+#[test]
+fn a_line_too_long_to_read_is_counted() {
+    let mut parser = parse(DESKTOP, TranscriptKind::Session);
+    let lines = parser.stats().lines;
+    parser.push_oversized();
+    assert_eq!(parser.stats().oversized, 1);
+    assert_eq!(parser.stats().lines, lines + 1);
 }

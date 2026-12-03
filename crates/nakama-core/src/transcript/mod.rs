@@ -29,6 +29,7 @@
 //! | [`ItemBody::Interrupt`]               | a `user` `text` block `[Request interrupted by user…]`                              |
 //! | [`ItemBody::Compaction`]              | `system` `compact_boundary`, joined by the `isCompactSummary` line                  |
 //! | [`ItemBody::SlashCommand`]            | `<command-name>` and `<local-command-stdout>` lines, or `system` `local_command`    |
+//! | [`ItemBody::ShellCommand`]            | the terminal's `!` mode: `<bash-input>`, then `<bash-stdout>` and `<bash-stderr>`    |
 //! | [`ItemBody::Notice`]                  | `system` `informational`                                                            |
 //!
 //! [`ConversationMeta`] carries the title (`custom-title`, `ai-title`), the permission mode and the
@@ -50,10 +51,10 @@ mod text;
 
 pub use item::{
     Answer, AskedQuestion, AssistantText, Compaction, ConversationMeta, DecidedBy, Decision,
-    InboxPrompt, Item, ItemBody, MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage, PlanEdit,
-    PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome, QueuedPrompt, Recap, Response,
-    ResponseUsage, SlashCommand, SubagentLaunch, TaskKind, TaskResult, TaskUsage, ToolCall,
-    ToolStatus, Usage,
+    InboxPrompt, Item, ItemBody, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice, ParseStats,
+    PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome,
+    QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand, SlashCommand, SubagentLaunch,
+    TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
 };
 pub use parse::{
     ASK_USER_QUESTION, Changes, InboxMessage, Parser, SentMessages, TranscriptKind, UPDATE_PLAN,
@@ -64,7 +65,7 @@ pub use stream::{
     ITEMS_PER_EVENT, Sink, TranscriptSource, Transcripts,
 };
 pub use subagent::{SubagentMeta, subagent_meta, subagent_transcript};
-pub use tail::{Chunk, Tail, Unavailable};
+pub use tail::{Chunk, MAX_BYTES_PER_READ, MAX_LINE_BYTES, Progress, Tail, Unavailable};
 
 #[cfg(test)]
 mod tests;

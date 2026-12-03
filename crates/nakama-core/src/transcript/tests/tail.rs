@@ -4,17 +4,22 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use crate::transcript::{Chunk, Tail, Unavailable};
+use crate::transcript::{Chunk, MAX_BYTES_PER_READ, Progress, Tail, Unavailable};
 
-/// What one read handed out, as text; a reset as `<reset>`.
+/// What one read handed out, as text; a reset as `<reset>` and a skipped line as `<oversized>`.
+/// Lines must be whole UTF-8.
 fn read(tail: &mut Tail) -> Result<Vec<String>, Unavailable> {
     let mut out = Vec::new();
-    tail.read(|chunk| {
+    let progress = tail.read(|chunk| {
         out.push(match chunk {
             Chunk::Reset => "<reset>".to_owned(),
-            Chunk::Line(line) => String::from_utf8(line.to_vec()).unwrap(),
+            Chunk::Line(line) | Chunk::Rejoined { line, .. } => {
+                String::from_utf8(line.to_vec()).unwrap()
+            }
+            Chunk::Oversized => "<oversized>".to_owned(),
         });
     })?;
+    assert_eq!(progress, Progress::Done);
     Ok(out)
 }
 
@@ -122,4 +127,106 @@ fn a_folder_is_unreadable() {
     let dir = tempfile::tempdir().unwrap();
     let mut tail = Tail::new(dir.path());
     assert_eq!(read(&mut tail), Err(Unavailable::Unreadable));
+}
+
+#[test]
+fn a_file_cut_and_grown_again_past_where_it_was_read_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let start = "a".repeat(300);
+    append(&path, &format!("{start}\nx\n"));
+    let mut tail = Tail::new(&path);
+    assert_eq!(read(&mut tail).unwrap(), [start.as_str(), "x"]);
+    // The first 256 bytes and the length still fit; the byte before where reading resumes no
+    // longer ends a line.
+    fs::write(&path, format!("{start}bbbb\n")).unwrap();
+    assert_eq!(
+        read(&mut tail).unwrap(),
+        ["<reset>".to_owned(), format!("{start}bbbb")]
+    );
+}
+
+#[test]
+fn a_character_split_between_reads_comes_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    // Split by the read buffer: `é` straddles the first 256 KiB.
+    let before = "x".repeat(256 * 1024 - 1);
+    append(&path, &format!("{before}é\n"));
+    let mut tail = Tail::new(&path);
+    assert_eq!(read(&mut tail).unwrap(), [format!("{before}é")]);
+
+    // Split by the writer: half of `é` now, half later.
+    let bytes = "é".as_bytes();
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(&[b'{', bytes[0]]).unwrap();
+    assert_eq!(read(&mut tail).unwrap(), Vec::<String>::new());
+    file.write_all(&[bytes[1], b'}', b'\n']).unwrap();
+    assert_eq!(read(&mut tail).unwrap(), ["{é}"]);
+}
+
+#[test]
+fn a_line_over_the_limit_is_skipped_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, &format!("short\n{}\nafter\n", "x".repeat(20)));
+    let mut tail = Tail::new(&path).with_max_line(10);
+    assert_eq!(read(&mut tail).unwrap(), ["short", "<oversized>", "after"]);
+    // Still being written when the limit is passed: dropped until its newline.
+    append(&path, &"y".repeat(20));
+    assert_eq!(read(&mut tail).unwrap(), Vec::<String>::new());
+    append(&path, "yyy\nlast\n");
+    assert_eq!(read(&mut tail).unwrap(), ["<oversized>", "last"]);
+}
+
+#[test]
+fn a_line_finished_by_a_later_read_says_where_the_new_bytes_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, "{\"type\":\"us");
+    let mut tail = Tail::new(&path);
+    assert_eq!(read(&mut tail).unwrap(), Vec::<String>::new());
+    append(&path, "{\"next\":1}\nwhole\n");
+    let mut chunks = Vec::new();
+    tail.read(|chunk| {
+        chunks.push(match chunk {
+            Chunk::Rejoined { line, resumed_at } => (line.to_vec(), Some(resumed_at)),
+            Chunk::Line(line) => (line.to_vec(), None),
+            other => panic!("{other:?}"),
+        });
+    })
+    .unwrap();
+    assert_eq!(
+        chunks,
+        [
+            (b"{\"type\":\"us{\"next\":1}".to_vec(), Some(11)),
+            (b"whole".to_vec(), None)
+        ]
+    );
+}
+
+#[test]
+fn a_long_file_is_read_over_several_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let line = "z".repeat(1024 * 1024 - 1);
+    let count = MAX_BYTES_PER_READ / (1024 * 1024) + 2;
+    append(&path, &format!("{line}\n").repeat(count));
+    let mut tail = Tail::new(&path);
+    let mut lines = 0;
+    let mut calls = Vec::new();
+    loop {
+        let progress = tail
+            .read(|chunk| {
+                assert!(matches!(chunk, Chunk::Line(l) | Chunk::Rejoined { line: l, .. } if l.len() == line.len()));
+                lines += 1;
+            })
+            .unwrap();
+        calls.push(progress);
+        if progress == Progress::Done {
+            break;
+        }
+    }
+    assert_eq!(lines, count);
+    assert_eq!(calls, [Progress::More, Progress::Done]);
 }
