@@ -108,6 +108,10 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   transcript; "Sent from Nakama" marking in the conversation; Messaging unavailable; the bypass warning
   per RPL-P2.
 - **Touches:** `apps/desktop/src/screens/agents/composer*`, transcript matching in `nakama-core`
+- **Note (RPL-3):** `replies::message::post` takes the session's `inbox_socket` and agent `pid`
+  and returns a `MessageError` whose variants are Rust-only. Give it a serialisable kind for the
+  bridge, so the UI can show "Messaging unavailable" (FR-13) with the reason when known (FR-10).
+  `post` is async with one 2 s deadline; offer it only for live sessions, since a PID can be reused.
 - **Tests:** PRD 09 AC-3 to AC-5.
 - **Done when:** Messages show their delivery state reliably.
 
