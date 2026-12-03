@@ -77,3 +77,13 @@ the folder aside to `$TMPDIR/nakama-probe-done-<time>/`. [`probe-summary.py`](sc
 prints counts, timings, field names per hook, `CLAUDE*` variable names, Claude Code versions and
 process chains, without payload text; it does print tool names (`tool_name`), which include the
 names of MCP servers and connectors, so check its output before sharing it.
+
+## M3 probe kit (CNV-P1, RPL-P1, RPL-P2, RPL-P3)
+
+The M3 probes run in one sitting with [`m3probe.py`](scripts/m3probe.py), a standard-library
+script, by the steps in [M3-probe-steps.md](M3-probe-steps.md). Unlike the captures above, it
+needs no Nakama build and installs nothing in `~/.claude`: terminal sessions run with their own
+`CLAUDE_CONFIG_DIR` (and their own login) under `~/nakama-m3-probe`, and Desktop sessions get the
+hooks from that folder's project settings. Its hooks record each run, can hold a
+`PermissionRequest` and then answer it, and `m3probe.py send` posts a peer message to a probe
+session's inbox socket without the token, as Nakama does.
