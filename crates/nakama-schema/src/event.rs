@@ -505,6 +505,12 @@ pub struct ToolStarted {
     /// digits). Never the input itself: it only tells whether two hooks describe the same call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_digest: Option<String>,
+    /// The absolute folders the call works in, as its input names them (spec question Q83): the
+    /// folder of a file it reads or edits, the folder it searches, a folder a `cd` at the start of
+    /// a shell command moves to. In the order the input names them, each once, at most
+    /// [`crate::limits::TOOL_FOLDERS`]. Never a file's contents, and nothing expanded or guessed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 /// How many lowercase hex digits an input digest has ([`ToolStarted::input_digest`]): the first

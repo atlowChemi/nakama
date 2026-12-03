@@ -74,6 +74,7 @@ use nakama_schema::{
 
 use super::attention;
 use super::desktop::{self, SessionIds};
+use super::folders::folders;
 use super::guards::Origin;
 use super::lenient;
 use super::payload::{BackgroundTask, HookPayload, ToolInput};
@@ -197,6 +198,7 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
         "PreToolUse" => {
             let tool_name = tool_name?;
             let input_digest = tool_input.as_ref().and_then(|input| input.digest.clone());
+            let folders = folders(&tool_name, tool_input.as_ref());
             EventBody::ToolStarted(ToolStarted {
                 summary: summary(&tool_name, tool_input),
                 tool_use_id,
@@ -204,6 +206,7 @@ fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<Event
                 prompt_id,
                 agent_id,
                 input_digest,
+                folders,
             })
         }
         "PostToolUse" | "PostToolUseFailure" => {

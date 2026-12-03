@@ -20,6 +20,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use super::desktop::SessionIds;
+use super::folders::Command;
 use super::lenient;
 
 /// The allowlisted fields of a Claude Code hook payload, for every hook Nakama maps.
@@ -170,9 +171,9 @@ pub struct ToolInput {
     /// Desktop's `update_plan`: the step started, by 1-based position.
     #[serde(deserialize_with = "lenient::position")]
     pub start: Option<u32>,
-    /// `Bash`.
-    #[serde(deserialize_with = "lenient::first_line")]
-    pub command: Option<String>,
+    /// `Bash`: its first line, and the folders it `cd`s into ([`super::folders`]).
+    #[serde(deserialize_with = "lenient::command")]
+    pub command: Option<Command>,
     /// `Read`, `Edit`, `MultiEdit`, `Write`.
     #[serde(deserialize_with = "lenient::first_line")]
     pub file_path: Option<String>,

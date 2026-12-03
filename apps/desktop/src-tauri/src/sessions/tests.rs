@@ -1110,6 +1110,23 @@ fn worked_in(id: &str, micros: u64, project: Option<&Path>, cwd: &Path) -> Sessi
     event
 }
 
+/// Event `id` of Claude Desktop session 0 at `micros`: a tool call whose shell is in `cwd` and
+/// whose input names `folders` (spec question Q83), as the helper reads them from a `cd` at the
+/// start of a command, a file's folder or a search's folder.
+fn calling(id: &str, micros: u64, cwd: &Path, folders: &[&Path]) -> SessionEvent {
+    let mut event = worked_in(id, micros, None, cwd);
+    event.body = EventBody::ToolStarted(ToolStarted {
+        tool_use_id: Some(id.to_owned()),
+        tool_name: "Bash".to_owned(),
+        folders: folders
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect(),
+        ..Default::default()
+    });
+    event
+}
+
 /// A git directory at `<folder>/.git`, as git takes one: `HEAD`, `objects` and `refs`.
 fn git_directory(folder: &Path) {
     std::fs::create_dir_all(folder.join(".git/objects")).unwrap();
@@ -1217,6 +1234,185 @@ fn a_desktop_session_outside_any_repository_joins_one_and_never_changes_card() {
         project.worktree.map(|worktree| worktree.name).as_deref(),
         Some("app-feature")
     );
+}
+
+#[test]
+fn a_desktop_session_that_only_cds_into_a_repository_joins_it() {
+    // Desktop resets the shell to the session's own folder after every command, so every `cwd`
+    // is that folder; the session ran `cd <app> && git status`, which names `app`.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        calling("e2", 2_000, &scratch, &[&app]),
+        worked_in("e3", 3_000, None, &scratch),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let state = state.unwrap();
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app]);
+    let places = Places::new(Arc::clone(&worktrees));
+    let project = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(project.path, app.display().to_string());
+    assert_eq!(places.folders(&state), [scratch, app]);
+}
+
+#[test]
+fn a_desktop_session_that_only_reads_a_file_in_a_repository_joins_it() {
+    // `Read <app>/src/x.rs`: the helper names the file's folder, `<app>/src`.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let source = app.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("x.rs"), "fn main() {}\n").unwrap();
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        calling("e2", 2_000, &scratch, &[&source]),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let state = state.unwrap();
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &source, &app]);
+    let project = SessionSummary::resolved(&state, &Places::new(Arc::clone(&worktrees)))
+        .project
+        .unwrap();
+    assert_eq!(
+        project.key,
+        worktrees.get(&app).unwrap().key.display().to_string()
+    );
+    assert_eq!(project.path, app.display().to_string());
+}
+
+#[test]
+fn relative_and_unexpanded_folders_place_nothing() {
+    // The helper never sends these; a producer that did would still not move the session: a
+    // relative folder is never looked up on disk.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mut event = calling("e2", 2_000, &scratch, &[]);
+    if let EventBody::ToolStarted(started) = &mut event.body {
+        started.folders = ["repos/app", "~/repos/app", "$HOME/repos/app"]
+            .map(str::to_owned)
+            .to_vec();
+    }
+    let mut state = None;
+    for event in [worked_in("e1", 1_000, Some(&scratch), &scratch), event] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+    }
+    let state = state.unwrap();
+    let (worktrees, _) = resolving();
+    resolve_all(
+        &worktrees,
+        &[
+            &scratch,
+            Path::new("repos/app"),
+            Path::new("~/repos/app"),
+            Path::new("$HOME/repos/app"),
+        ],
+    );
+    let project = SessionSummary::resolved(&state, &Places::new(Arc::clone(&worktrees)))
+        .project
+        .unwrap();
+    assert_eq!(project.path, scratch.display().to_string());
+}
+
+#[test]
+fn a_session_placed_by_its_tool_calls_stays_whatever_the_arrival_order() {
+    // The session reads a file in `app`, then `cd`s into `other` and works in a plain folder:
+    // in every arrival order it lands on the card of the first of them in a repository, as
+    // ordered by the events (not by arrival), never changes card once on one, and a restart
+    // puts it back there.
+    let dir = TempDir::new().unwrap();
+    let scratch = dir.path().join("scratch/session-1");
+    let plain = dir.path().join("downloads");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let source = app.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    let other = repository(dir.path(), "repos/other");
+    let events = [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        calling("e2", 2_000, &scratch, &[&plain]),
+        calling("e3", 3_000, &scratch, &[&source]),
+        calling("e4", 4_000, &scratch, &[&other, &app]),
+    ];
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &plain, &source, &other, &app]);
+    let key_of = |folder: &Path| worktrees.get(folder).unwrap().key.display().to_string();
+    let scratch_key = key_of(&scratch);
+
+    for order in permutations(&events) {
+        let ids: Vec<_> = order.iter().map(|event| event.id.as_str()).collect();
+        let places = Places::new(Arc::clone(&worktrees));
+        let mut state = None;
+        let mut card: Option<String> = None;
+        for event in &order {
+            let next = nakama_core::reducer::reduce(state, event);
+            let project = SessionSummary::resolved(&next, &places).project.unwrap();
+            match &card {
+                Some(card) => assert_eq!(&project.key, card, "changed card: {ids:?}"),
+                None if project.key != scratch_key => card = Some(project.key),
+                None => {}
+            }
+            state = Some(next);
+        }
+        // `e3` (app) when it arrived before `e4`; else `e4`'s folders, `app` first by name.
+        assert_eq!(card, Some(key_of(&app)), "{ids:?}");
+        let restarted = SessionSummary::resolved(
+            state.as_ref().unwrap(),
+            &Places::new(Arc::clone(&worktrees)),
+        )
+        .project
+        .unwrap();
+        assert_eq!(restarted.key, key_of(&app), "{ids:?}");
+    }
+}
+
+#[test]
+fn a_session_placed_by_a_tool_call_keeps_its_card_after_a_restart() {
+    // Joined `app` through a `cd`, then worked in `other`: the saved placement keeps `app` after
+    // a restart, even though the new run of the app sees both folders.
+    let dir = TempDir::new().unwrap();
+    let database = dir.path().join("data/folders.db");
+    let memory = || Arc::new(nakama_core::store::FolderMemory::at(database.clone()));
+    let scratch = dir.path().join("scratch/session-1");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let app = repository(dir.path(), "repos/app");
+    let other = repository(dir.path(), "repos/other");
+    let (worktrees, _) = resolving();
+    resolve_all(&worktrees, &[&scratch, &app, &other]);
+    let places = Places::remembering(Arc::clone(&worktrees), memory());
+    let mut state = None;
+    for event in [
+        worked_in("e1", 1_000, Some(&scratch), &scratch),
+        calling("e2", 2_000, &scratch, &[&app]),
+    ] {
+        state = Some(nakama_core::reducer::reduce(state, &event));
+        let _ = SessionSummary::resolved(state.as_ref().unwrap(), &places);
+    }
+    // `other` arrives with an older timestamp than `app` (a late event): placed already, the
+    // session stays.
+    let state = nakama_core::reducer::reduce(state, &calling("e0", 1_500, &scratch, &[&other]));
+    let project = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(project.path, app.display().to_string());
+    assert!(places.flush(RESOLVE_WAIT));
+    drop(places);
+
+    let restarted = Places::remembering(Arc::clone(&worktrees), memory());
+    let project = SessionSummary::resolved(&state, &restarted)
+        .project
+        .unwrap();
+    assert_eq!(project.path, app.display().to_string());
 }
 
 /// Opens [`holds_app`]'s gate.
@@ -1336,9 +1532,10 @@ fn a_resume_is_seen_even_when_the_first_start_was_missed() {
 }
 
 #[test]
-fn a_nested_session_never_gives_way() {
+fn a_nested_session_joins_the_repository_it_works_in_too() {
     // A `claude -p` started from a Desktop session's shell inherits its host session id; #172
-    // marks it nested. It stays on its own project folder's card.
+    // marks it nested. It is placed like any session (spec question Q83): started in a folder in
+    // no repository, it joins the repository it works in.
     let dir = TempDir::new().unwrap();
     let notes = dir.path().join("notes");
     std::fs::create_dir_all(&notes).unwrap();
@@ -1359,8 +1556,8 @@ fn a_nested_session_never_gives_way() {
     resolve_all(&worktrees, &[&notes, &app]);
     let places = Places::new(Arc::clone(&worktrees));
     let project = SessionSummary::resolved(&state, &places).project.unwrap();
-    assert_eq!(project.path, notes.display().to_string());
-    assert_eq!(places.folders(&state), [notes]);
+    assert_eq!(project.path, app.display().to_string());
+    assert_eq!(places.folders(&state), [notes, app]);
 }
 
 #[test]
@@ -1420,27 +1617,46 @@ fn a_joined_folder_that_comes_back_as_a_plain_folder_keeps_the_card() {
 }
 
 #[test]
-fn a_session_outside_desktop_in_no_repository_never_moves() {
-    // A terminal session in `~/notes` that clones something and works in it stays on `notes`.
+fn a_terminal_session_in_a_plain_folder_stays_there_unless_it_works_in_a_repository() {
+    // A terminal session in `~/notes` (no repository, no host session id) that reads and edits
+    // notes, searches a plain folder and `cd`s around it stays on the `notes` card.
     let dir = TempDir::new().unwrap();
     let notes = dir.path().join("notes");
-    std::fs::create_dir_all(&notes).unwrap();
-    let clone = repository(dir.path(), "notes/app");
-    let mut state = None;
-    for mut event in [
-        worked_in("e1", 1_000, Some(&notes), &notes),
-        worked_in("e2", 2_000, None, &clone),
-    ] {
-        event.host_session_id = None;
-        state = Some(nakama_core::reducer::reduce(state, &event));
-    }
-    let state = state.unwrap();
+    let drafts = notes.join("drafts");
+    let plain = dir.path().join("downloads");
+    std::fs::create_dir_all(&drafts).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let terminal = |event: SessionEvent| SessionEvent {
+        host_session_id: None,
+        ..event
+    };
+    let events = [
+        terminal(worked_in("e1", 1_000, Some(&notes), &notes)),
+        terminal(calling("e2", 2_000, &notes, &[&drafts])),
+        terminal(calling("e3", 3_000, &notes, &[&plain])),
+        terminal(worked_in("e4", 4_000, None, &plain)),
+    ];
     let (worktrees, _) = resolving();
-    resolve_all(&worktrees, &[&notes, &clone]);
-    let project = SessionSummary::resolved(&state, &Places::new(worktrees))
-        .project
-        .unwrap();
-    assert_eq!(project.path, notes.display().to_string());
+    resolve_all(&worktrees, &[&notes, &drafts, &plain]);
+    let places = Places::new(Arc::clone(&worktrees));
+    let mut state = None;
+    for event in &events {
+        state = Some(nakama_core::reducer::reduce(state, event));
+        let project = SessionSummary::resolved(state.as_ref().unwrap(), &places)
+            .project
+            .unwrap();
+        assert_eq!(project.path, notes.display().to_string());
+    }
+
+    // The same session once it clones something and reads a file in it: it joins the clone.
+    let clone = repository(dir.path(), "notes/app");
+    let source = clone.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    resolve_all(&worktrees, &[&source]);
+    let state =
+        nakama_core::reducer::reduce(state, &terminal(calling("e5", 5_000, &notes, &[&source])));
+    let project = SessionSummary::resolved(&state, &places).project.unwrap();
+    assert_eq!(project.path, clone.display().to_string());
 }
 
 #[test]
@@ -2497,7 +2713,8 @@ fn only_placements_that_took_another_folders_place_are_saved() {
     assert!(memory().placements().is_empty(), "no row for it");
     drop(places);
 
-    // A session that joined another folder is saved, until it is found nested.
+    // A session that joined another folder is saved, and stays saved when it is found nested
+    // (nested sessions are placed like any other, spec question Q83).
     let (mut state, scratch, app) = joined_app(dir.path());
     resolve_all(&worktrees, &[&scratch, &app]);
     let places = Places::remembering(Arc::clone(&worktrees), memory());
@@ -2511,10 +2728,10 @@ fn only_placements_that_took_another_folders_place_are_saved() {
         parent: None,
     });
     let nested = SessionSummary::resolved(&state, &places).project.unwrap();
-    assert_eq!(nested.path, scratch.display().to_string());
-    assert!(places.joined().is_empty());
+    assert_eq!(nested.path, app.display().to_string());
     assert!(places.flush(RESOLVE_WAIT));
-    assert!(memory().placements().is_empty(), "its row is dropped");
+    assert_eq!(memory().placements().len(), 1, "its row is kept");
+    let _ = scratch;
 }
 
 mod ignore;

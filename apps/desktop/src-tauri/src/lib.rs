@@ -194,7 +194,8 @@ fn start_sessions(
     let worktrees = std::sync::Arc::new(nakama_core::worktree::Worktrees::start_remembering(
         std::sync::Arc::clone(&memory),
     ));
-    // Where Desktop sessions were placed, read once here (one small table).
+    // Where sessions that joined another folder's repository were placed, read once here (one
+    // small table).
     let places = sessions::Places::remembering(worktrees, memory);
     let reader = sessions::SessionReader::open_with(database_path, std::sync::Arc::new(places))
         .with_ignore(ignore);

@@ -1,5 +1,6 @@
 {
   "body": {
+    "folders": ["/work/project/src"],
     "input_digest": "e31adf673e35c74351905791d06aac18",
     "kind": "tool.started",
     "summary": "/work/project/src/parser.rs",

@@ -1,0 +1,14 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-scratch-session/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/home/user/Library/Application Support/Claude/scratch-workspaces/session-1",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "/work/repo/src/x.rs",
+    "offset": 1,
+    "limit": 40
+  },
+  "tool_use_id": "toolu_0001"
+}

@@ -159,6 +159,7 @@ describe('event bodies', () => {
       prompt_id?: string | null;
       agent_id?: string | null;
       input_digest?: string | null;
+      folders?: string[];
     }>();
   });
 

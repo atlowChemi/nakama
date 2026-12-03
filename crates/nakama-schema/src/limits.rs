@@ -4,11 +4,12 @@
 //! not length, and the UI truncates for display. Fields the user may act on (a question and its
 //! options, plan steps, a custom title, tool summaries, a permission request) travel in full.
 //!
-//! Two things are sized here:
+//! Three things are sized here:
 //!
 //! - The two preview fields and a host app's session titles ([`HOST_TITLE_CHARS`]), which the
 //!   helper cuts with [`truncate_chars`] to keep events small. The full prompt and message are in
 //!   the transcript, which the conversation view reads in place.
+//! - How many folders a `tool.started` names ([`TOOL_FOLDERS`]): a count, not a length.
 //! - [`MAX_LINE_BYTES`], a single generous cap on one framed line that protects the backend's
 //!   memory.
 
@@ -24,6 +25,10 @@ pub const LAST_MESSAGE_PREVIEW_CHARS: usize = 500;
 /// `host_title` and a started session's title. These come from the environment and from a tool's
 /// input, so the helper bounds them like the previews; a custom `session_title` travels in full.
 pub const HOST_TITLE_CHARS: usize = 200;
+
+/// How many folders one `tool.started` names at most ([`crate::ToolStarted::folders`]). The
+/// helper keeps the first ones its input names, and the backend reads no more than these.
+pub const TOOL_FOLDERS: usize = 8;
 
 /// Maximum size of one framed line (one batch), in bytes, newline excluded.
 ///

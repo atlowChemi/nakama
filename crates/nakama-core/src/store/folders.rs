@@ -12,7 +12,8 @@
 //! statement waits at most [`BUSY_TIMEOUT`] for a lock, then is skipped, so a locked file never
 //! holds up the resolver threads for long.
 //!
-//! It also keeps where each Claude Desktop session was placed (`placements`), for the app: only
+//! It also keeps where each session started outside any repository was placed (`placements`, spec
+//! question Q83), for the app: only
 //! sessions that joined another folder's repository than their project folder's have a row. The
 //! placement text carries its own format number, which the app reads first (its
 //! `sessions::PLACEMENT_FORMAT`), so a change of shape needs no migration here.

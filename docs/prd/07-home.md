@@ -59,10 +59,13 @@ workstreams and agent panels.
     With nothing saved, a deleted folder under `<repo>/.claude/worktrees/<name>` still belongs to
     `<repo>`, when `<repo>` is a repository (or deleted too) below the home directory; a folder
     that exists is always placed by the disk.
-  - **Claude Desktop sessions outside any repository.** When a Claude Desktop session's project
-    folder is in no repository (Desktop's per-session folder), the first folder of its current run
-    (its `cwd`s since the newest session start, in the order the run first worked in them) that
-    is in a repository takes its place. While an older folder of the run has not been looked at
+  - **Sessions outside any repository.** When a session's project folder is in no repository
+    (Desktop's per-session folder, the home folder, `~/notes`), the first folder of its current
+    run that is in a repository takes its place, whatever started the session (Claude Desktop, a
+    terminal, another session's shell; spec question Q83). The run's folders are its `cwd`s and
+    the absolute folders its tool calls name (the folder of a file it reads or edits, a folder it
+    searches, a folder a Bash command `cd`s into), since the newest session start, in the order
+    the run first worked in them. While an older folder of the run has not been looked at
     yet, the session waits on its own folder's card, so which repository it joins never depends on
     which folder resolved first. A folder that cannot be read is passed over, and so is one not
     looked at within 10 seconds (a stuck mount). Once a session is on a repository's card it stays
@@ -70,8 +73,9 @@ workstreams and agent panels.
     be a plain folder or is deleted), until a resume (a session start newer than anything Nakama
     had seen of it) changes its project folder; the resumed run is then placed by its own folders
     only. Where each session was placed is saved (in `folders.db`), so a restart puts it on the
-    same card. Other sessions (a terminal session in `~/notes` that clones something, or a
-    `claude -p` nested in a Desktop session's shell) always stay on their project folder's card.
+    same card. A session that never works in a repository (a terminal session in `~/notes` that
+    only reads and edits notes) stays on its project folder's card; one that reads a file in a
+    repository, even in passing, joins that repository.
     A session started from another one shows "Started from …" when the two end up on different
     cards.
   - **Order.** Cards are ordered by name, then path, and status never moves them.

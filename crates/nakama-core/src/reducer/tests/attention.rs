@@ -26,6 +26,7 @@ fn started(id: &str, agent: Option<&str>, digest: &str) -> EventBody {
         prompt_id: Some(PROMPT.to_owned()),
         agent_id: agent.map(str::to_owned),
         input_digest: Some(digest.to_owned()),
+        folders: Vec::new(),
     })
 }
 

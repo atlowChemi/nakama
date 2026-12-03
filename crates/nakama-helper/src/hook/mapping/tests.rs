@@ -102,6 +102,7 @@ fn body_fields(kind: &str) -> &'static [&'static str] {
             "prompt_id",
             "agent_id",
             "input_digest",
+            "folders",
         ],
         "tool.finished" => &[
             "tool_use_id",

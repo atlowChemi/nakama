@@ -242,10 +242,10 @@ pub struct SessionSummary {
     pub start_cwd: Option<String>,
     /// Where Home puts the session: its project folder (`project_dir`, else `start_cwd`) as the
     /// backend resolved it, under the repository's main worktree when it is in a git repository
-    /// (a subfolder, a linked worktree). When a Claude Desktop session's project folder is in no
-    /// repository, the first folder its current run worked in (`cwd`) that is in one takes its
-    /// place, for good. `null` until the folder has been looked at; the session is sent again once
-    /// it has.
+    /// (a subfolder, a linked worktree). When a session's project folder is in no repository, the
+    /// first folder its current run worked in that is in one (a `cwd`, or a folder its tool calls
+    /// name) takes its place, for good. `null` until the folder has been looked at; the session is
+    /// sent again once it has.
     pub project: Option<ProjectLocation>,
     /// The tool whose hooks report the session (Claude Code, a background job, another agent).
     pub tool: Option<ReportingTool>,
@@ -381,12 +381,12 @@ fn hidden(state: &SessionState, summary: &SessionSummary, ignore: &Matcher) -> b
 }
 
 /// Where Home puts sessions: their folders as [`Worktrees`] resolves them, and the repository
-/// each Claude Desktop session joined ([`placement`]). Shared by the commands and the change
-/// events, so both show a session on the same card.
+/// each session joined ([`placement`]). Shared by the commands and the change events, so both
+/// show a session on the same card.
 #[derive(Debug, Default)]
 pub struct Places {
     worktrees: Arc<Worktrees>,
-    /// Where each Desktop session was first placed on a repository's card.
+    /// Where each session was first placed on a repository's card.
     joined: Mutex<HashMap<SessionKey, Joined>>,
     /// Saves the placements in `joined` that took another folder's place
     /// ([`Self::remembering`]), so a restart puts every such session where it was, whatever the
@@ -516,7 +516,7 @@ fn loaded(session: &str, placement: &str) -> Loaded {
     }
 }
 
-/// Where a Desktop session was first placed on a repository's card.
+/// Where a session was first placed on a repository's card.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Joined {
     /// The newest event the session had seen then: a `session.started` newer than it is a resume.
@@ -783,23 +783,20 @@ impl Places {
     }
 
     /// Every folder a session's place can still depend on ([`placement`]): its project folder,
-    /// and for a Desktop session the folder it joined (while that placement holds), or else the
-    /// folders its current run worked in. The change events send the session again when any of
-    /// them resolves.
+    /// and the folder it joined (while that placement holds), or else the folders its current run
+    /// worked in. The change events send the session again when any of them resolves.
     pub fn folders(&self, state: &SessionState) -> Vec<PathBuf> {
         let facts = state.facts();
         let project = project_folder(facts);
         let mut folders: Vec<String> = project.into_iter().map(str::to_owned).collect();
-        if gives_way(state) {
-            let joined = self
-                .joined()
-                .get(state.key())
-                .filter(|joined| project.is_some_and(|project| joined.holds(state, project)))
-                .map(|joined| joined.folder.clone());
-            match joined {
-                Some(folder) => folders.push(folder),
-                None => folders.extend(facts.cwds.in_run().cloned()),
-            }
+        let joined = self
+            .joined()
+            .get(state.key())
+            .filter(|joined| project.is_some_and(|project| joined.holds(state, project)))
+            .map(|joined| joined.folder.clone());
+        match joined {
+            Some(folder) => folders.push(folder),
+            None => folders.extend(facts.cwds.in_run().cloned()),
         }
         let mut unique: Vec<PathBuf> = Vec::new();
         for folder in folders.iter().filter(|folder| !folder.trim().is_empty()) {
@@ -812,44 +809,33 @@ impl Places {
     }
 }
 
-/// Whether a session may leave a project folder in no repository for one it works in: a Claude
-/// Desktop session (a `host_session_id` of its own), not one nested in another's process.
-fn gives_way(state: &SessionState) -> bool {
-    state.host_session_id().is_some() && !state.facts().host_link.nested
-}
-
-/// Where Home puts a session, as far as `places` knows, and the folder that answer is for.
+/// Where Home puts a session, as far as `places` knows, and the folder that answer is for (spec
+/// question Q83). The same for every session, whatever started it: Claude Desktop, a terminal,
+/// or another session's shell.
 ///
-/// - A session that is not a Claude Desktop session (no `host_session_id`, or one inherited by a
-///   session nested in another's process) is placed by its project folder ([`project_folder`]),
-///   resolved: a terminal session in `~/notes` that clones something stays on the `notes` card.
-/// - A Desktop session is placed by its project folder when that is in a git repository. When it
-///   is in none (Desktop's per-session folder), the session joins the first folder of its current
-///   run (the `cwds` since the newest `session.started`, in the order the run first worked in
-///   them) that is in one. While an older folder of the run has not been looked at yet, the
-///   session waits on its project folder's card, so the choice never depends on which folder
-///   resolved first. A folder that cannot be read is passed over, and so is one not looked at
-///   within [`nakama_core::worktree::SLOW_AFTER`] of a resolver starting on it (a stuck mount).
-///   A folder still queued behind stuck mounts has not been looked at, so it is waited for, never
-///   passed over. The session is sent again whenever one of those folders resolves or is passed
-///   over.
-/// - Once a Desktop session is on a repository's card it stays there ([`Places`]), whatever
-///   arrives or resolves later, until a resume (a `session.started` newer than any event it had
-///   seen) changes its project folder. When the card came from another folder than the project
-///   folder, the placement is saved, so a restart keeps it too.
+/// - A session is placed by its project folder ([`project_folder`]) when that is in a git
+///   repository.
+/// - When it is in none (Desktop's per-session folder, `~/notes`, the home folder), the session
+///   joins the first folder of its current run that is in one: the folders since the newest
+///   `session.started` (each event's `cwd`, and the folders its tool calls name, `tool.started`'s
+///   `folders`), in the order the run first worked in them. While an older folder of the run has
+///   not been looked at yet, the session waits on its project folder's card, so the choice never
+///   depends on which folder resolved first. A folder that cannot be read is passed over, and so
+///   is one not looked at within [`nakama_core::worktree::SLOW_AFTER`] of a resolver starting on
+///   it (a stuck mount). A folder still queued behind stuck mounts has not been looked at, so it
+///   is waited for, never passed over. The session is sent again whenever one of those folders
+///   resolves or is passed over. A session that never works in a repository stays on its project
+///   folder's card.
+/// - Once a session is on a repository's card it stays there ([`Places`]), whatever arrives or
+///   resolves later, until a resume (a `session.started` newer than any event it had seen)
+///   changes its project folder. When the card came from another folder than the project folder,
+///   the placement is saved, so a restart keeps it too.
 ///
 /// Never waits on the disk.
 fn placement(state: &SessionState, places: &Places) -> Option<(String, ProjectLocation)> {
     let facts = state.facts();
     let folder = project_folder(facts)?;
     let project = places.worktrees.get(Path::new(folder))?;
-    if !gives_way(state) {
-        // A Desktop session found nested since it was placed: the placement is of no more use.
-        if state.host_session_id().is_some() && places.joined().remove(state.key()).is_some() {
-            places.save(state.key(), None);
-        }
-        return Some((folder.to_owned(), project.into()));
-    }
     let mut joined = places.joined();
     if let Some(kept) = joined.get(state.key()) {
         if kept.holds(state, folder) {

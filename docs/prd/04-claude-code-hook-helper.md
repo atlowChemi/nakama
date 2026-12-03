@@ -94,7 +94,12 @@ good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:
   none. Home titles it by Claude Desktop's title (FR-5b) when it runs in Desktop, else by its
   latest prompt preview. The one-line tool summary is built per tool (for example
   the first line of a Bash command, the file path for Edit and Read); it is one line but not cut to
-  a length, since only the two previews are (spec question Q30).
+  a length, since only the two previews are (spec question Q30). `tool.started` also names the
+  absolute folders the call works in (spec question Q83): the folder of a file Read, Edit,
+  MultiEdit, Write or NotebookEdit touch, the `path` Glob and Grep search, and each absolute
+  `cd <folder>` that starts a Bash command or follows `&&`, `;` or a newline. They are read as
+  written and never expanded (no `~`, `$VAR` or globs), at most 8 per call, and nothing else of
+  the input is sent.
 - **FR-8 Desktop questions.** When `PreToolUse` reports Desktop's internal `mcp__ccd_turn__wrap_up`
   with an `ask` and options, the helper sends the question and options so the following `Stop` maps
   to Needs you (question).
