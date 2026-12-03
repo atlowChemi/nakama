@@ -63,9 +63,16 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Blocked by:** CNV-1, CNV-2, CNV-D1
 - **Build:** Prompts, sanitized assistant markdown, collapsed tool calls that expand to output, live
   tail that follows the bottom unless scrolled up, virtualization, and the missing-transcript state.
-- **Touches:** `apps/desktop/src/screens/agents/conversation*`
-- **Tests:** Rendering order on fixtures; HTML and script in a message render as text; expand and
-  collapse by keyboard; scroll-follow behaviour.
+  Markdown and code follow [ADR 0003](../adr/0003-markdown-rendering.md) (accepted): markdown-it
+  tokens rendered into our own components in `packages/ui`, with no `v-html`, the link allowlist,
+  the navigation guard and images not loaded; Shiki core with the JavaScript regex engine and the
+  CSS-variables theme mapped to the design tokens, loaded on first use, highlighting each code block
+  once it is complete, cached by language and code. Add exactly the packages and versions the ADR
+  lists as approved.
+- **Touches:** `apps/desktop/src/screens/agents/conversation*`, `packages/ui/src/markdown/**`
+- **Tests:** Rendering order on fixtures; HTML and script in a message render as text; the ADR's
+  hostile link and image fixtures; expand and collapse by keyboard; scroll-follow behaviour; code
+  blocks highlight only when complete, and once.
 - **Done when:** PRD 08 AC-3 and AC-4 pass.
 
 ### CNV-4 · Header and details rail

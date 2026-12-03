@@ -32,10 +32,10 @@ What this makes easier or harder, and what follows from it.
 
 ## Expected decisions
 
-| Issue  | Decision                                                         |
-| ------ | ---------------------------------------------------------------- |
-| FND-D1 | UI framework: [0001](0001-ui-framework.md), Vue 3 (accepted)     |
-| —      | UI package: [0002](0002-ui-package.md), `@nakama/ui` from source |
-| CNV-D1 | Markdown rendering: [0003](0003-markdown-rendering.md), proposed |
-| SYN-D1 | GitHub access and git reading                                    |
-| DOC-D1 | Docs site generator                                              |
+| Issue  | Decision                                                                                 |
+| ------ | ---------------------------------------------------------------------------------------- |
+| FND-D1 | UI framework: [0001](0001-ui-framework.md), Vue 3 (accepted)                             |
+| —      | UI package: [0002](0002-ui-package.md), `@nakama/ui` from source                         |
+| CNV-D1 | Markdown rendering: [0003](0003-markdown-rendering.md), markdown-it and Shiki (accepted) |
+| SYN-D1 | GitHub access and git reading                                                            |
+| DOC-D1 | Docs site generator                                                                      |

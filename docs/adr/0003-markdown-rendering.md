@@ -1,6 +1,6 @@
 # 3. Markdown rendering
 
-- **Status:** proposed
+- **Status:** accepted (2026-12-03, approved by the maintainer)
 - **Issue:** CNV-D1 ([#51](https://github.com/atlowChemi/nakama/issues/51))
 
 ## Context
@@ -28,7 +28,8 @@ Constraints:
 - **No new dependency without the maintainer's approval** (AGENTS.md). This ADR proposes; nothing is
   installed.
 
-PRD 08 does not ask for syntax highlighting. It is covered below as a separate, optional choice.
+PRD 08 does not ask for syntax highlighting; the maintainer chose to add it, and it is decided
+below too.
 
 ## How the options were measured
 
@@ -51,6 +52,9 @@ deleted afterwards. Nothing was added to the repo.
   inside lists), rendered by two parsers and compared the same way.
 - **Second round (TanStack, 2026-12-03):** the same method, re-running markdown-it and marked beside
   it. Their parse times matched the first round within noise.
+- **Shiki as accepted:** `@shikijs/core`, `@shikijs/engine-javascript` and `@shikijs/langs` with the
+  CSS-variables theme and the 12 languages, bundled with code splitting, and a few other languages
+  behind dynamic imports.
 - **Rust:** a release build (`strip = true`) of a small binary per crate, against the same binary
   without the crate; parse time is the same documents, natively.
 
@@ -173,62 +177,6 @@ Our own parser for a subset: paragraphs, emphasis, inline code, fences, lists, l
   (652 examples) would be the test plan.
 - **Effort:** likely 1,000 or more lines with tests, against one dependency.
 
-### 6. TanStack Markdown, rendering its tree into our own Vue components
-
-`@tanstack/markdown` parses into a plain, serializable document tree (`parseMarkdown` from
-`@tanstack/markdown/parser`); its HTML, React and Octane renderers are separate entry points we
-would not import. Measured version 1.2.0, with its opt-in `autolinks` and `streaming` extensions.
-
-- **Security:** safe by default at the parser, with a hook for our own policy.
-  - Raw HTML is text unless `allowHtml` is set: `<script>` and `<img onerror>` come back as text
-    nodes (checked).
-  - Its default URL filter drops any scheme except `http`, `https`, `mailto` and `tel`
-    (`javascript:` in any case, `file:`, `data:`); the link becomes its text, and a `data:` image
-    keeps an empty `src` (all checked).
-  - It does not decode entities in URLs, so `jav&#x61;script:alert(1)` survives as a literal `href`
-    (harmless as a literal, but it shows the filter is a pattern on the raw text). Relative and
-    protocol-relative URLs pass too.
-  - `urlTransform(url, kind, defaultUrl)` sees every link and image URL before the tree is built and
-    can return `null`, so our allowlist can run inside the parser instead of after it.
-- **Speed (WebKit):** the fastest parser measured: 0.07 ms for 2 KB, 0.17 ms for 10 KB, 0.95–1.0 ms
-  for 50 KB; 12–13 ms for the streaming test. With both extensions: 0.29 ms and 1.2–1.3 ms, 15–16 ms
-  streaming. That is 2 to 3 times faster than markdown-it, which is already far inside a frame.
-- **Size:** parser alone 12.7 KB minified, **5.2 KB gzipped**; with both extensions 14.2 KB,
-  **5.8 KB gzipped**. The smallest option by far.
-- **Dependencies:** 1 package, no runtime dependencies (`react` and `octane` are optional peers,
-  not installed).
-- **CommonMark:** **408 of 652 examples (63%)**, and 406 with the autolinks extension. The package
-  says so itself: it "is intentionally not a complete CommonMark, GFM, MDX, or general
-  content-processing implementation", aimed at controlled blog and docs content. The misses are
-  broad: emphasis (52), list items and lists (26), links (22), setext headings (17), autolinks (15),
-  HTML blocks and raw HTML (26, moot with HTML off), link reference definitions (14), block quotes
-  (10), indented code (9) and others.
-- **Agent-style output:** 17 of the 20 snippets matched markdown-it. It has no setext headings
-  (`Title` over `===`), no two-space hard line breaks, and no e-mail autolinks; it also merged two
-  quotes separated by a blank line into one. On the generated 10 KB fixture, that quote merge was
-  the only structural difference.
-- **GFM:** tables, task lists (`checked` on the list item) and strikethrough built in. Autolinks are
-  not in the core: even CommonMark's `<https://…>` stays text. The `autolinks` extension links
-  `http(s)://` URLs, bare or in angle brackets, with trailing punctuation trimmed; it does not link
-  e-mail addresses or `www.` hosts.
-- **Streaming:** the `streaming` extension does not parse incrementally. It drops trailing blocks
-  that are still empty (`## ` with no text yet, a `- ` list item with nothing after it) so they do
-  not flash while text arrives; everything else is a full re-parse, as with the other parsers. The
-  separate streaming HTML renderer only appends to a message that is a single open code fence, and
-  returns HTML, so it does not apply. markdown-it shows the problem the extension solves: on
-  `- one\n- two\n  - ` it briefly renders "two" as a heading. The renderer rules below handle that
-  for any parser.
-- **Maintenance and maturity:** MIT, from TanStack. The repository was created in 2026-07; 0.0.1 was
-  published 2026-06-21, 1.0.0 on 2026-10-01, and 1.2.1 on 2026-11-19 (22 releases, 6
-  contributors). It is two months past 1.0. 1.2.1 was not yet two weeks old when measured, so 1.2.0
-  (2026-11-02) is the version above.
-- **Vue fit:** the best of the options. The tree is already the shape our renderer needs (`heading`,
-  `paragraph`, `code` with `lang`, `list` with `items`, `table` with `align`, `header` and `rows`,
-  `link`, `image`, `strike`, `listItem.checked`), with no React or Octane code involved; the adapter
-  would be almost a pass-through. Nodes carry no source positions, so keys come from block order,
-  which is enough for appending text.
-- **Testability:** as option 1.
-
 ### Also considered
 
 - **micromark with `mdast-util-from-markdown` and GFM:** a well-specified mdast tree, but
@@ -238,52 +186,45 @@ would not import. Measured version 1.2.0, with its opt-in `autolinks` and `strea
   the path.
 - **markdown-exit 2.1.3:** a TypeScript rewrite of markdown-it, 37.5 KB gzipped with 6 packages.
   Too young to choose over the original.
+- **TanStack Markdown 1.2.0:** the smallest and fastest (5.8 KB gzipped with its autolinks and
+  streaming extensions, 1 package, 0.3 ms for 10 KB) with a tree that maps directly onto Vue
+  components, but deliberately not full CommonMark or GFM: 408 of 652 examples, and on agent output
+  no setext headings, two-space line breaks or e-mail links, with adjacent quotes merged; two months
+  past 1.0.
 
-## Syntax highlighting (optional, separate approval)
-
-PRD 08 does not require it. Code blocks render in the monospace font with the fence's language as a
-label either way. If highlighting is wanted:
+## Syntax highlighting
 
 | Option                                    | Gzipped, 12 languages | Packages  | 26 KB of Rust | Output                            |
 | ----------------------------------------- | --------------------- | --------- | ------------- | --------------------------------- |
 | None                                      | 0                     | 0         | —             | Plain monospace                   |
+| Shiki 4.6.0 core, JavaScript regex engine | 134.3 KB              | 42        | 19.5 ms       | Tokens with colours               |
 | TanStack Highlight 1.2.12                 | 8.0 KB                | 1         | 0.7 ms        | Flat tokens with 20 class names   |
 | `lowlight` 3.3.0 (highlight.js 11.11)     | 23.6 KB               | 6         | 2.7 ms        | A hast tree with `hljs-*` classes |
 | `highlight.js` 11.12.0 core               | 22.9 KB               | 1         | 3.6 ms        | An HTML string                    |
-| Shiki 4.6.0 core, JavaScript regex engine | 136.9 KB              | 43        | 19.5 ms       | Tokens with colours               |
 | `syntect` 5.3.0 in Rust (`default-fancy`) | —                     | 38 crates | —             | Styled spans; +2.2 MB binary      |
 
 The 12 languages are bash, TypeScript, JavaScript, JSON, Rust, Python, Go, diff, YAML, XML/HTML,
-CSS and SQL. `lowlight`'s `common` set (37 languages) is 52.5 KB gzipped; all 79 of TanStack
-Highlight's languages are 27.6 KB gzipped. Times are WebKit, highlighting 26 KB of Rust.
+CSS and SQL. Shiki's size is with the CSS-variables theme and no other theme (two GitHub themes
+instead made it 136.9 KB). Times are WebKit, highlighting 26 KB of Rust.
 
-- **TanStack Highlight** fits best if highlighting is wanted.
-  - `createHighlighter({ languages })` from `@tanstack/highlight/core`, with only the languages
-    imported, and `tokenize(code, { lang })` returns a flat list of `{ className?, value }`
-    tokens: no HTML string, and one `<span>` per classed token in Vue.
-  - Every language maps to the same 20 classes (`keyword`, `string`, `comment`, `type`, `function`,
-    `number`, `variable`, `inserted`, `deleted`, …), so one small set of CSS variables in our design
-    tokens themes every language in light and dark mode, with no inline styles under the CSP. Its
-    own themes are optional imports we would not use.
-  - 79 languages, with aliases (`bash`, `sh`, `zsh` for `shell`; `xml` for `html`). Grammars are
-    hand-written regular-expression tokenizers: a spot check handled a TypeScript regex literal with
-    a quote, a template literal with nested `${…}`, generics and a shell command line correctly, but
-    they are simpler than TextMate grammars.
-  - MIT, no dependencies. Young: 1.0.0 on 2026-09-30, 27 releases (the 1.2.x patches came in bursts,
-    eleven of them in three days), 8 contributors.
-- **lowlight** is the established alternative: its tree also renders into Vue nodes, and its
-  `hljs-*` classes can be themed with our tokens too. It is 3 times the size and 4 times slower,
-  with 6 packages, and its release is from 2024-12.
-- **highlight.js alone** returns HTML, which brings back `v-html`.
-- **Shiki** highlights as well as VS Code (TextMate grammars), but costs 17 times TanStack
-  Highlight's size, 28 times its time and 43 packages. Its colours are inline styles, so they would
-  have to be bound through Vue's `:style` (allowed by the CSP) or mapped to tokens with its
-  CSS-variables theme.
+- **Shiki** highlights as well as VS Code, from the same TextMate grammars, including embedded code
+  such as template literals and `<script>` and `<style>` inside HTML. Its cost is 17 times TanStack
+  Highlight's size and 28 times its time. Highlighting only completed code blocks, once each, and
+  loading Shiki on first use keep that cost off streaming and off startup.
+- **Considered:**
+  - **TanStack Highlight 1.2.12:** the smallest and fastest (8.0 KB, 1 package, 0.7 ms, 79
+    languages, 20 shared classes), but its grammars are hand-written regular expressions, simpler
+    than TextMate grammars, and it is two months past 1.0.
+  - **lowlight 3.3.0:** established and themeable by class, but its highlight.js grammars are also
+    regex-based, and it is 3 times TanStack Highlight's size for less accuracy than Shiki.
+  - **highlight.js alone** returns HTML, which brings back `v-html`; **syntect** would move
+    highlighting into Rust and add 2.2 MB to the binary.
 
 ## Decision
 
-**Proposed: option 1, markdown-it rendered from its tokens into our own Vue components, with no
-highlighting for now.** Awaiting the maintainer's approval.
+**Accepted: markdown-it, rendered from its tokens into our own Vue components, and Shiki core with
+the JavaScript regular-expression engine and the CSS-variables theme for code blocks.** The
+maintainer approved both on 2026-12-03, with the packages listed below.
 
 The main reasons:
 
@@ -297,19 +238,8 @@ The main reasons:
 - Among the parsers measured it is the most correct (640 of 652 CommonMark examples), against
   marked's 609 and TanStack Markdown's 408. Agent output is not controlled content, so the parser
   must cope with whatever markdown the agent writes.
-
-**Why not TanStack Markdown (option 6) now.** It is the smallest, fastest and cleanest fit: one
-package, 5.8 KB gzipped, a tree our components can render almost directly, and safe defaults with a
-URL hook. But it is deliberately not complete CommonMark or GFM, and the gaps show on agent output:
-no setext headings, no two-space line breaks, no e-mail links, no `<https://…>` links without the
-extension, merged quotes, and broad emphasis and list differences in the spec. It is also two
-months past 1.0. It is the option to revisit: if those gaps close, swapping it in changes only the
-adapter.
-
-If the maintainer weighs dependency count and size over correctness and parse-level safety,
-**option 2 (marked) is the runner-up**: one package with no dependencies and 15.4 KB gzipped, with
-the same renderer and 609 of 652 examples. Moving between any of the three later touches only the
-token adapter.
+- Shiki gives the best highlighting quality. Its size and time are acceptable in a local app that
+  reads its bundle from disk and highlights each completed block once.
 
 ### Rules for the renderer (CNV-3)
 
@@ -317,8 +247,8 @@ token adapter.
   `open-link` with the URL. The app handles the event; the package never imports Tauri.
 - **Parser options:** `new MarkdownIt({ html: false, linkify: true, typographer: false })`, created
   once. markdown-it is imported only by one adapter file that returns our own node types.
-- **No raw markup:** no `v-html`, `innerHTML` or `insertAdjacentHTML` in the markdown code; a unit
-  test checks the files. Unknown token types render their text content.
+- **No raw markup:** no `v-html`, `innerHTML` or `insertAdjacentHTML` in the markdown or
+  highlighting code; a unit test checks the files. Unknown token types render their text content.
 - **Links:** an `href` is rendered only if `new URL(href)` parses on its own (absolute) with
   protocol `http:`, `https:` or `mailto:`. Anything else, including relative and
   protocol-relative URLs, renders as plain text. A click calls `preventDefault()` and emits
@@ -344,38 +274,85 @@ token adapter.
   list number, or a run of `=` or `-`) is left out until more text arrives, so empty headings and
   list items, and a `-` briefly turning the line above into a heading, never flash.
 
-### Dependencies this would add (each needs the maintainer's approval)
+### Rules for highlighting (CNV-3)
 
-Added to `packages/ui` (`@nakama/ui`) `dependencies`:
+- **Setup:** `createHighlighterCoreSync` from `@shikijs/core` with `createJavaScriptRegexEngine()`
+  from `@shikijs/engine-javascript` (no WebAssembly), the theme from
+  `createCssVariablesTheme({ name: 'nakama' })` (in `@shikijs/core`; `@shikijs/themes` is not
+  added), and the 12 languages above imported one by one from `@shikijs/langs/<name>`. Never the
+  `shiki` package or its bundled entry points, which pull in every language and theme.
+- **Loaded on first use:** the highlighter module is imported dynamically the first time a completed
+  code block renders; until it arrives the block shows plain monospace text. Startup never pays for
+  Shiki.
+- **Other languages:** a fixed map from language name to `() => import('@shikijs/langs/<name>')`,
+  registered with `loadLanguageSync` when it resolves. Vite splits each into its own chunk; measured
+  chunks were 0.6 to 14.6 KB gzipped (Dockerfile, TOML, Kotlin, Java, Swift). An unknown or
+  unlisted language stays plain text, with its name as the block's label.
+- **Only completed blocks:** a fence is highlighted once it is closed or its message is complete.
+  While a block streams it shows plain monospace text, so Shiki never runs per frame.
+- **Cache:** results are cached by language and code text in a bounded map (least recently used
+  first out), so scrolling back, re-mounting under virtualization and the same snippet in two
+  messages never highlight twice.
+- **Rendering:** `codeToTokens(code, { lang, theme: 'nakama' })` returns lines of tokens whose
+  `color` is a CSS variable (`var(--shiki-token-keyword)`). `MdCodeBlock` renders one `<span>` per
+  token with that colour bound through `:style` (CSSOM, allowed by `style-src 'self'`); no HTML from
+  Shiki is used.
+- **Theme:** the design tokens define Shiki's variables for light and dark mode:
+  `--shiki-foreground`, `--shiki-background`, and `--shiki-token-` followed by `keyword`,
+  `string`, `string-expression`, `comment`, `constant`, `function`, `parameter`, `punctuation`,
+  `link`, `inserted`, `deleted` and `changed`; plus the 16 `--shiki-ansi-*` colours if ANSI output
+  is ever highlighted. Switching the theme only changes CSS variables; nothing is highlighted again.
 
-| Package       | Version | Licence      | Why                                        |
-| ------------- | ------- | ------------ | ------------------------------------------ |
-| `markdown-it` | 15.0.3  | MIT          | The parser                                 |
-| `entities`    | 8.1.0   | BSD-2-Clause | Transitive: HTML entity decoding           |
-| `linkify-it`  | 6.1.0   | MIT          | Transitive: bare URLs and e-mail addresses |
-| `mdurl`       | 2.1.0   | MIT          | Transitive: URL encoding and decoding      |
-| `punycode.js` | 2.3.1   | MIT          | Transitive: internationalised domain names |
-| `uc.micro`    | 3.0.0   | MIT          | Transitive: Unicode character classes      |
-| `argparse`    | 3.0.4   | PSF-2.0      | Transitive: markdown-it's CLI; not bundled |
+### Dependencies approved (2026-12-03)
 
-No Cargo crate is added. All versions were more than two weeks old on 2026-12-03.
+CNV-3 adds exactly these, in `packages/ui` (`@nakama/ui`) `dependencies`; the lockfile must then
+contain exactly the transitive packages below. All were published more than two weeks before
+2026-12-03, as `minimumReleaseAge` requires.
 
-If highlighting is approved later, as its own change: `@tanstack/highlight` 1.2.12 (MIT, no
-dependencies), importing only the languages we choose. The fallback is `lowlight` 3.3.0 (MIT) with
-`highlight.js` 11.11.2 (BSD-3-Clause), `devlop` 1.1.0, `dequal` 2.0.3, `@types/hast` 3.0.5 and
-`@types/unist` 3.0.3 (all MIT).
+**Direct:**
+
+| Package                      | Version | Licence | Why                               |
+| ---------------------------- | ------- | ------- | --------------------------------- |
+| `markdown-it`                | 15.0.3  | MIT     | The parser                        |
+| `@shikijs/core`              | 4.6.0   | MIT     | The highlighter and CSS variables |
+| `@shikijs/engine-javascript` | 4.6.0   | MIT     | Regular expressions without WASM  |
+| `@shikijs/langs`             | 4.6.0   | MIT     | The grammars, imported one by one |
+
+**Transitive, markdown-it (6):** `entities` 8.1.0 (BSD-2-Clause), `linkify-it` 6.1.0, `mdurl`
+2.1.0, `punycode.js` 2.3.1, `uc.micro` 3.0.0 (MIT), and `argparse` 3.0.4 (PSF-2.0; only
+markdown-it's command-line tool, not bundled).
+
+**Transitive, Shiki (39, all MIT unless noted):** `@shikijs/primitive` 4.6.0, `@shikijs/types`
+4.6.0, `@shikijs/vscode-textmate` 10.1.0, `@types/hast` 3.0.5, `@types/mdast` 4.0.4,
+`@types/unist` 3.0.3, `@ungap/structured-clone` 1.4.0 (ISC), `ccount` 2.0.1,
+`character-entities-html4` 2.1.0, `character-entities-legacy` 3.0.0, `comma-separated-tokens` 2.0.3,
+`dequal` 2.0.3 (already in the lockfile), `devlop` 1.1.0, `hast-util-to-html` 9.0.7,
+`hast-util-whitespace` 3.0.0, `html-void-elements` 3.0.0, `mdast-util-to-hast` 13.2.2,
+`micromark-util-character` 2.1.1, `micromark-util-encode` 2.0.1, `micromark-util-sanitize-uri`
+2.0.1, `micromark-util-symbol` 2.0.1, `micromark-util-types` 2.0.3, `oniguruma-parser` 0.12.2,
+`oniguruma-to-es` 4.3.6, `property-information` 7.2.0, `regex` 6.1.0, `regex-recursion` 6.0.2,
+`regex-utilities` 2.3.0, `space-separated-tokens` 2.0.2, `stringify-entities` 4.0.4, `trim-lines`
+3.0.1, `unist-util-is` 6.0.1, `unist-util-position` 5.0.0, `unist-util-stringify-position` 4.0.0,
+`unist-util-visit` 5.2.0, `unist-util-visit-parents` 6.1.0, `vfile` 6.0.3, `vfile-message` 4.0.4
+and `zwitch` 2.0.4.
+
+That is 49 packages in all (markdown-it's 7 and Shiki's 42; the maintainer's approval of 43 for
+Shiki included `@shikijs/themes`, which the CSS-variables theme makes unnecessary). No Cargo crate
+is added. Later upgrades follow AGENTS.md.
 
 ## Consequences
 
 - **One renderer for all markdown.** Conversations, agent panels (PRD 12) and later event sources
   use the same component and the same safety rules.
-- **About 41 KB gzipped (100 KB minified) more JavaScript.** The bundle is read from disk, not the
-  network, so this mostly costs parse time at startup.
-- **We own the token-to-component mapping,** including task lists and link handling. It is more code
-  than `v-html`, but it is where the safety rules live, and it lets code blocks, tables and links be
-  real components with stories.
+- **About 41 KB gzipped (100 KB minified) more JavaScript at startup** for markdown-it, and
+  134 KB gzipped (825 KB minified) for Shiki and its 12 languages, loaded on the first completed
+  code block. The bundle is read from disk, not the network, so this costs parse time, not download.
+- **We own the token-to-component mapping,** including task lists, link handling and code tokens.
+  It is more code than `v-html`, but it is where the safety rules live, and it lets code blocks,
+  tables and links be real components with stories.
 - **Parser-specific code stays in one adapter file,** so moving to marked or TanStack Markdown, or
   to nodes built in Rust, later changes that file and its tests, not the components.
-- **Highlighting stays open.** Adding TanStack Highlight later changes only `MdCodeBlock` and adds
-  its 20 token colours to the design tokens.
-- **The CSP does not change,** and no inline styles or `unsafe-inline` are needed.
+- **Code blocks highlight only when complete,** so a streaming block is plain text until its fence
+  closes, and then switches to colour once.
+- **The CSP does not change,** and no inline style attributes or `unsafe-inline` are needed: token
+  colours are set through CSSOM and resolve to our CSS variables.
