@@ -46,8 +46,14 @@ use tokio::net::UnixStream;
 /// session reads its inbox at once, so only a stuck session gets near it.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Why a message could not be posted. Each one means the message was not sent; the composer
-/// shows "Messaging unavailable" (PRD 09 FR-13).
+/// The longest message the composer sends, in characters (Unicode scalar values), checked by
+/// [`validate`]. The webview counts UTF-16 units against the same number, so anything it lets
+/// through is under this cap too.
+pub const MAX_CHARS: usize = 20_000;
+
+/// Why a message could not be posted. Each one means the message was not sent, except
+/// [`MessageError::TimedOut`] and [`MessageError::Write`]: the session may have taken it
+/// ([`MessageError::may_have_arrived`]).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MessageError {
@@ -57,6 +63,8 @@ pub enum MessageError {
     NoSocket,
     /// The message is empty or only whitespace.
     Empty,
+    /// The message is longer than [`MAX_CHARS`] ([`validate`]).
+    TooLong,
     /// The socket is not the session's own: its file name is not `<agent PID>.sock`, or the
     /// process listening on it is not the agent's, or runs as another user.
     WrongSession(PathBuf),
@@ -70,8 +78,11 @@ pub enum MessageError {
     NotAccepting(PathBuf),
     /// The message took longer than [`TIMEOUT`].
     TimedOut(PathBuf),
-    /// Any other failure to connect or write.
+    /// Any other failure before the line was written: reading the socket file, connecting, or
+    /// reading the listener's credentials. Nothing was sent.
     Io(PathBuf, io::Error),
+    /// Writing the line failed after connecting: the session may have taken some or all of it.
+    Write(PathBuf, io::Error),
 }
 
 impl fmt::Display for MessageError {
@@ -79,6 +90,7 @@ impl fmt::Display for MessageError {
         match self {
             Self::NoSocket => f.write_str("the session has no inbox socket"),
             Self::Empty => f.write_str("the message is empty"),
+            Self::TooLong => write!(f, "the message is longer than {MAX_CHARS} characters"),
             Self::WrongSession(path) => write!(
                 f,
                 "{} is not the session's own inbox socket",
@@ -111,6 +123,11 @@ impl fmt::Display for MessageError {
                 "could not post to the session's inbox socket {}: {err}",
                 path.display()
             ),
+            Self::Write(path, err) => write!(
+                f,
+                "writing to the session's inbox socket {} failed: {err}",
+                path.display()
+            ),
         }
     }
 }
@@ -118,7 +135,7 @@ impl fmt::Display for MessageError {
 impl std::error::Error for MessageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(_, err) => Some(err),
+            Self::Io(_, err) | Self::Write(_, err) => Some(err),
             _ => None,
         }
     }
@@ -134,6 +151,8 @@ pub enum MessageErrorKind {
     NoSocket,
     /// [`MessageError::Empty`].
     Empty,
+    /// [`MessageError::TooLong`].
+    TooLong,
     /// [`MessageError::WrongSession`].
     WrongSession,
     /// [`MessageError::SocketMissing`].
@@ -146,6 +165,8 @@ pub enum MessageErrorKind {
     TimedOut,
     /// [`MessageError::Io`].
     Io,
+    /// [`MessageError::Write`].
+    Write,
 }
 
 impl MessageError {
@@ -155,14 +176,39 @@ impl MessageError {
         match self {
             Self::NoSocket => MessageErrorKind::NoSocket,
             Self::Empty => MessageErrorKind::Empty,
+            Self::TooLong => MessageErrorKind::TooLong,
             Self::WrongSession(_) => MessageErrorKind::WrongSession,
             Self::SocketMissing(_) => MessageErrorKind::SocketMissing,
             Self::NotASocket(_) => MessageErrorKind::NotASocket,
             Self::NotAccepting(_) => MessageErrorKind::NotAccepting,
             Self::TimedOut(_) => MessageErrorKind::TimedOut,
             Self::Io(..) => MessageErrorKind::Io,
+            Self::Write(..) => MessageErrorKind::Write,
         }
     }
+
+    /// Whether the session may have taken the message despite this error: the post timed out, or
+    /// failed while writing the line. Every other error means nothing was sent.
+    #[must_use]
+    pub const fn may_have_arrived(&self) -> bool {
+        matches!(self, Self::TimedOut(_) | Self::Write(..))
+    }
+}
+
+/// Checks `text` before anything is recorded or posted.
+///
+/// # Errors
+///
+/// [`MessageError::Empty`] for a blank message, [`MessageError::TooLong`] for one longer than
+/// [`MAX_CHARS`].
+pub fn validate(text: &str) -> Result<(), MessageError> {
+    if text.trim().is_empty() {
+        return Err(MessageError::Empty);
+    }
+    if text.chars().nth(MAX_CHARS).is_some() {
+        return Err(MessageError::TooLong);
+    }
+    Ok(())
 }
 
 /// The line posted for `text`: `{"type":"user","message":{"role":"user","content":text}}` and a
@@ -222,7 +268,8 @@ pub fn check(inbox_socket: Option<&str>, agent_pid: Option<u32>) -> Result<(), M
 ///
 /// [`MessageError::Empty`] for a blank message, and [`MessageError::WrongSession`] when the socket
 /// is not the agent's (nothing is sent either way); then the socket's errors: it is missing, not a
-/// socket this user owns, not accepting, too slow, or another I/O error.
+/// socket this user owns, not accepting, too slow, another I/O error before the write, or a failed
+/// write. It takes a message of any length: the composer's cap is [`validate`]'s.
 pub async fn post_to(socket: &Path, agent_pid: u32, text: &str) -> Result<(), MessageError> {
     post_within(socket, agent_pid, text, TIMEOUT, || {}).await
 }
@@ -254,6 +301,8 @@ async fn post_within(
 
 /// Connects to `socket`, checks that `agent_pid` running as `uid` listens on it, and writes the
 /// line. Dropping the stream closes it: the session reads the line, then the end of the stream.
+/// Errors before the write are [`MessageError::Io`]; only the write's own is
+/// [`MessageError::Write`].
 async fn send(socket: &Path, agent_pid: u32, uid: u32, text: &str) -> Result<(), MessageError> {
     let io_error = |err| MessageError::Io(socket.to_owned(), err);
     let mut stream = UnixStream::connect(socket)
@@ -270,7 +319,7 @@ async fn send(socket: &Path, agent_pid: u32, uid: u32, text: &str) -> Result<(),
     stream
         .write_all(message_line(text).as_bytes())
         .await
-        .map_err(io_error)
+        .map_err(|err| MessageError::Write(socket.to_owned(), err))
 }
 
 /// The PID an inbox socket is named after: `<dir>/<pid>.sock`, in canonical decimal (no sign, no

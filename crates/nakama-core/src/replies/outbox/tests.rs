@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 
 use super::{CAPACITY, MATCH_SKEW, Outbox};
-use crate::replies::message::MessageError;
+use crate::replies::message::{MAX_CHARS, MessageError};
 use crate::transcript::{
     InboxMessage, ItemBody, Parser, PromptAuthor, SentMessages, TranscriptKind,
 };
@@ -195,16 +195,35 @@ fn a_send_that_cannot_have_arrived_is_forgotten() {
     assert!(matches!(error, MessageError::NoSocket), "{error}");
     let error = block_on(outbox.send(SESSION, Some(&path), pid, "  ")).unwrap_err();
     assert!(matches!(error, MessageError::Empty), "{error}");
+    let long = "x".repeat(MAX_CHARS + 1);
+    let error = block_on(outbox.send(SESSION, Some(&path), pid, &long)).unwrap_err();
+    assert!(matches!(error, MessageError::TooLong), "{error}");
     assert!(outbox.sent().is_empty());
     drop(dir);
+}
+
+/// RPL-4 review: a connection refused for lack of permission (EACCES) wrote nothing, so its
+/// record goes and cannot mark a later prompt with the same text as Nakama's.
+#[test]
+fn a_send_that_failed_before_writing_is_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let outbox = Outbox::new();
+    let (_dir, path, _listener) = inbox();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+        .expect("take the socket's permissions away");
+    let error =
+        block_on(outbox.send(SESSION, Some(&path), Some(std::process::id()), "Hello")).unwrap_err();
+    assert!(matches!(error, MessageError::Io(..)), "{error}");
+    assert!(outbox.sent().is_empty());
 }
 
 #[test]
 fn a_send_that_timed_out_keeps_its_record() {
     let outbox = Outbox::new();
-    // Connections queue, but nobody reads: a large message never finishes writing.
+    // Connections queue, but nobody reads: the longest message, larger than the socket's
+    // buffers, never finishes writing.
     let (_dir, path, _listener) = inbox();
-    let text = "x".repeat(4 << 20);
+    let text = "x".repeat(MAX_CHARS);
     let error =
         block_on(outbox.send(SESSION, Some(&path), Some(std::process::id()), &text)).unwrap_err();
     assert!(matches!(error, MessageError::TimedOut(_)), "{error}");

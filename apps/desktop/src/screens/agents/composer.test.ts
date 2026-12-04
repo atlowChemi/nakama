@@ -61,6 +61,7 @@ describe('composer (RPL-4)', () => {
       { kind: 'not_a_socket' },
       { kind: 'not_accepting' },
       { kind: 'timed_out' },
+      { kind: 'too_long' },
     ];
     const reasons = new Set(errors.map((error) => unavailableReason(error)));
     expect(reasons.size).toBe(errors.length);
@@ -73,16 +74,26 @@ describe('composer (RPL-4)', () => {
   it('keeps the composer for a message that failed on its own', () => {
     expect(makesUnavailable({ kind: 'socket_missing' })).toBe(true);
     expect(makesUnavailable({ kind: 'not_live' })).toBe(true);
-    expect(makesUnavailable({ kind: 'failed', message: 'x' })).toBe(false);
+    // Failed before writing (a connection refused for permission, say): the inbox is unusable.
+    expect(makesUnavailable({ kind: 'failed', message: 'x' })).toBe(true);
+    expect(makesUnavailable({ kind: 'write_failed', message: 'x' })).toBe(false);
     expect(makesUnavailable({ kind: 'timed_out' })).toBe(false);
     expect(makesUnavailable({ kind: 'empty' })).toBe(false);
-    expect(mayHaveArrived({ kind: 'failed', message: 'x' })).toBe(true);
+    expect(makesUnavailable({ kind: 'too_long' })).toBe(false);
+  });
+
+  it('follows as sent only what may have arrived (review C)', () => {
+    expect(mayHaveArrived({ kind: 'write_failed', message: 'x' })).toBe(true);
     expect(mayHaveArrived({ kind: 'timed_out' })).toBe(true);
+    expect(mayHaveArrived({ kind: 'failed', message: 'x' })).toBe(false);
     expect(mayHaveArrived({ kind: 'socket_missing' })).toBe(false);
+    expect(mayHaveArrived({ kind: 'too_long' })).toBe(false);
   });
 
   it('knows a messaging error from anything else', () => {
     expect(isMessagingError({ kind: 'no_socket' })).toBe(true);
+    expect(isMessagingError({ kind: 'write_failed', message: 'x' })).toBe(true);
+    expect(isMessagingError({ kind: 'too_long' })).toBe(true);
     expect(isMessagingError({ kind: 'not_pending' })).toBe(false);
     expect(isMessagingError('no_socket')).toBe(false);
     expect(isMessagingError(null)).toBe(false);

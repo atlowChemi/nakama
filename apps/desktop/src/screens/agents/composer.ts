@@ -73,6 +73,10 @@ export function unavailableReason(error: MessagingError): string {
       return 'The session did not take the message in time.';
     case 'empty':
       return 'Write a message first.';
+    case 'too_long':
+      return COMPOSER_TEXT.tooLong;
+    case 'write_failed':
+      return COMPOSER_TEXT.uncertain;
     case 'failed':
       return 'Nakama could not post the message.';
   }
@@ -84,15 +88,16 @@ export function unavailableReason(error: MessagingError): string {
  * message failing: the composer then shows Messaging unavailable and keeps the text.
  */
 export function makesUnavailable(error: MessagingError): boolean {
-  return error.kind !== 'empty' && !mayHaveArrived(error);
+  return error.kind !== 'empty' && error.kind !== 'too_long' && !mayHaveArrived(error);
 }
 
 /**
  * Whether the session may have taken a message despite `error`: the post timed out, or failed
- * after connecting. The backend keeps its record, so the composer follows it as sent.
+ * while writing. The backend keeps its record, so the composer follows it as sent. Any other
+ * error, `failed` included, means nothing was written.
  */
 export function mayHaveArrived(error: MessagingError): boolean {
-  return error.kind === 'timed_out' || error.kind === 'failed';
+  return error.kind === 'timed_out' || error.kind === 'write_failed';
 }
 
 const KINDS: ReadonlySet<string> = new Set([
@@ -107,7 +112,9 @@ const KINDS: ReadonlySet<string> = new Set([
   'not_a_socket',
   'not_accepting',
   'timed_out',
+  'too_long',
   'failed',
+  'write_failed',
 ]);
 
 /** Whether a rejection is a `MessagingError`. */

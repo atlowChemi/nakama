@@ -9,9 +9,9 @@
 //! message from another session.
 //!
 //! The parser asks once per prompt, when it reads the line, so the record must exist before the
-//! line can: that is why it is made before posting. A post that failed before reaching the
-//! session forgets its record; one that timed out or failed while writing keeps it, since the
-//! session may have taken the line.
+//! line can: that is why it is made before posting. A post that failed before writing forgets its
+//! record; one that timed out or failed while writing keeps it, since the session may have taken
+//! the line ([`MessageError::may_have_arrived`]).
 //!
 //! Records live in memory only, the last [`CAPACITY`] of them: after a restart, an older message
 //! shows as one from another session. Several conversations read at once, and a conversation
@@ -116,7 +116,8 @@ impl Outbox {
     ///
     /// # Errors
     ///
-    /// Every error of [`message::post`]; nothing is recorded for a blank message.
+    /// Every error of [`message::post`]; nothing is recorded for a blank or too long message
+    /// ([`message::validate`]).
     pub async fn send(
         &self,
         session_id: &str,
@@ -124,25 +125,18 @@ impl Outbox {
         agent_pid: Option<u32>,
         text: &str,
     ) -> Result<Sent, MessageError> {
-        if text.trim().is_empty() {
-            return Err(MessageError::Empty);
-        }
+        message::validate(text)?;
         let sent = self.record(session_id, text, now_ms());
         match message::post(inbox_socket, agent_pid, text).await {
             Ok(()) => Ok(sent),
             Err(error) => {
-                if !may_have_arrived(&error) {
+                if !error.may_have_arrived() {
                     self.forget(sent.id);
                 }
                 Err(error)
             }
         }
     }
-}
-
-/// Whether the session may have taken the line despite `error`: it failed after connecting.
-const fn may_have_arrived(error: &MessageError) -> bool {
-    matches!(error, MessageError::TimedOut(_) | MessageError::Io(..))
 }
 
 /// The time now, in milliseconds since the Unix epoch.

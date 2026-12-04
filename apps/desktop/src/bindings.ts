@@ -758,7 +758,7 @@ export type LoginItemStatus = {
 
 /**
  *  Why a session cannot be messaged, or why a message was not sent. Nothing was sent for any of
- *  them except `timed_out` and `failed`, when the session may still have taken it.
+ *  them except `timed_out` and `write_failed`, when the session may still have taken it.
  */
 export type MessagingError = 
 /**  Sessions are unavailable or could not be read. */
@@ -773,6 +773,8 @@ export type MessagingError =
 { kind: "no_socket" } | 
 /**  The message is empty. */
 { kind: "empty" } | 
+/**  The message is longer than the composer's cap (20,000 characters). */
+{ kind: "too_long" } | 
 /**  The socket the session reported is not its own. */
 { kind: "wrong_session" } | 
 /**  The session's inbox socket is gone. */
@@ -783,8 +785,15 @@ export type MessagingError =
 { kind: "not_accepting" } | 
 /**  The session did not take the message in time; it may still arrive. */
 { kind: "timed_out" } | 
-/**  Posting failed; `message` says why, for the log. */
+/**  Posting failed before anything was written; `message` says why, for the log. */
 { kind: "failed"; 
+/**  What went wrong. */
+message: string } | 
+/**
+ *  Writing the message failed after connecting: the session may have taken it. `message`
+ *  says why, for the log.
+ */
+{ kind: "write_failed"; 
 /**  What went wrong. */
 message: string };
 

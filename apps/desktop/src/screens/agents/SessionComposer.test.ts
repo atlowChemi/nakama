@@ -19,7 +19,7 @@ const LIVE = summary('s1', { process: { pid: 4242, liveness: 'running' } });
 /** Each command, with its arguments. */
 let calls: { cmd: string; args: unknown }[] = [];
 let statusError: MessagingError | null = null;
-let sendError: MessagingError | null = null;
+let sendError: unknown = null;
 /** What the backend's outbox holds: `sent_messages` returns it, `send_message` adds to it. */
 let outbox: SentMessage[] = [];
 let wrapper: VueWrapper | null = null;
@@ -168,20 +168,44 @@ describe('SessionComposer (RPL-4)', () => {
     );
   });
 
-  it.each<MessagingError>([{ kind: 'timed_out' }, { kind: 'failed', message: 'broken pipe' }])(
-    'follows a message that failed with %o as sent: it may have arrived',
-    async (error) => {
-      const view = await render();
-      sendError = error;
-      await write(view, 'Hello');
-      expect(deliveryOf(view)).toEqual(['Sent']);
-      const note = view.get('[data-test="composer-note"]');
-      expect(note.text()).toBe(
-        'The session may not have taken your message. It shows as delivered if it arrives.',
-      );
-      expect(note.attributes('role')).toBe('status');
-    },
-  );
+  it.each<MessagingError>([
+    { kind: 'timed_out' },
+    { kind: 'write_failed', message: 'broken pipe' },
+  ])('follows a message that failed with %o as sent: it may have arrived', async (error) => {
+    const view = await render();
+    sendError = error;
+    await write(view, 'Hello');
+    expect(deliveryOf(view)).toEqual(['Sent']);
+    const note = view.get('[data-test="composer-note"]');
+    expect(note.text()).toBe(
+      'The session may not have taken your message. It shows as delivered if it arrives.',
+    );
+    expect(note.attributes('role')).toBe('status');
+  });
+
+  it('keeps the text after a send that failed before writing, and does not follow it (review C)', async () => {
+    const view = await render();
+    sendError = { kind: 'failed', message: 'permission denied' };
+    await write(view, 'Hello');
+    expect(deliveryOf(view)).toEqual([]);
+    expect(view.get('[data-test="composer-unavailable"]').text()).toContain(
+      'Nakama could not post the message.',
+    );
+  });
+
+  it('keeps the text and the composer when the call itself fails (review C)', async () => {
+    const view = await render();
+    sendError = new Error('IPC failed');
+    await write(view, 'Hello');
+    expect(deliveryOf(view)).toEqual([]);
+    expect(view.get<HTMLTextAreaElement>('[data-test="composer-field"]').element.value).toBe(
+      'Hello',
+    );
+    expect(view.find('[data-test="composer-unavailable"]').exists()).toBe(false);
+    expect(view.get('[data-test="composer-note"]').text()).toBe(
+      'Nakama could not post the message. Try again.',
+    );
+  });
 
   it('follows the messages sent before it opened, so Not delivered is seen on coming back', async () => {
     const now = Date.now();

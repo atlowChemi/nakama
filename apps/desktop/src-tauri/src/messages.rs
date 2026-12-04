@@ -59,7 +59,7 @@ impl From<Sent> for SentMessage {
 }
 
 /// Why a session cannot be messaged, or why a message was not sent. Nothing was sent for any of
-/// them except `timed_out` and `failed`, when the session may still have taken it.
+/// them except `timed_out` and `write_failed`, when the session may still have taken it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MessagingError {
@@ -75,6 +75,8 @@ pub enum MessagingError {
     NoSocket,
     /// The message is empty.
     Empty,
+    /// The message is longer than the composer's cap (20,000 characters).
+    TooLong,
     /// The socket the session reported is not its own.
     WrongSession,
     /// The session's inbox socket is gone.
@@ -85,8 +87,14 @@ pub enum MessagingError {
     NotAccepting,
     /// The session did not take the message in time; it may still arrive.
     TimedOut,
-    /// Posting failed; `message` says why, for the log.
+    /// Posting failed before anything was written; `message` says why, for the log.
     Failed {
+        /// What went wrong.
+        message: String,
+    },
+    /// Writing the message failed after connecting: the session may have taken it. `message`
+    /// says why, for the log.
+    WriteFailed {
         /// What went wrong.
         message: String,
     },
@@ -97,11 +105,15 @@ impl From<MessageError> for MessagingError {
         match error.kind() {
             MessageErrorKind::NoSocket => Self::NoSocket,
             MessageErrorKind::Empty => Self::Empty,
+            MessageErrorKind::TooLong => Self::TooLong,
             MessageErrorKind::WrongSession => Self::WrongSession,
             MessageErrorKind::SocketMissing => Self::SocketMissing,
             MessageErrorKind::NotASocket => Self::NotASocket,
             MessageErrorKind::NotAccepting => Self::NotAccepting,
             MessageErrorKind::TimedOut => Self::TimedOut,
+            MessageErrorKind::Write => Self::WriteFailed {
+                message: error.to_string(),
+            },
             _ => Self::Failed {
                 message: error.to_string(),
             },

@@ -73,6 +73,9 @@ function messagingError(cause: unknown): MessagingError {
   return isMessagingError(cause) ? cause : { kind: 'failed', message: String(cause) };
 }
 
+/** What a send that did not reach the backend says (an IPC failure): nothing was sent. */
+const NOT_POSTED_TEXT = 'Nakama could not post the message. Try again.';
+
 /** Whether `message` is the record `sent`: the same text, sent at about the same time. */
 function sameMessage(message: Outgoing, sent: SentMessage): boolean {
   return message.text === sent.text && Math.abs(message.atMs - sent.at_ms) <= MATCH_SKEW_MS;
@@ -191,7 +194,13 @@ export function useComposer(
       if (draft.value === text) draft.value = '';
     } catch (cause) {
       if (key.value !== sentTo) return;
-      const failed = messagingError(cause);
+      if (!isMessagingError(cause)) {
+        // Not the backend's answer (the call itself failed): nothing was sent, so the text
+        // stays and the session stays messageable.
+        failure.value = NOT_POSTED_TEXT;
+        return;
+      }
+      const failed = cause;
       if (mayHaveArrived(failed)) {
         // The backend kept its record: follow it as sent, and say it may not have arrived.
         keep(text, startedAt);

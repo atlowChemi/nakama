@@ -101,10 +101,20 @@ fn each_message_error_keeps_its_reason() {
     for (error, want) in cases {
         assert_eq!(MessagingError::from(error), want);
     }
+    assert_eq!(
+        MessagingError::from(MessageError::TooLong),
+        MessagingError::TooLong
+    );
+    // Before the write, nothing was sent; a failed write may have arrived.
     let failed = MessagingError::from(MessageError::Io(path(), std::io::Error::other("broken")));
     assert!(
         matches!(&failed, MessagingError::Failed { message } if message.contains("broken")),
         "{failed:?}"
+    );
+    let write = MessagingError::from(MessageError::Write(path(), std::io::Error::other("pipe")));
+    assert!(
+        matches!(&write, MessagingError::WriteFailed { message } if message.contains("pipe")),
+        "{write:?}"
     );
 }
 
@@ -120,6 +130,16 @@ fn the_errors_reach_the_webview_by_kind() {
             message: "why".to_owned()
         }),
         serde_json::json!({ "kind": "failed", "message": "why" })
+    );
+    assert_eq!(
+        json(MessagingError::WriteFailed {
+            message: "why".to_owned()
+        }),
+        serde_json::json!({ "kind": "write_failed", "message": "why" })
+    );
+    assert_eq!(
+        json(MessagingError::TooLong),
+        serde_json::json!({ "kind": "too_long" })
     );
 }
 
