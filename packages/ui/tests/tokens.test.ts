@@ -76,6 +76,36 @@ function contrast(a: Rgba, b: Rgba): number {
 
 const tokens = readTokens(tokensCss);
 
+/** Reads every `--shiki-token-*: light-dark(light, dark);` declaration: code colours. */
+function readCodeTokens(css: string): Record<Theme, Map<string, string>> {
+  const themes = { light: new Map<string, string>(), dark: new Map<string, string>() };
+  for (const match of css.matchAll(/--shiki-token-([a-z-]+):\s*light-dark\((.+)\);/g)) {
+    const [, name, args] = match;
+    const [light, dark] = splitTopLevel(args!);
+    themes.light.set(name!, light!);
+    themes.dark.set(name!, dark!);
+  }
+  return themes;
+}
+
+const codeTokens = readCodeTokens(tokensCss);
+
+/** The token colours Shiki's CSS-variables theme reads (ADR 0003). */
+const CODE_TOKENS = [
+  'keyword',
+  'string',
+  'string-expression',
+  'comment',
+  'constant',
+  'function',
+  'parameter',
+  'punctuation',
+  'link',
+  'inserted',
+  'deleted',
+  'changed',
+];
+
 /** Opaque backgrounds text sits on directly. */
 const SURFACES = ['bg', 'side', 'surface', 'surface-2', 'code-bg', 'btn-bg', 'panel-foot'];
 /** Text colors used on those surfaces. */
@@ -170,8 +200,20 @@ describe('design tokens', () => {
     expect(contrast(parseColor('#777777'), parseColor('#ffffff'))).toBeCloseTo(4.48, 2);
   });
 
+  it('define every code colour in both themes', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      expect([...codeTokens[theme].keys()].toSorted()).toEqual(CODE_TOKENS.toSorted());
+    }
+  });
+
   for (const theme of ['light', 'dark'] as const) {
     describe(`${theme} theme`, () => {
+      it.each(CODE_TOKENS)('code colour %s on code-bg meets 4.5:1', (name) => {
+        const value = codeTokens[theme].get(name);
+        if (!value) throw new Error(`--shiki-token-${name} is missing from tokens.css`);
+        expect(contrast(parseColor(value), color(theme, 'code-bg'))).toBeGreaterThanOrEqual(4.5);
+      });
+
       it.each(MARKS.flatMap((mark) => MARK_SURFACES.map((surface) => ({ mark, surface }))))(
         '$mark marks on $surface meet 3:1',
         ({ mark, surface }) => {

@@ -102,6 +102,25 @@
   --radius-lg: 12px;
   --radius-full: 999px;
 
+  /*
+   * Code highlighting (ADR 0003): Shiki's CSS-variables theme reads these. Each token colour meets
+   * 4.5:1 on --color-code-bg in both themes (tests/tokens.test.ts).
+   */
+  --shiki-foreground: var(--color-text);
+  --shiki-background: var(--color-code-bg);
+  --shiki-token-keyword: light-dark(#b3243a, #ff7b72);
+  --shiki-token-string: light-dark(#0a3069, #a5d6ff);
+  --shiki-token-string-expression: light-dark(#116329, #7ee787);
+  --shiki-token-comment: light-dark(#57606a, #8b949e);
+  --shiki-token-constant: light-dark(#0550ae, #79c0ff);
+  --shiki-token-function: light-dark(#6f3fc9, #d2a8ff);
+  --shiki-token-parameter: light-dark(#953800, #ffa657);
+  --shiki-token-punctuation: light-dark(#24292f, #c9d1d9);
+  --shiki-token-link: light-dark(#0550ae, #a5d6ff);
+  --shiki-token-inserted: light-dark(#116329, #7ee787);
+  --shiki-token-deleted: light-dark(#82071e, #ffa198);
+  --shiki-token-changed: light-dark(#953800, #ffa657);
+
   /* Motion */
   --duration-fast: 120ms;
   --duration-base: 200ms;
