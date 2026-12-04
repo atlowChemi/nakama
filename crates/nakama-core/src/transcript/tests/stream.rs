@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{CLI, prompt_line, tool_result_line, tool_use_line};
+use crate::transcript::text;
 use crate::transcript::{
     Command, Conversation, ConversationMeta, Event, EventBody, ITEMS_PER_EVENT, ItemBody,
     MAX_BYTES_PER_READ, ToolStatus, TranscriptSource, Transcripts, Unavailable, subagent_meta,
@@ -467,6 +468,31 @@ fn a_fragment_and_the_line_after_it_read_together() {
 }
 
 /// A writer that stopped mid-character, then a new line once it restarted.
+/// Finding the whole line after a fragment parses each start to the line's end; the bytes parsed
+/// in all are bounded, so a long corrupt line costs at most that budget, not a parse per start.
+#[test]
+fn finding_the_line_after_a_fragment_is_bounded() {
+    let whole = prompt_line("p2", "b");
+    let line = format!(r#"{{"type":"user","message":{{"content":"cut{whole}"#);
+    let start = line.len() - whole.len();
+    // The starts nested in the whole line are tried first, from the right, each to the end.
+    let nested: usize = (start + 1..line.len())
+        .filter(|&at| line[at..].starts_with("{\""))
+        .map(|at| line.len() - at)
+        .sum();
+    assert!(nested > 0);
+    assert_eq!(
+        text::trailing_line_within(line.as_bytes(), nested + whole.len()),
+        Some(start)
+    );
+    assert_eq!(
+        text::trailing_line_within(line.as_bytes(), nested + whole.len() - 1),
+        None,
+        "past the budget"
+    );
+    assert_eq!(text::trailing_line(line.as_bytes()), Some(start));
+}
+
 #[test]
 fn a_fragment_cut_mid_character_does_not_hide_the_next_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -572,4 +598,93 @@ fn concurrent_opens_and_a_close_leave_nothing_running() {
         events.recv_timeout(Duration::from_millis(300)).is_err(),
         "an event after the last close"
     );
+}
+
+/// Two opens of one conversation at once, on different transcripts: once both have returned,
+/// only the transcript opened last is read. Nothing of the other arrives after that, not even
+/// the rest of a read under way when it was replaced, and nothing appended to it later.
+#[test]
+fn concurrent_opens_of_one_conversation_leave_only_the_last_running() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempfile::tempdir().unwrap();
+    // Long transcripts, so the first read is still under way when the other open replaces it.
+    let paths: Vec<(&str, PathBuf)> = ["a", "b"]
+        .into_iter()
+        .map(|name| {
+            let path = dir.path().join(format!("{name}.jsonl"));
+            let lines: Vec<String> = (0..2_000)
+                .map(|n| prompt_line(&format!("{name}{n}"), "start"))
+                .collect();
+            append(&path, &lines);
+            (name, path)
+        })
+        .collect();
+    let returned = Arc::new(AtomicBool::new(false));
+    let (send, events) = mpsc::channel::<(bool, Event)>();
+    let send = std::sync::Mutex::new(send);
+    let flag = Arc::clone(&returned);
+    let transcripts = Transcripts::new(move |event| {
+        let after = flag.load(Ordering::SeqCst);
+        let _ = send.lock().unwrap().send((after, event));
+    })
+    .with_poll_interval(Duration::from_millis(5));
+    for round in 0..20 {
+        returned.store(false, Ordering::SeqCst);
+        let barrier = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (_, path) in &paths {
+                let (transcripts, barrier) = (&transcripts, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    transcripts.handle(Command::Open {
+                        conversation: round,
+                        source: session(path),
+                    });
+                });
+            }
+        });
+        returned.store(true, Ordering::SeqCst);
+        for (name, path) in &paths {
+            append(path, &[prompt_line(&format!("{name}-late{round}"), "late")]);
+        }
+        // Whichever open was carried out last reads its late line; the other sends nothing.
+        let mut after = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut winner = None;
+        while winner.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok((late, event)) = events.recv_timeout(left) else {
+                break;
+            };
+            if !late {
+                continue;
+            }
+            assert_eq!(event.conversation, round);
+            let ids = appended(std::slice::from_ref(&event.body));
+            winner = winner.or_else(|| {
+                ids.iter()
+                    .find(|id| id.ends_with(&format!("-late{round}")))
+                    .map(|id| id[..1].to_owned())
+            });
+            after.extend(ids);
+        }
+        let winner = winner.expect("the late line of the transcript opened last");
+        // Anything still in flight from the other transcript would arrive within a few polls.
+        while let Ok((late, event)) = events.recv_timeout(Duration::from_millis(100)) {
+            assert!(late);
+            after.extend(appended(std::slice::from_ref(&event.body)));
+        }
+        let strays: Vec<&String> = after.iter().filter(|id| !id.starts_with(&winner)).collect();
+        assert!(
+            strays.is_empty(),
+            "round {round}: the replaced transcript sent {} items after both opens returned",
+            strays.len()
+        );
+        transcripts.handle(Command::Close {
+            conversation: round,
+        });
+        while events.try_recv().is_ok() {}
+    }
 }

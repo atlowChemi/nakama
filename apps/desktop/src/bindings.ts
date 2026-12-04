@@ -36,6 +36,25 @@ export const commands = {
 	 *  it could not.
 	 */
 	revealTranscript: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_transcript", { key }, options),
+	/**
+	 *  Starts reading the conversation of session `key`, or of its sub-agent `agent_id`, as
+	 *  `conversation`: a `conversation_changed` event follows for each change, starting with a
+	 *  `reset`, until `close_conversation`. Opening a number already open reads the new source
+	 *  instead. A transcript that is missing or unreadable is reported by an `unavailable` event and
+	 *  read once it is back; rejects with an `OpenConversationError` only when there is no session or
+	 *  no transcript path to read.
+	 */
+	openConversation: (conversation: number, key: SessionKey, agentId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_conversation", { conversation, key, agentId }, options),
+	/**
+	 *  Stops reading `conversation`. Events of it already queued may still arrive: keep only those
+	 *  of the conversation you have open. Closing a number not open does nothing.
+	 */
+	closeConversation: (conversation: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("close_conversation", { conversation }, options),
+	/**
+	 *  Opens a link from a message outside the app (ADR 0003): only an absolute `http`, `https` or
+	 *  `mailto` URL, in the app macOS chooses for it. Rejects with an `OpenLinkError` otherwise.
+	 */
+	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	/**  The ignore list in effect. Empty until the user adds something. */
 	getIgnoreList: (options?: InvokeOptions) => __TAURI_INVOKE<IgnoreList>("get_ignore_list", undefined, options),
 	/**
@@ -134,6 +153,7 @@ export const commands = {
 export const events = {
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
+	conversationChanged: makeEvent<ConversationChanged, ConversationChanged>("conversation-changed"),
 	destinationRequested: makeEvent<DestinationRequested, DestinationRequested>("destination-requested"),
 	pendingPermissionsChanged: makeEvent<PendingPermissionsChanged, PendingPermissionsChanged>("pending-permissions-changed"),
 	popoverShown: makeEvent<PopoverShown, PopoverShown>("popover-shown"),
@@ -142,12 +162,43 @@ export const events = {
 };
 
 /* Types */
+/**  The answer to one question. */
+export type Answer = {
+	/**  The question it answers. */
+	question: string,
+	/**
+	 *  The answer as the agent records it; `None` when the user skipped the question (Desktop's
+	 *  "Skipped", written `"[No preference]"`).
+	 */
+	answer: string | null,
+};
+
 /**  The app's name and version, as the bundle reports them. */
 export type AppInfo = {
 	/**  The product name, `Nakama`. */
 	name: string,
 	/**  The app version. */
 	version: string,
+};
+
+/**  One question of an `AskUserQuestion` call. */
+export type AskedQuestion = {
+	/**  The question. */
+	question: string,
+	/**  Its short header. */
+	header?: string | null,
+	/**  Whether several options may be picked. */
+	multi_select: boolean,
+	/**  The options' labels, in order. */
+	options: string[],
+};
+
+/**  Claude's text or thinking. */
+export type AssistantText = {
+	/**  The text: markdown for a reply. */
+	text: string,
+	/**  The response it is part of. */
+	response: Response,
 };
 
 /**
@@ -206,6 +257,18 @@ options?: AttentionOption[];
  *  a missing value reads as `false`.
  */
 multi_select?: boolean };
+
+/**  A compaction. */
+export type Compaction = {
+	/**  `manual` or `auto`. */
+	trigger?: string | null,
+	/**  Context tokens before. */
+	pre_tokens?: number | null,
+	/**  Context tokens after. */
+	post_tokens?: number | null,
+	/**  The summary the conversation continues from. */
+	summary?: string | null,
+};
 
 /**  What a confirm did. */
 export type ConfirmOutcome = 
@@ -271,6 +334,75 @@ export type ConnectionStatus = {
 	planned_for: PlannedFor | null,
 };
 
+/**  What changed in a conversation. */
+export type ConversationChange = 
+/**
+ *  Forget every item, the conversation's facts and every usage record: what follows is the
+ *  whole conversation again. Every open starts with one (so a reused [`ConversationId`] starts
+ *  clean), and one follows when the transcript is replaced or rewritten. A [`Self::Meta`]
+ *  always follows a reset, and usage is reported again, so USG-5 must drop what it counted
+ *  for the conversation before.
+ */
+{ event: "reset" } | 
+/**  Items added or changed. */
+{ event: "items"; 
+/**  New items, after every item before them. */
+appended: Item[]; 
+/**  Items sent before that changed, each whole, to replace by [`Item::id`]. */
+updated: Item[]; 
+/**  Responses whose usage is new, each once. */
+usage: ResponseUsage[]; 
+/**  What was read so far. */
+stats: ParseStats } | 
+/**  The conversation's facts changed. */
+{ event: "meta"; 
+/**  The facts now. */
+meta: ConversationMeta } | 
+/**
+ *  Every line written so far has been read: the first read is complete. A long transcript is
+ *  read over several polls, each sending its items, before this. Sent again when the read
+ *  after each [`Self::Reset`] is complete.
+ */
+{ event: "loaded"; 
+/**  What was read. */
+stats: ParseStats } | 
+/**
+ *  The transcript cannot be read (PRD 08 FR-8). Items already sent still hold; reading
+ *  resumes when the file is back.
+ */
+{ event: "unavailable"; 
+/**  Why. */
+reason: Unavailable };
+
+/**
+ *  One change to an open conversation: what [`EventBody`] says, about `conversation`.
+ * 
+ *  Every open starts with a `reset`, then the items in order (`items`, at most 500 a time),
+ *  `meta`, and `loaded` once everything written so far has been read; `unavailable` when the
+ *  transcript cannot be read. See `nakama_core::transcript` for each.
+ */
+export type ConversationChanged = {
+	/**  The conversation it is about, as `open_conversation` named it. */
+	conversation: number,
+	/**  What changed. */
+	change: ConversationChange,
+};
+
+/**  Facts about the whole conversation rather than one item. */
+export type ConversationMeta = {
+	/**  The session's name, set by the user or the app. */
+	title?: string | null,
+	/**  A generated title, for when there is no [`Self::title`]. */
+	generated_title?: string | null,
+	/**  The latest permission mode. */
+	permission_mode?: string | null,
+	/**
+	 *  Prompts waiting to be delivered, oldest first. A message Nakama sent is here until the
+	 *  agent takes it (RPL-4).
+	 */
+	queued: QueuedPrompt[],
+};
+
 /**  Why `decide_permission` did nothing. */
 export type DecideError = 
 /**
@@ -278,6 +410,25 @@ export type DecideError =
  *  or it was answered here already. The card resolves with the session's next change.
  */
 { kind: "not_pending" };
+
+/**  Who let a tool call run or stopped it. */
+export type DecidedBy = 
+/**  A rule, the permission mode, or a read-only command. */
+"config" | 
+/**  The user, in the session. */
+"user" | 
+/**  A `PermissionRequest` hook: Nakama, when Nakama held the request. */
+"hook" | 
+/**  A source this version does not know. */
+"other";
+
+/**  Who decided a tool call, and what. */
+export type Decision = {
+	/**  Whether the call was allowed. */
+	allowed: boolean,
+	/**  Who decided. */
+	by: DecidedBy,
+};
 
 /**  Where to open the main window. */
 export type Destination = 
@@ -387,6 +538,17 @@ message: string } |
 /**  What went wrong. */
 message: string };
 
+/**
+ *  What is known about a prompt that arrived through the inbox, for matching it to a message
+ *  Nakama sent (RPL-4).
+ */
+export type InboxPrompt = {
+	/**  When the agent received it, in milliseconds since the Unix epoch. */
+	sent_at_ms?: number | null,
+	/**  Whether `nakama_core`'s `SentMessages` recognised it as one Nakama sent. */
+	sent_from_nakama: boolean,
+};
+
 /**  An installer command's error. */
 export type InstallerError = {
 	kind: InstallerErrorKind,
@@ -420,6 +582,92 @@ export type InstallerErrorKind =
 "expired" | 
 /**  The home directory is unknown, so there is nothing to connect. */
 "unavailable" | "other";
+
+/**  One entry of the conversation, in the order it was written. */
+export type Item = {
+	/**
+	 *  Stable id: the same item keeps it when an update replaces it
+	 *  (`nakama_core`'s `Changes::updated`).
+	 */
+	id: string,
+	/**  When it was written, in milliseconds since the Unix epoch, when known. */
+	at_ms?: number | null,
+} & ItemBody;
+
+/**  What an [`Item`] is. */
+export type ItemBody = 
+/**  A turn the user started, or a message Nakama may have sent ([`PromptAuthor::Inbox`]). */
+{
+	kind: "prompt",
+} & Prompt | 
+/**  A message another session sent with its address attached: "Message from another session". */
+{
+	kind: "peer_message",
+} & PeerMessage | 
+/**  A background sub-agent or command finished: shown collapsed, not as a user prompt. */
+{
+	kind: "task_result",
+} & TaskResult | 
+/**  Claude's reply text. Markdown, kept as text: rendering is the view's (ADR 0003). */
+{
+	kind: "text",
+} & AssistantText | 
+/**  Claude's thinking: shown collapsed. */
+{
+	kind: "thinking",
+} & AssistantText | 
+/**  A tool call, with its result once it has one. */
+{
+	kind: "tool_call",
+} & ToolCall | 
+/**  An `AskUserQuestion` call: the questions and what became of them. */
+{
+	kind: "question",
+} & Question | 
+/**  A change to the agent's plan (Desktop's `update_plan`), with the plan after it. */
+{
+	kind: "plan_update",
+} & PlanUpdate | 
+/**  The turn's recap (Desktop's `wrap_up`): the turn's last text, not a tool call. */
+{
+	kind: "recap",
+} & Recap | 
+/**  The user interrupted the turn. */
+{ kind: "interrupt" } | 
+/**  The conversation was compacted: a divider, with the summary collapsed under it. */
+{
+	kind: "compaction",
+} & Compaction | 
+/**  A slash command typed in the session, and what it printed. */
+{
+	kind: "slash_command",
+} & SlashCommand | 
+/**  A shell command the user ran directly in the session (the terminal's `!` mode). */
+{
+	kind: "shell_command",
+} & ShellCommand | 
+/**  A notice the agent showed in the session. */
+{
+	kind: "notice",
+} & Notice;
+
+/**
+ *  Any JSON value, as TypeScript sees a tool's input: what specta is told [`ToolCall::input`]
+ *  is. Never built; only its type is read.
+ */
+export type JsonValue = 
+/**  `null`. */
+null | 
+/**  `true` or `false`. */
+boolean | 
+/**  A number. */
+number | 
+/**  A string. */
+string | 
+/**  An array. */
+JsonValue[] | 
+/**  An object. */
+{ [key in string]: JsonValue };
 
 /**  What the launch check did (INS-4). */
 export type LaunchCheck = {
@@ -493,6 +741,14 @@ export type LoginItemStatus = {
 	note: string | null,
 };
 
+/**  A notice shown in the session. */
+export type Notice = {
+	/**  The notice's level, as the agent names it. */
+	level?: string | null,
+	/**  The notice. */
+	text: string,
+};
+
 /**  Whether Nakama may post notifications, for Settings. */
 export type NotificationPermission = 
 /**  Allowed (including macOS's provisional and ephemeral kinds). */
@@ -503,6 +759,61 @@ export type NotificationPermission =
 "not_determined" | 
 /**  This build has no notification center: it does not run from an `.app` bundle. */
 "unavailable";
+
+/**  Why a conversation could not be opened. */
+export type OpenConversationError = 
+/**  The session database could not be opened at startup. */
+{ kind: "unavailable" } | 
+/**  Reading the database failed. */
+{ kind: "storage"; 
+/**  What went wrong. */
+message: string } | 
+/**  Nakama has no such session (or the ignore list hides it). */
+{ kind: "no_session" } | 
+/**
+ *  The session's agent reported no transcript file, or not as an absolute `.jsonl` path with
+ *  no `..`.
+ */
+{ kind: "no_transcript" };
+
+/**  Why a link was not opened. */
+export type OpenLinkError = 
+/**  Not an absolute `http`, `https` or `mailto` URL. */
+{ kind: "not_allowed" } | 
+/**  macOS could not open it. */
+{ kind: "failed"; 
+/**  What went wrong. */
+message: string };
+
+/**  What was read, and what was left out. */
+export type ParseStats = {
+	/**  Lines read. */
+	lines: number,
+	/**  Lines of a kind the view does not show, by kind. */
+	skipped: { [key in string]: number },
+	/**  Lines of a kind this version does not know, by kind. */
+	unknown: { [key in string]: number },
+	/**  Lines that were not a JSON object. */
+	malformed: number,
+	/**  Lines longer than the reader takes (`nakama_core`'s `MAX_LINE_BYTES`), left unread. */
+	oversized: number,
+};
+
+/**  A message from another session that came with its address ("Message from another session"). */
+export type PeerMessage = {
+	/**  The message as the other session wrote it, without the agent's wrapper. */
+	text: string,
+	/**  The sending session's name, when it gave one. */
+	sender?: string | null,
+	/**  Where replies go, as the agent names it (`uds:…`). */
+	reply_address?: string | null,
+	/**  The sender's mode, as the agent names it (`prompting`). */
+	sender_mode?: string | null,
+	/**  When the agent received it, in milliseconds since the Unix epoch. */
+	sent_at_ms?: number | null,
+	/**  It arrived while a turn was running and joined that turn. */
+	mid_turn?: boolean,
+};
 
 /**  A held permission request the user can answer from Nakama. */
 export type PendingPermission = {
@@ -548,6 +859,29 @@ export type Plan = {
 	steps: PlanStep[],
 };
 
+/**
+ *  A change to a [`Plan`]'s progress that names steps by position, applied in this order: the
+ *  `done` steps are completed, then `advance`, then `start`. A position past the plan's end is
+ *  ignored.
+ */
+export type PlanChange = {
+	/**  Completes the first step in progress and starts the next pending one. */
+	advance?: boolean,
+	/**  Steps to complete, by 1-based position. */
+	done?: number[],
+	/**  A step to start, by 1-based position. */
+	start?: number | null,
+};
+
+/**  What an `update_plan` call did. */
+export type PlanEdit = 
+/**  It set the whole plan. */
+{ type: "replace" } | 
+/**  It moved progress. */
+{
+	type: "progress",
+} & PlanChange;
+
 /**  One step of a [`Plan`]. */
 export type PlanStep = {
 	/**  What the step does. */
@@ -564,6 +898,18 @@ export type PlanStepStatus =
 "in_progress" | 
 /**  Done. */
 "completed";
+
+/**  A change to the agent's plan. */
+export type PlanUpdate = {
+	/**  The call's id. */
+	tool_use_id: string,
+	/**  What it changed. */
+	edit: PlanEdit,
+	/**  The plan after the change. */
+	plan: Plan,
+	/**  The response it is part of. */
+	response: Response,
+};
 
 /**  Which Claude Code a hook plan is for (INS-8, Q45): the oldest that reads the settings. */
 export type PlannedFor = {
@@ -626,6 +972,49 @@ export type ProjectLocation = {
 	worktree: Worktree | null,
 };
 
+/**  A prompt: the text that started or joined a turn. */
+export type Prompt = {
+	/**  The text as written, without any wrapper the agent added. */
+	text: string,
+	/**  Images attached to it, which are not carried. */
+	images?: number,
+	/**  Who wrote it. */
+	author: PromptAuthor,
+	/**  It arrived while a turn was running and joined that turn instead of starting one. */
+	mid_turn?: boolean,
+};
+
+/**  Who wrote a [`Prompt`]. */
+export type PromptAuthor = 
+/**  The user, in the session. */
+({ type: "human" }) & { name?: never } | 
+/**
+ *  Posted to the session's inbox socket as raw text: how Nakama sends (RPL-3). Shown as the
+ *  user's own message marked "Sent from Nakama" when [`InboxPrompt::sent_from_nakama`],
+ *  otherwise as a message from another session without a sender.
+ */
+{
+	type: "inbox",
+} & InboxPrompt | 
+/**  The agent that launched this sub-agent: the first prompt of a sub-agent's transcript. */
+({ type: "parent_agent" }) & { name?: never } | 
+/**  An author this version does not know, by the agent's own name for it. */
+{ type: "other"; 
+/**  The agent's name for the author. */
+name: string };
+
+/**  An `AskUserQuestion` call. */
+export type Question = {
+	/**  The call's id. */
+	tool_use_id: string,
+	/**  What was asked. */
+	questions: AskedQuestion[],
+	/**  What became of it. */
+	outcome: QuestionOutcome,
+	/**  The response it is part of. */
+	response: Response,
+};
+
 /**  Where a question came from. */
 export type QuestionOrigin = 
 /**  The agent's question tool (`AskUserQuestion`), asked mid-turn. */
@@ -637,6 +1026,39 @@ export type QuestionOrigin =
 "end_of_turn" | 
 /**  An MCP server's dialog (`Elicitation`). */
 "mcp_elicitation";
+
+/**  What became of an `AskUserQuestion` call. */
+export type QuestionOutcome = 
+/**  Waiting for the user. */
+{ state: "pending" } | 
+/**  The user answered at least one question. */
+{ state: "answered"; 
+/**  One answer per question answered or skipped. */
+answers: Answer[] } | 
+/**  The user skipped every question (Desktop). */
+{ state: "skipped" } | 
+/**  The user dismissed it (the terminal's Esc), or it failed. */
+{ state: "declined" };
+
+/**  A prompt waiting behind a busy turn or an open question. */
+export type QueuedPrompt = {
+	/**  Its text, as queued. */
+	text: string,
+	/**  When it was queued. */
+	at_ms?: number | null,
+};
+
+/**  A turn's recap. */
+export type Recap = {
+	/**  The call's id. */
+	tool_use_id: string,
+	/**  The recap. */
+	recap: string,
+	/**  The question left to the user, if any. */
+	ask?: string | null,
+	/**  The response it is part of. */
+	response: Response,
+};
 
 /**  Whether Claude Code's sessions reach Nakama. */
 export type ReportingState = 
@@ -681,6 +1103,29 @@ name: string } |
 { kind: "unknown"; 
 /**  The process name, when it could be read. */
 process_name?: string | null };
+
+/**  Which model response an assistant item came from. */
+export type Response = {
+	/**
+	 *  The response's id. One response is written as several items; its usage is counted once
+	 *  ([`ResponseUsage`]).
+	 */
+	message_id?: string | null,
+	/**  The model that wrote it. */
+	model?: string | null,
+};
+
+/**  One model response's usage, counted once however many items it was written as (USG-5). */
+export type ResponseUsage = {
+	/**  The response's id. */
+	message_id: string,
+	/**  The model. */
+	model?: string | null,
+	/**  When the response's first item was written, in milliseconds since the Unix epoch. */
+	at_ms?: number | null,
+	/**  Its usage. */
+	usage: Usage,
+};
 
 /**  Why the transcript could not be revealed. */
 export type RevealError = 
@@ -984,6 +1429,26 @@ export type SessionsRemoved = {
 	sessions: SessionKey[],
 };
 
+/**  A shell command run directly in the session. */
+export type ShellCommand = {
+	/**  The command. */
+	command?: string | null,
+	/**  What it printed, cut to [`MAX_OUTPUT_CHARS`]. */
+	output?: string | null,
+	/**  What it printed to standard error, cut to [`MAX_OUTPUT_CHARS`]. */
+	error?: string | null,
+};
+
+/**  A slash command. */
+export type SlashCommand = {
+	/**  The command, with its slash (`/compact`). */
+	name?: string | null,
+	/**  Its arguments. */
+	args?: string | null,
+	/**  What it printed, without terminal colours. */
+	output?: string | null,
+};
+
 /**  The integration a session reports through. */
 export type Source = 
 /**  Claude Code hooks, in the CLI, IDEs or Claude Desktop, and any tool that imports them. */
@@ -1002,6 +1467,56 @@ export type Subagent = {
 	agent_type: string | null,
 };
 
+/**  A sub-agent a tool call launched. */
+export type SubagentLaunch = {
+	/**  The sub-agent's id, which names its own transcript (`nakama_core`'s `subagent_transcript`). */
+	agent_id: string,
+	/**
+	 *  Whether it runs in the background: its result comes back later as a
+	 *  [`ItemBody::TaskResult`].
+	 */
+	background: boolean,
+};
+
+/**  What a finished background task was. */
+export type TaskKind = 
+/**  A sub-agent the session launched. */
+"subagent" | 
+/**  A shell command run in the background. */
+"command" | 
+/**  No launching call was found: "Background task". */
+"unknown";
+
+/**  A background sub-agent or command finished, and its result came back as a new turn. */
+export type TaskResult = {
+	/**  The task's id: the sub-agent's id, or the command's background task id. */
+	task_id: string,
+	/**  The call that launched it, when the notification names one. */
+	tool_use_id?: string | null,
+	/**  What it was, from the launching call. */
+	task: TaskKind,
+	/**  The launching call's description, to name the result by. */
+	label?: string | null,
+	/**  `completed`, or another status the agent reports. */
+	status?: string | null,
+	/**  The agent's one-line summary. */
+	summary?: string | null,
+	/**  The sub-agent's answer. */
+	result?: string | null,
+	/**  What the sub-agent used. */
+	usage?: TaskUsage | null,
+};
+
+/**  What a finished sub-agent used, as its notification reports it. */
+export type TaskUsage = {
+	/**  Tokens the sub-agent used. */
+	tokens?: number | null,
+	/**  Tool calls it made. */
+	tool_uses?: number | null,
+	/**  How long it ran. */
+	duration_ms?: number | null,
+};
+
 /**
  *  A point in time with microsecond precision: microseconds since the Unix epoch.
  * 
@@ -1010,12 +1525,87 @@ export type Subagent = {
  */
 export type Timestamp = number;
 
+/**  A tool call and its result. */
+export type ToolCall = {
+	/**  The call's id, which its result and any task notification name. */
+	tool_use_id: string,
+	/**  The tool's name. */
+	name: string,
+	/**
+	 *  The tool's input, as the agent wrote it, with every string cut to [`MAX_INPUT_CHARS`]:
+	 *  enough for a command, a path or a pattern, not a whole file being written.
+	 */
+	input: JsonValue,
+	/**  A string in [`Self::input`] was longer than [`MAX_INPUT_CHARS`]. */
+	input_truncated?: boolean,
+	/**  The response it is part of. */
+	response: Response,
+	/**  Where it stands. */
+	status: ToolStatus,
+	/**  The result's text, cut to [`MAX_OUTPUT_CHARS`]. */
+	output?: string | null,
+	/**  The result's text was longer than [`MAX_OUTPUT_CHARS`]. */
+	output_truncated?: boolean,
+	/**  Who let it run or stopped it, when the result says. */
+	decision?: Decision | null,
+	/**  From the call to its result. */
+	duration_ms?: number | null,
+	/**  The sub-agent it launched. */
+	subagent?: SubagentLaunch | null,
+	/**  The id of the background command it started. */
+	background_task_id?: string | null,
+};
+
+/**  Where a tool call stands. */
+export type ToolStatus = 
+/**  No result yet. */
+"running" | 
+/**  It ran and succeeded. */
+"succeeded" | 
+/**  It ran, or tried to, and failed (`is_error`). */
+"failed" | 
+/**  It was not allowed to run ([`Decision`] says by whom). */
+"denied";
+
 /**  The error marker a failed turn leaves on an Idle session (PRD 03 FR-11). */
 export type TurnError = {
 	/**  The error, as the agent reported it. */
 	message: string | null,
 	/**  When the turn failed, in microseconds since 1970. */
 	at: Timestamp,
+};
+
+/**  Why a transcript cannot be read. */
+export type Unavailable = 
+/**  There is no file at the path. */
+"missing" | 
+/**  The file is there but cannot be read. */
+"unreadable";
+
+/**  A response's token usage, as the agent reports it. */
+export type Usage = {
+	/**  Input tokens not read from or written to the cache. */
+	input_tokens: number,
+	/**  Output tokens. */
+	output_tokens: number,
+	/**  Input tokens written to the cache. */
+	cache_creation_input_tokens: number,
+	/**  Input tokens read from the cache. */
+	cache_read_input_tokens: number,
+	/**  Of the cache writes, those kept 5 minutes. */
+	cache_creation_5m_tokens: number,
+	/**  Of the cache writes, those kept 1 hour. */
+	cache_creation_1h_tokens: number,
+	/**  Of the output, thinking tokens. */
+	thinking_tokens: number,
+	/**  Web searches the server ran. */
+	web_search_requests: number,
+	/**  Web fetches the server ran. */
+	web_fetch_requests: number,
+	/**  The service tier. */
+	service_tier?: string | null,
+	/**  The speed setting. */
+	speed?: string | null,
 };
 
 /**  A linked git worktree, so its sessions can be told apart from the rest of the repository's. */

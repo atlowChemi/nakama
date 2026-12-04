@@ -3,6 +3,9 @@
 //! The transcript is read in place, only while a conversation is open, and nothing from it is
 //! stored (FR-3): items live in memory and in the events handed to the UI.
 //!
+//! The items, commands and events themselves live in `nakama_schema::transcript`, where the app's
+//! TypeScript bindings come from; they are re-exported here.
+//!
 //! - [`Parser`] turns transcript lines into conversation [`Item`]s, the line types probe CNV-P1
 //!   found (`docs/probes/CNV-P1-transcripts.md`). Lines of a kind the view does not show are
 //!   counted as skipped; lines of a kind it does not know are counted as unknown; neither is fatal
@@ -50,22 +53,20 @@ mod tail;
 mod text;
 
 pub use item::{
-    Answer, AskedQuestion, AssistantText, Compaction, ConversationMeta, DecidedBy, Decision,
-    InboxPrompt, Item, ItemBody, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice, ParseStats,
-    PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome,
-    QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand, SlashCommand, SubagentLaunch,
-    TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
+    Answer, AskedQuestion, AssistantText, Command, Compaction, ConversationId, ConversationMeta,
+    DecidedBy, Decision, Event, EventBody, InboxPrompt, Item, ItemBody, MAX_INPUT_CHARS,
+    MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor,
+    Question, QuestionOutcome, QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand,
+    SlashCommand, SubagentLaunch, TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus,
+    TranscriptSource, Unavailable, Usage,
 };
 pub use parse::{
     ASK_USER_QUESTION, Changes, InboxMessage, Parser, SentMessages, TranscriptKind, UPDATE_PLAN,
     WRAP_UP,
 };
-pub use stream::{
-    Command, Conversation, ConversationId, DEFAULT_POLL_INTERVAL, Event, EventBody,
-    ITEMS_PER_EVENT, Sink, TranscriptSource, Transcripts,
-};
+pub use stream::{Conversation, DEFAULT_POLL_INTERVAL, ITEMS_PER_EVENT, Sink, Transcripts};
 pub use subagent::{SubagentMeta, subagent_meta, subagent_transcript};
-pub use tail::{Chunk, MAX_BYTES_PER_READ, MAX_LINE_BYTES, Progress, Tail, Unavailable};
+pub use tail::{Chunk, MAX_BYTES_PER_READ, MAX_LINE_BYTES, Progress, Tail};
 
 #[cfg(test)]
 mod tests;

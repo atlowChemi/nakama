@@ -2,11 +2,13 @@
 //! server that receives agent events.
 
 mod commands;
+mod conversation;
 mod decisions;
 mod destination;
 mod ignore;
 mod ingest;
 mod installer;
+mod links;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -33,6 +35,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sessions::get_session,
             sessions::mark_session_read,
             reveal::reveal_transcript,
+            conversation::open_conversation,
+            conversation::close_conversation,
+            links::open_link,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
             pins::list_pinned_projects,
@@ -65,6 +70,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             destination::DestinationRequested,
             popover::PopoverShown,
             decisions::PendingPermissionsChanged,
+            conversation::ConversationChanged,
         ])
 }
 
@@ -113,7 +119,13 @@ pub fn run() {
         .unzip();
 
     let builder = specta_builder();
+    let context = tauri::generate_context!();
+    // The dev server's pages are the app's own in a debug run (ADR 0003's navigation guard).
+    let dev_url = tauri::is_dev()
+        .then(|| context.config().build.dev_url.clone())
+        .flatten();
     let app = tauri::Builder::default()
+        .plugin(links::navigation_guard(dev_url))
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             // Events first: emitting one that is not mounted panics.
@@ -148,7 +160,7 @@ pub fn run() {
         })
         // Closing the window hides it.
         .on_window_event(window::on_window_event)
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building the Nakama app");
     // No Dock icon until the window opens (window.rs). Set here, on the built app, so tao applies
     // it as the app finishes launching; set in `setup()`, the Dock icon would flash first.
@@ -175,6 +187,10 @@ fn install_shell(app: &tauri::App) {
     notify::install(app.handle());
     // Reveal transcript in Finder (PRD 08 FR-10).
     app.manage(reveal::Finder::for_this_app(app.handle()));
+    // Conversations (CNV-3): read without a database too, which then refuses every open.
+    app.manage(conversation::Conversations::for_this_app(app.handle()));
+    // Links in messages open outside the app (ADR 0003).
+    app.manage(links::Opener::for_this_app(app.handle()));
     // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.
     app.manage(login_item::LoginItem::for_this_app());
     // Temporary M1 entry points (until SHL-2 and INS-7a): the app menu's Connect or Disconnect

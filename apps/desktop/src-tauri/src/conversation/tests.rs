@@ -1,0 +1,440 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use nakama_core::store::Store;
+use nakama_core::transcript::ItemBody;
+use nakama_schema::{
+    EventBody as SessionBody, ReportingTool, SCHEMA_VERSION, SessionEvent, SessionStarted, Source,
+    Timestamp, TurnFinished, TurnStarted,
+};
+use tauri::Manager;
+use tauri::async_runtime;
+use tauri::test::{MockRuntime, mock_app};
+use tempfile::TempDir;
+
+use super::*;
+
+/// The sanitized CLI transcript of `nakama-core`'s transcript tests. Its prompt, a tool's output
+/// and Claude's reply each hold a marker found nowhere else.
+const CLI: &str = include_str!(
+    "../../../../../crates/nakama-core/src/transcript/fixtures/cli-conversation.jsonl"
+);
+const MARKERS: [&str; 3] = ["MARKER-PROMPT", "MARKER-OUTPUT", "MARKER-REPLY"];
+/// Long enough for a loaded debug build on a busy runner.
+const WAIT: Duration = Duration::from_secs(10);
+
+fn key(id: &str) -> SessionKey {
+    SessionKey {
+        source: Source::ClaudeCode,
+        id: id.to_owned(),
+    }
+}
+
+fn event(session: &str, id: &str, micros: u64, body: SessionBody) -> SessionEvent {
+    SessionEvent {
+        schema_version: SCHEMA_VERSION,
+        id: id.to_owned(),
+        timestamp: Timestamp::from_micros(micros),
+        session: key(session),
+        tool: ReportingTool::ClaudeCode,
+        pid: Some(4242),
+        cwd: Some("/work/project".to_owned()),
+        project_dir: Some("/work/project".to_owned()),
+        host_session_id: None,
+        host_title: None,
+        parent_session: None,
+        inbox_socket: None,
+        body,
+    }
+}
+
+/// Session `id` started, reporting `transcript` as its transcript path.
+fn started(id: &str, transcript: Option<&str>) -> SessionEvent {
+    event(
+        id,
+        &format!("start-{id}"),
+        1_000_000,
+        SessionBody::SessionStarted(SessionStarted {
+            transcript_path: transcript.map(str::to_owned),
+            ..SessionStarted::default()
+        }),
+    )
+}
+
+/// A transcript line: a human prompt.
+fn prompt_line(uuid: &str, text: &str) -> String {
+    serde_json::json!({
+        "type": "user",
+        "uuid": uuid,
+        "timestamp": "2026-12-03T10:00:00.000Z",
+        "message": {"role": "user", "content": text},
+        "origin": {"kind": "human"},
+    })
+    .to_string()
+}
+
+fn append(path: &Path, line: &str) {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+
+/// Conversations polling every 5 ms, whose changes arrive on the returned channel.
+fn conversations() -> (Conversations, mpsc::Receiver<ConversationChanged>) {
+    let (send, changes) = mpsc::channel();
+    let conversations = Conversations::with(
+        |sink| Transcripts::new(sink).with_poll_interval(Duration::from_millis(5)),
+        move |changed| {
+            let _ = send.send(changed);
+        },
+    );
+    (conversations, changes)
+}
+
+/// An app with a store at `dir` holding `events`, and conversations whose changes arrive on the
+/// returned channel.
+fn app_with(
+    dir: &Path,
+    events: &[SessionEvent],
+) -> (tauri::App<MockRuntime>, mpsc::Receiver<ConversationChanged>) {
+    let path = dir.join("nakama.db");
+    Store::open(&path).unwrap().append_all(events).unwrap();
+    let app = mock_app();
+    app.manage(SessionReader::open(&path, Arc::default()));
+    let (conversations, changes) = conversations();
+    app.manage(conversations);
+    (app, changes)
+}
+
+fn open(
+    app: &tauri::App<MockRuntime>,
+    conversation: ConversationNumber,
+    id: &str,
+    agent_id: Option<&str>,
+) -> Result<(), OpenConversationError> {
+    async_runtime::block_on(open_conversation(
+        app.state(),
+        app.state(),
+        conversation,
+        key(id),
+        agent_id.map(str::to_owned),
+    ))
+}
+
+/// Changes until `done` holds for one, which is the last returned.
+fn until(
+    changes: &mpsc::Receiver<ConversationChanged>,
+    done: impl Fn(&ConversationChanged) -> bool,
+) -> Vec<ConversationChanged> {
+    let deadline = Instant::now() + WAIT;
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let next = changes
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("no matching change; got {seen:?}"));
+        let last = done(&next);
+        seen.push(next);
+        if last {
+            return seen;
+        }
+    }
+}
+
+fn is_loaded(changed: &ConversationChanged) -> bool {
+    matches!(changed.change, EventBody::Loaded { .. })
+}
+
+fn appended_ids(changes: &[ConversationChanged]) -> Vec<String> {
+    changes
+        .iter()
+        .flat_map(|changed| match &changed.change {
+            EventBody::Items { appended, .. } => appended.iter().map(|i| i.id.clone()).collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn opening_sends_the_transcript_from_a_reset_to_loaded() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    fs::write(&transcript, CLI).unwrap();
+    let (app, changes) = app_with(
+        dir.path(),
+        &[started("s1", Some(transcript.to_str().unwrap()))],
+    );
+
+    assert_eq!(open(&app, 7, "s1", None), Ok(()));
+    let seen = until(&changes, is_loaded);
+    assert!(seen.iter().all(|changed| changed.conversation == 7));
+    assert_eq!(seen[0].change, EventBody::Reset);
+    let shown = serde_json::to_string(&seen).unwrap();
+    for marker in MARKERS {
+        assert!(shown.contains(marker), "the view gets {marker}");
+    }
+
+    // A line written while it is open arrives (PRD 08 AC-2).
+    append(&transcript, &prompt_line("late-1", "written later"));
+    let seen = until(&changes, |changed| {
+        appended_ids(std::slice::from_ref(changed)).contains(&"late-1".to_owned())
+    });
+    assert!(seen.iter().all(|changed| changed.conversation == 7));
+}
+
+#[test]
+fn a_change_is_the_conversation_and_its_event() {
+    let changed = ConversationChanged {
+        conversation: 3,
+        change: EventBody::Reset,
+    };
+    assert_eq!(
+        serde_json::to_value(&changed).unwrap(),
+        serde_json::json!({"conversation": 3, "change": {"event": "reset"}})
+    );
+}
+
+#[test]
+fn a_missing_transcript_is_reported_and_read_once_it_is_there() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("later.jsonl");
+    let (app, changes) = app_with(
+        dir.path(),
+        &[started("s1", Some(transcript.to_str().unwrap()))],
+    );
+
+    assert_eq!(open(&app, 1, "s1", None), Ok(()));
+    until(&changes, |changed| {
+        matches!(changed.change, EventBody::Unavailable { .. })
+    });
+    append(&transcript, &prompt_line("p1", "here now"));
+    until(&changes, is_loaded);
+}
+
+#[test]
+fn a_session_without_a_readable_transcript_path_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let (app, changes) = app_with(
+        dir.path(),
+        &[
+            started("none", None),
+            started("relative", Some("transcripts/s.jsonl")),
+            started("parent", Some("/work/../etc/s.jsonl")),
+            started("text", Some("/work/notes.txt")),
+        ],
+    );
+
+    assert_eq!(
+        open(&app, 1, "unknown", None),
+        Err(OpenConversationError::NoSession)
+    );
+    for id in ["none", "relative", "parent", "text"] {
+        assert_eq!(
+            open(&app, 1, id, None),
+            Err(OpenConversationError::NoTranscript),
+            "{id}"
+        );
+    }
+    assert!(changes.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
+#[test]
+fn without_a_database_nothing_opens() {
+    let app = mock_app();
+    app.manage(SessionReader::unavailable());
+    let (conversations, _changes) = conversations();
+    app.manage(conversations);
+    assert_eq!(
+        open(&app, 1, "s1", None),
+        Err(OpenConversationError::Unavailable)
+    );
+}
+
+#[test]
+fn a_subagent_is_read_from_its_own_transcript() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    fs::write(&transcript, "").unwrap();
+    let agents = dir.path().join("s1").join("subagents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::write(
+        agents.join("agent-a1.jsonl"),
+        format!("{}\n", prompt_line("sub-1", "the sub-agent's task")),
+    )
+    .unwrap();
+    let (app, changes) = app_with(
+        dir.path(),
+        &[started("s1", Some(transcript.to_str().unwrap()))],
+    );
+
+    assert_eq!(open(&app, 2, "s1", Some("a1")), Ok(()));
+    let seen = until(&changes, is_loaded);
+    assert_eq!(appended_ids(&seen), ["sub-1"]);
+    let EventBody::Items { appended, .. } = &seen[1].change else {
+        panic!("items: {seen:?}");
+    };
+    assert!(matches!(appended[0].body, ItemBody::Prompt(_)));
+}
+
+#[test]
+fn nothing_is_read_after_a_close() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(&transcript, &prompt_line("p1", "first"));
+    let (app, changes) = app_with(
+        dir.path(),
+        &[started("s1", Some(transcript.to_str().unwrap()))],
+    );
+    assert_eq!(open(&app, 1, "s1", None), Ok(()));
+    until(&changes, is_loaded);
+
+    close_conversation(app.state(), 1);
+    // What was queued before the close may still arrive; nothing read after it does.
+    while changes.recv_timeout(Duration::from_millis(50)).is_ok() {}
+    append(&transcript, &prompt_line("p2", "after the close"));
+    assert!(changes.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+/// The sink only queues: a webview that does not take events holds up no open, close or other
+/// conversation's reading.
+#[test]
+fn a_stalled_webview_holds_up_no_command_or_conversation() {
+    let dir = TempDir::new().unwrap();
+    let (first, second) = (dir.path().join("a.jsonl"), dir.path().join("b.jsonl"));
+    append(&first, &prompt_line("a1", "a"));
+    append(&second, &prompt_line("b1", "b"));
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let (send, changes) = mpsc::channel();
+    let conversations = Conversations::with(
+        |sink| Transcripts::new(sink).with_poll_interval(Duration::from_millis(5)),
+        move |changed| {
+            // The webview stalls until released.
+            let _ = released.lock().unwrap().recv();
+            let _ = send.send(changed);
+        },
+    );
+
+    let begun = Instant::now();
+    conversations.open(
+        1,
+        TranscriptSource::Session {
+            path: first.clone(),
+        },
+    );
+    conversations.open(2, TranscriptSource::Session { path: second });
+    // Let both conversations read, and send, while nothing is emitted.
+    std::thread::sleep(Duration::from_millis(100));
+    append(&first, &prompt_line("a2", "more"));
+    std::thread::sleep(Duration::from_millis(50));
+    conversations.close(1);
+    conversations.open(1, TranscriptSource::Session { path: first });
+    conversations.close(2);
+    assert!(
+        begun.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        begun.elapsed()
+    );
+
+    // Released, the queue empties in order.
+    let mut got = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let _ = release.send(());
+        if let Ok(changed) = changes.recv_timeout(Duration::from_millis(20)) {
+            got.push(changed);
+            if got
+                .iter()
+                .filter(|c| c.conversation == 1 && is_loaded(c))
+                .count()
+                == 2
+            {
+                break;
+            }
+        }
+    }
+    let ids = appended_ids(&got);
+    assert!(ids.contains(&"b1".to_owned()), "{ids:?}");
+    assert_eq!(
+        ids.iter()
+            .filter(|id| id.starts_with('a'))
+            .collect::<Vec<_>>(),
+        ["a1", "a2", "a1", "a2"],
+        "the first open's read, then the second open's"
+    );
+}
+
+/// PRD 08 AC-6, with the conversation opened through the app's command while its session goes
+/// on: no transcript text reaches the database.
+#[test]
+fn opening_a_conversation_writes_no_transcript_text_to_the_database() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    fs::write(&transcript, CLI).unwrap();
+    let (app, changes) = app_with(&data, &[started("s1", Some(transcript.to_str().unwrap()))]);
+
+    assert_eq!(open(&app, 1, "s1", None), Ok(()));
+    let seen = until(&changes, is_loaded);
+    let shown = serde_json::to_string(&seen).unwrap();
+    for marker in MARKERS {
+        assert!(shown.contains(marker), "the view gets {marker}");
+    }
+
+    // The session goes on, and its transcript grows, while the conversation is open.
+    let mut store = Store::open(&data.join("nakama.db")).unwrap();
+    store
+        .append(&event(
+            "s1",
+            "e2",
+            2_000_000,
+            SessionBody::TurnStarted(TurnStarted::default()),
+        ))
+        .unwrap();
+    append(
+        &transcript,
+        &prompt_line("late", "MARKER-LATE written later"),
+    );
+    until(&changes, |changed| {
+        serde_json::to_string(changed)
+            .unwrap()
+            .contains("MARKER-LATE")
+    });
+    store
+        .append(&event(
+            "s1",
+            "e3",
+            3_000_000,
+            SessionBody::TurnFinished(TurnFinished::default()),
+        ))
+        .unwrap();
+    // The reader's own reads of the session, while it is open.
+    async_runtime::block_on(app.state::<SessionReader>().get(key("s1"))).unwrap();
+    close_conversation(app.state(), 1);
+    drop(store);
+    drop(app);
+
+    let mut bytes = Vec::new();
+    for entry in fs::read_dir(&data).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            bytes.extend(fs::read(&path).unwrap());
+        }
+    }
+    let contains = |needle: &str| {
+        bytes
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+    assert!(contains("s1.jsonl"), "the scan reads the database");
+    for marker in MARKERS.iter().chain(&["MARKER-LATE"]) {
+        assert!(!contains(marker), "{marker} reached the database");
+    }
+}

@@ -1,11 +1,11 @@
 //! The macOS calls Tauri does not wrap: where the app runs from, the Apple event that launched it,
 //! the end of a full screen exit, the login item (`SMAppService`), the popover's corners, the
-//! Control key, the app that was in front of it, and selecting a file in Finder. The workspace
-//! denies `unsafe_code`; this module and the notification center ([`crate::notify`]'s `center.rs`)
-//! are the only places that allow it, because the `ServiceManagement`, notification observer and
-//! `UserNotifications` bindings and `AppKit` messages are `unsafe`. Keep it small: the decisions
-//! live in [`crate::login_item`], [`crate::window`] and [`crate::popover`], which test them without
-//! macOS.
+//! Control key, the app that was in front of it, selecting a file in Finder, and opening a link.
+//! The workspace denies `unsafe_code`; this module and the notification center
+//! ([`crate::notify`]'s `center.rs`) are the only places that allow it, because the
+//! `ServiceManagement`, notification observer and `UserNotifications` bindings and `AppKit`
+//! messages are `unsafe`. Keep it small: the decisions live in [`crate::login_item`],
+//! [`crate::window`], [`crate::popover`] and [`crate::links`], which test them without macOS.
 
 #![allow(unsafe_code)]
 
@@ -262,5 +262,22 @@ pub fn select_in_finder(_main_thread: MainThreadMarker, path: &std::path::Path) 
     unsafe {
         let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
         msg_send![&*workspace, selectFile: &*file, inFileViewerRootedAtPath: &*root]
+    }
+}
+
+/// Opens `url` in the app the user chose for it, such as the browser or the mail app
+/// (`NSWorkspace`'s `openURL:`). The caller checks the scheme first. Whether it opened.
+pub fn open_url(_main_thread: MainThreadMarker, url: &str) -> bool {
+    let text = NSString::from_str(url);
+    // SAFETY: `+[NSURL URLWithString:]` with a retained string, which returns nil for a string it
+    // cannot parse; then `NSWorkspace.sharedWorkspace` and `openURL:` with that URL, on the main
+    // thread.
+    unsafe {
+        let parsed: Option<Retained<AnyObject>> = msg_send![class!(NSURL), URLWithString: &*text];
+        let Some(parsed) = parsed else {
+            return false;
+        };
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![&*workspace, openURL: &*parsed]
     }
 }

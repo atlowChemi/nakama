@@ -15,6 +15,10 @@
 //! - [`limits`] holds the preview lengths and the line cap; nothing else is size-limited.
 //! - [`hooks`] says which Claude Code hooks Claude Code waits for, for the installer and the
 //!   helper alike.
+//! - [`transcript`] holds the conversation view's items, commands and events: what the app's
+//!   transcript reader hands its webview. They are not part of the producer contract (no producer
+//!   sends them, and [`batch_schema`] leaves them out), and they follow Claude Code's undocumented
+//!   transcript format with no compatibility promise.
 
 mod batch;
 mod event;
@@ -23,6 +27,7 @@ pub mod hooks;
 pub mod limits;
 pub mod request;
 mod schema;
+pub mod transcript;
 mod validate;
 
 pub use batch::{Batch, Message};
