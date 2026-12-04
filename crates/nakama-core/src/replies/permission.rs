@@ -28,9 +28,17 @@
 //!
 //! There is no time limit of Nakama's own: Claude Code bounds the hold (spec question Q82).
 //!
-//! Only permissions for a tool call are held. Questions (`AskUserQuestion`, end-of-turn
-//! questions, MCP forms) and reminders are answered `undecided` at once; the helper never asks
-//! for them.
+//! Permissions for a tool call are held, and Claude Code's own questions (`AskUserQuestion`,
+//! spec question Q84): Claude Code fires `PermissionRequest` for one too, and the helper holds
+//! it so a picked option can answer it ([`Choice::Answer`]), or the user's own words, as Claude
+//! Code's picker offers with "Other" ([`Choice::Other`]). A picked option must be one of the
+//! question's own, matched exactly as the agent wrote it, and a permission takes only allow or
+//! deny ([`DecideError::Mismatch`]); typed words must not be blank and are at most
+//! [`MAX_CHARS`] characters, as a message. A question answered in the session ends no hook (probe
+//! Q-8: no hang-up, no signal), so its hold ends with the session's next event
+//! ([`Decisions::sessions_changed`]), as a permission's does. End-of-turn
+//! questions, MCP forms and reminders are answered `undecided` at once; the helper never asks for
+//! them.
 //!
 //! The ingest server does not learn whether an answer reached the helper (SCH-4): a decision made
 //! in the instant the helper gives up is lost, and the session's next event shows what happened.
@@ -65,11 +73,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nakama_schema::{
     AttentionRequest, AttentionRequested, AttentionResolved, Decision, EventBody, Message,
-    PermissionDecision, PermissionDecisionRequest, RejectReason, Rejection, ReportingTool, Request,
-    RequestBody, ResponseBody, SCHEMA_VERSION, SessionEvent, SessionKey, Timestamp,
+    PermissionDecision, PermissionDecisionRequest, QuestionOrigin, RejectReason, Rejection,
+    ReportingTool, Request, RequestBody, ResponseBody, SCHEMA_VERSION, SessionEvent, SessionKey,
+    Timestamp,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
+
+use nakama_schema::request::is_blank;
+
+use super::message::MAX_CHARS;
 
 use crate::ingest::{Responder, ResponseFuture, Unanswered};
 use crate::reducer::SessionState;
@@ -84,21 +97,46 @@ pub struct PendingDecision {
     /// The sub-agent that asks; `None` for the main agent. A session's open attention of the
     /// same agent is this request's: an agent asks for one thing at a time.
     pub agent_id: Option<String>,
-    /// The tool the permission is for.
+    /// The tool the permission is for; `AskUserQuestion` for a held question.
     pub tool_name: Option<String>,
     /// When the helper saw the request: the attention's `since`.
     pub asked: Timestamp,
+    /// The labels a held question offers, as the agent wrote them, untrimmed: the only answers
+    /// [`Decisions::decide`] takes for it. Empty for a permission.
+    pub options: Vec<String>,
 }
+
+impl PendingDecision {
+    /// Whether this is Claude Code's own question (`AskUserQuestion`), answered with an option.
+    #[must_use]
+    pub fn is_question(&self) -> bool {
+        self.tool_name.as_deref() == Some(ASK_USER_QUESTION)
+    }
+}
+
+/// Claude Code's question tool, whose `PermissionRequest` is held as a question (Q84).
+pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 
 /// The user's decision in Nakama on a [`PendingDecision`]. Allowing is for this one call only
 /// (PRD 09 FR-3): Nakama never writes a permission rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Choice {
     /// Run the tool call ("Allow once").
     Allow,
     /// Do not run it.
     Deny,
+    /// Answer a held question with the option labelled so (Q84).
+    Answer(String),
+    /// Answer a held question with the user's own words, as typed ("Other").
+    Other(String),
+}
+
+impl Choice {
+    /// Whether this answers a question rather than a permission.
+    const fn answers(&self) -> bool {
+        matches!(self, Self::Answer(_) | Self::Other(_))
+    }
 }
 
 impl From<Choice> for Decision {
@@ -106,6 +144,8 @@ impl From<Choice> for Decision {
         match choice {
             Choice::Allow => Self::Allow,
             Choice::Deny => Self::Deny,
+            Choice::Answer(option) => Self::Answer { option },
+            Choice::Other(text) => Self::Other { text },
         }
     }
 }
@@ -132,12 +172,23 @@ pub enum DecideError {
     /// No held request has that id: it was answered elsewhere, the session moved on, or it was
     /// never held.
     NotPending,
+    /// The choice does not fit the request: an option for a permission, allow or deny for a
+    /// question, or a label the question does not offer. The request stays pending.
+    Mismatch,
+    /// The words typed for "Other" are blank. The request stays pending.
+    Empty,
+    /// The words typed for "Other" are longer than [`MAX_CHARS`] characters. The request stays
+    /// pending.
+    TooLong,
 }
 
 impl std::fmt::Display for DecideError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotPending => formatter.write_str("the permission request is no longer waiting"),
+            Self::Mismatch => formatter.write_str("the choice does not fit the request"),
+            Self::Empty => formatter.write_str("the answer is empty"),
+            Self::TooLong => formatter.write_str("the answer is too long"),
         }
     }
 }
@@ -260,7 +311,7 @@ fn waits(state: &SessionState) -> Vec<Wait> {
     state
         .attentions()
         .iter()
-        .filter(|attention| matches!(attention.request, AttentionRequest::Permission { .. }))
+        .filter(|attention| held_kind(&attention.request))
         .map(|attention| Wait {
             agent_id: attention.agent_id.clone(),
             since: attention.since(),
@@ -339,15 +390,30 @@ impl Decisions {
     ///
     /// # Errors
     ///
-    /// [`DecideError::NotPending`] when no held request has that id.
+    /// [`DecideError::NotPending`] when no held request has that id; [`DecideError::Mismatch`],
+    /// [`DecideError::Empty`] or [`DecideError::TooLong`] when `choice` cannot answer it.
     pub fn decide(&self, id: &str, choice: Choice) -> Result<(), DecideError> {
         let (entry, resolution) = {
             let mut book = lock(&self.shared.book);
+            let held = book.pending.get(id).ok_or(DecideError::NotPending)?;
+            if held.decision.is_question() != choice.answers() {
+                return Err(DecideError::Mismatch);
+            }
+            match &choice {
+                Choice::Answer(label) if !held.decision.options.contains(label) => {
+                    return Err(DecideError::Mismatch);
+                }
+                Choice::Other(text) if is_blank(text) => return Err(DecideError::Empty),
+                Choice::Other(text) if text.chars().nth(MAX_CHARS).is_some() => {
+                    return Err(DecideError::TooLong);
+                }
+                _ => {}
+            }
             let entry = book.pending.remove(id).ok_or(DecideError::NotPending)?;
             let resolution = book.resolution(&entry.decision);
             book.decided.push_back(DecidedRequest {
                 request: entry.decision.clone(),
-                choice,
+                choice: choice.clone(),
             });
             if book.decided.len() > DECIDED_KEPT {
                 book.decided.pop_front();
@@ -452,12 +518,19 @@ impl Decisions {
         let Some(tool_name) = held_permission(body) else {
             return ready(answer(Decision::Undecided));
         };
+        let options = match &body.request {
+            AttentionRequest::Question { options, .. } => {
+                options.iter().map(|option| option.label.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
         let decision = PendingDecision {
             id: event.id.clone(),
             session: event.session.clone(),
             agent_id: body.agent_id.clone(),
             tool_name: Some(tool_name.to_owned()),
             asked: event.timestamp,
+            options,
         };
         self.hold(decision)
     }
@@ -584,14 +657,35 @@ impl Drop for Held {
     }
 }
 
-/// The tool of a permission request that can be held: Claude Code's `PermissionRequest` for one
-/// tool call, which names its tool and not its call. Questions, MCP forms and reminders are not.
+/// Whether a wait on `request` can have a held request: a permission, or Claude Code's own
+/// question (Q84).
+fn held_kind(request: &AttentionRequest) -> bool {
+    matches!(
+        request,
+        AttentionRequest::Permission { .. }
+            | AttentionRequest::Question {
+                origin: QuestionOrigin::AskUserQuestion,
+                ..
+            }
+    )
+}
+
+/// The tool of a request that can be held: Claude Code's `PermissionRequest` for one tool call,
+/// which names its tool and not its call, or for an `AskUserQuestion` (Q84). Other questions, MCP
+/// forms and reminders are not.
 fn held_permission(body: &AttentionRequested) -> Option<&str> {
+    if body.reminder || body.tool_use_id.is_some() {
+        return None;
+    }
     match &body.request {
         AttentionRequest::Permission {
             tool_name: Some(tool_name),
             ..
-        } if !body.reminder && body.tool_use_id.is_none() => Some(tool_name),
+        } => Some(tool_name),
+        AttentionRequest::Question {
+            origin: QuestionOrigin::AskUserQuestion,
+            ..
+        } => Some(ASK_USER_QUESTION),
         _ => None,
     }
 }

@@ -40,6 +40,14 @@ function mockBackend(): void {
         answered.push(args);
         return answerAnswer();
       }
+      if (cmd === 'answer_held_question') {
+        answered.push({ held: args });
+        return answerAnswer();
+      }
+      if (cmd === 'answer_held_question_in_words') {
+        answered.push({ words: args });
+        return answerAnswer();
+      }
       return undefined;
     },
     { shouldMockEvents: true },
@@ -55,6 +63,17 @@ function heldPermission(): PendingPermission {
     agent_id: null,
     tool_name: 'Bash',
     asked: session.attentions[0]?.since ?? session.attention!.since,
+  };
+}
+
+/** `session`'s `AskUserQuestion`, held by Nakama (Q84). */
+function heldQuestion(session: SessionSummary): PendingPermission {
+  return {
+    id: 'attention-q',
+    session: session.key,
+    agent_id: null,
+    tool_name: 'AskUserQuestion',
+    asked: session.attentions[0]!.since,
   };
 }
 
@@ -496,7 +515,173 @@ describe('NeedsSection (HOM-3)', () => {
     ).toEqual(['true', 'true']);
   });
 
-  it('shows Claude Code’s own question, or a session not known to run, to answer in the session (FR-15)', async () => {
+  it('answers Claude Code’s own question through the call Nakama holds (Q84)', async () => {
+    const session = endOfTurn('ask_user_question', false);
+    listed = [session];
+    pending = [
+      {
+        id: 'attention-q',
+        session: session.key,
+        agent_id: null,
+        tool_name: 'AskUserQuestion',
+        asked: session.attentions[0]!.since,
+      },
+    ];
+    mockBackend();
+    const view = await render();
+    const card = view.get('[data-test="need"]');
+    expect(card.get('[data-test="need-note"]').text()).toBe('Also asking in the session');
+    const buttons = card.findAll('[data-test="need-action"]');
+    expect(buttons.map((button) => button.text())).toEqual(['Commit', 'Not yet']);
+    expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    await buttons[1]!.trigger('click');
+    await flushPromises();
+    expect(answered).toEqual([{ held: { id: 'attention-q', option: 'Not yet' } }]);
+    expect(card.get('[data-test="need-decided"]').text()).toBe('Sent “Not yet”');
+  });
+
+  it(
+    'answers Claude Code’s own question Nakama holds in the user’s own words, “Other” (Q84)',
+    async () => {
+      const session = endOfTurn('ask_user_question', false);
+      listed = [session];
+      pending = [heldQuestion(session)];
+      mockBackend();
+      const view = await render();
+      const card = view.get('[data-test="need"]');
+      expect(card.find('[data-test="need-words"]').exists()).toBe(false);
+      const other = card.get('[data-test="need-other"]');
+      expect(other.text()).toBe('Other');
+      expect(other.attributes('aria-expanded')).toBe('false');
+      await other.trigger('click');
+      await flushPromises();
+      expect(other.attributes('aria-expanded')).toBe('true');
+      const form = card.get('[data-test="need-words"]');
+      expect(other.attributes('aria-controls')).toBe(form.attributes('id'));
+      const field = card.get<HTMLTextAreaElement>('[data-test="need-words-field"]');
+      expect(document.activeElement).toBe(field.element);
+      expect(field.attributes('aria-label')).toBe('Your answer');
+      const send = card.get('[data-test="need-words-send"]');
+
+      // Blank words send nothing.
+      expect(send.attributes('aria-disabled')).toBe('true');
+      await field.setValue('  \n ');
+      await form.trigger('submit');
+      await flushPromises();
+      expect(answered).toEqual([]);
+
+      // Longer than the backend's cap: said, and sent nothing.
+      await field.setValue('x'.repeat(20_001));
+      expect(card.get('[data-test="need-words-limit"]').text()).toBe('At most 20,000 characters.');
+      expect(field.attributes('aria-invalid')).toBe('true');
+      expect(send.attributes('aria-disabled')).toBe('true');
+      await form.trigger('submit');
+      await flushPromises();
+      expect(answered).toEqual([]);
+
+      // The user's words, as typed; Enter sends.
+      await field.setValue(' Amend the last commit ');
+      expect(card.find('[data-test="need-words-limit"]').exists()).toBe(false);
+      expect(send.attributes('aria-disabled')).toBeUndefined();
+      await field.trigger('keydown', { key: 'Enter' });
+      await flushPromises();
+      expect(answered).toEqual([{ words: { id: 'attention-q', text: ' Amend the last commit ' } }]);
+      expect(card.get('[data-test="need-decided"]').text()).toBe('Sent “ Amend the last commit ”');
+
+      // Once sent, everything stays, inert, and nothing more is sent.
+      expect(other.attributes('aria-disabled')).toBe('true');
+      expect(send.attributes('aria-disabled')).toBe('true');
+      expect(field.attributes('readonly')).toBeDefined();
+      await form.trigger('submit');
+      await card.findAll('[data-test="need-action"]')[0]!.trigger('click');
+      await flushPromises();
+      expect(answered).toHaveLength(1);
+      expect(await axeViolations(rootElement(view))).toEqual([]);
+    },
+    AXE_TIMEOUT_MS,
+  );
+
+  it('offers “Other” only on Claude Code’s own question Nakama holds', async () => {
+    for (const session of [endOfTurn('end_of_turn'), endOfTurn('ask_user_question', false)]) {
+      listed = [session];
+      pending = [];
+      mockBackend();
+      // oxlint-disable-next-line no-await-in-loop -- one render per case
+      const view = await render();
+      expect(view.find('[data-test="need-other"]').exists()).toBe(false);
+      view.unmount();
+      wrapper = null;
+    }
+  });
+
+  it('sends nothing once the session answered the question itself (probe Q-8)', async () => {
+    const session = endOfTurn('ask_user_question', false);
+    listed = [session];
+    pending = [heldQuestion(session)];
+    mockBackend();
+    const view = await render();
+    const card = view.get('[data-test="need"]');
+    await card.get('[data-test="need-other"]').trigger('click');
+    await flushPromises();
+    const field = card.get<HTMLTextAreaElement>('[data-test="need-words-field"]');
+    await field.setValue('Teal');
+    // Answered in the terminal: the app ended the hold.
+    await events.pendingPermissionsChanged.emit({ pending: [], decided: [] });
+    await flushPromises();
+    expect(card.get('[data-test="need-words-send"]').attributes('aria-disabled')).toBe('true');
+    await field.trigger('keydown', { key: 'Enter' });
+    await card.get('[data-test="need-words"]').trigger('submit');
+    await card.findAll('[data-test="need-action"]')[0]!.trigger('click');
+    await flushPromises();
+    expect(answered).toEqual([]);
+  });
+
+  it('forgets the words of “Other” when the same agent asks again (review)', async () => {
+    const session = endOfTurn('ask_user_question', false);
+    listed = [session];
+    pending = [heldQuestion(session)];
+    mockBackend();
+    const view = await render();
+    const card = () => view.get('[data-test="need"]');
+    await card().get('[data-test="need-other"]').trigger('click');
+    await flushPromises();
+    const field = card().get<HTMLTextAreaElement>('[data-test="need-words-field"]');
+    await field.setValue('Amend it');
+    await field.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(answered).toHaveLength(1);
+    expect(document.activeElement).toBe(field.element);
+
+    // The same agent asks its next question: the same card, a new wait, held again.
+    const asked: Attention = { ...session.attentions[0]!, since: agoUs(5) };
+    const next = { ...session, attention: asked, attentions: [asked] };
+    await events.pendingPermissionsChanged.emit({
+      pending: [{ ...heldQuestion(next), id: 'attention-q2' }],
+      decided: [],
+    });
+    await events.sessionsChanged.emit({ sessions: [next] });
+    await flushPromises();
+    expect(view.findAll('[data-test="need"]')).toHaveLength(1);
+    expect(card().find('[data-test="need-words"]').exists()).toBe(false);
+    const other = card().get('[data-test="need-other"]');
+    expect(other.attributes('aria-expanded')).toBe('false');
+    expect(other.attributes('aria-disabled')).toBeUndefined();
+    expect(document.activeElement).toBe(other.element);
+
+    // Opened again, the field is empty: one more Enter sends nothing.
+    await other.trigger('click');
+    await flushPromises();
+    const again = card().get<HTMLTextAreaElement>('[data-test="need-words-field"]');
+    expect(again.element.value).toBe('');
+    await again.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(answered).toHaveLength(1);
+  });
+
+  it('shows Claude Code’s own question Nakama does not hold, or a session not known to run, to answer in the session (FR-15)', async () => {
     for (const session of [endOfTurn('ask_user_question'), endOfTurn('end_of_turn', false)]) {
       listed = [session];
       mockBackend();

@@ -66,7 +66,7 @@ export function usePopover(): Popover {
   const { sessions, loading, error } = useSessions();
   const { connection } = useConnection();
   const permissions = usePermissions();
-  const answers = useAnswers();
+  const answers = useAnswers(permissions.pending);
   return {
     answerOf: (row) => (row.kind === 'question' ? answers.replyOf(row) : { state: 'session' }),
     answer: (row, option) => {

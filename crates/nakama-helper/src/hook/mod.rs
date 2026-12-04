@@ -53,7 +53,7 @@ pub fn run(hook_name: &str) {
     // `PermissionRequest` prints exactly one answer, on every path ([`Answer`]).
     let mut answer = Answer::for_hook(hook_name);
     let budgets = Budgets::for_hook(Some(hook_name));
-    let Some(payload) = read_payload(budgets.stdin) else {
+    let Some((payload, bytes)) = read_payload(budgets.stdin) else {
         return;
     };
     let origin = guards::origin(
@@ -64,8 +64,24 @@ pub fn run(hook_name: &str) {
     );
     let hold = answer
         .is_owed()
-        .then(|| permission::hold_for(&origin.tool, payload.tool_name.as_deref()))
+        .then(|| {
+            permission::hold_for(
+                &origin.tool,
+                payload.tool_name.as_deref(),
+                payload.tool_input.as_ref(),
+            )
+        })
         .flatten();
+    // A held question's answer goes back in the call's own input (Q84): kept here, never sent.
+    // Only as Claude Code sent it: an input it would not recognise is no answer (probe Q-9).
+    // And only one the helper can answer as sent: the lenient copy `hold_for` read skips what it
+    // cannot read, so it may see one question where the input has more.
+    let input = (hold == Some(permission::Hold::Question))
+        .then(|| bytes.as_deref().and_then(permission::raw_input))
+        .flatten()
+        .filter(permission::answerable);
+    drop(bytes);
+    let hold = hold.filter(|hold| *hold == permission::Hold::Permission || input.is_some());
     if hold.is_none() {
         // Not held: no decision, at once, before the event is sent.
         answer.print(None);
@@ -87,9 +103,10 @@ pub fn run(hook_name: &str) {
         None => {
             let _ = transport::send_batch(path, &Batch::from(event), &budgets);
         }
-        Some(permission::Hold::Permission) => {
-            let decision = permission::hold(path, event, &budgets, permission::hold_time());
-            answer.print(decision.as_deref());
+        Some(hold) => {
+            let output = permission::hold(path, event, &budgets, permission::hold_time())
+                .and_then(|decision| permission::output(hold, decision, input));
+            answer.print(output.as_deref());
         }
     }
 }
@@ -142,8 +159,10 @@ impl Drop for Answer {
 /// outside the allowlist is skipped while parsing without being copied. The event it maps to is
 /// small whatever the payload's size, so the wire's line cap (spec question Q30) still holds.
 ///
-/// `None` if stdin does not close in time or is not a JSON object.
-fn read_payload(budget: Duration) -> Option<HookPayload> {
+/// `None` if stdin does not close in time or is not a JSON object. The bytes come back too, for a
+/// held question's input ([`permission::raw_input`]), but only exactly as Claude Code sent them:
+/// none once a lone surrogate was replaced.
+fn read_payload(budget: Duration) -> Option<(HookPayload, Option<Vec<u8>>)> {
     let mut bytes = run_with_timeout(budget, || {
         let mut bytes = Vec::new();
         io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
@@ -151,13 +170,21 @@ fn read_payload(budget: Duration) -> Option<HookPayload> {
     .ok()?;
     #[cfg(debug_assertions)]
     crate::probe::record_stdin(&bytes);
-    parse_payload(&mut bytes)
+    let replaced = replace_lone_surrogates(&mut bytes);
+    let payload = parse_object(&bytes)?;
+    Some((payload, (!replaced).then_some(bytes)))
 }
 
 /// Parses a payload: a JSON object, read into the allowlist. Anything else is `None`. Lone
 /// surrogate escapes are replaced first, so one cut emoji never fails the payload.
+#[cfg(test)]
 fn parse_payload(json: &mut [u8]) -> Option<HookPayload> {
     replace_lone_surrogates(json);
+    parse_object(json)
+}
+
+/// Parses a payload whose lone surrogates were replaced ([`parse_payload`]).
+fn parse_object(json: &[u8]) -> Option<HookPayload> {
     let mut deserializer = serde_json::Deserializer::from_slice(json);
     // Any other JSON value reads as `None`, so an array is never read as the fields in order.
     let payload: HookPayload = lenient::object(&mut deserializer).ok()??;

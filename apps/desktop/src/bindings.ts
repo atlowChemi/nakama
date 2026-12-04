@@ -153,6 +153,20 @@ export const commands = {
 	 */
 	decidePermission: (id: string, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, choice }, options),
 	/**
+	 *  Answers the held question `id` (an `AskUserQuestion`, spec question Q84) with the option
+	 *  labelled `option`: the session's hook allows the call with that answer, if its question offers
+	 *  it, else falls back to the session's own prompt. Rejects with a `DecideError` when it is no
+	 *  longer pending or is not a question.
+	 */
+	answerHeldQuestion: (id: string, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question", { id, option }, options),
+	/**
+	 *  Answers the held question `id` in the user's own words ("Other", as Claude Code's own picker
+	 *  offers): the session's hook allows the call with `text` as the answer, as typed. Rejects with a
+	 *  `DecideError` when it is no longer pending or is not a question, or when `text` is blank or
+	 *  longer than 20,000 characters.
+	 */
+	answerHeldQuestionInWords: (id: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question_in_words", { id, text }, options),
+	/**
 	 *  Whether session `key` can be messaged now: resolves when the composer can be offered, and
 	 *  rejects with the `MessagingError` that makes messaging unavailable. Posts nothing.
 	 */
@@ -486,7 +500,16 @@ export type DecideError =
  *  The request is no longer pending: it was answered in the session, the session moved on,
  *  or it was answered here already. The card resolves with the session's next change.
  */
-{ kind: "not_pending" };
+{ kind: "not_pending" } | 
+/**
+ *  The answer does not fit the request: an option for a permission, or allow or deny for a
+ *  held question, or a label the question does not offer. It stays pending.
+ */
+{ kind: "mismatch" } | 
+/**  The words typed for "Other" are blank. It stays pending. */
+{ kind: "empty" } | 
+/**  The words typed for "Other" are longer than 20,000 characters. It stays pending. */
+{ kind: "too_long" };
 
 /**  Who let a tool call run or stopped it. */
 export type DecidedBy = 

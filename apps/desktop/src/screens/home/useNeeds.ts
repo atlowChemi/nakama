@@ -24,6 +24,8 @@ export interface Needs {
   readonly answerOf: (need: Need) => QuestionReply;
   /** Sends a question card's option to its session. */
   readonly answer: (need: Need, option: string) => void;
+  /** Answers a held `AskUserQuestion` card in the user's own words ("Other"). */
+  readonly answerInWords: (need: Need, text: string) => void;
 }
 
 /** The first control in `element`, to give focus to. */
@@ -81,12 +83,15 @@ export function useNeeds(
     const id = need.kind === 'permission' ? decidableId(permissions.replyOf(need)) : null;
     if (id !== null) void permissions.decide(need, id, choice);
   }
-  const answers = useAnswers();
+  const answers = useAnswers(permissions.pending);
   function answerOf(need: Need): QuestionReply {
     return need.kind === 'question' ? answers.replyOf(need) : { state: 'session' };
   }
   function answer(need: Need, option: string): void {
     if (need.kind === 'question') void answers.answer(need, option);
+  }
+  function answerInWords(need: Need, text: string): void {
+    if (need.kind === 'question') void answers.answerInWords(need, text);
   }
   return {
     items,
@@ -95,5 +100,6 @@ export function useNeeds(
     decide,
     answerOf,
     answer,
+    answerInWords,
   };
 }

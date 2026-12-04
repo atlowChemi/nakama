@@ -1,6 +1,6 @@
 import { outside } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { expect } from 'storybook/test';
+import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
 import type { Attention, AttentionRequest, SessionSummary } from '../../bindings';
@@ -272,7 +272,7 @@ export const EndOfTurnQuestion: Story = {
         process: { pid: 4242, liveness: 'running' },
       },
     ),
-    answer: { state: 'options' },
+    answer: { state: 'options', held: null },
   },
   play: async ({ canvasElement }) => {
     await fitsTheCard(canvasElement);
@@ -320,6 +320,73 @@ export const AskUserQuestionInSession: Story = {
       note: 'Answer in the session',
     });
     await expect(canvasElement.querySelector('[data-test="need-open"]')).not.toBeNull();
+  },
+};
+
+/**
+ * Claude Code's own question, its call held by Nakama (Q84, draft until RPL-P4): a pick answers
+ * the call, and the session asks too.
+ */
+export const AskUserQuestionHeld: Story = {
+  args: { ...Question.args, answer: { state: 'options', held: 'attention-q' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['stream', 'events', 'feed', 'timeline'],
+      disabled: [false, false, false, false],
+      note: 'Also asking in the session',
+    });
+    // "Other", as the session's own picker offers, closed until asked for.
+    const other = canvasElement.querySelector<HTMLElement>('[data-test="need-other"]');
+    await expect(other?.textContent.trim()).toBe('Other');
+    await expect(other?.getAttribute('aria-expanded')).toBe('false');
+    await expect(canvasElement.querySelector('[data-test="need-words"]')).toBeNull();
+  },
+};
+
+/**
+ * "Other" on the held question (Q84, the user's decision): a field for the user's own words,
+ * sent as typed, under the options.
+ */
+export const AskUserQuestionOther: Story = {
+  args: AskUserQuestionHeld.args,
+  play: async ({ canvasElement }) => {
+    const other = canvasElement.querySelector<HTMLElement>('[data-test="need-other"]')!;
+    await userEvent.click(other);
+    const field = canvasElement.querySelector<HTMLTextAreaElement>(
+      '[data-test="need-words-field"]',
+    )!;
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    await expect(other.getAttribute('aria-expanded')).toBe('true');
+    const send = canvasElement.querySelector<HTMLElement>('[data-test="need-words-send"]')!;
+    await expect(send.getAttribute('aria-disabled')).toBe('true');
+    await userEvent.type(field, 'Call it pipeline, to match the docs');
+    await expect(send.getAttribute('aria-disabled')).toBeNull();
+    await fitsTheCard(canvasElement);
+    await expect(outside(field.closest('[data-test="need"]')!, [field])).toEqual([]);
+  },
+};
+
+/** The user's own words were sent: "Other" and the options stay, inert, with a long answer cut. */
+export const AskUserQuestionOtherSent: Story = {
+  args: {
+    ...Question.args,
+    answer: {
+      state: 'sent',
+      option:
+        'Call it pipeline, to match the docs and the crate it wraps, and rename the old module to match',
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement).disabled).toEqual([true, true, true, true]);
+    const other = canvasElement.querySelector<HTMLElement>('[data-test="need-other"]')!;
+    await expect(other.getAttribute('aria-disabled')).toBe('true');
+    await expect(
+      canvasElement.querySelector('[data-test="need-decided"]')?.textContent.trim(),
+    ).toBe(
+      'Sent “Call it pipeline, to match the docs and the crate it wraps, and rename the old …”',
+    );
   },
 };
 
