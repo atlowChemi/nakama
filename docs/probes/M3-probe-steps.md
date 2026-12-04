@@ -244,10 +244,11 @@ Start with the Desktop rows, so their wait overlaps the terminal rows.
 | B-6  | Control, then CLI | `m3 hold 5 allow`, then: `Run touch b-6.txt in the shell`                                                                                                                                                                                                      | No prompt (bypass). _Note_ whether Watch showed `HOLD start` (the hook was asked) or not. Then run `m3 disarm`                                                                 | Whether `PermissionRequest` fires in bypass mode |
 | B-D3 | Desktop           | 6 minutes or more after B-D2                                                                                                                                                                                                                                   | _Note_: did "desktop-held" ever arrive? Any notice in Desktop, before or after the 5 minutes?                                                                                  | The Desktop hold's outcome                       |
 
-## Follow-up rows (not run yet)
+## Follow-up rows: RPL-P4
 
-These rows are probe RPL-P4 ([plan 09](../plans/09-replies.md#rpl-p4--probe-answering-askuserquestion-through-the-permission-hook)).
-They were designed after the 2026-12-03 run, for spec questions
+These rows are probe RPL-P4 ([plan 09](../plans/09-replies.md#rpl-p4--probe-answering-askuserquestion-through-the-permission-hook)),
+run on 2026-12-04 and written up in [RPL-P4](RPL-P4-askuserquestion-hook.md). They were designed
+after the 2026-12-03 run, for spec questions
 [Q84](../spec-questions.md#q84--answering-askuserquestion-through-the-permission-hook) (answering
 `AskUserQuestion` through the permission hook) and
 [Q82](../spec-questions.md#q82--who-holds-the-permission-hold-time-the-app-or-the-helper) (a hold
@@ -284,6 +285,22 @@ The kit was first run on 2026-12-03 ([CNV-P1](CNV-P1-transcripts.md),
   section describes.
 - One extra terminal session started during C-7 and was closed before any prompt (an aborted
   launch); the analysis ignored it. B-3's message was sent after B-4's.
+
+The follow-up rows ran on 2026-12-04 ([RPL-P4](RPL-P4-askuserquestion-hook.md)):
+
+- **A restart mid-run:** the computer restarted between Q-7 and Q-8. Setup was run again, Q-8 and
+  Q-9 ran in a new terminal session, and the Desktop session was resumed, not started new
+  (`SessionStart` `source: "resume"`). Pausing as described worked here too.
+- **An unused session:** one terminal session was started and got no prompt, so it has no
+  transcript (`collect` reports it missing); the analysis ignored it.
+- **Q-8:** the first try had no pick, so the hook's answer won. The row was repeated with a pick.
+  The `HOLD tick` at 5.1 s is the hold's 5-second tick, not a signal; Q-8 found no signal at all.
+- **Desktop and the user's own hooks:** Desktop sessions also run the hooks in the user's own
+  settings, so an installed Nakama ran its `PermissionRequest` hook beside the probe's. The steps
+  do not record whether the Nakama app was running; note it in a future run, or disconnect Nakama
+  first.
+- **F-3:** a mistyped key at cleanup's last question kept one per-session file under `~/.claude`.
+  Cleanup asks first and does nothing on anything but `y`; remove such a file by hand.
 
 ## Finish and clean up
 

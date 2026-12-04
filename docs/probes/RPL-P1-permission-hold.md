@@ -106,8 +106,9 @@ or the mode. A hook's deny has `toolDenialKind: "permission-rule"` and the resul
   technical ceiling, not a product cap. When it passes, Claude Code discards the hook's output (documented), so it makes no
   decision and the session most likely goes on asking in its own prompt.
 
-Not tested: a hold that ends with `{}` after waiting (only `{}` at once was tried; row P1-8 of
-probe RPL-P4 checks it), and holds longer than 60 s.
+Not tested here: a hold that ends with `{}` after waiting (only `{}` at once was tried), and holds
+longer than 60 s. [RPL-P4](RPL-P4-askuserquestion-hook.md) row P1-8 later tested the first: after
+a 20 s hold that ended with `{}`, the session's prompt stayed open and usable in both launchers.
 
 ## Consequences
 

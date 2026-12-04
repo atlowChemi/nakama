@@ -228,7 +228,7 @@ Nakama replies to Claude Code sessions through two supported channels with diffe
 
 - The helper holds a `PermissionRequest` while Nakama shows the card, until the user answers there or in the session's own prompt, which stays open the whole time (RPL-P1, Q82). Nakama adds no cap of its own. Its installed `PermissionRequest` hook entry sets Claude Code's hook timeout to one day (`timeout` 86400), because Claude Code's default would otherwise end the hold at 600 s. That day is a technical ceiling, not a product cap. It returns allow, deny or no decision.
 - No decision, or Nakama not running, means the session goes on with its own prompt as if Nakama did not exist.
-- `AskUserQuestion` also fires `PermissionRequest`. Nakama answers it there, allowing with the picked option in `answers` (Q84, to be confirmed by probe RPL-P4); a message cannot answer it (RPL-P3).
+- `AskUserQuestion` also fires `PermissionRequest`. Nakama answers it there, allowing with the picked option in `answers` (Q84, confirmed by probe RPL-P4); a message cannot answer it (RPL-P3).
 - Allowing is always for this one call. Nakama never writes permission rules.
 
 ### Messages

@@ -86,16 +86,14 @@ usual.
   that already holds `answers` (the shape `PostToolUse` shows) may make the tool return that answer
   without asking. Spec question
   [Q84](../spec-questions.md#q84--answering-askuserquestion-through-the-permission-hook) is
-  answered (2026-12-03): this is the way, still to be confirmed by probe RPL-P4 (rows Q-6 to Q-9 of
-  the [M3 steps](M3-probe-steps.md), not run yet). RPL-1 still prints `{}` at once for
-  `AskUserQuestion`; holding and answering it is added after RPL-P4, by RPL-5.
+  answered (2026-12-03): this is the way, and probe [RPL-P4](RPL-P4-askuserquestion-hook.md)
+  confirmed it in both launchers on 2026-12-04. RPL-1 still prints `{}` at once for
+  `AskUserQuestion`; RPL-5 adds holding and answering it.
 
 ## Consequences
 
 - **RPL-5 and PRD 09 FR-14, FR-15:** quick replies send messages only for end-of-turn questions.
-  An `AskUserQuestion` card's options answer through the permission hook. RPL-2 and RPL-5 are
-  blocked by RPL-P4; if it rejects the route, the card shows the options with "Answer in the
-  session" and Open conversation instead.
+  An `AskUserQuestion` card's options answer through the permission hook, as RPL-P4 confirmed.
 - **RPL-4:** a message sent while a question is open shows **Sent** until it is delivered after the
   question closes. The composer can say so when the session is waiting on `AskUserQuestion`: "The
   session is waiting on a question. Your message arrives after it is answered."

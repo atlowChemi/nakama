@@ -81,8 +81,9 @@ acting in the session itself.
 - **FR-15** For `AskUserQuestion`, which blocks mid-turn, a peer message does not answer it: it
   queues and arrives after the question closes (RPL-P3, spec question Q8). Nakama answers it through
   its `PermissionRequest` hook instead: allow with `updatedInput` holding the picked option in
-  `answers` (spec question Q84, answered; to be confirmed by RPL-P4). If RPL-P4 rejects that, the
-  card says to answer in the session and offers Open conversation.
+  `answers` (spec question Q84, confirmed by RPL-P4). It sends the call's own `tool_input` with only
+  `answers` set, since an input the tool rejects is a denial. The card also offers "Other", the
+  user's own words, as Claude Code's picker does.
 
 ### Not in v1
 
@@ -129,12 +130,13 @@ The first three were tested on 2026-12-03:
 - **A peer message and a pending `AskUserQuestion`:** it queues behind the question and does not
   answer it ([RPL-P3](../probes/RPL-P3-askuserquestion.md)).
 - **Answering `AskUserQuestion` through the permission hook:** allow with `updatedInput` holding
-  `answers` returns that answer. Not tested yet: RPL-P4.
+  `answers` returns that answer, in both launchers
+  ([RPL-P4](../probes/RPL-P4-askuserquestion-hook.md)).
 
 ## Open questions
 
 - Q7 (attention resolution and interrupts), Q18 ("Allow once" wording).
 - Answered: Q8 (`AskUserQuestion` replies, by RPL-P3), Q82 (the hold time), Q84 (answering
-  `AskUserQuestion` through the permission hook, pending RPL-P4), Q85 (messages to sessions that
+  `AskUserQuestion` through the permission hook, confirmed by RPL-P4), Q85 (messages to sessions that
   skip permission prompts: deferred), Q86 (the held-message reminder: shown, with no Allow or
   Deny).
