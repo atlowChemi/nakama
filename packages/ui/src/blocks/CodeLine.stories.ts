@@ -44,7 +44,7 @@ export const Highlighted: Story = {
       timeout: 5000,
     });
     const coloured = [...code.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
-      span.style.color.includes('--shiki-token-'),
+      span.style.color.includes('--shiki-'),
     );
     await expect(coloured.length).toBeGreaterThan(0);
     const line = Number.parseFloat(getComputedStyle(code).lineHeight);

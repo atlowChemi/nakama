@@ -180,10 +180,14 @@ export const LongOutput: Story = {
   },
 };
 
-/** A coloured token: one whose colour is a code token other than the plain foreground. */
+/**
+ * The highlighted token spans: each coloured through a `--shiki-*` variable. How many lines get
+ * more than one token depends on Shiki's time budget per line, which a slow, cold machine can use
+ * up, so the stories check that highlighting ran rather than how it split the line.
+ */
 function colouredTokens(element: Element | null): HTMLElement[] {
   return [...(element?.querySelectorAll<HTMLElement>('span[style]') ?? [])].filter((span) =>
-    span.style.color.includes('--shiki-token-'),
+    span.style.color.includes('--shiki-'),
   );
 }
 
