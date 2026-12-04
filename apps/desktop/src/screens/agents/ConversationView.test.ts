@@ -357,6 +357,65 @@ describe('ConversationView', () => {
     expect(view.find('[data-test="composer-pending"]').exists()).toBe(false);
   });
 
+  it('asks a pending question once: at the end, while the session waits on it (CNV-5)', async () => {
+    const asked = summary('s1', {
+      status: 'needs_you',
+      attention: {
+        request: {
+          type: 'question',
+          origin: 'ask_user_question',
+          question: 'Which name?',
+          options: [{ label: 'Short' }],
+        },
+        since: 1,
+        agent_id: null,
+        mcp_server: null,
+      },
+    });
+    const { view, current } = await render(asked);
+    const question: Item = {
+      id: 'q',
+      kind: 'question',
+      tool_use_id: 't',
+      questions: [{ question: 'Which name?', multi_select: false, options: ['Short'] }],
+      outcome: { state: 'pending' },
+      response: RESPONSE,
+    };
+    await send(opened(), openedWith([question]));
+    expect(view.find('[data-test="question-asked-below"]').exists()).toBe(true);
+    expect(view.find('[data-test="pending-ask"]').attributes('data-kind')).toBe('question');
+
+    // The wait resolves: the transcript's own card shows the question again.
+    current.value = summary('s1');
+    await flushPromises();
+    expect(view.find('[data-test="pending-ask"]').exists()).toBe(false);
+    expect(view.find('[data-test="question-asked-below"]').exists()).toBe(false);
+    expect(view.text()).toContain('Which name?');
+  });
+
+  it('shows a held message with no buttons (Q86)', async () => {
+    const { view } = await render(
+      summary('s1', {
+        status: 'needs_you',
+        attention: {
+          request: {
+            type: 'permission',
+            message: 'A message from another session needs your approval',
+          },
+          since: 1,
+          agent_id: null,
+          mcp_server: null,
+        },
+      }),
+    );
+    const card = view.find('[data-test="pending-ask"]');
+    expect(card.attributes('data-kind')).toBe('held_message');
+    expect(card.find('[data-test="pending-ask-held"]').text()).toBe(
+      'A message from another session needs your approval in the session',
+    );
+    expect(card.findAll('button')).toHaveLength(0);
+  });
+
   it('says when nothing was said yet', async () => {
     const { view } = await render();
     await send(opened(), openedWith([]));

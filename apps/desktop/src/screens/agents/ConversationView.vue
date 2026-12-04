@@ -7,6 +7,8 @@ import type { Item, SessionSummary } from '../../bindings';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
+import { askedAtTheEnd, askerText, isPendingQuestion, pendingAsks } from './pending';
+import PendingAskCard from './PendingAskCard.vue';
 import SessionComposer from './SessionComposer.vue';
 import { useConversation } from './useConversation';
 
@@ -45,6 +47,12 @@ const composerItems = computed(() => {
 
 /** The prompts waiting in the session's queue, for the composer's Waiting state. */
 const queued = computed(() => state.value.meta?.queued ?? []);
+
+/** What the session waits on you for, oldest first: none unless it needs you (CNV-5). */
+const asks = computed(() => pendingAsks(props.session));
+/** The main agent waits on a question the transcript shows too: it is asked at the end only. */
+const askedBelow = computed(() => askedAtTheEnd(props.session));
+const launcher = computed(() => props.session.launcher?.name.trim() || null);
 
 /** Still reading, with nothing to show yet. */
 const reading = computed(
@@ -101,12 +109,29 @@ const reading = computed(
             v-if="state.items[index]"
             :item="state.items[index]"
             :expanded="expanded(state.items[index].id)"
+            :asked-below="askedBelow && isPendingQuestion(state.items[index])"
             @update:expanded="setExpanded(state.items[index].id, $event)"
             @open-link="openLink"
           />
         </template>
       </VirtualFeed>
     </template>
+    <!-- After the conversation, whatever shows above: it comes and goes with the session's
+         attention, and stays in sight while the feed is scrolled up. -->
+    <section
+      v-if="asks.length > 0"
+      class="conversation-pending"
+      aria-label="Waiting for you"
+      data-test="conversation-pending"
+    >
+      <PendingAskCard
+        v-for="ask in asks"
+        :key="ask.id"
+        :ask
+        :asker="askerText(ask, session)"
+        :launcher
+      />
+    </section>
     <SessionComposer
       v-if="offersComposer(session)"
       :session
@@ -119,6 +144,16 @@ const reading = computed(
 </template>
 
 <style scoped>
+/* At most half the pane, so the conversation keeps the rest; a long ask scrolls. */
+.conversation-pending {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 50%;
+  overflow-y: auto;
+}
+
 .conversation {
   display: flex;
   flex: 1;

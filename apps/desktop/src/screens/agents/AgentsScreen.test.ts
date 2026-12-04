@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { h } from 'vue';
 import { createMemoryHistory, type Router, RouterView } from 'vue-router';
 
-import { events, type RevealError, type SessionSummary } from '../../bindings';
+import { type Attention, events, type RevealError, type SessionSummary } from '../../bindings';
 import { createAppRouter, sessionPath } from '../../shell/router';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
 import { agentsFixture, DESKTOP_PID } from './fixtures';
@@ -124,6 +124,8 @@ async function render(
 }
 
 const rail = (view: VueWrapper) => view.find('[data-test="details-rail"]');
+const pending = (view: VueWrapper) => view.findAll('[data-test="pending-ask"]');
+const fixtureOf = (id: string) => agentsFixture().find((session) => session.key.id === id)!;
 const railValue = (view: VueWrapper, id: string) => rail(view).find(`dd[data-id="${id}"]`).text();
 const rows = (view: VueWrapper) => view.findAll<HTMLElement>('[data-test="agent-row"]');
 const titles = (view: VueWrapper) =>
@@ -658,6 +660,99 @@ describe('the Agents screen', () => {
       await render(sessionPath('claude-code', 'g-idle'));
       expect(marked).toEqual([]);
     });
+  });
+
+  describe('what the open session waits on (PRD 08 FR-5, CNV-5)', () => {
+    const PERM = sessionPath('claude-code', 'a-perm');
+
+    it('shows the wait after the conversation, with its buttons not yet usable', async () => {
+      const { view } = await render(PERM);
+      const [card] = pending(view);
+      expect(card?.attributes('data-kind')).toBe('permission');
+      expect(card?.find('[data-test="pending-ask-asker"]').text()).toBe('Claude is asking');
+      expect(card?.find('[data-test="pending-ask-ask"]').text()).toBe('Wants to run Bash');
+      expect(card?.find('[data-test="pending-ask-summary"]').text()).toContain('cargo add serde');
+      const actions = card?.findAll('[data-test="pending-ask-action"]') ?? [];
+      expect(actions.map((action) => action.text())).toEqual(['Allow once', 'Deny']);
+      expect(actions.every((action) => action.attributes('aria-disabled') === 'true')).toBe(true);
+      expect(card?.find('[data-test="pending-ask-note"]').text()).toContain(
+        'Answer in Claude Desktop for now',
+      );
+    });
+
+    it('appears and resolves with the session’s attention events', async () => {
+      const { view } = await render(PERM);
+      expect(pending(view)).toHaveLength(1);
+
+      // Answered: the session works again, and the card goes.
+      await events.sessionsChanged.emit({
+        sessions: [
+          {
+            ...fixtureOf('a-perm'),
+            status: 'working',
+            status_since: agoUs(1),
+            attention: null,
+            attentions: [],
+            last_event_kind: 'attention.resolved',
+          },
+        ],
+      });
+      await flushPromises();
+      expect(view.find('[data-test="conversation-pending"]').exists()).toBe(false);
+
+      // A question, then a sub-agent's permission beside it: a card for each, oldest first.
+      const question: Attention = {
+        request: {
+          type: 'question',
+          origin: 'ask_user_question',
+          question: 'Which name?',
+          options: [{ label: 'Short' }, { label: 'Long' }],
+        },
+        since: agoUs(20),
+        agent_id: null,
+        mcp_server: null,
+      };
+      const subAgent: Attention = {
+        request: { type: 'permission', tool_name: 'Edit', summary: 'src/lib.rs' },
+        since: agoUs(5),
+        agent_id: 'agent-1',
+        mcp_server: null,
+      };
+      await events.sessionsChanged.emit({
+        sessions: [
+          {
+            ...fixtureOf('a-perm'),
+            status: 'needs_you',
+            attention: question,
+            attentions: [question, subAgent],
+            last_event_kind: 'attention.requested',
+          },
+        ],
+      });
+      await flushPromises();
+      expect(pending(view).map((card) => card.attributes('data-kind'))).toEqual([
+        'question',
+        'permission',
+      ]);
+      expect(
+        pending(view).map((card) => card.find('[data-test="pending-ask-asker"]').text()),
+      ).toEqual(['Claude is asking', 'A sub-agent is asking']);
+      expect(
+        pending(view)[0]
+          ?.findAll('[data-test="pending-ask-action"]')
+          .map((action) => action.text()),
+      ).toEqual(['Short', 'Long']);
+    });
+
+    it(
+      'has no accessibility violations',
+      async () => {
+        const { view } = await render(PERM);
+        expect(pending(view)).toHaveLength(1);
+        expect(await axeViolations(rootElement(view))).toEqual([]);
+      },
+      AXE_TIMEOUT_MS,
+    );
   });
 
   describe('the header and details rail (PRD 08 FR-9, FR-10)', () => {
