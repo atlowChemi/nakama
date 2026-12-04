@@ -1,5 +1,5 @@
 import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { type DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { h, ref } from 'vue';
 
@@ -9,6 +9,7 @@ import {
   events,
   type Item,
   type OpenConversationError,
+  type PendingPermission,
   type SentMessage,
   type SessionSummary,
 } from '../../bindings';
@@ -24,6 +25,13 @@ let openError: OpenConversationError | null = null;
 let outbox: SentMessage[] = [];
 /** What the window says when asked whether it is shown; null when it cannot say. */
 let windowVisible: boolean | null = null;
+/** The permission requests Nakama holds (RPL-2b). */
+let held: PendingPermission[] = [];
+/** Every `decide_permission` and `answer_question` call's arguments, and how the next answers. */
+let decided: unknown[] = [];
+let decideAnswer: () => unknown = () => null;
+let answered: unknown[] = [];
+let answerAnswer: () => unknown = () => null;
 let wrapper: VueWrapper | null = null;
 
 const RESPONSE = { message_id: null, model: null };
@@ -37,6 +45,11 @@ beforeEach(() => {
   openError = null;
   outbox = [];
   windowVisible = null;
+  held = [];
+  decided = [];
+  decideAnswer = () => null;
+  answered = [];
+  answerAnswer = () => null;
   mockIPC(
     (cmd, raw) => {
       const args = argsOf(raw);
@@ -53,6 +66,23 @@ beforeEach(() => {
       }
       if (cmd === 'sent_messages') return outbox;
       if (cmd === 'plugin:window|is_visible') return windowVisible;
+      if (cmd === 'list_pending_permissions') return { pending: held, decided: [] };
+      if (cmd === 'decide_permission') {
+        decided.push(raw);
+        return decideAnswer();
+      }
+      if (cmd === 'answer_question') {
+        answered.push(raw);
+        return answerAnswer();
+      }
+      if (cmd === 'answer_held_question') {
+        answered.push({ held: raw });
+        return answerAnswer();
+      }
+      if (cmd === 'answer_held_question_in_words') {
+        answered.push({ words: raw });
+        return answerAnswer();
+      }
       return null;
     },
     { shouldMockEvents: true },
@@ -124,6 +154,66 @@ const kinds = (view: VueWrapper) =>
   view
     .findAll<HTMLElement>('[data-test="conversation-item"]')
     .map((item) => item.attributes('data-kind'));
+
+/** A session process that runs, so an end-of-turn question can be answered (RPL-5). */
+const LIVE = { pid: 4242, liveness: 'running' } as const;
+
+function permissionWait(since = 1, agent: string | null = null): Attention {
+  return {
+    request: { type: 'permission', tool_name: 'Bash', summary: 'cargo add serde' },
+    since,
+    agent_id: agent,
+    mcp_server: null,
+  };
+}
+
+function questionWait(origin: 'end_of_turn' | 'ask_user_question', since = 2): Attention {
+  return {
+    request: {
+      type: 'question',
+      origin,
+      question: 'Want me to commit this?',
+      options: [{ label: 'Commit' }, { label: 'Not yet' }],
+    },
+    since,
+    agent_id: null,
+    mcp_server: null,
+  };
+}
+
+function waiting(attentions: Attention[], overrides: Partial<SessionSummary> = {}) {
+  return summary('s1', {
+    status: 'needs_you',
+    launcher: { kind: 'terminal', name: 'Ghostty' },
+    process: LIVE,
+    attention: attentions[0] ?? null,
+    attentions,
+    ...overrides,
+  });
+}
+
+function holding(wait: Attention): PendingPermission {
+  return {
+    id: `request-${wait.since}`,
+    session: { source: 'claude-code', id: 's1' },
+    agent_id: wait.agent_id,
+    tool_name: 'Bash',
+    asked: wait.since,
+  };
+}
+
+const buttonsOf = (card: Pick<DOMWrapper<Element>, 'findAll'>) =>
+  card.findAll('[data-test="pending-ask-action"]');
+/** Gives `button` keyboard focus, and returns it. */
+function focusOn(button: Pick<DOMWrapper<Element>, 'element'> | undefined): HTMLElement {
+  const element = button?.element;
+  if (!(element instanceof HTMLElement)) throw new Error('no button');
+  element.focus();
+  return element;
+}
+
+const disabled = (card: Pick<DOMWrapper<Element>, 'findAll'>) =>
+  buttonsOf(card).map((button) => button.attributes('aria-disabled'));
 
 describe('ConversationView', () => {
   it('opens the session’s conversation and shows its items in order', async () => {
@@ -455,33 +545,234 @@ describe('ConversationView', () => {
       }),
     );
     expect(view.find('[data-test="pending-ask-action"]').exists()).toBe(false);
-    expect(view.find('[data-test="pending-ask-note"]').text()).toMatch(/^Answer in Ghostty/);
+    expect(view.find('[data-test="pending-ask-note"]').text()).toBe('Answer in the session');
   });
 
-  it('says what was picked, on which wait, once its buttons answer', async () => {
-    const waitOn: Attention = {
-      request: {
-        type: 'question',
-        origin: 'end_of_turn',
-        question: 'Ship it?',
-        options: [{ label: 'Yes' }, { label: 'No' }],
-      },
-      since: 1,
-      agent_id: null,
-      mcp_server: null,
-    };
-    const session = summary('s1', { status: 'needs_you', attention: waitOn });
-    wrapper = mount(ConversationView, {
-      props: { session, answerable: true },
-      attachTo: document.body,
+  describe('answers the waits in place (RPL-2b, RPL-5)', () => {
+    it('allows a held permission once, and keeps focus on the inert buttons', async () => {
+      const wait = permissionWait();
+      held = [holding(wait)];
+      const { view } = await render(waiting([wait]));
+      const card = view.get('[data-test="pending-ask"]');
+      const note = card.get('[data-test="pending-ask-note"]');
+      expect(note.text()).toBe('Also asking in the session');
+      expect(note.attributes('role')).toBe('status');
+      const buttons = buttonsOf(card);
+      expect(buttons.map((button) => button.text())).toEqual(['Allow once', 'Deny']);
+      for (const button of buttons) {
+        expect(button.attributes('aria-disabled')).toBeUndefined();
+        expect(button.attributes('aria-describedby')?.split(' ')).toContain(note.attributes('id'));
+      }
+      const allow = focusOn(buttons[0]);
+      await buttons[0]!.trigger('click');
+      await flushPromises();
+      expect(decided).toEqual([{ id: 'request-1', choice: 'allow' }]);
+      expect(card.get('[data-test="pending-ask-decided"]').text()).toBe('Allowed');
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Allowed. Sent to the session.',
+      );
+      expect(disabled(card)).toEqual(['true', 'true']);
+      expect(document.activeElement).toBe(allow);
+      // A second choice sends nothing.
+      await buttonsOf(card)[1]!.trigger('click');
+      await flushPromises();
+      expect(decided).toHaveLength(1);
     });
-    await flushPromises();
-    await wrapper.find('[data-test="pending-ask-action"]').trigger('click');
-    const picked = wrapper.emitted<[{ kind: string }, string[]]>('pick');
-    expect(picked).toHaveLength(1);
-    expect(picked?.[0]?.[0].kind).toBe('question');
-    expect(picked?.[0]?.[1]).toEqual(['Yes']);
-    expect(wrapper.find('[data-test="pending-ask-note"]').exists()).toBe(false);
+
+    it('denies, and says so when the session answered first', async () => {
+      const wait = permissionWait();
+      held = [holding(wait)];
+      decideAnswer = () => {
+        // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+        throw { kind: 'not_pending' };
+      };
+      const { view } = await render(waiting([wait]));
+      const card = view.get('[data-test="pending-ask"]');
+      await buttonsOf(card)[1]!.trigger('click');
+      await flushPromises();
+      expect(decided).toEqual([{ id: 'request-1', choice: 'deny' }]);
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Already answered in the session.',
+      );
+      expect(disabled(card)).toEqual(['true', 'true']);
+    });
+
+    it('keeps Allow once and Deny to try again when sending failed', async () => {
+      const wait = permissionWait();
+      held = [holding(wait)];
+      decideAnswer = () => {
+        throw new Error('no backend');
+      };
+      const { view } = await render(waiting([wait]));
+      const card = view.get('[data-test="pending-ask"]');
+      await buttonsOf(card)[0]!.trigger('click');
+      await flushPromises();
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Could not send your answer. Try again, or answer in Ghostty.',
+      );
+      decideAnswer = () => null;
+      await buttonsOf(card)[0]!.trigger('click');
+      await flushPromises();
+      expect(decided).toHaveLength(2);
+      expect(card.get('[data-test="pending-ask-decided"]').text()).toBe('Allowed');
+    });
+
+    it('offers no Allow or Deny for a permission Nakama does not hold', async () => {
+      const { view } = await render(waiting([permissionWait()]));
+      const card = view.get('[data-test="pending-ask"]');
+      expect(buttonsOf(card)).toHaveLength(0);
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Answer in Ghostty. Nakama is not holding this request.',
+      );
+    });
+
+    it('follows the held requests live, as every window does', async () => {
+      const wait = permissionWait();
+      const { view } = await render(waiting([wait]));
+      const card = view.get('[data-test="pending-ask"]');
+      expect(buttonsOf(card)).toHaveLength(0);
+      await events.pendingPermissionsChanged.emit({ pending: [holding(wait)], decided: [] });
+      await flushPromises();
+      expect(disabled(card)).toEqual([undefined, undefined]);
+      // Decided in another window (Home, the popover): this card says so too.
+      await events.pendingPermissionsChanged.emit({
+        pending: [],
+        decided: [{ request: holding(wait), choice: 'deny' }],
+      });
+      await flushPromises();
+      expect(card.get('[data-test="pending-ask-decided"]').text()).toBe('Denied');
+      expect(disabled(card)).toEqual(['true', 'true']);
+    });
+
+    it('sends an end-of-turn question’s option to the session as a message', async () => {
+      const { view } = await render(waiting([questionWait('end_of_turn')]));
+      const card = view.get('[data-test="pending-ask"]');
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Sends your choice to the session as a message.',
+      );
+      // Never Allow or Deny on a question.
+      expect(card.find('[data-choice]').exists()).toBe(false);
+      const buttons = buttonsOf(card);
+      expect(disabled(card)).toEqual([undefined, undefined]);
+      const commit = focusOn(buttons[0]);
+      await buttons[0]!.trigger('click');
+      // A second pick while the first is on its way sends nothing.
+      await buttons[1]!.trigger('click');
+      await flushPromises();
+      expect(answered).toEqual([{ key: { source: 'claude-code', id: 's1' }, option: 'Commit' }]);
+      expect(card.get('[data-test="pending-ask-decided"]').text()).toBe('Sent “Commit”');
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Sent “Commit”. Sent to the session.',
+      );
+      expect(disabled(card)).toEqual(['true', 'true']);
+      expect(document.activeElement).toBe(commit);
+    });
+
+    it('says why an option was not sent', async () => {
+      answerAnswer = () => {
+        // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+        throw { kind: 'no_socket' };
+      };
+      const { view } = await render(waiting([questionWait('end_of_turn')]));
+      const card = view.get('[data-test="pending-ask"]');
+      await buttonsOf(card)[0]!.trigger('click');
+      await flushPromises();
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe(
+        'Nakama cannot message this session. Answer in the session.',
+      );
+      expect(disabled(card)).toEqual(['true', 'true']);
+    });
+
+    it('shows an answer sent from another window, and sends none of its own', async () => {
+      const wait = questionWait('end_of_turn');
+      const { view } = await render(waiting([wait]));
+      await events.questionsAnswered.emit({
+        answered: [
+          { session: { source: 'claude-code', id: 's1' }, since: wait.since, option: 'Not yet' },
+        ],
+      });
+      await flushPromises();
+      const card = view.get('[data-test="pending-ask"]');
+      expect(card.get('[data-test="pending-ask-decided"]').text()).toBe('Sent “Not yet”');
+      await buttonsOf(card)[0]!.trigger('click');
+      await flushPromises();
+      expect(answered).toEqual([]);
+    });
+
+    it('answers Claude Code’s own question, a bypass session or a stopped one only in the session (FR-15, Q85)', async () => {
+      for (const session of [
+        waiting([questionWait('ask_user_question')]),
+        waiting([questionWait('end_of_turn')], { permission_mode: 'bypassPermissions' }),
+        waiting([questionWait('end_of_turn')], { process: null }),
+      ]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one view at a time
+        const { view } = await render(session);
+        const card = view.get('[data-test="pending-ask"]');
+        expect(card.get('[data-test="pending-ask-note"]').text()).toBe('Answer in the session');
+        expect(disabled(card)).toEqual(['true', 'true']);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one view at a time
+        await buttonsOf(card)[0]!.trigger('click');
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one view at a time
+        await flushPromises();
+        wrapper?.unmount();
+      }
+      expect(answered).toEqual([]);
+      expect(decided).toEqual([]);
+    });
+
+    it('answers Claude Code’s own question Nakama holds, by option or in words (Q84)', async () => {
+      const wait = questionWait('ask_user_question');
+      held = [{ ...holding(wait), id: 'request-q', tool_name: 'AskUserQuestion' }];
+      const { view } = await render(waiting([wait]));
+      const card = view.get('[data-test="pending-ask"]');
+      expect(card.get('[data-test="pending-ask-note"]').text()).toBe('Also asking in the session');
+      // Never Allow or Deny on a question, even one held through the permission hook.
+      expect(card.find('[data-choice]').exists()).toBe(false);
+      expect(disabled(card)).toEqual([undefined, undefined]);
+
+      const other = card.get('[data-test="pending-ask-other"]');
+      await other.trigger('click');
+      await flushPromises();
+      const field = card.get<HTMLTextAreaElement>('[data-test="pending-ask-words-field"]');
+      expect(document.activeElement).toBe(field.element);
+      await field.setValue(' ');
+      await field.trigger('keydown', { key: 'Enter' });
+      await flushPromises();
+      expect(answered).toEqual([]);
+      await field.setValue('Call it follow');
+      await field.trigger('keydown', { key: 'Enter' });
+      await flushPromises();
+      expect(answered).toEqual([{ words: { id: 'request-q', text: 'Call it follow' } }]);
+      expect(card.get('[data-test="pending-ask-decided"]').text()).toBe('Sent “Call it follow”');
+      expect(other.attributes('aria-disabled')).toBe('true');
+
+      // By option, on a fresh view: the held call's answer, not a message.
+      wrapper?.unmount();
+      answered = [];
+      const again = await render(waiting([wait]));
+      await buttonsOf(again.view.get('[data-test="pending-ask"]'))[1]!.trigger('click');
+      await flushPromises();
+      expect(answered).toEqual([{ held: { id: 'request-q', option: 'Not yet' } }]);
+    });
+
+    it('moves focus to the next card when the answered one goes', async () => {
+      // A sub-agent's permission, then the main agent's question: each agent waits on one thing.
+      const first = permissionWait(1, 'agent-1');
+      const second = questionWait('end_of_turn', 2);
+      held = [holding(first)];
+      const { view, current } = await render(waiting([first, second]));
+      const [allow] = buttonsOf(view.get('[data-test="pending-ask"]'));
+      focusOn(allow);
+      await allow!.trigger('click');
+      await flushPromises();
+      expect(document.activeElement).toBe(allow!.element);
+      // The hook hangs up once answered: the wait resolves, and its card goes.
+      current.value = waiting([second]);
+      await flushPromises();
+      const cards = view.findAll('[data-test="pending-ask"]');
+      expect(cards).toHaveLength(1);
+      expect(document.activeElement).toBe(buttonsOf(cards[0]!)[0]!.element);
+    });
   });
 
   it('shows a held message with no buttons (Q86)', async () => {

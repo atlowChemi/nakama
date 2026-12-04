@@ -61,6 +61,8 @@ export interface FakeBackend {
   readonly sent?: string[];
   /** What `sent_messages` returns before anything is sent: messages Nakama sent earlier. */
   readonly sentBefore?: readonly SentMessage[];
+  /** Each option `answer_question` sent, in order (RPL-5). */
+  readonly answers?: string[];
 }
 
 /**
@@ -148,6 +150,9 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           return { pending: held, decided };
         case 'list_answered_questions':
           return [];
+        case 'answer_question':
+          backend.answers?.push(optionArg(args));
+          return null;
         case 'decide_permission': {
           const id = typeof args === 'object' && args !== null && 'id' in args ? args.id : null;
           const request = held.find((each) => each.id === id);
@@ -266,6 +271,15 @@ function textArg(args: unknown): string {
     if (typeof text === 'string') return text;
   }
   throw new Error('fakeBackend: send_message needs a text');
+}
+
+/** The `option` argument of `answer_question`. */
+function optionArg(args: unknown): string {
+  if (typeof args === 'object' && args !== null && 'option' in args) {
+    const { option } = args;
+    if (typeof option === 'string') return option;
+  }
+  throw new Error('fakeBackend: answer_question needs an option');
 }
 
 /** The `project` argument of a pin command. */

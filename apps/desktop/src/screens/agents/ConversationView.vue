@@ -3,7 +3,11 @@ import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
 import { computed, toRef, useTemplateRef } from 'vue';
 
-import type { Item, SessionSummary } from '../../bindings';
+import type { Item, PermissionChoice, SessionSummary } from '../../bindings';
+import { decidableId, type PermissionReply } from '../../replies/permissions';
+import type { QuestionReply } from '../../replies/questions';
+import { useAnswers } from '../../replies/useAnswers';
+import { usePermissions } from '../../replies/usePermissions';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
@@ -13,24 +17,9 @@ import SessionComposer from './SessionComposer.vue';
 import { useConversation } from './useConversation';
 import { usePendingAsks } from './usePendingAsks';
 
-const props = withDefaults(
-  defineProps<{
-    /** The open session. Its conversation is read from its transcript while this shows. */
-    session: SessionSummary;
-    /**
-     * Whether the waits' buttons answer (RPL-2b, RPL-5): then `decide` and `pick` say what was
-     * picked, on which wait. Until then they are shown, not usable.
-     */
-    answerable?: boolean;
-  }>(),
-  { answerable: false },
-);
-
-const emit = defineEmits<{
-  /** Allow once (`true`) or Deny (`false`) was picked on the permission `ask`. */
-  decide: [ask: PendingAsk, allow: boolean];
-  /** Options were picked on the question `ask`: their labels. */
-  pick: [ask: PendingAsk, labels: string[]];
+const props = defineProps<{
+  /** The open session. Its conversation is read from its transcript while this shows. */
+  session: SessionSummary;
 }>();
 
 const conversation = useConversation(toRef(props, 'session'));
@@ -79,6 +68,38 @@ const asks = usePendingAsks(
 /** The questions the transcript shows that a card at the end asks too: asked there only. */
 const askedBelow = computed(() => askedAtTheEnd(props.session, state.value.items));
 const launcher = computed(() => props.session.launcher?.name.trim() || null);
+
+/*
+ * Answering the waits in place (PRD 09 FR-6, FR-14), as Home and the popover do: Allow once and
+ * Deny on a permission Nakama holds (RPL-2b); an end-of-turn question's options, sent to the
+ * session as a message (RPL-5); and the options of an `AskUserQuestion` call Nakama holds, or the
+ * user's own words ("Other"), sent through its hook (Q84). Every window shares one state through
+ * the backend.
+ */
+const permissions = usePermissions();
+const answers = useAnswers(permissions.pending);
+
+function replyOf(ask: PendingAsk): PermissionReply | undefined {
+  return ask.kind === 'permission' ? permissions.replyOf(ask) : undefined;
+}
+
+function answerOf(ask: PendingAsk): QuestionReply | undefined {
+  return ask.kind === 'question' ? answers.replyOf(ask) : undefined;
+}
+
+function decide(ask: PendingAsk, choice: PermissionChoice): void {
+  if (ask.kind !== 'permission') return;
+  const id = decidableId(permissions.replyOf(ask));
+  if (id !== null) void permissions.decide(ask, id, choice);
+}
+
+function answer(ask: PendingAsk, option: string): void {
+  if (ask.kind === 'question') void answers.answer(ask, option);
+}
+
+function answerInWords(ask: PendingAsk, text: string): void {
+  if (ask.kind === 'question') void answers.answerInWords(ask, text);
+}
 
 /** Still reading, with nothing to show yet. */
 const reading = computed(
@@ -143,11 +164,14 @@ const reading = computed(
       </VirtualFeed>
     </template>
     <!-- After the conversation, whatever shows above: it comes and goes with the session's
-         attention, and stays in sight while the feed is scrolled up. -->
+         attention, and stays in sight while the feed is scrolled up. In a short pane it scrolls,
+         so it takes focus itself: the keyboard reaches it even when no card has a control (a
+         request Nakama does not hold, a held message). -->
     <section
       v-if="asks.length > 0"
       ref="pending"
       class="conversation-pending"
+      tabindex="0"
       aria-label="Waiting for you"
       data-test="conversation-pending"
     >
@@ -157,9 +181,11 @@ const reading = computed(
         :ask
         :asker="askerText(ask, session)"
         :launcher
-        :answerable
-        @decide="emit('decide', ask, $event)"
-        @pick="emit('pick', ask, $event)"
+        :reply="replyOf(ask)"
+        :answer="answerOf(ask)"
+        @decide="decide(ask, $event)"
+        @answer="answer(ask, $event)"
+        @answer-in-words="answerInWords(ask, $event)"
       />
     </section>
     <SessionComposer

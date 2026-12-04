@@ -4,7 +4,7 @@ import AttentionCard from '@nakama/ui/cards/AttentionCard.vue';
 import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
-import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue';
+import { computed, useId } from 'vue';
 
 import type { PermissionChoice } from '../../bindings';
 import {
@@ -14,7 +14,6 @@ import {
   keepsDecisions,
   type PermissionReply,
   replyNote,
-  waitKey,
 } from '../../replies/permissions';
 import {
   OTHER,
@@ -24,11 +23,9 @@ import {
   picksOptions,
   questionNote,
   type QuestionReply,
-  sendsWords,
   sentLabel,
-  takesWords,
-  tooLong,
 } from '../../replies/questions';
+import { useOtherAnswer } from '../../replies/useOtherAnswer';
 import {
   ANSWERED,
   ANSWERED_LABEL,
@@ -105,62 +102,24 @@ function onDecide(choice: PermissionChoice): void {
 function onAnswer(option: string): void {
   if (!optionsInert.value) emit('answer', option);
 }
-/**
- * "Other" (Q84, the user's decision): Claude Code's own question Nakama holds also takes the
- * user's own words, as the session's picker offers. The button opens a field; once an answer is
- * on its way or sent, both stay, inert, so focus is not lost.
- */
-const otherOpen = ref(false);
-const otherText = ref('');
-const otherId = useId();
-const otherLimitId = useId();
-const wordsField = useTemplateRef<HTMLTextAreaElement>('wordsField');
-const offersOther = computed(
-  () =>
-    props.need.kind === 'question' &&
-    props.need.origin === 'ask_user_question' &&
-    (otherOpen.value || takesWords(props.need, props.answer) || props.answer.state === 'sent'),
-);
-const otherTooLong = computed(() => tooLong(otherText.value));
-/** Send does nothing: the options cannot be used, or the words are blank or too long. */
-const wordsInert = computed(() => optionsInert.value || !sendsWords(otherText.value));
-
-/**
- * The card stays when the same agent asks again (its id is the session's and agent's), so the
- * field closes and forgets its words for each new wait: they answered the last question, not
- * this one. Focus in the field moves to the "Other" button, so it is not lost.
- */
-const otherButton = useTemplateRef<HTMLButtonElement>('otherButton');
-watch(
-  () => waitKey(props.need),
-  async () => {
-    const hadFocus = wordsField.value !== null && document.activeElement === wordsField.value;
-    otherOpen.value = false;
-    otherText.value = '';
-    if (!hadFocus) return;
-    await nextTick();
-    otherButton.value?.focus();
-  },
-);
-
-async function onOther(): Promise<void> {
-  if (optionsInert.value) return;
-  otherOpen.value = !otherOpen.value;
-  if (!otherOpen.value) return;
-  await nextTick();
-  wordsField.value?.focus();
-}
-
-function onSendWords(): void {
-  if (!wordsInert.value) emit('answerInWords', otherText.value);
-}
-
-/** Enter sends, as in the composer; Shift+Enter starts a new line. */
-function onWordsKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
-  event.preventDefault();
-  onSendWords();
-}
+const {
+  otherOpen,
+  otherText,
+  otherId,
+  otherLimitId,
+  offersOther,
+  otherTooLong,
+  wordsInert,
+  onOther,
+  onSendWords,
+  onWordsKeydown,
+} = useOtherAnswer({
+  wait: () => props.need,
+  question: () => (props.need.kind === 'question' ? props.need : null),
+  reply: () => props.answer,
+  inert: () => optionsInert.value,
+  send: (text) => emit('answerInWords', text),
+});
 
 /** A held message is approved in the session only: no buttons, so nothing to explain. */
 const hasNote = computed(() => props.answered || props.need.kind !== 'held_message');

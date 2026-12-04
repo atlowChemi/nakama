@@ -239,6 +239,107 @@ export const Waiting: Story = {
   },
 };
 
+const SUB_AGENT_WAIT: Attention = {
+  request: { type: 'permission', tool_name: 'Edit', summary: 'src/lib.rs' },
+  since: agoUs(120),
+  agent_id: 'agent-1',
+  mcp_server: null,
+};
+
+const END_OF_TURN: Attention = {
+  request: {
+    type: 'question',
+    origin: 'end_of_turn',
+    question: 'Want me to commit this?',
+    options: [{ label: 'Commit' }, { label: 'Not yet' }],
+  },
+  since: agoUs(30),
+  agent_id: null,
+  mcp_server: null,
+};
+
+const ANSWERING = liveSessions(
+  [
+    {
+      ...SESSION,
+      status: 'needs_you',
+      process: { pid: 4242, liveness: 'running' },
+      attention: SUB_AGENT_WAIT,
+      attentions: [SUB_AGENT_WAIT, END_OF_TURN],
+    },
+  ],
+  NOW_MS,
+)[0]!;
+
+/** A pending card's buttons. */
+function actions(card: HTMLElement | undefined): HTMLElement[] {
+  return [...(card?.querySelectorAll<HTMLElement>('[data-test="pending-ask-action"]') ?? [])];
+}
+
+/** What a pending card says was chosen or sent, beside its buttons. */
+function decided(card: HTMLElement | undefined): string | undefined {
+  return card?.querySelector('[data-test="pending-ask-decided"]')?.textContent?.trim();
+}
+
+/** The options `answer_question` sent in the story that answers in place. */
+const answers: string[] = [];
+
+/**
+ * The waits answered in place (RPL-2b, RPL-5): Allow once on a sub-agent's permission Nakama
+ * holds, and an option of the main agent's end-of-turn question, sent as a message. The buttons
+ * stay, inert, with what was chosen beside them, so focus stays where it was.
+ */
+export const AnswerInPlace: Story = {
+  args: { session: ANSWERING },
+  beforeEach: () => {
+    answers.length = 0;
+    const [wait] = ANSWERING.attentions;
+    return fakeBackend({
+      conversations: { 'claude-code:s1': conversationFixture() },
+      answers,
+      pendingPermissions: [
+        {
+          id: 'request-1',
+          session: ANSWERING.key,
+          agent_id: wait!.agent_id,
+          tool_name: 'Edit',
+          asked: wait!.since,
+        },
+      ],
+    });
+  },
+  play: async ({ canvasElement }) => {
+    const cards = () => [
+      ...canvasElement.querySelectorAll<HTMLElement>('[data-test="pending-ask"]'),
+    ];
+    await waitFor(() => expect(actions(cards()[0])[0]?.hasAttribute('aria-disabled')).toBe(false), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const [permission, question] = cards();
+    await expect(permission?.getAttribute('data-kind')).toBe('permission');
+    await expect(question?.getAttribute('data-kind')).toBe('question');
+
+    const [allow] = actions(permission);
+    await userEvent.click(allow!);
+    await waitFor(() => expect(decided(permission)).toBe('Allowed'));
+    await expect(document.activeElement).toBe(allow);
+    await expect(actions(permission).map((button) => button.getAttribute('aria-disabled'))).toEqual(
+      ['true', 'true'],
+    );
+
+    const [commit] = actions(question);
+    await userEvent.click(commit!);
+    await waitFor(() => expect(decided(question)).toBe('Sent “Commit”'));
+    await expect(answers).toEqual(['Commit']);
+    await expect(document.activeElement).toBe(commit);
+    await expect(
+      question?.querySelector('[data-test="pending-ask-note"]')?.getAttribute('role'),
+    ).toBe('status');
+    // Never Allow or Deny on a question.
+    await expect(question?.querySelector('[data-choice]')).toBeNull();
+  },
+};
+
 /** Opened, and nothing said yet. */
 export const Empty: Story = {
   beforeEach: () => fakeBackend(),
