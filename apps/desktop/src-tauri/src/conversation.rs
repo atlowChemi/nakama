@@ -21,11 +21,11 @@
 //! conversation's reading nor any open or close: only the queue grows.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use nakama_core::transcript::{
-    Command, ConversationId, Event, EventBody, TranscriptSource, Transcripts,
+    Command, ConversationId, Event, EventBody, SentMessages, TranscriptSource, Transcripts,
 };
 use nakama_schema::SessionKey;
 use serde::Serialize;
@@ -73,12 +73,8 @@ impl std::fmt::Debug for Conversations {
 }
 
 impl Conversations {
-    /// Sends every change to `emit`, from a thread of its own (module docs).
-    pub fn new(emit: impl Fn(ConversationChanged) + Send + 'static) -> Self {
-        Self::with(Transcripts::new, emit)
-    }
-
-    /// [`Self::new`], with the [`Transcripts`] that `build` makes from the sink.
+    /// Sends every change to `emit`, from a thread of its own (module docs), with the
+    /// [`Transcripts`] that `build` makes from the sink.
     pub(crate) fn with(
         build: impl FnOnce(Box<dyn Fn(Event) + Send + Sync>) -> Transcripts,
         emit: impl Fn(ConversationChanged) + Send + 'static,
@@ -106,14 +102,18 @@ impl Conversations {
         }
     }
 
-    /// The app's own: each change is emitted to the webview.
-    pub fn for_this_app<R: Runtime>(app: &AppHandle<R>) -> Self {
+    /// The app's own: each change is emitted to the webview, and inbox prompts are marked "Sent
+    /// from Nakama" when `sent` recorded them (RPL-4).
+    pub fn for_this_app<R: Runtime>(app: &AppHandle<R>, sent: Arc<dyn SentMessages>) -> Self {
         let app = app.clone();
-        Self::new(move |changed| {
-            if let Err(error) = changed.emit(&app) {
-                tracing::warn!(%error, "could not send conversation_changed to the webview");
-            }
-        })
+        Self::with(
+            move |sink| Transcripts::new(sink).with_sent_messages(sent),
+            move |changed| {
+                if let Err(error) = changed.emit(&app) {
+                    tracing::warn!(%error, "could not send conversation_changed to the webview");
+                }
+            },
+        )
     }
 
     fn open(&self, conversation: ConversationNumber, source: TranscriptSource) {

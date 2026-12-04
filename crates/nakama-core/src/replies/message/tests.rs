@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
-    MessageError, TIMEOUT, check_socket, message_line, named_pid, post, post_to, post_within,
+    MAX_CHARS, MessageError, MessageErrorKind, TIMEOUT, check_socket, message_line, named_pid,
+    post, post_to, post_within, validate,
 };
 
 /// This test process's PID: the agent PID of every inbox it listens on itself.
@@ -444,11 +445,15 @@ fn a_session_that_closes_early_is_an_error() {
     let inbox = Inbox::new();
     let path = inbox.path.clone();
     let reader = std::thread::spawn(move || {
-        let (conn, _) = inbox.listener.accept().expect("a connection");
+        let (mut conn, _) = inbox.listener.accept().expect("a connection");
+        // Hang up only once the write has begun, so the credentials were read first.
+        let mut first = [0_u8; 1];
+        conn.read_exact(&mut first).expect("the line's first byte");
         drop(conn);
         inbox
     });
-    // The peer closes before reading a large line: the write fails, and says why.
+    // The peer closes partway through a line larger than any socket buffer: the write fails, and
+    // says why.
     let text = "y".repeat(4 << 20);
     let err = block_on(post_within(
         &path,
@@ -459,11 +464,61 @@ fn a_session_that_closes_early_is_an_error() {
     ))
     .expect_err("closed");
     assert!(
-        matches!(err, MessageError::Io(_, _)),
+        matches!(err, MessageError::Write(_, _)),
         "{err:?}: the peer closed the connection"
+    );
+    assert!(
+        err.may_have_arrived(),
+        "part of the line may have been read"
     );
     assert!(std::error::Error::source(&err).is_some());
     drop(reader.join());
+}
+
+/// RPL-4 review: an I/O error before the line is written means nothing was sent.
+#[test]
+fn a_connection_this_user_may_not_make_fails_before_writing() {
+    use std::os::unix::fs::PermissionsExt;
+    let inbox = Inbox::new();
+    // This user's socket, but without write permission: connecting is refused (EACCES).
+    std::fs::set_permissions(&inbox.path, std::fs::Permissions::from_mode(0o000))
+        .expect("take the socket's permissions away");
+    let err = block_on(post_to(&inbox.path, own_pid(), "hello")).expect_err("no permission");
+    std::fs::set_permissions(&inbox.path, std::fs::Permissions::from_mode(0o700)).ok();
+    assert!(matches!(err, MessageError::Io(_, _)), "{err:?}");
+    assert!(!err.may_have_arrived(), "nothing was written");
+    assert!(!inbox.has_connection(), "nothing connected");
+}
+
+#[test]
+fn only_a_timeout_or_a_failed_write_may_have_arrived() {
+    let path = PathBuf::from("/tmp/1.sock");
+    let io = || std::io::Error::other("x");
+    assert!(MessageError::TimedOut(path.clone()).may_have_arrived());
+    assert!(MessageError::Write(path.clone(), io()).may_have_arrived());
+    for error in [
+        MessageError::NoSocket,
+        MessageError::Empty,
+        MessageError::TooLong,
+        MessageError::WrongSession(path.clone()),
+        MessageError::SocketMissing(path.clone()),
+        MessageError::NotASocket(path.clone()),
+        MessageError::NotAccepting(path.clone()),
+        MessageError::Io(path, io()),
+    ] {
+        assert!(!error.may_have_arrived(), "{error:?}");
+    }
+}
+
+/// RPL-4 review: the composer's cap holds in the backend too, counted in characters.
+#[test]
+fn a_message_is_checked_for_blank_and_length() {
+    assert!(matches!(validate(" \n"), Err(MessageError::Empty)));
+    assert!(validate(&"é".repeat(MAX_CHARS)).is_ok());
+    assert!(matches!(
+        validate(&"é".repeat(MAX_CHARS + 1)),
+        Err(MessageError::TooLong)
+    ));
 }
 
 #[test]
@@ -475,4 +530,62 @@ fn a_large_message_is_posted_whole() {
     block_on(post_to(&path, own_pid(), &text)).expect("posted");
     let received = reader.join().expect("the reader");
     assert_eq!(content_of(&received), text);
+}
+
+/// RPL-4: the composer checks the inbox before offering itself, without posting anything.
+#[test]
+fn the_check_finds_the_same_errors_without_posting() {
+    let inbox = Inbox::new();
+    assert!(super::check(Some(inbox.path_str()), Some(own_pid())).is_ok());
+    inbox.listener.set_nonblocking(true).expect("non-blocking");
+    assert!(inbox.listener.accept().is_err(), "the check connected");
+
+    let kind =
+        |socket: Option<&str>, pid: Option<u32>| super::check(socket, pid).unwrap_err().kind();
+    assert_eq!(kind(None, Some(own_pid())), MessageErrorKind::NoSocket);
+    assert_eq!(
+        kind(Some(inbox.path_str()), None),
+        MessageErrorKind::NoSocket
+    );
+    assert_eq!(
+        kind(Some("relative.sock"), Some(own_pid())),
+        MessageErrorKind::NoSocket
+    );
+    assert_eq!(
+        kind(Some(inbox.path_str()), Some(own_pid() + 1)),
+        MessageErrorKind::WrongSession
+    );
+    let gone = inbox.path.clone();
+    drop(inbox);
+    std::fs::remove_file(&gone).ok();
+    assert_eq!(
+        kind(gone.to_str(), Some(own_pid())),
+        MessageErrorKind::SocketMissing
+    );
+}
+
+#[test]
+fn each_error_has_its_kind() {
+    let path = PathBuf::from("/tmp/1.sock");
+    let cases = [
+        (MessageError::NoSocket, "no_socket"),
+        (MessageError::Empty, "empty"),
+        (MessageError::TooLong, "too_long"),
+        (MessageError::WrongSession(path.clone()), "wrong_session"),
+        (MessageError::SocketMissing(path.clone()), "socket_missing"),
+        (MessageError::NotASocket(path.clone()), "not_a_socket"),
+        (MessageError::NotAccepting(path.clone()), "not_accepting"),
+        (MessageError::TimedOut(path.clone()), "timed_out"),
+        (
+            MessageError::Io(path.clone(), std::io::Error::other("x")),
+            "io",
+        ),
+        (
+            MessageError::Write(path, std::io::Error::other("x")),
+            "write",
+        ),
+    ];
+    for (error, kind) in cases {
+        assert_eq!(serde_json::to_value(error.kind()).unwrap(), json!(kind));
+    }
 }

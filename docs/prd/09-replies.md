@@ -55,7 +55,8 @@ acting in the session itself.
 - **FR-9** Nakama posts as an ordinary peer and never sends `CLAUDE_CODE_MESSAGING_TOKEN`.
 - **FR-10** Delivery: a sent message is **Sent**; it becomes **Delivered** when it appears in the
   transcript; Claude's response streams in after it. A message not seen within a timeout shows
-  **Not delivered** with the reason when known.
+  **Not delivered** with the reason when known. (The timeout, the **Waiting** state for a queued message, and
+  where Nakama keeps what it sent: spec question Q88.)
 - **FR-11** Composer: "Message this session", with the helper text "Arrives as a message from another
   session. It can't approve permissions; use the cards for those."
 - **FR-12** Sessions that bypass permission prompts hold Nakama's messages (RPL-P2): a terminal

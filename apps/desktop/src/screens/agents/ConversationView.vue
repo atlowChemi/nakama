@@ -4,8 +4,10 @@ import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
 import { computed, toRef } from 'vue';
 
 import type { SessionSummary } from '../../bindings';
+import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
+import SessionComposer from './SessionComposer.vue';
 import { useConversation } from './useConversation';
 
 const props = defineProps<{
@@ -23,6 +25,9 @@ const block = computed(() => {
   if (state.value.unavailable) return unavailableText(state.value.unavailable);
   return state.value.loaded ? CONVERSATION_TEXT.empty : null;
 });
+
+/** The prompts waiting in the session's queue, for the composer's Waiting state. */
+const queued = computed(() => state.value.meta?.queued ?? []);
 
 /** Still reading, with nothing to show yet. */
 const reading = computed(
@@ -80,6 +85,14 @@ const reading = computed(
         </template>
       </VirtualFeed>
     </template>
+    <SessionComposer
+      v-if="offersComposer(session)"
+      :session
+      :items
+      :queued
+      :loaded="state.loaded"
+      :unreadable="state.unavailable !== null"
+    />
   </div>
 </template>
 

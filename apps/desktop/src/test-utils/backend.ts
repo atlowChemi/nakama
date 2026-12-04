@@ -8,10 +8,12 @@ import {
   events,
   type InstallerError,
   type Item,
+  type MessagingError,
   type OpenConversationError,
   type PendingPermission,
   type RevealError,
   type Review,
+  type SentMessage,
   type SessionSummary,
 } from '../bindings';
 import { openedWith } from '../screens/agents/conversationFixtures';
@@ -51,6 +53,14 @@ export interface FakeBackend {
   readonly conversationChanges?: readonly ConversationChange[];
   /** `open_conversation` rejects with this instead. */
   readonly conversationError?: OpenConversationError;
+  /** `messaging_status` rejects with this instead of resolving: Messaging unavailable. */
+  readonly messagingError?: MessagingError;
+  /** `send_message` rejects with this instead of sending. */
+  readonly sendError?: MessagingError;
+  /** Each text `send_message` sent, in order. */
+  readonly sent?: string[];
+  /** What `sent_messages` returns before anything is sent: messages Nakama sent earlier. */
+  readonly sentBefore?: readonly SentMessage[];
 }
 
 /**
@@ -61,6 +71,7 @@ export interface FakeBackend {
  */
 export function fakeBackend(backend: FakeBackend = {}): () => void {
   let pins = [...(backend.pins ?? [])];
+  const outbox = [...(backend.sentBefore ?? [])];
   const sessions = [...(backend.sessions ?? [])];
   let held = [...(backend.pendingPermissions ?? [])];
   const decided: DecidedPermission[] = [];
@@ -108,6 +119,25 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
         case 'close_conversation':
         case 'open_link':
           return null;
+        case 'messaging_status':
+          if (backend.messagingError) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw backend.messagingError;
+          }
+          return null;
+        case 'send_message': {
+          if (backend.sendError) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw backend.sendError;
+          }
+          const text = textArg(args);
+          backend.sent?.push(text);
+          const message = { text, at_ms: Date.now() };
+          outbox.push(message);
+          return message;
+        }
+        case 'sent_messages':
+          return outbox;
         case 'reveal_transcript':
           if (backend.revealError) {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
@@ -225,6 +255,15 @@ function openArgs(args: unknown): { conversation: number; key: { source: string;
     }
   }
   throw new Error('fakeBackend: open_conversation needs a number and a key');
+}
+
+/** The `text` argument of `send_message`. */
+function textArg(args: unknown): string {
+  if (typeof args === 'object' && args !== null && 'text' in args) {
+    const { text } = args;
+    if (typeof text === 'string') return text;
+  }
+  throw new Error('fakeBackend: send_message needs a text');
 }
 
 /** The `project` argument of a pin command. */

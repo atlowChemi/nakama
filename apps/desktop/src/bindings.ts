@@ -147,6 +147,21 @@ export const commands = {
 	 *  with a `DecideError` when it is no longer pending.
 	 */
 	decidePermission: (id: string, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, choice }, options),
+	/**
+	 *  Whether session `key` can be messaged now: resolves when the composer can be offered, and
+	 *  rejects with the `MessagingError` that makes messaging unavailable. Posts nothing.
+	 */
+	messagingStatus: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<null>("messaging_status", { key }, options),
+	/**
+	 *  Sends `text` to session `key` as a message from another session. Resolves with the message
+	 *  once the session's inbox took it, within two seconds; rejects with a `MessagingError`.
+	 */
+	sendMessage: (key: SessionKey, text: string, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage>("send_message", { key, text }, options),
+	/**
+	 *  The messages Nakama sent to session `key`, oldest first, so a composer opened again follows
+	 *  them. Records live in memory: none from before Nakama started.
+	 */
+	sentMessages: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage[]>("sent_messages", { key }, options),
 };
 
 /** Events */
@@ -760,6 +775,47 @@ export type LoginItemStatus = {
 	note: string | null,
 };
 
+/**
+ *  Why a session cannot be messaged, or why a message was not sent. Nothing was sent for any of
+ *  them except `timed_out` and `write_failed`, when the session may still have taken it.
+ */
+export type MessagingError = 
+/**  Sessions are unavailable or could not be read. */
+{ kind: "unavailable" } | 
+/**  Nakama has no such session. */
+{ kind: "no_session" } | 
+/**  Only Claude Code sessions take messages. */
+{ kind: "not_claude_code" } | 
+/**  The session's process is not known to run. */
+{ kind: "not_live" } | 
+/**  The session reported no inbox socket Nakama can post to. */
+{ kind: "no_socket" } | 
+/**  The message is empty. */
+{ kind: "empty" } | 
+/**  The message is longer than the composer's cap (20,000 characters). */
+{ kind: "too_long" } | 
+/**  The socket the session reported is not its own. */
+{ kind: "wrong_session" } | 
+/**  The session's inbox socket is gone. */
+{ kind: "socket_missing" } | 
+/**  The path the session reported is not a socket of this user's. */
+{ kind: "not_a_socket" } | 
+/**  The session's inbox is not accepting messages. */
+{ kind: "not_accepting" } | 
+/**  The session did not take the message in time; it may still arrive. */
+{ kind: "timed_out" } | 
+/**  Posting failed before anything was written; `message` says why, for the log. */
+{ kind: "failed"; 
+/**  What went wrong. */
+message: string } | 
+/**
+ *  Writing the message failed after connecting: the session may have taken it. `message`
+ *  says why, for the log.
+ */
+{ kind: "write_failed"; 
+/**  What went wrong. */
+message: string };
+
 /**  A notice shown in the session. */
 export type Notice = {
 	/**  The notice's level, as the agent names it. */
@@ -1263,6 +1319,14 @@ export type RunningTool = {
 	summary: string | null,
 	/**  When the call started, in microseconds since 1970. */
 	since: Timestamp,
+};
+
+/**  A message the session's inbox took: it is **Sent**. */
+export type SentMessage = {
+	/**  The text, as posted. */
+	text: string,
+	/**  When Nakama recorded it, just before posting, in milliseconds since the Unix epoch. */
+	at_ms: number,
 };
 
 /**  Identifies a session: the source and the source's own session id (`claude-code:<session_id>`). */

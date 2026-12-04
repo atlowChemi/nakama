@@ -12,6 +12,7 @@ mod links;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
+mod messages;
 mod notify;
 mod pins;
 mod popover;
@@ -61,6 +62,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             popover::popover_resize::<tauri::Wry>,
             decisions::list_pending_permissions,
             decisions::decide_permission,
+            messages::messaging_status,
+            messages::send_message,
+            messages::sent_messages,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
@@ -187,8 +191,14 @@ fn install_shell(app: &tauri::App) {
     notify::install(app.handle());
     // Reveal transcript in Finder (PRD 08 FR-10).
     app.manage(reveal::Finder::for_this_app(app.handle()));
+    // Messages Nakama sends (RPL-4), recorded so conversations mark them "Sent from Nakama".
+    let outbox = std::sync::Arc::new(nakama_core::replies::outbox::Outbox::new());
+    app.manage(messages::Messages::new(std::sync::Arc::clone(&outbox)));
     // Conversations (CNV-3): read without a database too, which then refuses every open.
-    app.manage(conversation::Conversations::for_this_app(app.handle()));
+    app.manage(conversation::Conversations::for_this_app(
+        app.handle(),
+        outbox,
+    ));
     // Links in messages open outside the app (ADR 0003).
     app.manage(links::Opener::for_this_app(app.handle()));
     // Start at login (PRD 06 FR-3): off until onboarding (M5) turns it on.

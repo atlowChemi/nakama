@@ -526,6 +526,34 @@ All answered.
   question until it is answered.
 - **Blocks:** nothing (CNV-3 ships with the exemption).
 
+### Q88 · Delivery states, the timeout, and what Nakama remembers sending
+
+- **Spec:** "a sent message is **Sent**; it becomes **Delivered** when it appears in the
+  transcript … A message not seen within a timeout shows **Not delivered** with the reason when
+  known" (PRD 09 FR-10). The conversation shows "messages sent from Nakama marked with their
+  delivery state" (spec, Agents: the conversation).
+- **Issue:** FR-10 names no timeout, and the transcript shows a fourth state: a message that
+  arrives while the session is busy, or waits on `AskUserQuestion`, is queued (`queue-operation`
+  `enqueue`) until the session takes it, which can be long after any timeout (RPL-P3, CNV-P1).
+  "Sent from Nakama" also needs a record of what Nakama sent; the spec does not say where it lives,
+  and storing message text would go against keeping no transcript content (PRD 08 FR-3).
+- **Proposal:** as RPL-4 builds it.
+  - Four states: **Sent**, **Waiting** (the session's queue holds the text: "the session takes it
+    when it's free"), **Delivered**, and **Not delivered**.
+  - **Not delivered** after 5 minutes with neither, Claude Code's documented `dialogExpiry`
+    default, after which Claude Desktop drops a message it held for approval (RPL-P2). A session
+    that takes or queues a message shows it at once, so only a held or lost message gets that far.
+    Waiting never times out, and a message seen later still turns Delivered.
+  - While the transcript cannot be read, the state says delivery cannot be checked.
+  - Nakama keeps the messages it sent (session, text, time) in memory only, the last 256, and never
+    in the database. After a restart, a message Nakama sent earlier shows as one from another
+    session. A later inbox prompt with the same text in the same session shows as Nakama's too.
+  - Messages not yet delivered show above the composer with their state, and the composer follows
+    them again when the conversation is reopened, for an hour. A delivered message is the
+    conversation's own item, marked "Sent from Nakama", with no separate "Delivered" label: being
+    in the transcript is what Delivered means.
+- **Blocks:** nothing (RPL-4 ships with the proposal).
+
 ## V2 direction
 
 Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on
