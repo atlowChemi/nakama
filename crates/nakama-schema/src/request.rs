@@ -101,7 +101,7 @@ pub enum ResponseBody {
 }
 
 /// Body of a `permission_decision` response.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct PermissionDecision {
     /// What the user decided.
@@ -110,7 +110,11 @@ pub struct PermissionDecision {
 
 /// The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one
 /// call (PRD 09 FR-3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// A unit decision is a string (`"allow"`); [`Decision::Answer`] is an object
+/// (`{"answer":{"option":"…"}}`). A helper that does not know `answer` cannot read the response,
+/// and prints its neutral answer, as for no decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -120,6 +124,13 @@ pub enum Decision {
     Deny,
     /// No decision from Nakama: the session asks in its own prompt, as if Nakama were not there.
     Undecided,
+    /// Answers a held `AskUserQuestion` (spec question Q84) with the option labelled `option`. The
+    /// helper allows the call with the answer in its input, and only when `option` is one its
+    /// question offers; any other decision on a question is no decision.
+    Answer {
+        /// The picked option's label, exactly as the question offers it.
+        option: String,
+    },
 }
 
 /// Body of a `rejected` response: why the app will not answer a request.

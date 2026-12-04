@@ -86,7 +86,13 @@ fn ask_user_question() -> EventBody {
     EventBody::AttentionRequested(AttentionRequested::new(AttentionRequest::Question {
         origin: QuestionOrigin::AskUserQuestion,
         question: "Which colour?".to_owned(),
-        options: Vec::new(),
+        options: ["Red", "Blue", " Green "]
+            .into_iter()
+            .map(|label| nakama_schema::AttentionOption {
+                label: label.to_owned(),
+                description: None,
+            })
+            .collect(),
         multi_select: false,
     }))
 }
@@ -199,6 +205,7 @@ fn a_held_request_is_pending_until_the_user_allows_it() {
             agent_id: None,
             tool_name: Some("Bash".to_owned()),
             asked: Timestamp::from_micros(40),
+            options: Vec::new(),
         }]
     );
     decisions.decide("attention-1", Choice::Allow).unwrap();
@@ -319,11 +326,21 @@ fn a_deleted_session_ends_it() {
     assert!(decisions.pending().is_empty());
 }
 
-/// Questions are not permissions (HKH-3): answered at once, never held.
+/// Only Claude Code's own questions are held (Q84): end-of-turn questions, MCP forms and
+/// reminders are answered at once.
 #[test]
-fn questions_and_reminders_are_never_held() {
+fn end_of_turn_questions_forms_and_reminders_are_never_held() {
+    let question = |origin| {
+        EventBody::AttentionRequested(AttentionRequested::new(AttentionRequest::Question {
+            origin,
+            question: "Go on?".to_owned(),
+            options: Vec::new(),
+            multi_select: false,
+        }))
+    };
     for (case, body) in [
-        ("AskUserQuestion", ask_user_question()),
+        ("end of turn", question(QuestionOrigin::EndOfTurn)),
+        ("MCP form", question(QuestionOrigin::McpElicitation)),
         ("reminder", reminder()),
     ] {
         let decisions = Decisions::new();
@@ -335,6 +352,52 @@ fn questions_and_reminders_are_never_held() {
         );
         assert!(decisions.pending().is_empty(), "{case}");
     }
+}
+
+/// Q84: an `AskUserQuestion` call is held, and answered with an option only.
+#[test]
+fn a_held_question_takes_an_option_and_a_permission_does_not() {
+    let decisions = Decisions::new();
+    let mut answer = ask(&decisions, &at(40, "q", ask_user_question()));
+    assert_eq!(poll(&mut answer), None);
+    let [pending] = decisions.pending().try_into().unwrap();
+    assert!(pending.is_question());
+    assert_eq!(pending.tool_name.as_deref(), Some(ASK_USER_QUESTION));
+    // Its labels as the agent wrote them, untrimmed.
+    assert_eq!(pending.options, ["Red", "Blue", " Green "]);
+    // Only one of its own labels, exactly: not a permission's choice, an unknown label, or a
+    // label trimmed.
+    for choice in [
+        Choice::Allow,
+        Choice::Deny,
+        Choice::Answer("Purple".to_owned()),
+        Choice::Answer("Green".to_owned()),
+    ] {
+        assert_eq!(
+            decisions.decide("q", choice.clone()),
+            Err(DecideError::Mismatch),
+            "{choice:?}"
+        );
+    }
+    assert_eq!(poll(&mut answer), None);
+    decisions
+        .decide("q", Choice::Answer("Blue".to_owned()))
+        .unwrap();
+    assert_eq!(
+        poll(&mut answer),
+        Some(decided(Decision::Answer {
+            option: "Blue".to_owned()
+        }))
+    );
+
+    let decisions = Decisions::new();
+    let mut answer = ask(&decisions, &attention());
+    assert_eq!(
+        decisions.decide("attention-1", Choice::Answer("Blue".to_owned())),
+        Err(DecideError::Mismatch)
+    );
+    assert_eq!(poll(&mut answer), None);
+    assert_eq!(decisions.pending().len(), 1);
 }
 
 #[test]
@@ -526,7 +589,7 @@ fn a_decision_or_a_hang_up_resolves_the_wait_of_the_call() {
         let written = writing(&decisions);
         let _answer = ask(&decisions, &attention());
         assert!(resolved(&written).is_empty());
-        decisions.decide("attention-1", choice).unwrap();
+        decisions.decide("attention-1", choice.clone()).unwrap();
         assert_eq!(resolved(&written), want, "{choice:?}");
     }
 

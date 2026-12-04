@@ -151,6 +151,10 @@ export type ChildSession = {
 /**
  *  The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one
  *  call (PRD 09 FR-3).
+ * 
+ *  A unit decision is a string (`"allow"`); `Answer` is an object
+ *  (`{"answer":{"option":"…"}}`). A helper that does not know `answer` cannot read the response,
+ *  and prints its neutral answer, as for no decision.
  */
 export type Decision = 
 /**  Run the tool call. */
@@ -158,7 +162,16 @@ export type Decision =
 /**  Do not run the tool call. */
 "deny" | 
 /**  No decision from Nakama: the session asks in its own prompt, as if Nakama were not there. */
-"undecided";
+"undecided" | 
+/**
+ *  Answers a held `AskUserQuestion` (spec question Q84) with the option labelled `option`. The
+ *  helper allows the call with the answer in its input, and only when `option` is one its
+ *  question offers; any other decision on a question is no decision.
+ */
+{ answer: {
+	/**  The picked option's label, exactly as the question offers it. */
+	option: string,
+} };
 
 /**  What happened in a session, tagged by `kind` and nested under the envelope's `body`. */
 export type EventBody = 

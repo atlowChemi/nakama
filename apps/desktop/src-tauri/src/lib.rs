@@ -63,6 +63,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             popover::popover_resize::<tauri::Wry>,
             decisions::list_pending_permissions,
             decisions::decide_permission,
+            decisions::answer_held_question,
             messages::messaging_status,
             messages::send_message,
             messages::sent_messages,

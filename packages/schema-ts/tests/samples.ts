@@ -503,6 +503,18 @@ export const responses = [
     "schema_version": 1,
     "id": "request-1",
     "body": {
+      "kind": "permission_decision",
+      "decision": {
+        "answer": {
+          "option": "Blue"
+        }
+      }
+    }
+  },
+  {
+    "schema_version": 1,
+    "id": "request-1",
+    "body": {
       "kind": "rejected",
       "reason": "unsupported",
       "message": "this app does not answer `permission_decision` requests"

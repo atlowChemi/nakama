@@ -116,15 +116,22 @@ fn samples() -> String {
     let with_request = common::permission_request("request-1");
     let request = with_request.request.clone().expect("a request");
     batches.push(with_request);
-    let responses: Vec<Response> = [Decision::Allow, Decision::Deny, Decision::Undecided]
-        .into_iter()
-        .map(|decision| ResponseBody::PermissionDecision(PermissionDecision { decision }))
-        .chain([ResponseBody::Rejected(Rejection {
-            reason: RejectReason::Unsupported,
-            message: "this app does not answer `permission_decision` requests".to_owned(),
-        })])
-        .map(|body| Response::to(&request, body))
-        .collect();
+    let responses: Vec<Response> = [
+        Decision::Allow,
+        Decision::Deny,
+        Decision::Undecided,
+        Decision::Answer {
+            option: "Blue".to_owned(),
+        },
+    ]
+    .into_iter()
+    .map(|decision| ResponseBody::PermissionDecision(PermissionDecision { decision }))
+    .chain([ResponseBody::Rejected(Rejection {
+        reason: RejectReason::Unsupported,
+        message: "this app does not answer `permission_decision` requests".to_owned(),
+    })])
+    .map(|body| Response::to(&request, body))
+    .collect();
     let json = serde_json::to_string_pretty(&batches).expect("the samples serialize");
     let responses = serde_json::to_string_pretty(&responses).expect("the samples serialize");
     format!(

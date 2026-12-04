@@ -41,15 +41,22 @@ fn request_of(batch: &Batch) -> &Request {
 
 /// Every response body the app can write.
 fn responses(request: &Request) -> Vec<Response> {
-    let mut responses: Vec<Response> = [Decision::Allow, Decision::Deny, Decision::Undecided]
-        .into_iter()
-        .map(|decision| {
-            Response::to(
-                request,
-                ResponseBody::PermissionDecision(PermissionDecision { decision }),
-            )
-        })
-        .collect();
+    let mut responses: Vec<Response> = [
+        Decision::Allow,
+        Decision::Deny,
+        Decision::Undecided,
+        Decision::Answer {
+            option: "Blue".to_owned(),
+        },
+    ]
+    .into_iter()
+    .map(|decision| {
+        Response::to(
+            request,
+            ResponseBody::PermissionDecision(PermissionDecision { decision }),
+        )
+    })
+    .collect();
     for reason in [
         RejectReason::Invalid,
         RejectReason::Unsupported,
@@ -98,11 +105,15 @@ fn a_request_and_its_response_have_the_documented_shape() {
     assert_eq!(shapes[1]["body"]["decision"], "deny");
     assert_eq!(shapes[2]["body"]["decision"], "undecided");
     assert_eq!(
-        shapes[3]["body"],
+        shapes[3]["body"]["decision"],
+        json!({ "answer": { "option": "Blue" } })
+    );
+    assert_eq!(
+        shapes[4]["body"],
         json!({ "kind": "rejected", "reason": "invalid", "message": "why" })
     );
-    assert_eq!(shapes[4]["body"]["reason"], "unsupported");
-    assert_eq!(shapes[5]["body"]["reason"], "unavailable");
+    assert_eq!(shapes[5]["body"]["reason"], "unsupported");
+    assert_eq!(shapes[6]["body"]["reason"], "unavailable");
 }
 
 #[test]

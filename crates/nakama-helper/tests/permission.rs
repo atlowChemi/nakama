@@ -335,21 +335,80 @@ fn no_app_prints_no_decision_at_once() {
     assert!(!dir.socket().exists());
 }
 
-/// Decision 2: `AskUserQuestion` is a question, never held: `{}` at once, and its attention is
-/// sent without a request.
+/// Q84: an `AskUserQuestion` with one question taking one option is held, and an answer from
+/// the app allows the call with the call's own input plus the answer, keyed by the question.
 #[test]
-fn ask_user_question_is_never_held() {
+fn an_answered_ask_user_question_allows_the_call_with_the_answer() {
     let dir = TempDir::new();
-    let seen = fake_app(&dir.socket(), Backend::Silent);
-    let (output, elapsed) = run(
-        permission_hook(&dir.0, &dir.socket()),
-        &fixture("PermissionRequest-AskUserQuestion.json"),
+    let seen = fake_app(
+        &dir.socket(),
+        Backend::Answer(decision(Decision::Answer {
+            option: "Option B".to_owned(),
+        })),
     );
-    assert_printed(&output, "{}");
+    let payload = fixture("PermissionRequest-AskUserQuestion.json");
+    let (output, elapsed) = run(permission_hook(&dir.0, &dir.socket()), &payload);
     assert!(elapsed < PROMPTLY, "took {elapsed:?}");
-    let batch = batch(&seen);
-    assert_eq!(batch.request, None);
-    assert_eq!(batch.messages.len(), 1);
+    assert_asks_about_its_attention(&batch(&seen));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    let mut input = sent["tool_input"].clone();
+    input["answers"] = serde_json::json!({ "Question 1?": "Option B" });
+    assert_eq!(
+        printed,
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": { "behavior": "allow", "updatedInput": input }
+            }
+        })
+    );
+}
+
+/// An option the question does not offer, or allow on a question, falls back to the session's
+/// own prompt.
+#[test]
+fn any_other_answer_on_a_question_is_no_decision() {
+    for answer in [
+        Decision::Answer {
+            option: "Option Z".to_owned(),
+        },
+        Decision::Allow,
+    ] {
+        let dir = TempDir::new();
+        let _seen = fake_app(&dir.socket(), Backend::Answer(decision(answer)));
+        let (output, _) = run(
+            permission_hook(&dir.0, &dir.socket()),
+            &fixture("PermissionRequest-AskUserQuestion.json"),
+        );
+        assert_printed(&output, "{}");
+    }
+}
+
+/// One button cannot answer several questions or several choices: such a call is never held,
+/// `{}` at once, and its attention is sent without a request.
+#[test]
+fn an_ask_user_question_one_button_cannot_answer_is_never_held() {
+    let mut payload: serde_json::Value =
+        serde_json::from_slice(&fixture("PermissionRequest-AskUserQuestion.json")).unwrap();
+    let asked = payload["tool_input"]["questions"][0].clone();
+    let mut several = payload.clone();
+    several["tool_input"]["questions"] = serde_json::json!([asked.clone(), asked]);
+    payload["tool_input"]["questions"][0]["multiSelect"] = serde_json::json!(true);
+    for payload in [several, payload] {
+        let dir = TempDir::new();
+        let seen = fake_app(&dir.socket(), Backend::Silent);
+        let (output, elapsed) = run(
+            permission_hook(&dir.0, &dir.socket()),
+            &serde_json::to_vec(&payload).unwrap(),
+        );
+        assert_printed(&output, "{}");
+        assert!(elapsed < PROMPTLY, "took {elapsed:?}");
+        let batch = batch(&seen);
+        assert_eq!(batch.request, None);
+        assert_eq!(batch.messages.len(), 1);
+    }
 }
 
 /// A tool that imports Claude Code's hooks may not show a prompt of its own while the hook runs:

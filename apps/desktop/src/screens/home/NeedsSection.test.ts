@@ -40,6 +40,10 @@ function mockBackend(): void {
         answered.push(args);
         return answerAnswer();
       }
+      if (cmd === 'answer_held_question') {
+        answered.push({ held: args });
+        return answerAnswer();
+      }
       return undefined;
     },
     { shouldMockEvents: true },
@@ -496,7 +500,35 @@ describe('NeedsSection (HOM-3)', () => {
     ).toEqual(['true', 'true']);
   });
 
-  it('shows Claude Code’s own question, or a session not known to run, to answer in the session (FR-15)', async () => {
+  it('answers Claude Code’s own question through the call Nakama holds (Q84)', async () => {
+    const session = endOfTurn('ask_user_question', false);
+    listed = [session];
+    pending = [
+      {
+        id: 'attention-q',
+        session: session.key,
+        agent_id: null,
+        tool_name: 'AskUserQuestion',
+        asked: session.attentions[0]!.since,
+      },
+    ];
+    mockBackend();
+    const view = await render();
+    const card = view.get('[data-test="need"]');
+    expect(card.get('[data-test="need-note"]').text()).toBe('Also asking in the session');
+    const buttons = card.findAll('[data-test="need-action"]');
+    expect(buttons.map((button) => button.text())).toEqual(['Commit', 'Not yet']);
+    expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    await buttons[1]!.trigger('click');
+    await flushPromises();
+    expect(answered).toEqual([{ held: { id: 'attention-q', option: 'Not yet' } }]);
+    expect(card.get('[data-test="need-decided"]').text()).toBe('Sent “Not yet”');
+  });
+
+  it('shows Claude Code’s own question Nakama does not hold, or a session not known to run, to answer in the session (FR-15)', async () => {
     for (const session of [endOfTurn('ask_user_question'), endOfTurn('end_of_turn', false)]) {
       listed = [session];
       mockBackend();

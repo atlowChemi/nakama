@@ -59,15 +59,19 @@ pub struct DecidedPermission {
     pub choice: PermissionChoice,
 }
 
-impl From<DecidedRequest> for DecidedPermission {
-    fn from(decided: DecidedRequest) -> Self {
-        Self {
+impl DecidedPermission {
+    /// `decided` as the webview sees it; `None` for a held question answered with an option,
+    /// which the question's card follows on its own (Q84).
+    fn of(decided: DecidedRequest) -> Option<Self> {
+        let choice = match decided.choice {
+            Choice::Allow => PermissionChoice::Allow,
+            Choice::Deny => PermissionChoice::Deny,
+            Choice::Answer(_) => return None,
+        };
+        Some(Self {
             request: decided.request.into(),
-            choice: match decided.choice {
-                Choice::Allow => PermissionChoice::Allow,
-                Choice::Deny => PermissionChoice::Deny,
-            },
-        }
+            choice,
+        })
     }
 }
 
@@ -85,7 +89,10 @@ fn convert(pending: Vec<PendingDecision>) -> Vec<PendingPermission> {
 }
 
 fn convert_decided(decided: Vec<DecidedRequest>) -> Vec<DecidedPermission> {
-    decided.into_iter().map(DecidedPermission::from).collect()
+    decided
+        .into_iter()
+        .filter_map(DecidedPermission::of)
+        .collect()
 }
 
 /// The user's answer to a pending permission. Allowing is for this one call only (PRD 09 FR-3).
@@ -114,12 +121,16 @@ pub enum DecideError {
     /// The request is no longer pending: it was answered in the session, the session moved on,
     /// or it was answered here already. The card resolves with the session's next change.
     NotPending,
+    /// The answer does not fit the request: an option for a permission, or allow or deny for a
+    /// held question. It stays pending.
+    Mismatch,
 }
 
 impl From<permission::DecideError> for DecideError {
     fn from(error: permission::DecideError) -> Self {
         match error {
             permission::DecideError::NotPending => Self::NotPending,
+            permission::DecideError::Mismatch => Self::Mismatch,
         }
     }
 }
@@ -218,4 +229,24 @@ mod tests {
             serde_json::json!({"kind": "not_pending"})
         );
     }
+}
+
+/// Answers the held question `id` (an `AskUserQuestion`, spec question Q84) with the option
+/// labelled `option`: the session's hook allows the call with that answer, if its question offers
+/// it, else falls back to the session's own prompt. Rejects with a `DecideError` when it is no
+/// longer pending or is not a question.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands commands their state and arguments by value"
+)]
+pub fn answer_held_question(
+    decisions: State<'_, Decisions>,
+    id: String,
+    option: String,
+) -> Result<(), DecideError> {
+    decisions
+        .decide(&id, Choice::Answer(option))
+        .map_err(DecideError::from)
 }

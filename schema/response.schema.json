@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Decision": {
-      "description": "The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one\ncall (PRD 09 FR-3).",
+      "description": "The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one\ncall (PRD 09 FR-3).\n\nA unit decision is a string (`\"allow\"`); `Answer` is an object\n(`{\"answer\":{\"option\":\"…\"}}`). A helper that does not know `answer` cannot read the response,\nand prints its neutral answer, as for no decision.",
       "oneOf": [
         {
           "const": "allow",
@@ -17,6 +17,28 @@
           "const": "undecided",
           "description": "No decision from Nakama: the session asks in its own prompt, as if Nakama were not there.",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answers a held `AskUserQuestion` (spec question Q84) with the option labelled `option`. The\nhelper allows the call with the answer in its input, and only when `option` is one its\nquestion offers; any other decision on a question is no decision.",
+          "properties": {
+            "answer": {
+              "properties": {
+                "option": {
+                  "description": "The picked option's label, exactly as the question offers it.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "option"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "answer"
+          ],
+          "type": "object"
         }
       ]
     },

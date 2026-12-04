@@ -81,7 +81,7 @@ export function useNeeds(
     const id = need.kind === 'permission' ? decidableId(permissions.replyOf(need)) : null;
     if (id !== null) void permissions.decide(need, id, choice);
   }
-  const answers = useAnswers();
+  const answers = useAnswers(permissions.pending);
   function answerOf(need: Need): QuestionReply {
     return need.kind === 'question' ? answers.replyOf(need) : { state: 'session' };
   }

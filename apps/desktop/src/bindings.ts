@@ -153,6 +153,13 @@ export const commands = {
 	 */
 	decidePermission: (id: string, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, choice }, options),
 	/**
+	 *  Answers the held question `id` (an `AskUserQuestion`, spec question Q84) with the option
+	 *  labelled `option`: the session's hook allows the call with that answer, if its question offers
+	 *  it, else falls back to the session's own prompt. Rejects with a `DecideError` when it is no
+	 *  longer pending or is not a question.
+	 */
+	answerHeldQuestion: (id: string, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question", { id, option }, options),
+	/**
 	 *  Whether session `key` can be messaged now: resolves when the composer can be offered, and
 	 *  rejects with the `MessagingError` that makes messaging unavailable. Posts nothing.
 	 */
@@ -486,7 +493,12 @@ export type DecideError =
  *  The request is no longer pending: it was answered in the session, the session moved on,
  *  or it was answered here already. The card resolves with the session's next change.
  */
-{ kind: "not_pending" };
+{ kind: "not_pending" } | 
+/**
+ *  The answer does not fit the request: an option for a permission, or allow or deny for a
+ *  held question. It stays pending.
+ */
+{ kind: "mismatch" };
 
 /**  Who let a tool call run or stopped it. */
 export type DecidedBy = 

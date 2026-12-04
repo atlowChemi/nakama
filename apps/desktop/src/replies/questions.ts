@@ -1,12 +1,14 @@
 import type { AnswerError, QuestionOrigin, SessionKey } from '../bindings';
-import { ANSWERED_IN_SESSION, SENT, sendFailedText } from './permissions';
+import { ALSO_ASKING, ANSWERED_IN_SESSION, SENT, sendFailedText } from './permissions';
 
 /**
  * Answering a question from Nakama (RPL-5, PRD 09 FR-14 and FR-15). A question that ends the turn
  * is answered by the user's next message, so its options are buttons that send the picked one to
  * the session as a message (`answer_question`). Claude Code's own questions (`AskUserQuestion`)
- * and MCP forms are not answered by a message: their options show with "Answer in the session",
- * and Open conversation. Pure functions, so the components only render.
+ * are not answered by a message: when Nakama holds the call (Q84, `answer_held_question`), a
+ * picked option answers it, and the session asks too; otherwise, as MCP forms, their options show
+ * with "Answer in the session", and Open conversation. Pure functions, so the components only
+ * render.
  */
 
 /** A question card's wait, as answering it needs. */
@@ -34,15 +36,16 @@ export type AnswerFailure = AnswerError['kind'];
 
 /**
  * How a question card can be answered:
- * - `options`: its options send the picked one to the session;
+ * - `options`: its options send the picked one to the session: as a message, or, with `held`,
+ *   as the answer to the `AskUserQuestion` call Nakama holds (Q84);
  * - `sending`: `option` is on its way, and the buttons wait;
  * - `sent`: `option` was sent, and the buttons are gone, for this wait only;
  * - `failed`: nothing was sent; the buttons stay to try again only when `failure` is `failed`;
  * - `session`: answer in the session (FR-15): its options show, but do nothing.
  */
 export type QuestionReply =
-  | { readonly state: 'options' }
-  | { readonly state: 'sending'; readonly option: string }
+  | { readonly state: 'options'; readonly held: string | null }
+  | { readonly state: 'sending'; readonly option: string; readonly held?: string | null }
   | { readonly state: 'sent'; readonly option: string }
   | { readonly state: 'failed'; readonly failure: AnswerFailure }
   | { readonly state: 'session' };
@@ -65,18 +68,14 @@ export function sentLabel(option: string): string {
 }
 
 /**
- * Whether a message answers `wait`: the main agent's question that ends the turn, with options, in
- * a session whose process runs and that does not skip permission prompts. Nothing else is offered
- * (FR-15, Q85).
+ * Whether `wait` can be answered from here: an `AskUserQuestion` call Nakama holds (`held`, Q84),
+ * or by a message, the main agent's question that ends the turn, with options, in a session whose
+ * process runs and that does not skip permission prompts. Nothing else is offered (FR-15, Q85).
  */
-export function answerable(wait: QuestionWait): boolean {
-  return (
-    wait.origin === 'end_of_turn' &&
-    wait.agentId === null &&
-    wait.live &&
-    !wait.skipsPrompts &&
-    wait.options.length > 0
-  );
+export function answerable(wait: QuestionWait, held: string | null = null): boolean {
+  if (wait.options.length === 0) return false;
+  if (wait.origin === 'ask_user_question') return held !== null;
+  return wait.origin === 'end_of_turn' && wait.agentId === null && wait.live && !wait.skipsPrompts;
 }
 
 /** A question answered from Nakama, in any window, as the backend reports it. */
@@ -99,17 +98,33 @@ export function sentTo(wait: QuestionWait, answered: readonly AnsweredWait[]): s
 }
 
 /**
- * How `wait`'s card can be answered, given what this window did for it (`answered`) and what was
- * sent to it from any window (`sent`, which wins).
+ * How `wait`'s card can be answered, given what was done for it here (`answered`), the held
+ * `AskUserQuestion` request of the wait, if any (`held`), and what was sent to it from any window
+ * (`sent`, which wins).
  */
 export function questionReplyOf(
   wait: QuestionWait,
   answered?: Answered,
+  held: string | null = null,
   sent: string | null = null,
 ): QuestionReply {
   if (sent !== null) return { state: 'sent', option: sent };
   if (answered) return answered;
-  return answerable(wait) ? { state: 'options' } : { state: 'session' };
+  if (!answerable(wait, held)) return { state: 'session' };
+  return { state: 'options', held: wait.origin === 'ask_user_question' ? held : null };
+}
+
+/**
+ * An `answer_held_question` rejection as an {@link AnswerFailure}: a request no longer pending was
+ * answered in the session or moved on.
+ */
+export function heldAnswerFailureOf(cause: unknown): AnswerFailure {
+  return typeof cause === 'object' &&
+    cause !== null &&
+    'kind' in cause &&
+    cause.kind === 'not_pending'
+    ? 'not_asking'
+    : 'failed';
 }
 
 /** An `answer_question` rejection as an {@link AnswerFailure}. */
@@ -143,7 +158,7 @@ export function questionNote(reply: QuestionReply, launcher: string | null): str
   switch (reply.state) {
     case 'options':
     case 'sending':
-      return SENDS_A_MESSAGE;
+      return (reply.held ?? null) === null ? SENDS_A_MESSAGE : ALSO_ASKING;
     case 'sent':
       return SENT;
     case 'failed':

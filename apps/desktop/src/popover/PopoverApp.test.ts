@@ -258,6 +258,24 @@ describe('the menu bar popover', () => {
     ).toEqual(['true', 'true']);
   });
 
+  it('answers Claude Code’s own question Nakama holds with the label as the agent wrote it (Q84)', async () => {
+    const sessions = [
+      waiting('q', 'acme-api', [wait(question('Ship?', [' Ship it ', 'Hold']), 60)], RUNNING),
+    ];
+    pending = [{ ...hold(sessions[0]!, 'attention-q'), tool_name: 'AskUserQuestion' }];
+    const view = await render(sessions);
+    const buttons = view.findAll<HTMLButtonElement>('[data-test="popover-row-answer"]');
+    expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    await buttons[0]!.trigger('click');
+    await flushPromises();
+    // Untrimmed: the backend takes only a label the question offered.
+    expect(sent('answer_held_question')).toEqual([{ id: 'attention-q', option: ' Ship it ' }]);
+    expect(sent('answer_question')).toEqual([]);
+  });
+
   it('opens a row’s session in the window from its title, Open, the row itself, or Return', async () => {
     const view = await render(boardSessions());
     const session = { kind: 'session', session: { source: 'claude-code', id: 'login' } };

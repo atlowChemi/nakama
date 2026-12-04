@@ -19,11 +19,20 @@
 //! user answers in the session, Claude Code's `SIGTERM` ends the process at once, printing
 //! nothing; the app sees the connection close, drops the request, and closes the wait.
 //!
-//! What is never held ([`hold_for`]): `AskUserQuestion`, which fires `PermissionRequest` too but
-//! is a question (HKH-3), and requests from anything but Claude Code itself, which may not show a
-//! prompt of their own while the hook runs. For those the helper prints [`NO_DECISION`] at once.
-//! Allowing is always for this one call: the output never carries `updatedPermissions`, so no
-//! permission rule is ever written (FR-3).
+//! `AskUserQuestion` fires `PermissionRequest` too (HKH-3). A call with exactly one question that
+//! takes one option is held as a question (spec question Q84, [`Hold::Question`]): when the user
+//! picks an option in Nakama, the app answers [`Decision::Answer`], and the helper allows the call
+//! with the answer in its input ([`answer_output`]): the call's own `tool_input`, as Claude Code
+//! sent it, with `answers` set to `{"<question>": "<option>"}`. The input is read from the
+//! payload for this output only and never sent to Nakama. Any other decision on a question, or an
+//! option the question does not offer, is no decision. **Unconfirmed:** that Claude Code takes
+//! the answer this way is what the RPL-P4 probe checks; until it does, this is a draft.
+//!
+//! What is never held ([`hold_for`]): an `AskUserQuestion` with several questions or several
+//! choices to pick (one button cannot answer it), and requests from anything but Claude Code
+//! itself, which may not show a prompt of their own while the hook runs. For those the helper
+//! prints [`NO_DECISION`] at once. Allowing is always for this one call: the output never carries
+//! `updatedPermissions`, so no permission rule is ever written (FR-3).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -33,8 +42,10 @@ use nakama_schema::{
     Request, RequestBody, ResponseBody, SCHEMA_VERSION, SessionEvent,
 };
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 use super::attention::ASK_USER_QUESTION;
+use super::payload::ToolInput;
 use crate::deadline::Budgets;
 use crate::transport;
 
@@ -75,26 +86,55 @@ fn answer_grace(wait: Duration) -> Duration {
 }
 
 /// What a `PermissionRequest` is held for.
-///
-/// Only permissions for now. Answering an `AskUserQuestion` from Nakama (allow with
-/// `updatedInput` carrying the chosen answers) is planned as a second kind, once a probe confirms
-/// the output: it needs its own request kind, and its own output in [`decision_output`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
-    /// A permission to run one tool call: allow or deny.
+    /// A permission to run one tool call: allow or deny ([`decision_output`]).
     Permission,
+    /// An `AskUserQuestion` with one question that takes one option: answered with an option
+    /// ([`answer_output`], Q84).
+    Question,
 }
 
-/// What the helper holds a `PermissionRequest` from `tool` for `tool_name` for, or `None` to
-/// print [`NO_DECISION`] at once.
-pub fn hold_for(tool: &ReportingTool, tool_name: Option<&str>) -> Option<Hold> {
+/// What the helper holds a `PermissionRequest` from `tool` for `tool_name` with `input` for, or
+/// `None` to print [`NO_DECISION`] at once.
+pub fn hold_for(
+    tool: &ReportingTool,
+    tool_name: Option<&str>,
+    input: Option<&ToolInput>,
+) -> Option<Hold> {
     match (tool, tool_name) {
-        // Bypass mode never fires `PermissionRequest` (RPL-P1), so whatever fires it shows a prompt.
-        (ReportingTool::ClaudeCode, Some(name)) if name != ASK_USER_QUESTION => {
-            Some(Hold::Permission)
+        (ReportingTool::ClaudeCode, Some(ASK_USER_QUESTION)) => {
+            one_pick(input).then_some(Hold::Question)
         }
+        // Bypass mode never fires `PermissionRequest` (RPL-P1), so whatever fires it shows a prompt.
+        (ReportingTool::ClaudeCode, Some(_)) => Some(Hold::Permission),
         _ => None,
     }
+}
+
+/// Whether an `AskUserQuestion` input asks exactly one question, with options, of which one is
+/// picked: what one button in Nakama can answer.
+fn one_pick(input: Option<&ToolInput>) -> bool {
+    let Some([asked]) = input.and_then(|input| input.questions.as_deref()) else {
+        return false;
+    };
+    asked.question.is_some()
+        && !asked.multi_select.unwrap_or(false)
+        && asked
+            .options
+            .as_deref()
+            .is_some_and(|options| options.iter().any(|option| option.label.is_some()))
+}
+
+/// The `tool_input` object of a `PermissionRequest` payload, as Claude Code sent it: what an
+/// answered question's output gives back with its answer ([`answer_output`]). `None` when the
+/// payload has no object there.
+pub fn raw_input(payload: &[u8]) -> Option<Map<String, Value>> {
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        tool_input: Option<Map<String, Value>>,
+    }
+    serde_json::from_slice::<Raw>(payload).ok()?.tool_input
 }
 
 /// How long a request is held: [`HOLD_MARGIN`] less than Claude Code lets the hook run
@@ -116,14 +156,13 @@ pub fn hold_time() -> Duration {
 
 /// Sends `event` (the attention) with a `permission_decision` request for it to the socket at
 /// `path`, asking the app to answer within `wait`, and waits up to `wait` plus its grace
-/// ([`answer_grace`]) for the decision. Returns what to print: the decision
-/// output for allow or deny, `None` for anything else (undecided, rejected, no app, no answer).
+/// ([`answer_grace`]) for the decision. `None` when there is none (rejected, no app, no answer).
 pub fn hold(
     path: PathBuf,
     event: SessionEvent,
     budgets: &Budgets,
     wait: Duration,
-) -> Option<Vec<u8>> {
+) -> Option<Decision> {
     let request = request(&event.id, super::event_id(), wait);
     let id = request.id.clone();
     let batch = Batch::with_request(vec![Message::SessionEvent(event)], request);
@@ -135,11 +174,56 @@ pub fn hold(
         return None;
     }
     match response.body {
-        ResponseBody::PermissionDecision(PermissionDecision { decision }) => {
-            decision_output(decision)
-        }
+        ResponseBody::PermissionDecision(PermissionDecision { decision }) => Some(decision),
         ResponseBody::Rejected(_) => None,
     }
+}
+
+/// What to print for `decision` on a request held for `hold`; `input` is the call's own
+/// `tool_input` ([`raw_input`]), which only a question's answer reads. `None` prints
+/// [`NO_DECISION`].
+pub fn output(
+    hold: Hold,
+    decision: Decision,
+    input: Option<Map<String, Value>>,
+) -> Option<Vec<u8>> {
+    match (hold, decision) {
+        (Hold::Permission, decision @ (Decision::Allow | Decision::Deny)) => {
+            decision_output(&decision)
+        }
+        (Hold::Question, Decision::Answer { option }) => answer_output(input?, &option),
+        _ => None,
+    }
+}
+
+/// Claude Code's output allowing an `AskUserQuestion` call answered with `option` (Q84): its own
+/// `input` with `answers` set to `{"<question>": "<option>"}`, the question's text as the input
+/// has it. `None` unless the input asks one question offering exactly that option.
+pub fn answer_output(mut input: Map<String, Value>, option: &str) -> Option<Vec<u8>> {
+    let [asked] = input.get("questions")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let question = asked.get("question")?.as_str()?.to_owned();
+    let offered = asked
+        .get("options")?
+        .as_array()?
+        .iter()
+        .any(|choice| choice.get("label").and_then(Value::as_str) == Some(option));
+    if !offered {
+        return None;
+    }
+    let mut answers = Map::new();
+    answers.insert(question, Value::from(option));
+    input.insert("answers".to_owned(), Value::Object(answers));
+    serde_json::to_vec(&Output {
+        hook_specific_output: Specific {
+            hook_event_name: HOOK,
+            decision: Behavior::AllowWith {
+                updated_input: input,
+            },
+        },
+    })
+    .ok()
 }
 
 /// The request asking the app to decide on the attention event `event_id`, waiting `wait`.
@@ -155,15 +239,16 @@ fn request(event_id: &str, id: String, wait: Duration) -> Request {
 }
 
 /// Claude Code's `PermissionRequest` output for `decision` (RPL-P1), or `None` for
-/// [`Decision::Undecided`]. Allow never carries `updatedPermissions`, so it is for this call only,
-/// and deny never carries `interrupt`, so Claude goes on with the turn.
-pub fn decision_output(decision: Decision) -> Option<Vec<u8>> {
+/// [`Decision::Undecided`] and an answer (which only a question takes, [`answer_output`]). Allow
+/// never carries `updatedPermissions`, so it is for this call only, and deny never carries
+/// `interrupt`, so Claude goes on with the turn.
+pub fn decision_output(decision: &Decision) -> Option<Vec<u8>> {
     let decision = match decision {
         Decision::Allow => Behavior::Allow,
         Decision::Deny => Behavior::Deny {
             message: DENY_MESSAGE,
         },
-        Decision::Undecided => return None,
+        Decision::Undecided | Decision::Answer { .. } => return None,
     };
     serde_json::to_vec(&Output {
         hook_specific_output: Specific {
@@ -192,7 +277,15 @@ struct Specific {
 #[serde(tag = "behavior", rename_all = "lowercase")]
 enum Behavior {
     Allow,
-    Deny { message: &'static str },
+    Deny {
+        message: &'static str,
+    },
+    /// Allow, with the call's input replaced (an answered question).
+    #[serde(rename = "allow")]
+    AllowWith {
+        #[serde(rename = "updatedInput")]
+        updated_input: Map<String, Value>,
+    },
 }
 
 #[cfg(test)]
@@ -203,23 +296,23 @@ mod tests {
     #[test]
     fn outputs_match_what_claude_code_honours() {
         assert_eq!(
-            String::from_utf8(decision_output(Decision::Allow).unwrap()).unwrap(),
+            String::from_utf8(decision_output(&Decision::Allow).unwrap()).unwrap(),
             r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
         );
         assert_eq!(
-            String::from_utf8(decision_output(Decision::Deny).unwrap()).unwrap(),
+            String::from_utf8(decision_output(&Decision::Deny).unwrap()).unwrap(),
             format!(
                 r#"{{"hookSpecificOutput":{{"hookEventName":"PermissionRequest","decision":{{"behavior":"deny","message":"{DENY_MESSAGE}"}}}}}}"#
             )
         );
-        assert_eq!(decision_output(Decision::Undecided), None);
+        assert_eq!(decision_output(&Decision::Undecided), None);
     }
 
     /// PRD 09 FR-3: nothing printed can write a permission rule.
     #[test]
     fn no_output_writes_a_rule() {
         for decision in [Decision::Allow, Decision::Deny] {
-            let text = String::from_utf8(decision_output(decision).unwrap()).unwrap();
+            let text = String::from_utf8(decision_output(&decision).unwrap()).unwrap();
             for field in ["updatedPermissions", "addRules", "destination", "interrupt"] {
                 assert!(!text.contains(field), "{decision:?}: {text}");
             }
@@ -229,13 +322,16 @@ mod tests {
     #[test]
     fn only_claude_codes_permissions_are_held() {
         let claude = ReportingTool::ClaudeCode;
-        assert_eq!(hold_for(&claude, Some("Bash")), Some(Hold::Permission));
         assert_eq!(
-            hold_for(&claude, Some("mcp__server__tool")),
+            hold_for(&claude, Some("Bash"), None),
             Some(Hold::Permission)
         );
-        assert_eq!(hold_for(&claude, Some(ASK_USER_QUESTION)), None);
-        assert_eq!(hold_for(&claude, None), None);
+        assert_eq!(
+            hold_for(&claude, Some("mcp__server__tool"), None),
+            Some(Hold::Permission)
+        );
+        assert_eq!(hold_for(&claude, Some(ASK_USER_QUESTION), None), None);
+        assert_eq!(hold_for(&claude, None, None), None);
         for tool in [
             ReportingTool::ClaudeCodeBackgroundJob,
             ReportingTool::OtherAgent {
@@ -243,7 +339,7 @@ mod tests {
             },
             ReportingTool::Unknown { process_name: None },
         ] {
-            assert_eq!(hold_for(&tool, Some("Bash")), None, "{tool:?}");
+            assert_eq!(hold_for(&tool, Some("Bash"), None), None, "{tool:?}");
         }
     }
 
@@ -283,5 +379,100 @@ mod tests {
             answer_grace(Duration::from_millis(100)),
             Duration::from_millis(10)
         );
+    }
+
+    fn ask(json: &str) -> ToolInput {
+        serde_json::from_str(json).unwrap()
+    }
+
+    const ONE_QUESTION: &str = r#"{"questions":[{"question":"Which name?","header":"Name","multiSelect":false,"options":[{"label":"stream","description":"Matches the crate"},{"label":"feed"}]}]}"#;
+
+    /// Q84: one question taking one option is held; anything one button cannot answer is not.
+    #[test]
+    fn only_an_ask_user_question_one_button_answers_is_held() {
+        let claude = ReportingTool::ClaudeCode;
+        let held = |json: &str| hold_for(&claude, Some(ASK_USER_QUESTION), Some(&ask(json)));
+        assert_eq!(held(ONE_QUESTION), Some(Hold::Question));
+        let several = r#"{"questions":[{"question":"A?","options":[{"label":"x"}]},{"question":"B?","options":[{"label":"y"}]}]}"#;
+        let multi =
+            r#"{"questions":[{"question":"A?","multiSelect":true,"options":[{"label":"x"}]}]}"#;
+        let no_options = r#"{"questions":[{"question":"A?","options":[]}]}"#;
+        let no_text = r#"{"questions":[{"options":[{"label":"x"}]}]}"#;
+        for json in [several, multi, no_options, no_text, "{}"] {
+            assert_eq!(held(json), None, "{json}");
+        }
+        assert_eq!(
+            hold_for(
+                &ReportingTool::ClaudeCodeBackgroundJob,
+                Some(ASK_USER_QUESTION),
+                Some(&ask(ONE_QUESTION))
+            ),
+            None
+        );
+    }
+
+    fn input(json: &str) -> Map<String, Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// The answer goes back in the call's own input, keyed by its question's text.
+    #[test]
+    fn an_answer_allows_the_call_with_its_input_and_the_answer() {
+        let printed = output(
+            Hold::Question,
+            Decision::Answer {
+                option: "feed".into(),
+            },
+            Some(input(ONE_QUESTION)),
+        )
+        .unwrap();
+        let printed: Value = serde_json::from_slice(&printed).unwrap();
+        let mut expected = input(ONE_QUESTION);
+        expected.insert(
+            "answers".into(),
+            serde_json::json!({ "Which name?": "feed" }),
+        );
+        assert_eq!(
+            printed,
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": { "behavior": "allow", "updatedInput": expected }
+                }
+            })
+        );
+        let text = String::from_utf8(serde_json::to_vec(&printed).unwrap()).unwrap();
+        for field in ["updatedPermissions", "addRules", "interrupt"] {
+            assert!(!text.contains(field), "{text}");
+        }
+    }
+
+    /// Anything but an offered option, and any decision that does not fit the hold, is none.
+    #[test]
+    fn a_question_takes_only_an_offered_option_and_a_permission_never_an_option() {
+        let answer = |option: &str| Decision::Answer {
+            option: option.into(),
+        };
+        let question = |decision| output(Hold::Question, decision, Some(input(ONE_QUESTION)));
+        assert_eq!(question(answer("Feed")), None);
+        assert_eq!(question(answer("timeline")), None);
+        for decision in [Decision::Allow, Decision::Deny, Decision::Undecided] {
+            assert_eq!(question(decision), None);
+        }
+        assert_eq!(output(Hold::Question, answer("feed"), None), None);
+        assert_eq!(output(Hold::Permission, answer("feed"), None), None);
+        assert_eq!(
+            output(Hold::Permission, Decision::Allow, None),
+            decision_output(&Decision::Allow)
+        );
+    }
+
+    #[test]
+    fn the_raw_input_is_the_payloads_tool_input_object() {
+        let payload =
+            format!(r#"{{"hook_event_name":"PermissionRequest","tool_input":{ONE_QUESTION}}}"#);
+        assert_eq!(raw_input(payload.as_bytes()), Some(input(ONE_QUESTION)));
+        assert_eq!(raw_input(br#"{"tool_input":"text"}"#), None);
+        assert_eq!(raw_input(b"{}"), None);
     }
 }

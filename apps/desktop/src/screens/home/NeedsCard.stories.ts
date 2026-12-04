@@ -272,7 +272,7 @@ export const EndOfTurnQuestion: Story = {
         process: { pid: 4242, liveness: 'running' },
       },
     ),
-    answer: { state: 'options' },
+    answer: { state: 'options', held: null },
   },
   play: async ({ canvasElement }) => {
     await fitsTheCard(canvasElement);
@@ -320,6 +320,22 @@ export const AskUserQuestionInSession: Story = {
       note: 'Answer in the session',
     });
     await expect(canvasElement.querySelector('[data-test="need-open"]')).not.toBeNull();
+  },
+};
+
+/**
+ * Claude Code's own question, its call held by Nakama (Q84, draft until RPL-P4): a pick answers
+ * the call, and the session asks too.
+ */
+export const AskUserQuestionHeld: Story = {
+  args: { ...Question.args, answer: { state: 'options', held: 'attention-q' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['stream', 'events', 'feed', 'timeline'],
+      disabled: [false, false, false, false],
+      note: 'Also asking in the session',
+    });
   },
 };
 

@@ -144,7 +144,7 @@ export const EndOfTurnQuestion: Story = {
               },
             ),
           ]),
-          answerOf: (): QuestionReply => ({ state: 'options' }),
+          answerOf: (): QuestionReply => ({ state: 'options', held: null }),
         }),
       ]),
   }),

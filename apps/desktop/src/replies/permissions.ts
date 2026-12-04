@@ -89,16 +89,27 @@ function sameKey(a: SessionKey, b: SessionKey): boolean {
   return a.source === b.source && a.id === b.id;
 }
 
-/** Of `items`, the newest whose request is `wait`'s: see {@link heldFor}. */
+/** Claude Code's question tool, whose request Nakama holds as a question (Q84). */
+export const ASK_USER_QUESTION = 'AskUserQuestion';
+
+/** The wait of a card, as matching a held request needs it. */
+type WaitOf = Pick<PermissionWait, 'key' | 'agentId' | 'sinceUs'>;
+
+/**
+ * Of `items`, the newest whose request is `wait`'s: see {@link heldFor}. A permission's wait takes
+ * only permissions; a `question`'s, only held `AskUserQuestion` calls (Q84).
+ */
 function newestFor<T>(
-  wait: PermissionWait,
+  wait: WaitOf,
   items: readonly T[],
   requestOf: (item: T) => PendingPermission,
+  question: boolean,
 ): T | null {
   let found: T | null = null;
   for (const item of items) {
     const request = requestOf(item);
     if (
+      (request.tool_name === ASK_USER_QUESTION) === question &&
       sameKey(request.session, wait.key) &&
       (request.agent_id ?? null) === wait.agentId &&
       request.asked >= wait.sinceUs &&
@@ -112,21 +123,23 @@ function newestFor<T>(
 
 /**
  * The held request of `wait`: of its session and agent, the newest asked no earlier than the
- * wait began (an agent asks for one thing at a time). Null when none is held.
+ * wait began (an agent asks for one thing at a time). Null when none is held. A permission's
+ * wait takes only permissions; a `question`'s, only held `AskUserQuestion` calls (Q84).
  */
 export function heldFor(
-  wait: PermissionWait,
+  wait: WaitOf,
   pending: readonly PendingPermission[],
+  question = false,
 ): PendingPermission | null {
-  return newestFor(wait, pending, (request) => request);
+  return newestFor(wait, pending, (request) => request, question);
 }
 
-/** The request of `wait` decided in Nakama, matched as {@link heldFor} does; null when none. */
+/** The permission of `wait` decided in Nakama, matched as {@link heldFor} does; null when none. */
 export function decidedFor(
-  wait: PermissionWait,
+  wait: WaitOf,
   decided: readonly DecidedPermission[],
 ): DecidedPermission | null {
-  return newestFor(wait, decided, (entry) => entry.request);
+  return newestFor(wait, decided, (entry) => entry.request, false);
 }
 
 /** Choices on their way and failures, by the held request's id. */

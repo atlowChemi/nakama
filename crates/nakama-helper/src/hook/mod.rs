@@ -53,7 +53,7 @@ pub fn run(hook_name: &str) {
     // `PermissionRequest` prints exactly one answer, on every path ([`Answer`]).
     let mut answer = Answer::for_hook(hook_name);
     let budgets = Budgets::for_hook(Some(hook_name));
-    let Some(payload) = read_payload(budgets.stdin) else {
+    let Some((payload, bytes)) = read_payload(budgets.stdin) else {
         return;
     };
     let origin = guards::origin(
@@ -64,8 +64,20 @@ pub fn run(hook_name: &str) {
     );
     let hold = answer
         .is_owed()
-        .then(|| permission::hold_for(&origin.tool, payload.tool_name.as_deref()))
+        .then(|| {
+            permission::hold_for(
+                &origin.tool,
+                payload.tool_name.as_deref(),
+                payload.tool_input.as_ref(),
+            )
+        })
         .flatten();
+    // A held question's answer goes back in the call's own input (Q84): kept here, never sent.
+    let input = (hold == Some(permission::Hold::Question))
+        .then(|| permission::raw_input(&bytes))
+        .flatten();
+    drop(bytes);
+    let hold = hold.filter(|hold| *hold == permission::Hold::Permission || input.is_some());
     if hold.is_none() {
         // Not held: no decision, at once, before the event is sent.
         answer.print(None);
@@ -87,9 +99,10 @@ pub fn run(hook_name: &str) {
         None => {
             let _ = transport::send_batch(path, &Batch::from(event), &budgets);
         }
-        Some(permission::Hold::Permission) => {
-            let decision = permission::hold(path, event, &budgets, permission::hold_time());
-            answer.print(decision.as_deref());
+        Some(hold) => {
+            let output = permission::hold(path, event, &budgets, permission::hold_time())
+                .and_then(|decision| permission::output(hold, decision, input));
+            answer.print(output.as_deref());
         }
     }
 }
@@ -142,8 +155,9 @@ impl Drop for Answer {
 /// outside the allowlist is skipped while parsing without being copied. The event it maps to is
 /// small whatever the payload's size, so the wire's line cap (spec question Q30) still holds.
 ///
-/// `None` if stdin does not close in time or is not a JSON object.
-fn read_payload(budget: Duration) -> Option<HookPayload> {
+/// `None` if stdin does not close in time or is not a JSON object. The bytes come back too, for a
+/// held question's input ([`permission::raw_input`]).
+fn read_payload(budget: Duration) -> Option<(HookPayload, Vec<u8>)> {
     let mut bytes = run_with_timeout(budget, || {
         let mut bytes = Vec::new();
         io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
@@ -151,7 +165,8 @@ fn read_payload(budget: Duration) -> Option<HookPayload> {
     .ok()?;
     #[cfg(debug_assertions)]
     crate::probe::record_stdin(&bytes);
-    parse_payload(&mut bytes)
+    let payload = parse_payload(&mut bytes)?;
+    Some((payload, bytes))
 }
 
 /// Parses a payload: a JSON object, read into the allowlist. Anything else is `None`. Lone
