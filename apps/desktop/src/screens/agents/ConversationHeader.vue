@@ -3,6 +3,7 @@ import MarkReadButton from '@nakama/ui/buttons/MarkReadButton.vue';
 import StatusPill from '@nakama/ui/status/StatusPill.vue';
 import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
+import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useTemplateRef } from 'vue';
 
 import { useFocusAfterRead } from '../home/useMarkRead';
@@ -22,6 +23,13 @@ const props = withDefaults(
 
 const emit = defineEmits<{ mark: [] }>();
 
+defineSlots<{
+  /** Before the title: the session list's toggle (CNV-7). */
+  start?(): unknown;
+  /** At the end of the line: the details toggle (CNV-7). */
+  end?(): unknown;
+}>();
+
 const unread = computed(() => props.row.display === 'unread');
 const heading = useTemplateRef<HTMLElement>('heading');
 // Mark as read goes once the session is read: focus moves to the heading, not to the page.
@@ -29,11 +37,14 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
 </script>
 
 <template>
-  <!-- PRD 08 FR-9 and FR-2a: the open session's title, then its project, the tool when it is not
-       Claude Code, the app that launched it and its mode; the status pill with the time in status.
-       An Unread session offers Mark as read (SHL-D2 board). Session strings are agent output,
-       shown as text only. -->
+  <!-- PRD 08 FR-9 and FR-2a, on one line (CNV-7): the list toggle, the open session's title, then
+       its project, the tool when it is not Claude Code, the app that launched it and its mode; the
+       status pill with the time in status, and the details toggle. An Unread session offers Mark as
+       read (SHL-D2 board). The title and the facts are cut short when the line is full; the title
+       shows whole in a tooltip, the facts in the details. Session strings are agent output, shown
+       as text only. -->
   <header class="conversation-header" data-test="conversation-header">
+    <slot name="start" />
     <div class="conversation-header-text">
       <h2
         id="conversation-heading"
@@ -42,7 +53,9 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
         class="conversation-header-title"
         data-test="conversation-title"
       >
-        {{ row.title }}
+        <Tooltip v-slot="tip" :text="row.title" mode="redundant" only-when-truncated>
+          <span :ref="tip.trigger" class="conversation-header-title-text">{{ row.title }}</span>
+        </Tooltip>
       </h2>
       <span class="conversation-header-meta" data-test="conversation-meta">
         <span data-test="conversation-project">{{ row.project }}</span>
@@ -66,6 +79,7 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
         ><RelativeTime :since-us="row.sinceUs"
       /></StatusPill>
       <MarkReadButton v-if="unread" ref="markButton" :subject="row.title" @mark="emit('mark')" />
+      <slot name="end" />
     </div>
     <p v-if="error" class="conversation-header-error" role="alert" data-test="mark-read-error">
       {{ error }}
@@ -74,25 +88,37 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
 </template>
 
 <style scoped>
+/* One line: the text takes what the toggles, the pill and Mark as read leave, and is cut short. */
 .conversation-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 4px 10px;
+  min-height: 56px;
+  padding: 8px 12px;
+  border-block-end: 1px solid var(--color-border);
 }
 
 .conversation-header-text {
   display: flex;
-  flex: 1 1 16rem;
-  flex-direction: column;
-  gap: 2px;
+  flex: 1 1 12rem;
+  align-items: baseline;
+  gap: 10px;
   min-width: 0;
 }
 
+/* The title gives way slowly, the facts after it fast (flex-shrink 1 against 8). */
 .conversation-header-title {
-  overflow-wrap: anywhere;
-  font-size: var(--text-lg);
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--text-md);
+}
+
+.conversation-header-title-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .conversation-header-title:focus {
@@ -104,16 +130,17 @@ useFocusAfterRead(unread, useTemplateRef<{ $el: Element }>('markButton'), headin
   outline-offset: 2px;
 }
 
-/* Project, tool and launcher in the quiet colour, as the rows' meta line. */
+/* Project, tool and launcher in the quiet colour, as the rows' meta line; they give way first. */
 .conversation-header-meta {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 8 auto;
   align-items: center;
-  gap: 4px 6px;
+  gap: 6px;
   min-width: 0;
+  overflow: hidden;
   color: var(--color-subtle);
   font-size: var(--text-xs);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .conversation-header-end {

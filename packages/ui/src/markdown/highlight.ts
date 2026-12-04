@@ -97,6 +97,20 @@ export function languageOf(lang: string | null): string | null {
   return BUILT_IN[name] ?? LATER_ALIASES[name] ?? (name in LATER ? name : null);
 }
 
+/** Tools whose one-line summary is code, and its language: a shell command. */
+const COMMAND_LANGUAGE: Readonly<Record<string, string>> = {
+  Bash: 'bash',
+};
+
+/**
+ * The language of a tool call's command, by the tool's name, for highlighting it: `bash` for
+ * `Bash`; null for a tool whose summary is a path, a pattern or words, which stay plain.
+ */
+export function commandLanguage(tool: string | null | undefined): string | null {
+  const name = tool?.trim();
+  return name ? (COMMAND_LANGUAGE[name] ?? null) : null;
+}
+
 type Shiki = typeof import('./shiki');
 
 let shiki: Promise<Shiki> | null = null;

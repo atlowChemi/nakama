@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { expect } from 'storybook/test';
+import { expect, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
 import CodeLine from './CodeLine.vue';
@@ -27,6 +27,26 @@ export const Long: Story = {
   play: async ({ canvasElement }) => {
     const code = canvasElement.querySelector<HTMLElement>('[data-test="code-line"]')!;
     await expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
+    const line = Number.parseFloat(getComputedStyle(code).lineHeight);
+    await expect(code.clientHeight).toBeLessThan(line * 2);
+  },
+};
+
+/** A Bash command highlighted (CNV-7), still one line and cut off at the end. */
+export const Highlighted: Story = {
+  args: {
+    code: 'cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee "clippy.log"',
+    lang: 'bash',
+  },
+  play: async ({ canvasElement }) => {
+    const code = canvasElement.querySelector<HTMLElement>('[data-test="code-line"]')!;
+    await waitFor(() => expect(code).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: 5000,
+    });
+    const coloured = [...code.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
+      span.style.color.includes('--shiki-'),
+    );
+    await expect(coloured.length).toBeGreaterThan(0);
     const line = Number.parseFloat(getComputedStyle(code).lineHeight);
     await expect(code.clientHeight).toBeLessThan(line * 2);
   },

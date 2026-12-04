@@ -1,5 +1,16 @@
-/** The icons there are: the app's sections (Home, Summary, …) and the sidebar toggle. */
-export type IconName = 'home' | 'summary' | 'agents' | 'usage' | 'stats' | 'settings' | 'sidebar';
+/**
+ * The icons there are: the app's sections (Home, Summary, …), the sidebar toggle, and the panel
+ * toggles of a screen: a panel on the start side (`sidebar`) or on the end side (`details`).
+ */
+export type IconName =
+  | 'home'
+  | 'summary'
+  | 'agents'
+  | 'usage'
+  | 'stats'
+  | 'settings'
+  | 'sidebar'
+  | 'details';
 
 /**
  * Outline icons on a 24 px grid, drawn with a 1.75 px round stroke in the current text color.
@@ -13,4 +24,5 @@ export const ICON_PATHS: Readonly<Record<IconName, readonly string[]>> = {
   stats: ['M6 20v-8', 'M12 20V5', 'M18 20v-5'],
   settings: ['M4 7h9', 'M17 7h3', 'M4 17h3', 'M11 17h9', 'M15 5v4', 'M9 15v4'],
   sidebar: ['M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z', 'M9 5v14'],
+  details: ['M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z', 'M15 5v14'],
 };

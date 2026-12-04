@@ -179,3 +179,54 @@ export const LongOutput: Story = {
     await expect(canvasElement.textContent).toContain('The output is cut short here.');
   },
 };
+
+/**
+ * The highlighted token spans: each coloured through a `--shiki-*` variable. How many lines get
+ * more than one token depends on Shiki's time budget per line, which a slow, cold machine can use
+ * up, so the stories check that highlighting ran rather than how it split the line.
+ */
+function colouredTokens(element: Element | null): HTMLElement[] {
+  return [...(element?.querySelectorAll<HTMLElement>('span[style]') ?? [])].filter((span) =>
+    span.style.color.includes('--shiki-'),
+  );
+}
+
+/**
+ * A Bash command highlighted (CNV-7), on the line and in full when it is cut: keywords, strings and
+ * flags in the code colours, plain words in the line's quiet colour. The output stays plain.
+ */
+export const HighlightedCommand: Story = {
+  args: {
+    lang: 'bash',
+    detail: `for crate in core schema; do cargo test -p "nakama-$crate" --locked 2>&1 | tee "log/$crate.txt"; done`,
+    output: 'test result: ok. 601 passed; 0 failed',
+    expanded: true,
+  },
+  render: (args) => ({
+    setup: () => () => h('div', { style: { maxWidth: '420px' } }, [h(ToolCallRow, args)]),
+  }),
+  play: async ({ canvasElement }) => {
+    const line = canvasElement.querySelector('.tool-call-detail');
+    await waitFor(() => expect(line).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: 5000,
+    });
+    await expect(colouredTokens(line).length).toBeGreaterThan(0);
+    // The text is the command, as given, highlighted or not.
+    await expect(line?.textContent).toBe(
+      `for crate in core schema; do cargo test -p "nakama-$crate" --locked 2>&1 | tee "log/$crate.txt"; done`,
+    );
+    const full = canvasElement.querySelector('.tool-call-full');
+    await expect(colouredTokens(full).length).toBeGreaterThan(0);
+    await expect(canvasElement.querySelector('.tool-call-output span')).toBeNull();
+  },
+};
+
+/** A path is not code: an Edit's file stays plain, with no language. */
+export const PlainPath: Story = {
+  args: { name: 'Edit', detail: 'crates/nakama-core/src/lib.rs', output: null },
+  play: async ({ canvasElement }) => {
+    const line = canvasElement.querySelector('.tool-call-detail');
+    await expect(line).not.toHaveAttribute('data-highlighted');
+    await expect(line?.querySelector('span')).toBeNull();
+  },
+};

@@ -1,3 +1,5 @@
+import { commandLanguage } from '@nakama/ui/markdown/highlight';
+
 import type { Attention, AttentionOption, SessionKey, SessionSummary } from '../../bindings';
 import {
   displayPath,
@@ -71,6 +73,8 @@ export interface PermissionNeed extends NeedBase {
   readonly ask: string;
   /** The call's one-line summary, such as the Bash command, in full; null when there is none. */
   readonly summary: string | null;
+  /** The summary's language when it is code (`bash` for a Bash command), to highlight it. */
+  readonly lang: string | null;
   /** The agent's own words about the prompt, shown only when there is no summary. */
   readonly message: string | null;
 }
@@ -154,6 +158,7 @@ export function needOf(session: SessionSummary, wait: Attention, home: string | 
       kind: 'permission',
       ask: permissionAsk(request.tool_name),
       summary,
+      lang: summary === null ? null : commandLanguage(request.tool_name),
       message: summary === null ? text(request.message) : null,
     };
   }
