@@ -134,13 +134,19 @@ fn run<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, steps: &[Step]
     for &step in steps {
         let result = match step {
             Step::Dock(dock) => set_dock(app, dock),
-            Step::Show => window.show().and_then(|()| window.unminimize()),
+            Step::Show => window.show(),
             Step::Focus => window.set_focus(),
             Step::Hide => window.hide(),
         };
         if let Err(error) = result {
             tracing::warn!(%error, ?step, "could not change the main window");
             continue;
+        }
+        // Shown, even if it stays minimized: its page is told so either way.
+        if step == Step::Show
+            && let Err(error) = window.unminimize()
+        {
+            tracing::warn!(%error, "could not unminimize the main window");
         }
         let shown = match step {
             Step::Show => true,

@@ -112,6 +112,7 @@ function openLink(href: string): void {
           : durationText(item.duration_ms)
       "
       :decision="decisionText(item.decision)"
+      :decision-denies="item.decision?.allowed === false"
       :output="item.output ?? null"
       :truncated="item.output_truncated ?? false"
       :expanded

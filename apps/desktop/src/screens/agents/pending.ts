@@ -1,5 +1,5 @@
-import type { Attention, AttentionRequest, Item, SessionSummary } from '../../bindings';
-import { needOf, type PermissionNeed, type QuestionNeed, waitsOf } from '../home/needs';
+import type { AttentionRequest, Item, SessionSummary } from '../../bindings';
+import { compareNeeds, type Need, needOf, waitsOf } from '../home/needs';
 
 /**
  * What the open session waits on you for, at the end of its conversation (PRD 08 FR-5, CNV-5):
@@ -10,63 +10,16 @@ import { needOf, type PermissionNeed, type QuestionNeed, waitsOf } from '../home
  */
 
 /**
- * Claude Code's `message` for a peer message a terminal session holds for approval (Q86, RPL-P2).
- * Until the held-message wait is a kind of its own (RPL-2), it arrives as a permission wait with
- * no tool and exactly this message.
+ * One wait of the open session, as its card shows it: what Home's card for the wait says. A held
+ * message (Q86) is a kind of its own, with no actions.
  */
-export const HELD_MESSAGE = 'A message from another session needs your approval';
-
-/** What a held message's card says (Q86, PRD 09 FR-16): it is approved in the session. */
-export const HELD_MESSAGE_ASK = 'A message from another session needs your approval in the session';
-
-/** A peer message the session holds until the user approves it there (Q86): no actions. */
-export interface HeldMessageAsk extends Omit<
-  PermissionNeed,
-  'kind' | 'ask' | 'summary' | 'message'
-> {
-  readonly kind: 'held_message';
-}
-
-/** One wait of the open session, as its card shows it. */
-export type PendingAsk = PermissionNeed | QuestionNeed | HeldMessageAsk;
-
-/** The card's label, as Home's cards say it. */
-export const PENDING_KIND_LABEL: Readonly<Record<PendingAsk['kind'], string>> = {
-  permission: 'Permission',
-  question: 'Question',
-  held_message: 'Held message',
-};
-
-/**
- * Whether `request` is the held-message reminder (Q86): its own kind once RPL-2 adds it, or, until
- * then, a permission wait with no tool and exactly {@link HELD_MESSAGE}.
- */
-export function isHeldMessage(request: {
-  readonly type: string;
-  readonly tool_name?: string | null;
-  readonly message?: string | null;
-}): boolean {
-  if (request.type === 'held_message') return true;
-  return (
-    request.type === 'permission' &&
-    !request.tool_name?.trim() &&
-    request.message?.trim() === HELD_MESSAGE
-  );
-}
-
-/** One card for one wait of `session`. */
-export function pendingOf(session: SessionSummary, wait: Attention): PendingAsk {
-  const need = needOf(session, wait, null);
-  if (!isHeldMessage(wait.request) || need.kind !== 'permission') return need;
-  const { ask: _ask, summary: _summary, message: _message, ...base } = need;
-  return { ...base, kind: 'held_message' };
-}
+export type PendingAsk = Need;
 
 /** Every wait of `session`, oldest first, as its card shows it; none unless it needs you. */
 export function pendingAsks(session: SessionSummary): PendingAsk[] {
   return waitsOf(session)
-    .map((wait) => pendingOf(session, wait))
-    .toSorted((a, b) => a.sinceUs - b.sinceUs || a.id.localeCompare(b.id));
+    .map((wait) => needOf(session, wait, null))
+    .toSorted(compareNeeds);
 }
 
 /**

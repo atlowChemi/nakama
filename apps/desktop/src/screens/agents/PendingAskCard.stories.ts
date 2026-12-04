@@ -6,7 +6,7 @@ import { h } from 'vue';
 import type { Attention, AttentionRequest } from '../../bindings';
 import { liveSessions } from '../../test-utils/backend';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
-import { HELD_MESSAGE, type PendingAsk, pendingOf } from './pending';
+import { type PendingAsk, pendingAsks } from './pending';
 import PendingAskCard from './PendingAskCard.vue';
 
 /** The card for one wait, its time moved to the real now so the wait reads the same every run. */
@@ -22,7 +22,7 @@ function ask(request: AttentionRequest, wait: Partial<Attention> = {}): PendingA
     [summary('story', { status: 'needs_you', attention, attentions: [attention] })],
     NOW_MS,
   );
-  return pendingOf(session!, session!.attentions[0]!);
+  return pendingAsks(session!)[0]!;
 }
 
 /** Nothing in the card spills past it, at the story's width. */
@@ -105,7 +105,7 @@ export const SubAgent: Story = {
 
 /** A peer message the session holds for approval (Q86): approved in the session, no buttons. */
 export const HeldMessage: Story = {
-  args: { ask: ask({ type: 'permission', message: HELD_MESSAGE }) },
+  args: { ask: ask({ type: 'held_message' }) },
   play: async ({ canvasElement }) => {
     await fitsTheCard(canvasElement);
     await expect(canvasElement.querySelectorAll('button')).toHaveLength(0);

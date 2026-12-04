@@ -174,13 +174,17 @@ const reading = computed(
 </template>
 
 <style scoped>
-/* At most half the pane, so the conversation keeps the rest; a long ask scrolls. */
+/*
+ * At most half the pane, so the conversation keeps the rest; a long ask scrolls. In a short pane
+ * it gives way before the feed does, and scrolls.
+ */
 .conversation-pending {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   flex-direction: column;
   gap: 8px;
   max-height: 50%;
+  min-height: 0;
   overflow-y: auto;
 }
 
@@ -212,8 +216,9 @@ const reading = computed(
   font-size: var(--text-sm);
 }
 
+/* The feed keeps room for a few items, whatever follows it: the waits and the composer. */
 .conversation-feed {
   flex: 1;
-  min-height: 0;
+  min-height: 160px;
 }
 </style>

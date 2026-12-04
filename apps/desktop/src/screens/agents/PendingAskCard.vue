@@ -5,13 +5,14 @@ import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
 
-import { mcpFormText, MULTI_SELECT_HINT, PERMISSION_ACTIONS } from '../home/needs';
 import {
-  answerInTheSessionText,
   HELD_MESSAGE_ASK,
-  PENDING_KIND_LABEL,
-  type PendingAsk,
-} from './pending';
+  KIND_LABEL,
+  mcpFormText,
+  MULTI_SELECT_HINT,
+  PERMISSION_ACTIONS,
+} from '../home/needs';
+import { answerInTheSessionText, type PendingAsk } from './pending';
 
 const props = withDefaults(
   defineProps<{
@@ -68,7 +69,7 @@ function pick(label: string): void {
        the buttons are aria-disabled (focusable, so their explanation is read) and do nothing. A
        held message is approved in the session: it has no buttons. -->
   <AttentionCard
-    :kind="PENDING_KIND_LABEL[ask.kind]"
+    :kind="KIND_LABEL[ask.kind]"
     class="pending-ask"
     data-test="pending-ask"
     :data-kind="ask.kind"

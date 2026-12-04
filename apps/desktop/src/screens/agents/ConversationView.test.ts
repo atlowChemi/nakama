@@ -1,4 +1,4 @@
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { h, ref } from 'vue';
@@ -22,6 +22,8 @@ let calls: { cmd: string; conversation?: number; id?: string; url?: string }[] =
 let openError: OpenConversationError | null = null;
 /** The messages sent from Nakama to the session, as `sent_messages` returns them. */
 let outbox: SentMessage[] = [];
+/** What the window says when asked whether it is shown; null when it cannot say. */
+let windowVisible: boolean | null = null;
 let wrapper: VueWrapper | null = null;
 
 const RESPONSE = { message_id: null, model: null };
@@ -34,6 +36,7 @@ beforeEach(() => {
   calls = [];
   openError = null;
   outbox = [];
+  windowVisible = null;
   mockIPC(
     (cmd, raw) => {
       const args = argsOf(raw);
@@ -49,6 +52,7 @@ beforeEach(() => {
         throw openError;
       }
       if (cmd === 'sent_messages') return outbox;
+      if (cmd === 'plugin:window|is_visible') return windowVisible;
       return null;
     },
     { shouldMockEvents: true },
@@ -322,6 +326,17 @@ describe('ConversationView', () => {
     expect(view.find('[data-test="conversation-feed"]').element).not.toBe(feed);
   });
 
+  it('reads nothing when it mounts in a hidden window, until the window shows', async () => {
+    mockWindows('main');
+    windowVisible = false;
+    await render();
+    // The window says it is hidden before the conversation is opened.
+    expect(calls.some((call) => call.cmd === 'open_conversation')).toBe(false);
+
+    await setShown(true);
+    expect(calls.at(-1)?.cmd).toBe('open_conversation');
+  });
+
   it('keeps reading while the page is only out of sight', async () => {
     await render();
     const number = opened();
@@ -474,10 +489,7 @@ describe('ConversationView', () => {
       summary('s1', {
         status: 'needs_you',
         attention: {
-          request: {
-            type: 'permission',
-            message: 'A message from another session needs your approval',
-          },
+          request: { type: 'held_message' },
           since: 1,
           agent_id: null,
           mcp_server: null,

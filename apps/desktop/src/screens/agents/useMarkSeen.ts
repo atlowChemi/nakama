@@ -18,8 +18,10 @@ export interface MarkSeen {
  * names (`last_message_at`), so one that arrives meanwhile stays Unread, and a newer message that
  * arrives while it stays open is marked in turn. Each message is asked for once while the session
  * stays open: when marking fails, the error shows and Mark as read tries again, as does opening the
- * session again. A window that is hidden marks nothing until
- * it is shown again. Call it in a component's setup.
+ * session again. A page out of sight marks nothing until it is in sight again. That is the
+ * webview's own visibility, not only Nakama hiding the window (`useWindowShown`, which the
+ * conversation follows): a conversation covered by another window, or on another Space, has not
+ * been seen, though it goes on being read. Call it in a component's setup.
  */
 export function useMarkSeen(
   session: Readonly<Ref<SessionSummary | null>>,

@@ -2,14 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { Attention, Item, SessionSummary } from '../../bindings';
 import { agoUs, summary } from '../home/fixtures';
-import {
-  answerInTheSessionText,
-  askedAtTheEnd,
-  askerText,
-  HELD_MESSAGE,
-  isHeldMessage,
-  pendingAsks,
-} from './pending';
+import { answerInTheSessionText, askedAtTheEnd, askerText, pendingAsks } from './pending';
 
 function wait(request: Attention['request'], agentId: string | null = null, ago = 60): Attention {
   return { request, since: agoUs(ago), agent_id: agentId, mcp_server: null };
@@ -53,23 +46,10 @@ describe('pendingAsks', () => {
     expect(permission).toMatchObject({ ask: 'Wants to run Bash', summary: 'cargo test' });
   });
 
-  it('tells the held-message reminder from a permission (Q86)', () => {
-    const [held] = pendingAsks(waiting(wait({ type: 'permission', message: HELD_MESSAGE })));
+  it('shows a held message as its own kind, with nothing to answer (Q86)', () => {
+    const [held] = pendingAsks(waiting(wait({ type: 'held_message' })));
     expect(held?.kind).toBe('held_message');
     expect(held).not.toHaveProperty('ask');
-
-    // Any other reminder text, or one with a tool, is still a permission.
-    for (const request of [
-      { type: 'permission', message: 'Claude needs your permission' },
-      { type: 'permission', tool_name: 'Bash', message: HELD_MESSAGE },
-    ] as const) {
-      expect(pendingAsks(waiting(wait(request)))[0]?.kind).toBe('permission');
-    }
-  });
-
-  it('takes the held-message kind of its own once the schema has it', () => {
-    expect(isHeldMessage({ type: 'held_message' })).toBe(true);
-    expect(isHeldMessage({ type: 'question' })).toBe(false);
   });
 });
 

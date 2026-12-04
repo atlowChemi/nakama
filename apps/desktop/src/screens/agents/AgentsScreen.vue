@@ -121,9 +121,10 @@ const { error: markError, markRead } = useMarkSeen(selected);
 }
 
 @container (max-width: 1080px) {
+  /* The rail under the conversation takes what the conversation leaves, and scrolls. */
   .agents--rail {
     grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(min(480px, 100%), 1fr) minmax(0, auto);
   }
 
   .agents--rail .agents-side {
