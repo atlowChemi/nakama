@@ -192,12 +192,8 @@ describe('copy', () => {
   });
 
   it('names the session’s own app in the buttons’ tooltip', () => {
-    expect(answerInText('Terminal')).toBe(
-      'Replying from Nakama comes later. Answer in Terminal for now.',
-    );
-    expect(answerInText(null)).toBe(
-      'Replying from Nakama comes later. Answer in the session’s own app for now.',
-    );
+    expect(answerInText('Terminal')).toBe('Answer in the session, in Terminal.');
+    expect(answerInText(null)).toBe('Answer in the session.');
   });
 
   it('reads the count as sessions', () => {

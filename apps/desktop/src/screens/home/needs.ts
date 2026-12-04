@@ -1,4 +1,10 @@
-import type { Attention, AttentionOption, SessionKey, SessionSummary } from '../../bindings';
+import type {
+  Attention,
+  AttentionOption,
+  QuestionOrigin,
+  SessionKey,
+  SessionSummary,
+} from '../../bindings';
 import {
   displayPath,
   projectName,
@@ -85,6 +91,12 @@ export interface QuestionNeed extends NeedBase {
   readonly multiSelect: boolean;
   /** The MCP server whose form asks, for a question from one. */
   readonly mcpServer: string | null;
+  /** Where the question came from: only an end-of-turn question is answered by a message. */
+  readonly origin: QuestionOrigin;
+  /** Whether the session's process runs, as far as Nakama follows it (RPL-5). */
+  readonly live: boolean;
+  /** Whether the session skips permission prompts, so it would hold a message (Q85). */
+  readonly skipsPrompts: boolean;
 }
 
 /** A message from another session, held until the user approves it in the session (Q86). */
@@ -93,6 +105,9 @@ export interface HeldMessageNeed extends NeedBase {
 }
 
 export type Need = PermissionNeed | QuestionNeed | HeldMessageNeed;
+
+/** The permission mode of a session that skips permission prompts, as Claude Code names it. */
+const BYPASS_PERMISSIONS = 'bypassPermissions';
 
 /** Blank reads as none. */
 function text(value: string | null | undefined): string | null {
@@ -164,6 +179,9 @@ export function needOf(session: SessionSummary, wait: Attention, home: string | 
     options: (request.options ?? []).filter((option) => text(option.label) !== null),
     multiSelect: request.multi_select ?? false,
     mcpServer: request.origin === 'mcp_elicitation' ? text(wait.mcp_server) : null,
+    origin: request.origin,
+    live: session.process?.liveness === 'running',
+    skipsPrompts: session.permission_mode === BYPASS_PERMISSIONS,
   };
 }
 
@@ -192,15 +210,6 @@ export function needsOf(
   return sessions
     .flatMap((session) => waitsOf(session).map((wait) => needOf(session, wait, home)))
     .toSorted(compareNeeds);
-}
-
-/**
- * Why the buttons cannot be used yet, and what to do instead: answering from Nakama comes with
- * replies (PRD 09); until then the session's own app answers.
- */
-export function answerElsewhereText(launcher: string | null): string {
-  const where = launcher ?? 'the app the session runs in';
-  return `Answer in ${where} for now. Answering from Nakama comes in a later version.`;
 }
 
 /** "Pick one or more", under a question that takes several options. */
