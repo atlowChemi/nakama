@@ -8,6 +8,7 @@ import {
   events,
   type Item,
   type OpenConversationError,
+  type SentMessage,
   type SessionSummary,
 } from '../../bindings';
 import { summary } from '../home/fixtures';
@@ -18,6 +19,8 @@ import ConversationView from './ConversationView.vue';
 let calls: { cmd: string; conversation?: number; id?: string; url?: string }[] = [];
 /** `open_conversation` rejects with this while set. */
 let openError: OpenConversationError | null = null;
+/** The messages sent from Nakama to the session, as `sent_messages` returns them. */
+let outbox: SentMessage[] = [];
 let wrapper: VueWrapper | null = null;
 
 const RESPONSE = { message_id: null, model: null };
@@ -29,6 +32,7 @@ function argsOf(args: unknown): Record<string, unknown> {
 beforeEach(() => {
   calls = [];
   openError = null;
+  outbox = [];
   mockIPC(
     (cmd, raw) => {
       const args = argsOf(raw);
@@ -43,6 +47,7 @@ beforeEach(() => {
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         throw openError;
       }
+      if (cmd === 'sent_messages') return outbox;
       return null;
     },
     { shouldMockEvents: true },
@@ -321,6 +326,35 @@ describe('ConversationView', () => {
     window.dispatchEvent(new Event('pagehide'));
     await flushPromises();
     expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: number });
+  });
+
+  it('shows the composer a message sent from here once the conversation has it', async () => {
+    outbox = [{ text: 'Run the tests', at_ms: Date.now() }];
+    const { view } = await render(summary('s1', { process: { pid: 4242, liveness: 'running' } }));
+    await send(opened(), openedWith([]));
+    expect(view.findAll('[data-test="composer-delivery"]').map((line) => line.text())).toEqual([
+      'Sent',
+    ]);
+
+    // Read in place by the feed, it still reaches the composer.
+    await send(opened(), [
+      {
+        event: 'items',
+        appended: [
+          {
+            id: 'p1',
+            at_ms: Date.now(),
+            kind: 'prompt',
+            text: 'Run the tests',
+            author: { type: 'inbox', sent_from_nakama: true, sent_at_ms: Date.now() },
+          },
+        ],
+        updated: [],
+        usage: [],
+        stats: CLEAN_STATS,
+      },
+    ]);
+    expect(view.find('[data-test="composer-pending"]').exists()).toBe(false);
   });
 
   it('says when nothing was said yet', async () => {

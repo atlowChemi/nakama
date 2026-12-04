@@ -3,7 +3,7 @@ import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
 import { computed, toRef } from 'vue';
 
-import type { SessionSummary } from '../../bindings';
+import type { Item, SessionSummary } from '../../bindings';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
@@ -24,6 +24,23 @@ const block = computed(() => {
   if (state.value.items.length > 0) return null;
   if (state.value.unavailable) return unavailableText(state.value.unavailable);
   return state.value.loaded ? CONVERSATION_TEXT.empty : null;
+});
+
+/** The last items handed to the composer, and what they were copied from. */
+let copied: { keys: readonly string[]; from: readonly Item[]; items: readonly Item[] } | null =
+  null;
+
+/**
+ * The items, for the composer, which finds the messages sent from here among them. The feed reads
+ * `state.items` in place, but the composer needs a new array to see a change: it gets one when an
+ * item is added (`keys` changes) or the conversation is read again, not on every event.
+ */
+const composerItems = computed(() => {
+  const { keys, items } = state.value;
+  if (copied?.keys !== keys || copied.from !== items) {
+    copied = { keys, from: items, items: [...items] };
+  }
+  return copied.items;
 });
 
 /** The prompts waiting in the session's queue, for the composer's Waiting state. */
@@ -93,7 +110,7 @@ const reading = computed(
     <SessionComposer
       v-if="offersComposer(session)"
       :session
-      :items
+      :items="composerItems"
       :queued
       :loaded="state.loaded"
       :unreadable="state.unavailable !== null"
