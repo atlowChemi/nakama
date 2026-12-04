@@ -33,7 +33,7 @@ mod validate;
 pub use batch::{Batch, Message};
 pub use event::{
     AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, BackgroundSubagent,
-    ChildSession, EventBody, EventKind, INPUT_DIGEST_HEX, Plan, PlanChange, PlanStep,
+    ChildSession, EventBody, EventKind, HELD_MESSAGE, INPUT_DIGEST_HEX, Plan, PlanChange, PlanStep,
     PlanStepStatus, QuestionOrigin, ReportingTool, SessionEnded, SessionEvent, SessionKey,
     SessionStarted, SessionUpdated, Source, SubagentActivity, SubagentState, Timestamp,
     ToolFinished, ToolOutcome, ToolStarted, TurnFailed, TurnFinished, TurnStarted,

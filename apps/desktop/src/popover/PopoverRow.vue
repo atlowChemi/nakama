@@ -7,7 +7,13 @@ import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useTemplateRef } from 'vue';
 
-import { answerInText, KIND_LABEL, PERMISSION_ACTIONS, type PopoverRow } from './rows';
+import {
+  answerInText,
+  HELD_MESSAGE_ASK,
+  KIND_LABEL,
+  PERMISSION_ACTIONS,
+  type PopoverRow,
+} from './rows';
 
 const props = defineProps<{
   row: PopoverRow;
@@ -23,6 +29,7 @@ const emit = defineEmits<{
 /** The disabled buttons: a permission's, or a question's own options. */
 const inline = computed<readonly string[]>(() => {
   if (props.row.kind === 'permission') return PERMISSION_ACTIONS;
+  if (props.row.kind === 'held_message') return [];
   return props.row.answers.mode === 'inline' ? props.row.answers.options : [];
 });
 
@@ -92,6 +99,9 @@ function onOpen(event: MouseEvent): void {
         </p>
       </Tooltip>
     </template>
+    <p v-else-if="row.kind === 'held_message'" class="row-text" data-test="popover-row-ask">
+      {{ HELD_MESSAGE_ASK }}
+    </p>
     <Tooltip v-else v-slot="question" :text="row.question" mode="redundant" only-when-truncated>
       <p :ref="question.trigger" class="row-text" data-test="popover-row-question">
         {{ row.question }}

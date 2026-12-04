@@ -1,10 +1,10 @@
-//! What a session waits on the user for (HKH-3): permission prompts, `AskUserQuestion` and MCP
-//! forms, as [`AttentionRequest`]s, and the hooks that report them (the waits table in
+//! What a session waits on the user for (HKH-3): permission prompts, `AskUserQuestion`, MCP
+//! forms and peer messages held for approval (Q86), as [`AttentionRequest`]s, and the hooks that report them (the waits table in
 //! [`super::mapping`]).
 
 use nakama_schema::{
     AttentionOption, AttentionRequest, AttentionRequested, AttentionResolved, EventBody,
-    QuestionOrigin,
+    HELD_MESSAGE, QuestionOrigin,
 };
 
 use super::payload::{AskedQuestion, FormSchema, HookPayload, ToolInput};
@@ -59,6 +59,16 @@ pub fn body(hook_name: &str, payload: HookPayload, in_desktop: bool) -> Option<E
                 agent_id,
                 input_digest,
                 ..AttentionRequested::new(request)
+            })
+        }
+        // A peer message held for approval (Q86): its own wait, never a permission's reminder.
+        "Notification"
+            if notification_type.as_deref() == Some(PERMISSION_PROMPT)
+                && message.as_deref() == Some(HELD_MESSAGE) =>
+        {
+            EventBody::AttentionRequested(AttentionRequested {
+                prompt_id,
+                ..AttentionRequested::new(AttentionRequest::HeldMessage { message })
             })
         }
         "Notification" if notification_type.as_deref() == Some(PERMISSION_PROMPT) => {

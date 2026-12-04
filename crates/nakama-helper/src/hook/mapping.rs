@@ -22,6 +22,7 @@
 //! | `PermissionRequest`                      | `attention.requested` | permission: tool name, one-line summary      |
 //! | `PermissionRequest` for `AskUserQuestion`| `attention.requested` | the same question, without the call id       |
 //! | `Notification` (`permission_prompt`)    | `attention.requested` | a reminder: Claude Code's message            |
+//! | the same, held peer message (Q86)        | `attention.requested` | held message: a wait of its own, no reminder |
 //! | `Elicitation` (not in Claude Desktop)    | `attention.requested` | question: the MCP server's message, choices  |
 //! | `ElicitationResult` (not in Desktop)     | `attention.resolved`  | the MCP server                               |
 //!

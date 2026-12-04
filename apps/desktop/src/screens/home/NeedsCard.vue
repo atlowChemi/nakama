@@ -10,6 +10,7 @@ import {
   ANSWERED,
   ANSWERED_LABEL,
   answerElsewhereText,
+  HELD_MESSAGE_ASK,
   KIND_LABEL,
   mcpFormText,
   MULTI_SELECT_HINT,
@@ -32,8 +33,12 @@ const props = withDefaults(
 const noteId = useId();
 const note = computed(() => (props.answered ? ANSWERED : answerElsewhereText(props.need.launcher)));
 const hasActions = computed(
-  () => props.need.kind === 'permission' || props.need.options.length > 0,
+  () =>
+    props.need.kind === 'permission' ||
+    (props.need.kind === 'question' && props.need.options.length > 0),
 );
+/** A held message is approved in the session only: no buttons, so nothing to explain. */
+const hasNote = computed(() => props.answered || props.need.kind !== 'held_message');
 
 /** A button's description: its option's tooltip, if any, then why it cannot be used yet. */
 function describedBy(tooltip: string | undefined): string {
@@ -88,6 +93,9 @@ function describedBy(tooltip: string | undefined): string {
         {{ need.message }}
       </p>
     </template>
+    <p v-else-if="need.kind === 'held_message'" class="need-ask" data-test="need-ask">
+      {{ HELD_MESSAGE_ASK }}
+    </p>
     <template v-else>
       <p v-if="need.mcpServer" class="need-form" data-test="need-form">
         {{ mcpFormText(need.mcpServer) }}
@@ -113,7 +121,7 @@ function describedBy(tooltip: string | undefined): string {
           {{ label }}
         </button>
       </template>
-      <template v-else>
+      <template v-else-if="need.kind === 'question'">
         <Tooltip
           v-for="(option, index) in need.options"
           :key="index"
@@ -136,7 +144,7 @@ function describedBy(tooltip: string | undefined): string {
     </template>
 
     <template #footer>
-      <p :id="noteId" class="need-note" data-test="need-note">{{ note }}</p>
+      <p v-if="hasNote" :id="noteId" class="need-note" data-test="need-note">{{ note }}</p>
       <a :href="need.href" class="need-open" data-test="need-open"
         >{{ OPEN_CONVERSATION }}<span class="visually-hidden">: {{ need.title }}</span></a
       >

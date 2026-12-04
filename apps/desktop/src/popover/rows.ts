@@ -1,6 +1,7 @@
 import type { SessionSummary } from '../bindings';
 import {
   compareNeeds,
+  type HeldMessageNeed,
   needOf,
   type PermissionNeed,
   type QuestionNeed,
@@ -8,7 +9,7 @@ import {
 } from '../screens/home/needs';
 import { homeSummary } from '../screens/home/summary';
 
-export { KIND_LABEL, PERMISSION_ACTIONS } from '../screens/home/needs';
+export { HELD_MESSAGE_ASK, KIND_LABEL, PERMISSION_ACTIONS } from '../screens/home/needs';
 
 /**
  * The menu bar popover's model (PRD 06 FR-5, the SHL-D1 board): one row per wait (Q53), oldest
@@ -41,7 +42,10 @@ export interface QuestionRow extends QuestionNeed {
   readonly answers: Answers;
 }
 
-export type PopoverRow = PermissionRow | QuestionRow;
+/** A message held for approval in the session (Q86): no answers, only Open. */
+export type HeldMessageRow = HeldMessageNeed;
+
+export type PopoverRow = PermissionRow | QuestionRow | HeldMessageRow;
 
 /** The one button that opens a question in Nakama, for `count` options. */
 export function chooseLabel(count: number, multiSelect: boolean): string {
@@ -63,7 +67,7 @@ export function popoverRows(sessions: readonly SessionSummary[]): PopoverRow[] {
   for (const session of sessions) {
     for (const wait of waitsOf(session)) {
       const need = needOf(session, wait, null);
-      if (need.kind === 'permission') {
+      if (need.kind !== 'question') {
         rows.push(need);
       } else {
         const options = need.options.map((option) => option.label.trim());

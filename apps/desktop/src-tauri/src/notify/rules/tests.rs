@@ -620,6 +620,16 @@ fn the_ask_says_what_the_session_waits_on() {
         "linear: Pick a board"
     );
     assert_eq!(
+        ask_for(
+            AttentionRequest::HeldMessage {
+                message: Some(nakama_schema::HELD_MESSAGE.to_owned()),
+            },
+            None,
+            None
+        ),
+        "A message from another session needs your approval in the session"
+    );
+    assert_eq!(
         ask_for(permission("Bash", "ls"), Some("agent-1"), None),
         "Sub-agent · Permission for Bash: ls"
     );

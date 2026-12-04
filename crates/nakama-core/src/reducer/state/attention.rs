@@ -17,6 +17,8 @@
 //!   ([`LOOK_AHEAD_MICROS`]): `PreToolUse` runs async, so its helper can be stamped after the
 //!   request's, but a call much later is another one (the request's own `PreToolUse` was lost);
 //! - an MCP dialog belongs to its prompt and server;
+//! - a peer message held for approval (Q86) belongs to the held messages of its prompt. It is
+//!   no permission: no reminder joins it, and it never closes another wait as a newer one would;
 //! - a reminder (`Notification` `permission_prompt`) belongs to the wait of the newest other
 //!   request of its prompt that came before it, and adds nothing to it, unless that wait had
 //!   already closed (its call finished, or a newer wait of its agent). Then, or with none, it is
@@ -36,7 +38,8 @@
 //!   its call's `attention.resolved`, or its dialog's. Nakama's own `attention.resolved` for a
 //!   permission that got no reminder (`no_reminder`, HKH-9) closes it only while no reminder
 //!   joined it, whenever that reminder arrives;
-//! - a newer wait of the same agent: an agent asks for one thing at a time (HKH-P1b);
+//! - a newer wait of the same agent: an agent asks for one thing at a time (HKH-P1b). A held
+//!   message is not the agent asking, so it closes no other wait, though a newer wait closes it;
 //! - for the main agent: a new prompt, a failed turn, or an `attention.resolved` that names no
 //!   call and no dialog; unless it is an end-of-turn question, a
 //!   turn end, and a newer event of its call (any tool event of the main agent when it has no
@@ -232,6 +235,16 @@ enum Wait<'a> {
         digest: Option<&'a str>,
     },
     Reminder(Option<&'a str>),
+    /// Peer messages held for approval in the session (Q86), by prompt.
+    Held(Option<&'a str>),
+}
+
+impl Wait<'_> {
+    /// Whether newer waits of the agent close this one, and whether a reminder can join it: a
+    /// held message is not the agent asking for something.
+    const fn asks(&self) -> bool {
+        !matches!(self, Self::Held(_))
+    }
 }
 
 /// A wait, from the requests that belong to it.
@@ -313,7 +326,7 @@ pub(super) fn tool_name(request: &AttentionRequest) -> Option<&str> {
             origin: QuestionOrigin::AskUserQuestion,
             ..
         } => Some(ASK_USER_QUESTION),
-        AttentionRequest::Question { .. } => None,
+        AttentionRequest::Question { .. } | AttentionRequest::HeldMessage { .. } => None,
     }
 }
 
@@ -394,7 +407,7 @@ impl Marks {
             let reminded = groups[..requests]
                 .iter()
                 .enumerate()
-                .filter(|(_, group)| earlier(group).is_some())
+                .filter(|(_, group)| group.wait.asks() && earlier(group).is_some())
                 .max_by_key(|(_, group)| earlier(group))
                 .map(|(index, _)| index);
             if let Some(index) = reminded
@@ -425,6 +438,7 @@ impl Marks {
         call_done
             || groups.iter().any(|other| {
                 other.agent == group.agent
+                    && other.wait.asks()
                     && !std::ptr::eq(other, group)
                     && between(Some(other.first.key))
             })
@@ -434,6 +448,9 @@ impl Marks {
     fn wait_of<'a>(&'a self, asked: &'a Asked) -> Wait<'a> {
         let body = &asked.body;
         let prompt_id = body.prompt_id.as_deref();
+        if matches!(body.request, AttentionRequest::HeldMessage { .. }) {
+            return Wait::Held(prompt_id);
+        }
         if let Some(id) = body.tool_use_id.as_deref() {
             return Wait::Call(id);
         }
@@ -517,10 +534,11 @@ impl Marks {
                     && dialog.server == server
                     && newer(Some(dialog.resolved))
             }),
-            Wait::Own { .. } | Wait::Reminder(_) => false,
+            Wait::Own { .. } | Wait::Reminder(_) | Wait::Held(_) => false,
         };
         let superseded = groups.iter().any(|other| {
             other.agent == group.agent
+                && other.wait.asks()
                 && !std::ptr::eq(other, group)
                 && newer(Some(other.first.key))
         });

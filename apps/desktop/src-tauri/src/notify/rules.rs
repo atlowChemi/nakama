@@ -514,6 +514,10 @@ fn project_name(session: &SessionSummary) -> Option<String> {
     })
 }
 
+/// What a held peer message's notification says (Q86, PRD 09 FR-16).
+pub const HELD_MESSAGE_ASK: &str =
+    "A message from another session needs your approval in the session";
+
 /// What the session asks (Q55's proposal).
 #[must_use]
 pub fn ask(attention: &Attention) -> String {
@@ -538,6 +542,8 @@ pub fn ask(attention: &Attention) -> String {
                 _ => question.to_owned(),
             }
         }
+        // Q86: approved in the session itself, never from Nakama.
+        AttentionRequest::HeldMessage { .. } => HELD_MESSAGE_ASK.to_owned(),
     };
     let text = match attention.agent_id {
         Some(_) => format!("Sub-agent · {text}"),

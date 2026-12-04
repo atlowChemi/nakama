@@ -16,12 +16,20 @@ import {
  */
 
 /** What a card asks for, as its label says. */
-export type NeedKind = 'permission' | 'question';
+export type NeedKind = 'permission' | 'question' | 'held_message';
 
 export const KIND_LABEL: Readonly<Record<NeedKind, string>> = {
   permission: 'Permission',
   question: 'Question',
+  held_message: 'Held message',
 };
+
+/**
+ * What a held message's card says (spec question Q86, PRD 09 FR-16): the session holds a message
+ * from another session until the user approves it there. Nakama cannot approve it, so the card
+ * has no Allow or Deny.
+ */
+export const HELD_MESSAGE_ASK = 'A message from another session needs your approval in the session';
 
 /** The buttons of a permission card. */
 export const PERMISSION_ACTIONS = ['Allow once', 'Deny'] as const;
@@ -30,7 +38,11 @@ export const PERMISSION_ACTIONS = ['Allow once', 'Deny'] as const;
 export const OPEN_CONVERSATION = 'Open conversation';
 
 interface NeedBase {
-  /** Identifies the card across updates: the session and which of its agents waits. */
+  /**
+   * Identifies the card across updates: the session and which of its agents waits. A held message
+   * also carries when it began, since it sits beside the agent's other waits and several can be
+   * held at once (Q86).
+   */
   readonly id: string;
   readonly key: SessionKey;
   /** When the wait began, in epoch microseconds. */
@@ -73,7 +85,12 @@ export interface QuestionNeed extends NeedBase {
   readonly mcpServer: string | null;
 }
 
-export type Need = PermissionNeed | QuestionNeed;
+/** A message from another session, held until the user approves it in the session (Q86). */
+export interface HeldMessageNeed extends NeedBase {
+  readonly kind: 'held_message';
+}
+
+export type Need = PermissionNeed | QuestionNeed | HeldMessageNeed;
 
 /** Blank reads as none. */
 function text(value: string | null | undefined): string | null {
@@ -101,11 +118,20 @@ function keyId(key: SessionKey): string {
   return `${key.source}:${key.id}`;
 }
 
+/**
+ * A wait's card id: the session and its agent. A held message waits beside that agent's prompts
+ * rather than in their place, so its id adds when it began.
+ */
+export function needId(key: SessionKey, wait: Attention): string {
+  const agent = `${keyId(key)}#${wait.agent_id ?? ''}`;
+  return wait.request.type === 'held_message' ? `${agent}#held@${wait.since}` : agent;
+}
+
 /** One card for one wait of `session`. */
 export function needOf(session: SessionSummary, wait: Attention, home: string | null): Need {
   const path = projectPath(session);
   const base: NeedBase = {
-    id: `${keyId(session.key)}#${wait.agent_id ?? ''}`,
+    id: needId(session.key, wait),
     key: session.key,
     sinceUs: wait.since,
     project: projectName(path),
@@ -117,6 +143,7 @@ export function needOf(session: SessionSummary, wait: Attention, home: string | 
     href: sessionHref(session.key),
   };
   const { request } = wait;
+  if (request.type === 'held_message') return { ...base, kind: 'held_message' };
   if (request.type === 'permission') {
     const summary = text(request.summary);
     return {
