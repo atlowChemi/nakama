@@ -8,7 +8,7 @@ use rusqlite::Connection;
 
 use super::StoreError;
 use crate::launcher::Launcher;
-use crate::reducer::{Launch, SessionState};
+use crate::reducer::{Launch, SessionState, Status, reduce};
 
 /// What the store asks about each incoming event, beyond the event itself. Every method has a
 /// default that asks nothing, which [`NoIntake`] keeps.
@@ -56,8 +56,9 @@ pub struct NoIntake;
 impl Intake for NoIntake {}
 
 /// The session's launch once `event` is applied: kept while its process is the same, resolved
-/// through `intake` for a process seen for the first time, and again when a `session.started`
-/// reports another process (a resume). A later event of an older process never changes it.
+/// through `intake` for a process seen for the first time, and again when another process resumes
+/// the session: its `session.started`, or any event of it that revives the Ended session (a resume
+/// whose `session.started` never arrived). A later event of an older process never changes it.
 pub(super) fn launch(
     before: Option<&SessionState>,
     event: &SessionEvent,
@@ -67,15 +68,23 @@ pub(super) fn launch(
     let (Some(pid), true) = (event.pid, intake.resolves_launchers()) else {
         return known.cloned();
     };
-    let restarts = matches!(event.body, EventBody::SessionStarted(_));
+    let restarts = || matches!(event.body, EventBody::SessionStarted(_)) || revives(before, event);
     match known {
-        Some(launch) if launch.pid == pid || !restarts => Some(launch.clone()),
+        Some(launch) if launch.pid == pid || !restarts() => Some(launch.clone()),
         _ => Some(Launch {
             pid,
             launcher: intake.launcher(pid, event.timestamp),
             started: intake.process_started(pid, event.timestamp),
         }),
     }
+}
+
+/// Whether `event` takes the Ended session `before` out of Ended.
+fn revives(before: Option<&SessionState>, event: &SessionEvent) -> bool {
+    before.is_some_and(|state| {
+        state.status() == Status::Ended
+            && reduce(Some(state.clone()), event).status() != Status::Ended
+    })
 }
 
 /// The project folders an event's session is matched by: the one the event or the stored session

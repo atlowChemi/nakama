@@ -8,7 +8,7 @@ import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import { useNow } from '@nakama/ui/time/useNow';
 import { computed, toRef, useId } from 'vue';
 
-import type { SessionSummary } from '../../bindings';
+import type { Plan, SessionSummary } from '../../bindings';
 import { useHomeDir } from '../home/useProjects';
 import { NO_PLAN, NO_TRANSCRIPT, railItems, railPlan, REVEAL_LABEL, USAGE } from './details';
 import type { AgentRow } from './list';
@@ -19,6 +19,11 @@ const props = defineProps<{
   session: SessionSummary;
   /** Its row: the status as shown, and since when. */
   row: AgentRow;
+  /**
+   * The plan as its transcript leaves it, when the conversation is read: shown instead of the
+   * plan the hooks reported, which misses what ran while Nakama was not running.
+   */
+  plan?: Plan | null;
 }>();
 
 const home = useHomeDir();
@@ -26,7 +31,7 @@ const now = useNow();
 const items = computed(() =>
   railItems(props.session, props.row.statusLabel, home.value, now.value),
 );
-const plan = computed(() => railPlan(props.session.plan));
+const plan = computed(() => railPlan(props.plan ?? props.session.plan));
 const heading = computed(() => (plan.value ? planHeading(planProgress(plan.value)) : 'Plan'));
 const hasTranscript = computed(() => (props.session.transcript_path?.trim() ?? '') !== '');
 const { error, reveal } = useReveal(toRef(props, 'session'));

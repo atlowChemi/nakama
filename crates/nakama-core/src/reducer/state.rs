@@ -305,6 +305,52 @@ fn non_blank(value: Option<&String>) -> Option<&String> {
 }
 
 /// Raises `slot` to `at` if `at` is newer.
+/// How many processes' newest events a session keeps ([`Marks::processes`]): a process per
+/// resume, so a handful covers any session; only the newest matter.
+const MAX_PROCESSES: usize = 8;
+
+/// The process a `session.ended` ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EndedProcess {
+    /// Not named, and not a process exit: no other process's event revives the session.
+    #[default]
+    Unnamed,
+    /// The end's own process: a hook's end, or liveness's for the process that exited.
+    Pid(u32),
+    /// A process exit that did not name its process (liveness wrote these before they carried the
+    /// PID): any process's newer event revives the session, and liveness then checks that
+    /// process, ending the session again if it is gone.
+    Exited,
+}
+
+impl EndedProcess {
+    fn of(pid: Option<u32>, reason: Option<&str>) -> Self {
+        match (pid, reason) {
+            (Some(pid), _) => Self::Pid(pid),
+            (None, Some(crate::liveness::PROCESS_EXITED_REASON)) => Self::Exited,
+            (None, _) => Self::Unnamed,
+        }
+    }
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `skip_serializing_if` passes a reference"
+    )]
+    const fn is_unnamed(&self) -> bool {
+        matches!(self, Self::Unnamed)
+    }
+
+    /// Whether an event of process `pid` comes from another process than the ended one.
+    const fn is_not(self, pid: u32) -> bool {
+        match self {
+            Self::Unnamed => false,
+            Self::Pid(ended) => ended != pid,
+            Self::Exited => true,
+        }
+    }
+}
+
 fn bump(slot: &mut Option<OrderKey>, at: OrderKey) {
     *slot = (*slot).max(Some(at));
 }
@@ -481,6 +527,14 @@ struct Marks {
     /// The newest event other than `session.ended`.
     #[serde(default)]
     alive: Option<OrderKey>,
+    /// The process the newest `session.ended` ended.
+    #[serde(default, skip_serializing_if = "EndedProcess::is_unnamed")]
+    ended_process: EndedProcess,
+    /// Each process's newest event other than `session.ended`, by PID: at most
+    /// [`MAX_PROCESSES`], the newest. A newer one than the end from another process than the one
+    /// it ended revives the session ([`Marks::resumed_elsewhere`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    processes: Vec<(u32, OrderKey)>,
     /// The newest `turn.finished` that carried the agent's last message: when the agent last
     /// posted one (PRD 03 FR-18b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -527,10 +581,37 @@ impl Marks {
     }
 
     /// Ended while the newest `session.ended` is newer than the newest `session.started`, unless
-    /// it was a stale end and an event since showed the session alive.
+    /// it was a stale end and an event since showed the session alive, or another process has
+    /// sent an event since ([`Marks::resumed_elsewhere`]).
     fn ended(&self) -> bool {
         self.session_ended > self.session_started
             && !(self.ended_soft && self.alive > self.session_ended)
+            && !self.resumed_elsewhere()
+    }
+
+    /// Whether a process other than the one the newest end ended sent an event after it: the
+    /// session was resumed there, and its `session.started` never arrived (Nakama was not
+    /// running, or the hook was lost). An end only says its own process is done.
+    fn resumed_elsewhere(&self) -> bool {
+        let Some(end) = self.session_ended else {
+            return false;
+        };
+        self.processes
+            .iter()
+            .any(|&(pid, at)| at > end && self.ended_process.is_not(pid))
+    }
+
+    /// Raises process `pid`'s newest event to `at`, keeping the [`MAX_PROCESSES`] newest.
+    fn process_event(&mut self, pid: u32, at: OrderKey) {
+        match self.processes.iter_mut().find(|(known, _)| *known == pid) {
+            Some((_, newest)) => *newest = (*newest).max(at),
+            None => self.processes.push((pid, at)),
+        }
+        if self.processes.len() > MAX_PROCESSES {
+            self.processes
+                .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            self.processes.truncate(MAX_PROCESSES);
+        }
     }
 
     fn running(&self) -> bool {
@@ -597,6 +678,9 @@ impl Marks {
     fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
         if !matches!(event.body, EventBody::SessionEnded(_)) {
             bump(&mut self.alive, at);
+            if let Some(pid) = event.pid {
+                self.process_event(pid, at);
+            }
         }
         self.unread_marks(&event.body, at);
         match &event.body {
@@ -604,6 +688,7 @@ impl Marks {
             EventBody::SessionEnded(body) => {
                 if Some(at) >= self.session_ended {
                     self.ended_soft = is_soft_end(body.reason.as_deref());
+                    self.ended_process = EndedProcess::of(event.pid, body.reason.as_deref());
                 }
                 bump(&mut self.session_ended, at);
             }

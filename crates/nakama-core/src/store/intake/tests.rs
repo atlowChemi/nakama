@@ -155,6 +155,53 @@ fn the_launcher_is_resolved_once_per_process() {
     assert_eq!(launcher_of(&store, "s1"), Some(app("Terminal")));
 }
 
+/// A session revived by another process's event, after an end whose resume was missed, moves
+/// its launch to that process, as a `session.started` would. Events that do not revive it (the
+/// dead process's, or another's older than the end) leave the launch as it was.
+#[test]
+fn a_process_that_revives_the_session_is_resolved_as_its_launch() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut intake = Fake::default()
+        .with_launcher(10, "Claude")
+        .with_launcher(20, "Claude")
+        .with_launcher(30, "Claude");
+    let exited = event(
+        "e2",
+        "s1",
+        2_000,
+        Some(10),
+        EventBody::SessionEnded(nakama_schema::SessionEnded {
+            reason: Some(crate::liveness::PROCESS_EXITED_REASON.to_owned()),
+        }),
+    );
+    store
+        .append_all_with(&[start("e1", "s1", 1_000, 10), exited], &mut intake)
+        .unwrap();
+    store
+        .append_all_with(
+            &[
+                prompt("e3", "s1", 3_000, Some(10)),
+                prompt("e4", "s1", 1_500, Some(30)),
+            ],
+            &mut intake,
+        )
+        .unwrap();
+    let launch_pid = |store: &Store| {
+        store
+            .session(&key("s1"))
+            .unwrap()
+            .and_then(|state| state.launch().map(|launch| launch.pid))
+    };
+    assert_eq!(launch_pid(&store), Some(10));
+    assert_eq!(intake.asked, [10]);
+
+    store
+        .append_all_with(&[prompt("e5", "s1", 4_000, Some(20))], &mut intake)
+        .unwrap();
+    assert_eq!(launch_pid(&store), Some(20));
+    assert_eq!(intake.asked, [10, 20]);
+}
+
 #[test]
 fn an_unknown_launcher_is_not_asked_again() {
     let mut store = Store::open_in_memory().unwrap();

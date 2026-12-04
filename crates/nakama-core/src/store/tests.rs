@@ -450,8 +450,11 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
     // Sessions written in an older format (here: unreadable, and one missing), and a database
     // that recorded no format at all, are both rebuilt from the events.
     for stale in [
-        "UPDATE meta SET value = value - 1 WHERE key = 'state_format'",
-        "DELETE FROM meta WHERE key = 'state_format'",
+        format!(
+            "UPDATE meta SET value = {} WHERE key = 'state_format'",
+            seen::SEEN_SINCE_FORMAT - 1
+        ),
+        "DELETE FROM meta WHERE key = 'state_format'".to_owned(),
     ] {
         let conn = Connection::open(&path).expect("open");
         conn.execute_batch(&format!(
@@ -1858,7 +1861,7 @@ fn sessions_from_before_unread_count_as_seen_at_upgrade() {
 /// not Unread, a trimmed one included, while a message after it is.
 #[test]
 fn a_format_10_database_counts_every_session_as_seen() {
-    const _: () = assert!(seen::SEEN_SINCE_FORMAT == 11 && STATE_FORMAT == 11);
+    const _: () = assert!(seen::SEEN_SINCE_FORMAT == 11 && STATE_FORMAT == 12);
     for format in [9, 10] {
         let (_dir, path) = temp_db();
         let mut store = Store::open(&path).expect("open");

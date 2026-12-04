@@ -364,6 +364,15 @@ impl Parser {
         }
     }
 
+    /// Puts the plan, once it has steps, in the conversation's facts.
+    fn plan_changed(&mut self) {
+        let plan = (!self.plan.steps.is_empty()).then(|| self.plan.clone());
+        if plan.is_some() && self.meta.plan != plan {
+            self.meta.plan = plan;
+            self.meta_changed = true;
+        }
+    }
+
     /// A fresh item id: the line's `uuid`, made unique when one line gives several items.
     fn item_id(&mut self, line: &Line, part: usize) -> String {
         let base = line
@@ -903,6 +912,7 @@ impl Parser {
                     (PlanEdit::Progress(change), _) => change.apply(self.plan.clone()),
                     (PlanEdit::Replace, None) => self.plan.clone(),
                 };
+                self.plan_changed();
                 ItemBody::PlanUpdate(PlanUpdate {
                     tool_use_id: tool_use_id.clone(),
                     edit: edit.0,
@@ -910,12 +920,21 @@ impl Parser {
                     response: response.clone(),
                 })
             }
-            WRAP_UP => ItemBody::Recap(Recap {
-                tool_use_id: tool_use_id.clone(),
-                recap: string_field(&input, "recap").unwrap_or_default(),
-                ask: string_field(&input, "ask"),
-                response: response.clone(),
-            }),
+            WRAP_UP => {
+                // Claude Desktop checks off the step in progress when the turn is wrapped up.
+                for step in &mut self.plan.steps {
+                    if step.status == PlanStepStatus::InProgress {
+                        step.status = PlanStepStatus::Completed;
+                    }
+                }
+                self.plan_changed();
+                ItemBody::Recap(Recap {
+                    tool_use_id: tool_use_id.clone(),
+                    recap: string_field(&input, "recap").unwrap_or_default(),
+                    ask: string_field(&input, "ask"),
+                    response: response.clone(),
+                })
+            }
             _ => ItemBody::ToolCall(ToolCall {
                 tool_use_id: tool_use_id.clone(),
                 name,
