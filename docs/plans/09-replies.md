@@ -208,8 +208,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Issue:** [#67](https://github.com/atlowChemi/nakama/issues/67)
 - **Kind:** task
 - **Stage:** M3
-- **Blocked by:** RPL-1, RPL-3, HOM-3, RPL-P3, HKH-4; the `AskUserQuestion` hook answer alone also
-  waits on RPL-P4 and ships separately once it passes.
+- **Blocked by:** RPL-1, RPL-3, HOM-3, RPL-P3, HKH-4; RPL-P4 for the `AskUserQuestion` hook answer
+  only.
 - **Build:** Question options as buttons, on Home, in the popover and in the conversation. For
   end-of-turn questions they send the option text as a message. For `AskUserQuestion` they answer
   through the permission hook (Q84): the helper holds `AskUserQuestion`'s `PermissionRequest` with
