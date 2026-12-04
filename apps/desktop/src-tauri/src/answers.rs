@@ -2,18 +2,20 @@
 //!
 //! A question that ends the turn (`end_of_turn`, such as Claude Desktop's `wrap_up` buttons) is
 //! answered by the user's next message, so a picked option is sent to the session as one: its
-//! label, posted to the session's inbox socket through RPL-3 ([`message::post`]). The session
+//! label, posted to the session's inbox socket through the composer's [`Outbox`] (RPL-4), which
+//! records it before posting, so the conversation shows it as "Sent from Nakama". The session
 //! takes it as a new prompt, which closes the question.
 //!
 //! Only a session that still asks is answered: its main agent waits on an end-of-turn question
 //! that offers this option, and its process runs as far as Nakama follows it (a PID can be
-//! reused, so [`message::post`] must not reach a process that is gone). Anything else is an
+//! reused, so the post must not reach a process that is gone). Anything else is an
 //! [`AnswerError`] and nothing is sent; the UI then says to answer in the session.
 //!
 //! Each question is answered at most once, whichever window asks: [`Answers`] keeps the waits
 //! answered from Nakama, by session and when the wait began, and a second answer to one is
-//! [`AnswerError::NotAsking`]. A post that failed before anything was sent frees the wait again;
-//! one that timed out or broke off after connecting may have arrived, so it stays answered. Each
+//! [`AnswerError::NotAsking`]. A post that failed before anything was written frees the wait
+//! again and the Outbox forgets it; one that timed out or failed while writing may have arrived
+//! ([`MessageError::may_have_arrived`]), so it stays answered and recorded. Each
 //! answer sent is reported as [`QuestionsAnswered`], so every window says it was sent.
 //!
 //! A session that skips permission prompts (`bypassPermissions`) holds a message from Nakama
@@ -26,13 +28,15 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
-use nakama_core::replies::message::{self, MessageError};
+use nakama_core::replies::message::MessageError;
+use nakama_core::replies::outbox::Outbox;
 use nakama_schema::{AttentionRequest, QuestionOrigin, SessionKey, Timestamp};
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, Runtime, State};
 use tauri_specta::Event;
 
+use crate::messages::Messages;
 use crate::sessions::{Inbox, ProcessLiveness, SessionReader, SessionStatus};
 
 /// Why `answer_question` sent nothing.
@@ -139,6 +143,7 @@ pub async fn answer_question<R: Runtime>(
     app: AppHandle<R>,
     reader: State<'_, SessionReader>,
     answers: State<'_, Answers>,
+    messages: State<'_, Messages>,
     key: SessionKey,
     option: String,
 ) -> Result<(), AnswerError> {
@@ -147,23 +152,49 @@ pub async fn answer_question<R: Runtime>(
         .await
         .map_err(|_| AnswerError::Unavailable)?
         .ok_or(AnswerError::NotAsking)?;
-    let (pid, since) = target(&inbox, &option)?;
-    answers.claim(&key, since, &option)?;
-    let posted = message::post(inbox.socket.as_deref(), Some(pid), &option).await;
-    if let Err(error) = &posted {
-        tracing::warn!(%error, "could not post an answer to the session");
-        if !may_have_arrived(error) {
-            answers.release(&key, since);
-            return Err(answer_error(posted.unwrap_err()));
+    let (sent, kept) = send_answer(messages.outbox(), &answers, &inbox, &key, &option).await;
+    if kept {
+        let changed = QuestionsAnswered {
+            answered: answers.list(),
+        };
+        if let Err(error) = changed.emit(&app) {
+            tracing::warn!(%error, "could not send questions_answered to the webview");
         }
     }
-    let changed = QuestionsAnswered {
-        answered: answers.list(),
+    sent
+}
+
+/// Sends `option` to `inbox`'s session as session `key`'s answer, through `outbox`, at most once
+/// per wait (module docs). Returns the result, and whether the wait is now answered from Nakama
+/// (sent, or it may have arrived), so every window should hear of it.
+async fn send_answer(
+    outbox: &Outbox,
+    answers: &Answers,
+    inbox: &Inbox,
+    key: &SessionKey,
+    option: &str,
+) -> (Result<(), AnswerError>, bool) {
+    let (pid, since) = match target(inbox, option) {
+        Ok(target) => target,
+        Err(error) => return (Err(error), false),
     };
-    if let Err(error) = changed.emit(&app) {
-        tracing::warn!(%error, "could not send questions_answered to the webview");
+    if let Err(error) = answers.claim(key, since, option) {
+        return (Err(error), false);
     }
-    posted.map_err(answer_error)
+    match outbox
+        .send(&key.id, inbox.socket.as_deref(), Some(pid), option)
+        .await
+    {
+        Ok(_) => (Ok(()), true),
+        Err(error) => {
+            tracing::warn!(%error, "could not post an answer to the session");
+            let kept = error.may_have_arrived();
+            if !kept {
+                answers.release(key, since);
+            }
+            (Err(answer_error(error)), kept)
+        }
+    }
 }
 
 /// Lists the questions answered from Nakama, oldest first.
@@ -175,12 +206,6 @@ pub async fn answer_question<R: Runtime>(
 )]
 pub fn list_answered_questions(answers: State<'_, Answers>) -> Vec<AnsweredQuestion> {
     answers.list()
-}
-
-/// Whether a failed post may still have reached the session: it timed out or broke off after
-/// connecting.
-fn may_have_arrived(error: &MessageError) -> bool {
-    matches!(error, MessageError::TimedOut(_) | MessageError::Io(..))
 }
 
 /// The agent PID to post `option` to, and when the wait began, when `inbox`'s session still

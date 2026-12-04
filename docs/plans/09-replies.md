@@ -133,7 +133,7 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Issue:** [#61](https://github.com/atlowChemi/nakama/issues/61)
 - **Kind:** task
 - **Stage:** M3
-- **Blocked by:** RPL-1, HOM-3, CNV-5, SHL-5, RPL-P4
+- **Blocked by:** RPL-1, HOM-3, CNV-5, SHL-5
 - **Build:** Enable Allow once and Deny on every surface, with resolution when answered elsewhere.
   No remaining time: the hold has no limit of Nakama's own (Q82). Never for an `AskUserQuestion`
   attention: it is a question (HKH-3, Q8) and shows its options, not Allow or Deny; they answer it
@@ -208,7 +208,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Issue:** [#67](https://github.com/atlowChemi/nakama/issues/67)
 - **Kind:** task
 - **Stage:** M3
-- **Blocked by:** RPL-1, RPL-3, HOM-3, RPL-P3, HKH-4, RPL-P4
+- **Blocked by:** RPL-1, RPL-3, HOM-3, RPL-P3, HKH-4; the `AskUserQuestion` hook answer alone also
+  waits on RPL-P4 and ships separately once it passes.
 - **Build:** Question options as buttons, on Home, in the popover and in the conversation. For
   end-of-turn questions they send the option text as a message. For `AskUserQuestion` they answer
   through the permission hook (Q84): the helper holds `AskUserQuestion`'s `PermissionRequest` with

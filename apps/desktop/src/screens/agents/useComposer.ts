@@ -63,6 +63,12 @@ export interface Composer {
 /** How often the delivery states are read again, so Not delivered shows without new lines. */
 const TICK_MS = 15_000;
 
+/**
+ * How soon a composer that a failed send made unavailable checks the inbox again: a one-off
+ * failure (a refused connection, say) should not wait for the session's next event.
+ */
+export const RECHECK_MS = 5_000;
+
 interface Outgoing {
   readonly id: number;
   readonly text: string;
@@ -173,8 +179,15 @@ export function useComposer(
   const timer = setInterval(() => {
     if (outgoing.value.length > 0) now.value = Date.now();
   }, TICK_MS);
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  /** Checks the inbox again in {@link RECHECK_MS}, once. */
+  function recheckSoon(): void {
+    clearTimeout(recheck);
+    recheck = setTimeout(() => void check(), RECHECK_MS);
+  }
   onScopeDispose(() => {
     clearInterval(timer);
+    clearTimeout(recheck);
   });
 
   const tooLong = computed(() => draft.value.length > MAX_MESSAGE_CHARS);
@@ -208,6 +221,7 @@ export function useComposer(
         failure.value = COMPOSER_TEXT.uncertain;
       } else if (makesUnavailable(failed)) {
         error.value = failed;
+        recheckSoon();
       } else {
         failure.value = unavailableReason(failed);
       }

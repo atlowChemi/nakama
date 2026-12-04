@@ -1,3 +1,9 @@
+use std::future::Future;
+use std::io::Read;
+use std::os::unix::net::UnixListener;
+use std::sync::Arc;
+
+use nakama_core::transcript::{InboxMessage, SentMessages};
 use nakama_schema::{AttentionOption, EventKind, Source, Timestamp};
 
 use super::*;
@@ -231,20 +237,97 @@ fn only_the_last_answers_are_kept() {
     assert_eq!(list[0].since, Timestamp::from_micros(1));
 }
 
+/// A listening socket named after this process, standing in for the session's inbox, and
+/// `asking`'s session pointed at it.
+fn live_inbox() -> (tempfile::TempDir, UnixListener, Inbox) {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let pid = std::process::id();
+    let path = dir.path().join(format!("{pid}.sock"));
+    let listener = UnixListener::bind(&path).expect("bind the inbox socket");
+    let mut inbox = asking(QuestionOrigin::EndOfTurn);
+    inbox.socket = Some(path.to_str().expect("a UTF-8 path").to_owned());
+    inbox.pid = Some(pid);
+    (dir, listener, inbox)
+}
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+/// Review B: a quick reply goes through the Outbox, recorded before the session can read it, so
+/// the conversation marks it "Sent from Nakama" rather than as another session's message.
 #[test]
-fn a_post_that_may_have_arrived_keeps_the_wait_answered() {
-    let path = std::path::PathBuf::from("/tmp/x.sock");
-    assert!(may_have_arrived(&MessageError::TimedOut(path.clone())));
-    assert!(may_have_arrived(&MessageError::Io(
-        path.clone(),
-        std::io::Error::other("reset")
-    )));
-    for error in [
-        MessageError::NoSocket,
-        MessageError::Empty,
-        MessageError::SocketMissing(path.clone()),
-        MessageError::NotAccepting(path),
-    ] {
-        assert!(!may_have_arrived(&error), "{error}");
-    }
+fn a_quick_reply_is_recorded_as_nakamas_before_it_is_posted() {
+    let outbox = Arc::new(Outbox::new());
+    let answers = Answers::default();
+    let (_dir, listener, inbox) = live_inbox();
+    let watching = Arc::clone(&outbox);
+    let reader = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a connection");
+        let recorded = watching.sent_to("s1").len();
+        let mut line = String::new();
+        stream.read_to_string(&mut line).expect("the line");
+        (recorded, line)
+    });
+    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), "Commit"));
+    assert_eq!(sent, Ok(()));
+    assert!(kept);
+    let (recorded, line) = reader.join().expect("the reader");
+    assert_eq!(recorded, 1, "recorded before the session read the line");
+    assert!(line.contains("Commit"));
+    let prompt = InboxMessage {
+        session_id: Some("s1"),
+        text: "Commit",
+        sent_at_ms: None,
+        written_at_ms: None,
+    };
+    assert!(outbox.sent_by_nakama(&prompt), "marked Sent from Nakama");
+    assert_eq!(answers.list().len(), 1);
+}
+
+/// A post that failed before writing (the inbox refused the connection for lack of permission,
+/// or is gone) sent nothing: the wait is free again and the Outbox keeps no record.
+#[test]
+fn a_quick_reply_that_failed_before_writing_is_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let outbox = Outbox::new();
+    let answers = Answers::default();
+    let (dir, listener, inbox) = live_inbox();
+    let path = inbox.socket.clone().expect("a socket");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+        .expect("take the socket's permissions away");
+    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), "Commit"));
+    assert!(matches!(sent, Err(AnswerError::Failed { .. })), "{sent:?}");
+    assert!(!kept);
+    drop(listener);
+    std::fs::remove_file(&path).expect("remove the socket");
+    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), "Commit"));
+    assert!(matches!(sent, Err(AnswerError::Failed { .. })), "{sent:?}");
+    assert!(!kept);
+    assert!(outbox.sent().is_empty());
+    assert!(answers.list().is_empty(), "the wait is free again");
+    drop(dir);
+}
+
+/// One that timed out may have arrived: the wait stays answered and the record is kept.
+#[test]
+fn a_quick_reply_that_may_have_arrived_stays_answered() {
+    let outbox = Outbox::new();
+    let answers = Answers::default();
+    let (_dir, listener, inbox) = live_inbox();
+    // Nobody reads, and the option is larger than the socket's buffers on macOS (8 KB each way),
+    // so the write never finishes and the post times out.
+    let long = "x".repeat(nakama_core::replies::message::MAX_CHARS);
+    let mut inbox = inbox;
+    inbox.summary.attentions = vec![wait(question(QuestionOrigin::EndOfTurn, &[&long]), None)];
+    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), &long));
+    drop(listener);
+    assert!(matches!(sent, Err(AnswerError::Failed { .. })), "{sent:?}");
+    assert!(kept);
+    assert_eq!(outbox.sent().len(), 1);
+    assert_eq!(answers.list().len(), 1);
 }
