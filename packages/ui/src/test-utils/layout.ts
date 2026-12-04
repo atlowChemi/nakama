@@ -137,7 +137,7 @@ function nearAnEdge(control: HTMLElement, view: HTMLElement): boolean {
   const margin = MIN_HIT_PX;
   const edges = [new DOMRectReadOnly(0, 0, view.clientWidth, view.clientHeight)];
   for (let node = control.parentElement; node && node !== view; node = node.parentElement) {
-    if (scrolls(node)) edges.push(node.getBoundingClientRect());
+    if (clips(node)) edges.push(node.getBoundingClientRect());
   }
   return edges.some(
     (edge) =>
@@ -148,13 +148,21 @@ function nearAnEdge(control: HTMLElement, view: HTMLElement): boolean {
   );
 }
 
-/** Whether `node` clips and scrolls what it holds: a pane that scrolls apart. */
-function scrolls(node: Element): boolean {
+/** Whether `node` cuts off what spills past it: any overflow but `visible`. */
+function clips(node: Element): boolean {
   const { overflowX, overflowY } = getComputedStyle(node);
   return overflowX !== 'visible' || overflowY !== 'visible';
 }
 
-/** The closest scroll container around `element`, or null for the page itself. */
+const SCROLLING = new Set(['auto', 'scroll']);
+
+/** Whether the user scrolls `node`: a pane that scrolls apart (`hidden` and `clip` do not). */
+function scrolls(node: Element): boolean {
+  const { overflowX, overflowY } = getComputedStyle(node);
+  return SCROLLING.has(overflowX) || SCROLLING.has(overflowY);
+}
+
+/** The closest pane the user scrolls around `element`, or null for the page itself. */
 function paneOf(element: Element): Element | null {
   const view = element.ownerDocument.documentElement;
   for (let node = element.parentElement; node && node !== view; node = node.parentElement) {

@@ -144,4 +144,25 @@ describe('streaming', () => {
     const done = parseMarkdown('```ts\nconst a = 1;');
     expect(done[0]).toMatchObject({ type: 'code', complete: true });
   });
+
+  it('sees a fence closed inside a quote, nested or not', () => {
+    const quoted = parseMarkdown('> ```ts\n> let a = 1;\n> ```', { streaming: true });
+    expect(quoted[0]?.type === 'quote' && quoted[0].children[0]).toMatchObject({
+      type: 'code',
+      complete: true,
+    });
+    const nested = parseMarkdown('> > ```\n> > x\n> > ```', { streaming: true });
+    const inner = nested[0]?.type === 'quote' ? nested[0].children[0] : null;
+    expect(inner?.type === 'quote' && inner.children[0]).toMatchObject({
+      type: 'code',
+      complete: true,
+    });
+  });
+
+  it('does not take a line with an info string, or a shorter run, for a closing fence', () => {
+    const info = parseMarkdown('```md\nHere is one:\n```ts', { streaming: true });
+    expect(info[0]).toMatchObject({ type: 'code', complete: false });
+    const shorter = parseMarkdown('````\nx\n```', { streaming: true });
+    expect(shorter[0]).toMatchObject({ type: 'code', complete: false });
+  });
 });

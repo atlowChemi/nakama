@@ -95,12 +95,15 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
 
   /** Pixels to add to the scroll position once the DOM shows the new heights. */
   let anchorShift = 0;
+  /** Where the list itself last scrolled to, until its scroll event: that one is not the user's. */
+  let ownScroll: number | null = null;
 
   function scrollTo(target: number): void {
     const scroller = options.scroller.value;
     if (!scroller) return;
     scroller.scrollTop = target;
     top.value = scroller.scrollTop;
+    ownScroll = scroller.scrollTop;
   }
 
   function bottom(): void {
@@ -159,18 +162,25 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
   }
 
   /**
-   * At the bottom, the list follows; scrolled up, it stops. A scroll down that stops short of the
-   * bottom (the user, or a shift that keeps what is in view) changes nothing.
+   * Any scroll up by the user stops following, however small: the next item must not snap the
+   * reader back (FR-6). Back at the bottom, the list follows again. The list's own scrolls (to the
+   * bottom, or a shift that keeps what is in view) and the browser pulling the position in when
+   * the content shrinks under a list at its very bottom change nothing.
    */
   function onScroll(): void {
     const scroller = options.scroller.value;
     if (!scroller) return;
     const previous = top.value;
-    top.value = scroller.scrollTop;
-    if (atBottom(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight)) {
-      following.value = true;
-    } else if (scroller.scrollTop < previous) {
+    const now = scroller.scrollTop;
+    top.value = now;
+    const ours = ownScroll !== null && Math.abs(now - ownScroll) < 1;
+    ownScroll = null;
+    if (ours) return;
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    if (now < previous && now < end - 1) {
       following.value = false;
+    } else if (atBottom(now, scroller.clientHeight, scroller.scrollHeight)) {
+      following.value = true;
     }
   }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTemplateRef } from 'vue';
+import { computed, ref, useTemplateRef } from 'vue';
 
 import { useOverflow } from '../blocks/useOverflow';
 import { CodeLines } from './CodeLines';
@@ -21,6 +21,23 @@ const lines = useHighlight(
 );
 const block = useTemplateRef<HTMLElement>('block');
 const scrolls = useOverflow(block);
+
+/** Lines rendered as spans above and below what shows; moves in steps of this many lines. */
+const MARGIN_LINES = 40;
+/** The most lines the box shows (its max-height below). */
+const SHOWN_LINES = 24;
+
+/** The first line in view, rounded down to a step, so scrolling re-renders rarely. */
+const firstShown = ref(0);
+function onScroll(): void {
+  const pre = block.value;
+  if (!pre) return;
+  const lineHeight = Number.parseFloat(getComputedStyle(pre).lineHeight) || 18;
+  const line = Math.floor(pre.scrollTop / lineHeight);
+  firstShown.value = line - (line % MARGIN_LINES);
+}
+const from = computed(() => Math.max(0, firstShown.value - MARGIN_LINES));
+const to = computed(() => firstShown.value + SHOWN_LINES + 2 * MARGIN_LINES);
 </script>
 
 <template>
@@ -34,7 +51,8 @@ const scrolls = useOverflow(block);
       class="md-code-pre mono"
       :tabindex="scrolls ? 0 : undefined"
       :data-highlighted="lines ? 'true' : undefined"
-    ><CodeLines :code :lines /></pre>
+      @scroll.passive="onScroll"
+    ><CodeLines :code :lines :from :to /></pre>
   </figure>
 </template>
 

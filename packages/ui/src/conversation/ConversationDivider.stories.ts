@@ -14,13 +14,13 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The user interrupted the turn. Screen readers hear a separator named by the label. */
+/** The user interrupted the turn. The label is text, read in its place like any line. */
 export const Interrupted: Story = {
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('[role="separator"]')).toHaveAttribute(
-      'aria-label',
-      'Interrupted',
-    );
+    const divider = canvasElement.querySelector('.conversation-divider');
+    await expect(divider?.textContent?.trim()).toBe('Interrupted');
+    await expect(divider).not.toHaveAttribute('aria-hidden');
+    await expect(canvasElement.querySelector('[aria-hidden="true"]')).toBeNull();
   },
 };
 

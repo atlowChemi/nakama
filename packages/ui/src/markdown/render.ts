@@ -11,23 +11,26 @@ import type { MdAlign, MdBlock, MdInline } from './nodes';
 /** Called with a link's URL when it is clicked: the app opens it in the browser. */
 export type OpenLink = (href: string) => void;
 
-function link(
-  href: string,
-  children: string | VNodeChild[],
-  openLink: OpenLink,
-  title?: string,
-): VNode {
+/**
+ * A link that opens `href` outside the app, by a click or a middle click: the webview never
+ * navigates or opens a window. Its title shows where it goes, since the text may say otherwise.
+ */
+function link(href: string, children: string | VNodeChild[], openLink: OpenLink): VNode {
+  const open = (event: MouseEvent) => {
+    event.preventDefault();
+    openLink(href);
+  };
   return h(
     'a',
     {
       class: 'md-link',
       href,
-      title,
+      title: href,
       rel: 'noreferrer noopener',
-      onClick: (event: MouseEvent) => {
-        // The webview never navigates: the app opens the URL in the browser.
-        event.preventDefault();
-        openLink(href);
+      onClick: open,
+      // The middle button: a new window in a browser, the same outside app here.
+      onAuxclick: (event: MouseEvent) => {
+        if (event.button === 1) open(event);
       },
     },
     children,
@@ -53,7 +56,7 @@ function inline(node: MdInline, index: number, openLink: OpenLink): VNodeChild {
     case 'image': {
       // Never loaded: a link to it, named by its alt text.
       const label = `Image: ${node.alt || 'no description'}`;
-      return node.href ? link(node.href, label, openLink, node.href) : label;
+      return node.href ? link(node.href, label, openLink) : label;
     }
     case 'break':
       return h('br', { key: index });

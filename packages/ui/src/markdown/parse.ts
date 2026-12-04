@@ -29,6 +29,9 @@ export function parseMarkdown(source: string, options: ParseOptions = {}): MdBlo
   return reader.blocks(null);
 }
 
+/** The `>` markers that open a line inside block quotes, nested or not. */
+const QUOTE_MARKERS = /^(?:\s{0,3}>)+/u;
+
 /** Only block markers: `#`, `-`, `*`, `+`, `>`, a list number, or a run of `=` or `-`. */
 const MARKERS_ONLY = /^\s*(?:#{1,6}|[-*+]|>+|\d{1,9}[.)]|=+|-+)\s*$/u;
 
@@ -137,12 +140,18 @@ class Reader {
     return token.content ? { type: 'text', key, text: token.content } : null;
   }
 
-  /** Whether a fence's closing marker was written (it was, when its last line is one). */
+  /**
+   * Whether a fence's closing marker was written: its last line, inside any quote markers, is a
+   * run of the opening's character at least as long, and nothing else (a closing fence takes no
+   * info string, so ```` ```ts ```` there opens nothing and closes nothing).
+   */
   private fenceClosed(token: Token): boolean {
     const [start, end] = token.map ?? [0, 0];
     if (end - start < 2) return false;
-    const last = this.lines[end - 1]?.trim() ?? '';
-    return last.length >= token.markup.length && last.startsWith(token.markup);
+    const last = (this.lines[end - 1] ?? '').replace(QUOTE_MARKERS, '').trim();
+    const char = token.markup.charAt(0);
+    if (last.length < token.markup.length) return false;
+    return last === char.repeat(last.length);
   }
 
   private inlineUntil(until: string): MdInline[] {

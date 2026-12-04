@@ -69,8 +69,15 @@ export const OpensLinks: Story = {
   args: { source: 'See [the docs](https://example.com/docs).' },
   play: async ({ canvasElement, args }) => {
     const before = window.location.href;
-    await userEvent.click(canvasElement.querySelector('a')!);
+    const anchor = canvasElement.querySelector('a')!;
+    await expect(anchor).toHaveAttribute('title', 'https://example.com/docs');
+    await userEvent.click(anchor);
     await expect(args['onOpen-link']).toHaveBeenCalledWith('https://example.com/docs');
+    // A middle click opens it outside the app too, never in a window of its own.
+    anchor.dispatchEvent(
+      new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }),
+    );
+    await expect(args['onOpen-link']).toHaveBeenCalledTimes(2);
     await expect(window.location.href).toBe(before);
   },
 };
@@ -148,5 +155,36 @@ export const WideTable: Story = {
     const box = canvasElement.querySelector<HTMLElement>('.md-table')!;
     await expect(box.scrollWidth).toBeGreaterThan(box.clientWidth);
     await expect(box).toHaveAttribute('tabindex', '0');
+  },
+};
+
+/** A long code block highlights, but renders token spans only near the lines in view. */
+export const LongCode: Story = {
+  args: {
+    source: [
+      '```ts',
+      ...Array.from({ length: 1500 }, (_, line) => `const value${line} = ${line};`),
+      '```',
+    ].join('\n'),
+  },
+  play: async ({ canvasElement }) => {
+    const pre = canvasElement.querySelector<HTMLElement>('pre')!;
+    await waitFor(() => expect(pre).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const spans = () => pre.querySelectorAll('span[style]').length;
+    const near = spans();
+    await expect(near).toBeGreaterThan(0);
+    // Each line has several tokens: a full render would hold thousands of spans.
+    await expect(near).toBeLessThan(1500);
+    await expect(pre.textContent).toContain('const value1499 = 1499;');
+
+    pre.scrollTop = pre.scrollHeight;
+    pre.dispatchEvent(new Event('scroll'));
+    await waitFor(() =>
+      expect(
+        [...pre.querySelectorAll('span')].some((span) => span.textContent === 'value1499'),
+      ).toBe(true),
+    );
   },
 };

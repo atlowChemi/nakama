@@ -103,6 +103,36 @@ let shiki: Promise<Shiki> | null = null;
 const registering = new Map<string, Promise<void>>();
 const cache = new Lru<string, readonly HighlightedLine[]>(300);
 
+/** Blocks larger than this stay plain: highlighting runs on the page's main thread. */
+export const MAX_HIGHLIGHT_CHARS = 100_000;
+export const MAX_HIGHLIGHT_LINES = 2000;
+
+/** Whether `code` is small enough to highlight. */
+export function highlightable(code: string): boolean {
+  if (code.length > MAX_HIGHLIGHT_CHARS) return false;
+  let lines = 1;
+  for (let at = code.indexOf('\n'); at !== -1; at = code.indexOf('\n', at + 1)) {
+    lines += 1;
+    if (lines > MAX_HIGHLIGHT_LINES) return false;
+  }
+  return true;
+}
+
+/** The last block's turn: blocks are highlighted one per task, so the page paints between them. */
+let turn: Promise<void> = Promise.resolve();
+
+/** Resolves in a task of its own, after every block queued before. */
+function ownTask(): Promise<void> {
+  const mine = turn.then(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      }),
+  );
+  turn = mine;
+  return mine;
+}
+
 function cacheKey(lang: string, code: string): string {
   return `${lang}\u0000${code}`;
 }
@@ -125,7 +155,7 @@ export async function highlight(
   lang: string | null,
 ): Promise<readonly HighlightedLine[] | null> {
   const name = languageOf(lang);
-  if (!name) return null;
+  if (!name || !highlightable(code)) return null;
   const key = cacheKey(name, code);
   const cached = cache.get(key);
   if (cached) return cached;
@@ -145,6 +175,10 @@ export async function highlight(
       }
       await pending;
     }
+    await ownTask();
+    // The same block may have been highlighted while this one waited.
+    const done = cache.get(key);
+    if (done) return done;
     const lines = module.tokenize(code, name);
     cache.set(key, lines);
     return lines;
