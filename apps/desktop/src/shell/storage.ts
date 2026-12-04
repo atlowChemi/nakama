@@ -12,6 +12,10 @@ export const STORAGE_KEYS = {
   appearance: 'nakama.appearance',
   sidebarCollapsed: 'nakama.sidebar.collapsed',
   lastScreen: 'nakama.lastScreen',
+  /** The Agents screen's session list hidden beside an open conversation (CNV-7). */
+  agentsListHidden: 'nakama.agents.listHidden',
+  /** The Agents screen's details rail open beside the conversation on a wide window (CNV-7). */
+  agentsRailOpen: 'nakama.agents.railOpen',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];

@@ -1,10 +1,11 @@
 import { contains, LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { expect, waitFor } from 'storybook/test';
+import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { sessionPath } from '../../shell/router';
+import { STORAGE_KEYS } from '../../shell/storage';
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
 import { NOW_MS } from '../home/fixtures';
 import AgentsScreen from './AgentsScreen.vue';
@@ -31,6 +32,16 @@ function selectedRow(canvas: HTMLElement): HTMLElement | null {
   return canvas.querySelector<HTMLElement>('[data-test="agent-row"][aria-current="page"]');
 }
 
+/** Sets the remembered panels (CNV-7): the list hidden, the rail closed; else their defaults. */
+function remember(panels: { listHidden?: boolean; railClosed?: boolean } = {}): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.agentsListHidden, String(panels.listHidden ?? false));
+    localStorage.setItem(STORAGE_KEYS.agentsRailOpen, String(!(panels.railClosed ?? false)));
+  } catch {
+    // Without storage the screen uses its defaults, which these stories expect anyway.
+  }
+}
+
 function part(canvas: HTMLElement, test: string): HTMLElement {
   const found = canvas.querySelector<HTMLElement>(`[data-test="${test}"]`);
   if (!found) throw new Error(`no ${test}`);
@@ -47,11 +58,13 @@ const meta = {
   component: AgentsScreen,
   args: { session: null },
   parameters: { appRouter: true, padded: false },
-  beforeEach: () =>
-    fakeBackend({
+  beforeEach: () => {
+    remember();
+    return fakeBackend({
       sessions: liveSessions(agentsFixture(), NOW_MS),
       conversations: { 'claude-code:a-perm': conversationFixture() },
-    }),
+    });
+  },
   render: screen({ height: '760px' }),
 } satisfies Meta<typeof AgentsScreen>;
 
@@ -138,13 +151,16 @@ export const Missing: Story = {
  */
 export const DeepLink: Story = {
   args: { session: { source: 'claude-code', id: 'many-59' } },
-  beforeEach: () => fakeBackend({ sessions: liveSessions(manySessions(60), NOW_MS) }),
+  beforeEach: () => {
+    remember();
+    return fakeBackend({ sessions: liveSessions(manySessions(60), NOW_MS) });
+  },
   render: screen({ height: '480px' }),
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(selectedRow(canvasElement)).not.toBeNull(), {
       timeout: LOAD_MARGIN_MS,
     });
-    const side = part(canvasElement, 'agents-list');
+    const side = part(canvasElement, 'agents-side');
     await waitFor(
       () =>
         expect(
@@ -159,52 +175,202 @@ export const DeepLink: Story = {
   },
 };
 
+const OPEN = { source: 'claude-code', id: 'a-perm' } as const;
+
+/** Waits for the open conversation's feed, and returns the screen's parts' boxes. */
+async function opened(canvas: HTMLElement) {
+  await waitFor(() => expect(part(canvas, 'conversation-feed')).toBeTruthy(), {
+    timeout: LOAD_MARGIN_MS,
+  });
+  const box = (test: string) =>
+    canvas.querySelector(`[data-test="${test}"]`)?.getBoundingClientRect() ?? null;
+  /** The rail's panel, its border included. */
+  const rail = () =>
+    canvas.querySelector('[data-agents-part="rail"]')?.getBoundingClientRect() ?? null;
+  return {
+    screen: box('agents-screen')!,
+    header: box('conversation-header')!,
+    feed: box('conversation-feed')!,
+    composer: box('session-composer'),
+    list: canvas.querySelector<HTMLElement>('[data-test="agents-side"]')!,
+    rail,
+  };
+}
+
+function railPlace(canvas: HTMLElement): string | undefined {
+  return canvas.querySelector<HTMLElement>('.agents')?.dataset['rail'];
+}
+
+/** The items' column in the feed: centred, at most 760 px plus its gutters. */
+function column(canvas: HTMLElement): DOMRect {
+  const list = canvas.querySelector('[data-test="conversation-feed"] ol');
+  if (!list) throw new Error('no feed list');
+  return list.getBoundingClientRect();
+}
+
 /**
- * A wide window: the list, the conversation and the details rail side by side, as on the Agents
- * board, each scrolling apart.
+ * CNV-7 on a wide window (1,440 points): the list, the conversation and the details rail side by
+ * side under one header line. The conversation runs the full height, its items in a centred column
+ * about 760 points wide, the composer at the bottom; the rail is a column beside it, never under.
  */
-export const WithRail: Story = {
-  args: { session: { source: 'claude-code', id: 'a-perm' } },
-  render: screen({ height: '760px', width: '1240px' }),
+export const Wide: Story = {
+  args: { session: OPEN },
+  render: screen({ height: '760px', width: '1440px' }),
   play: async ({ canvasElement }) => {
-    await waitFor(() => expect(part(canvasElement, 'details-rail')).toBeTruthy(), {
-      timeout: LOAD_MARGIN_MS,
-    });
-    const list = part(canvasElement, 'agents-list').getBoundingClientRect();
-    const header = part(canvasElement, 'conversation-header').getBoundingClientRect();
-    const rail = part(canvasElement, 'details-rail').getBoundingClientRect();
-    await expect(header.left).toBeGreaterThanOrEqual(list.right);
-    await expect(rail.left).toBeGreaterThanOrEqual(header.right);
-    await expect(Math.round(rail.top)).toBe(Math.round(list.top));
+    const parts = await opened(canvasElement);
+    await expect(railPlace(canvasElement)).toBe('beside');
+    const rail = parts.rail()!;
+    const list = parts.list.getBoundingClientRect();
+    await expect(Math.round(list.width)).toBe(264);
+    await expect(parts.header.left).toBeGreaterThanOrEqual(list.right - 0.5);
+    // The header spans the conversation and the rail; both start under it.
+    await expect(Math.round(parts.header.right)).toBe(Math.round(parts.screen.right));
+    await expect(rail.top).toBeGreaterThanOrEqual(parts.header.bottom - 0.5);
+    await expect(Math.round(rail.width)).toBe(300);
+    await expect(rail.left).toBeGreaterThanOrEqual(parts.feed.right - 0.5);
+    await expect(Math.round(rail.bottom)).toBe(Math.round(parts.screen.bottom));
+    // The items' column, centred in the feed.
+    const items = column(canvasElement);
+    await expect(items.width).toBeLessThanOrEqual(808.5);
+    await expect(
+      Math.abs(items.left - parts.feed.left - (parts.feed.right - items.right)),
+    ).toBeLessThanOrEqual(1);
+    // The composer is pinned at the bottom, in the same column.
+    if (parts.composer) {
+      await expect(parts.composer.top).toBeGreaterThanOrEqual(parts.feed.bottom);
+      await expect(Math.abs(parts.composer.left - items.left)).toBeLessThanOrEqual(1);
+    }
   },
 };
 
-/** A middle-sized main area: the rail goes under the conversation, beside the list. */
-export const RailUnder: Story = {
-  args: { session: { source: 'claude-code', id: 'a-perm' } },
-  render: screen({ height: '760px', width: '900px' }),
+/** The rail closed on a wide window, as remembered: the conversation takes its room. */
+export const WideRailClosed: Story = {
+  args: { session: OPEN },
+  beforeEach: () => {
+    remember({ railClosed: true });
+    return fakeBackend({
+      sessions: liveSessions(agentsFixture(), NOW_MS),
+      conversations: { 'claude-code:a-perm': conversationFixture() },
+    });
+  },
+  render: screen({ height: '760px', width: '1440px' }),
   play: async ({ canvasElement }) => {
-    await waitFor(() => expect(part(canvasElement, 'details-rail')).toBeTruthy(), {
-      timeout: LOAD_MARGIN_MS,
+    const parts = await opened(canvasElement);
+    await expect(railPlace(canvasElement)).toBe('closed');
+    await expect(parts.rail()).toBeNull();
+    await expect(Math.round(parts.feed.right)).toBe(Math.round(parts.screen.right));
+    const toggle = part(canvasElement, 'rail-toggle');
+    await expect(toggle).toHaveAccessibleName('Show details');
+    await expect(toggle).not.toHaveAttribute('aria-controls');
+    // Opened again, it is remembered.
+    await userEvent.click(toggle);
+    await waitFor(() => expect(parts.rail()).not.toBeNull());
+    await expect(toggle).toHaveAccessibleName('Hide details');
+    await expect(localStorage.getItem(STORAGE_KEYS.agentsRailOpen)).toBe('true');
+  },
+};
+
+/** The session list hidden beside the conversation, as remembered: the header starts at the edge. */
+export const WideListHidden: Story = {
+  args: { session: OPEN },
+  beforeEach: () => {
+    remember({ listHidden: true });
+    return fakeBackend({
+      sessions: liveSessions(agentsFixture(), NOW_MS),
+      conversations: { 'claude-code:a-perm': conversationFixture() },
     });
-    const list = part(canvasElement, 'agents-list').getBoundingClientRect();
-    const header = part(canvasElement, 'conversation-header').getBoundingClientRect();
-    const rail = part(canvasElement, 'details-rail').getBoundingClientRect();
-    await expect(rail.left).toBeGreaterThanOrEqual(list.right - 1);
-    await expect(rail.top).toBeGreaterThan(header.bottom);
-    // The feed keeps its room beside the waits and the composer.
-    await waitFor(() => expect(part(canvasElement, 'conversation-feed')).toBeTruthy(), {
-      timeout: LOAD_MARGIN_MS,
-    });
+  },
+  render: screen({ height: '760px', width: '1440px' }),
+  play: async ({ canvasElement }) => {
+    const parts = await opened(canvasElement);
+    await expect(parts.list).not.toBeVisible();
+    await expect(Math.round(parts.header.left)).toBe(Math.round(parts.screen.left));
+    await expect(part(canvasElement, 'list-toggle')).toHaveAccessibleName('Show session list');
+    await expect(railPlace(canvasElement)).toBe('beside');
+  },
+};
+
+/**
+ * A narrow window (1,000 points): the rail starts closed and opens over the conversation, under
+ * the header, leaving the conversation's width as it was. Focus moves into it; Escape closes it and
+ * hands focus back to its toggle.
+ */
+export const NarrowRailOver: Story = {
+  args: { session: OPEN },
+  render: screen({ height: '760px', width: '1000px' }),
+  play: async ({ canvasElement }) => {
+    const parts = await opened(canvasElement);
+    await expect(railPlace(canvasElement)).toBe('closed');
+    const toggle = part(canvasElement, 'rail-toggle');
+    await expect(toggle).toHaveAccessibleName('Show details');
+    await userEvent.click(toggle);
+    await waitFor(() => expect(railPlace(canvasElement)).toBe('over'));
+    const rail = parts.rail()!;
     const feed = part(canvasElement, 'conversation-feed').getBoundingClientRect();
-    await expect(feed.height).toBeGreaterThanOrEqual(160);
-    await expect(feed.bottom).toBeLessThanOrEqual(rail.top);
+    await expect(Math.round(feed.width)).toBe(Math.round(parts.feed.width));
+    await expect(rail.top).toBeGreaterThanOrEqual(parts.header.bottom - 0.5);
+    await expect(Math.round(rail.right)).toBe(Math.round(parts.screen.right));
+    await expect(rail.left).toBeGreaterThan(feed.left);
+    const panel = canvasElement.querySelector('[data-agents-part="rail"]');
+    await waitFor(() => expect(panel).toHaveFocus());
+    // Opening it over the conversation is not remembered.
+    await expect(localStorage.getItem(STORAGE_KEYS.agentsRailOpen)).toBe('true');
+    // The pointer leaves the toggle: an open tooltip takes the first Escape (WCAG 1.4.13).
+    await userEvent.unhover(toggle);
+    await waitFor(() =>
+      expect(document.querySelector('[data-test="tooltip"][data-open]')).toBeNull(),
+    );
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(railPlace(canvasElement)).toBe('closed'));
+    await expect(toggle).toHaveFocus();
   },
 };
 
-/** A narrow main area (the sidebar expanded in a small window): the list stacks above. */
-export const Narrow: Story = {
-  args: { session: { source: 'claude-code', id: 'a-perm' } },
+/** The rail open over the conversation on a narrow window, for the layout and contrast checks. */
+export const NarrowRailOpen: Story = {
+  args: { session: OPEN },
+  parameters: {
+    // The rail lies over the conversation's end on purpose, covering the controls there (the
+    // composer's Send) until Escape or its toggle closes it, so the hit-area check would count them
+    // as too small. NarrowRailOver checks the same screen with the rail closed again.
+    hitAreas: false,
+  },
+  render: screen({ height: '760px', width: '1000px' }),
+  play: async ({ canvasElement }) => {
+    await opened(canvasElement);
+    await userEvent.click(part(canvasElement, 'rail-toggle'));
+    await waitFor(() => expect(railPlace(canvasElement)).toBe('over'));
+  },
+};
+
+/**
+ * The list hidden on a narrow window with ⌃⌘S, focus in it: focus moves to the list's toggle, and
+ * the conversation takes the room. ⌃⌘S shows it again.
+ */
+export const NarrowListShortcut: Story = {
+  args: { session: OPEN },
+  render: screen({ height: '760px', width: '1000px' }),
+  play: async ({ canvasElement }) => {
+    const parts = await opened(canvasElement);
+    const toggle = part(canvasElement, 'list-toggle');
+    await expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Control+Meta+S');
+    await expect(toggle).toHaveAccessibleName('Hide session list');
+    selectedRow(canvasElement)!.focus();
+    await userEvent.keyboard('{Control>}{Meta>}s{/Meta}{/Control}');
+    await waitFor(() => expect(parts.list).not.toBeVisible());
+    await expect(toggle).toHaveFocus();
+    await expect(toggle).toHaveAccessibleName('Show session list');
+    const header = part(canvasElement, 'conversation-header').getBoundingClientRect();
+    await expect(Math.round(header.left)).toBe(Math.round(parts.screen.left));
+    await expect(localStorage.getItem(STORAGE_KEYS.agentsListHidden)).toBe('true');
+    await userEvent.keyboard('{Control>}{Meta>}s{/Meta}{/Control}');
+    await waitFor(() => expect(parts.list).toBeVisible());
+  },
+};
+
+/** A very narrow main area (the sidebar expanded in a small window): the list stacks above. */
+export const Stacked: Story = {
+  args: { session: OPEN },
   render: screen({ width: '560px' }),
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(selectedRow(canvasElement)).not.toBeNull(), {
@@ -214,5 +380,7 @@ export const Narrow: Story = {
     const conversation = part(canvasElement, 'conversation-title').getBoundingClientRect();
     await expect(conversation.top).toBeGreaterThanOrEqual(list.bottom);
     await expect(Math.round(list.width)).toBe(560);
+    // The rail never stacks under the conversation: it starts closed, and opens over it.
+    await expect(railPlace(canvasElement)).toBe('closed');
   },
 };

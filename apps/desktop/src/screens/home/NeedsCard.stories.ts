@@ -197,6 +197,39 @@ export const LongCommand: Story = {
   },
 };
 
+/**
+ * The command highlighted (CNV-7): keywords, strings and variables in the code colours, which meet
+ * 4.5:1 on the code background in both themes. The text is the command as given.
+ */
+export const HighlightedCommand: Story = {
+  args: { need: need(bash('if [ -f .env ]; then source .env; fi; echo "$DATABASE_URL" | wc -c')) },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    const code = canvasElement.querySelector<HTMLElement>('[data-test="need-summary"]')!;
+    await waitFor(() => expect(code).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: 5000,
+    });
+    const coloured = [...code.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
+      span.style.color.includes('--shiki-token-'),
+    );
+    await expect(coloured.length).toBeGreaterThan(0);
+    await expect(code.textContent).toBe(
+      'if [ -f .env ]; then source .env; fi; echo "$DATABASE_URL" | wc -c',
+    );
+  },
+};
+
+/** A file path is not a command: it stays plain. */
+export const PlainPath: Story = {
+  args: { need: need({ type: 'permission', tool_name: 'Write', summary: 'docs/notes.md' }) },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    const code = canvasElement.querySelector<HTMLElement>('[data-test="need-summary"]')!;
+    await expect(code).not.toHaveAttribute('data-highlighted');
+    await expect(code.querySelector('span')).toBeNull();
+  },
+};
+
 /** No summary of the call: the agent's own message instead. */
 export const PermissionMessage: Story = {
   args: {

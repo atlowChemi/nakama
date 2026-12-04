@@ -57,3 +57,27 @@ export const ManyLines: Story = {
     await expect(pre.scrollHeight).toBeGreaterThan(pre.clientHeight);
   },
 };
+
+/**
+ * A Bash command highlighted (CNV-7): coloured with the code tokens once Shiki has loaded, on the
+ * code background; the text is unchanged.
+ */
+export const Highlighted: Story = {
+  args: {
+    code: 'git -C ~/work/alpha log --oneline -n 5 | grep "fix" && echo $HOME # recent fixes',
+    lang: 'bash',
+  },
+  play: async ({ canvasElement }) => {
+    const pre = block(canvasElement);
+    await waitFor(() => expect(pre).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: 5000,
+    });
+    const coloured = [...pre.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
+      span.style.color.includes('--shiki-token-'),
+    );
+    await expect(coloured.length).toBeGreaterThan(0);
+    await expect(pre.textContent).toBe(
+      'git -C ~/work/alpha log --oneline -n 5 | grep "fix" && echo $HOME # recent fixes',
+    );
+  },
+};

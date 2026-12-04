@@ -149,7 +149,12 @@ function onOpen(event: MouseEvent): void {
 
     <template v-if="row.kind === 'permission'">
       <p class="row-ask" data-test="popover-row-ask">{{ row.ask }}</p>
-      <CodeLine v-if="row.summary" :code="row.summary" data-test="popover-row-summary" />
+      <CodeLine
+        v-if="row.summary"
+        :code="row.summary"
+        :lang="row.lang"
+        data-test="popover-row-summary"
+      />
       <Tooltip
         v-else-if="row.message"
         v-slot="message"
