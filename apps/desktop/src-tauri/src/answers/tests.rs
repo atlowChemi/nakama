@@ -30,6 +30,7 @@ fn wait(request: AttentionRequest, agent_id: Option<&str>) -> Attention {
         since: Timestamp::from_micros(10),
         agent_id: agent_id.map(str::to_owned),
         mcp_server: None,
+        tool_use_id: None,
     }
 }
 
