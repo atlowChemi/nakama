@@ -16,7 +16,7 @@ const props = defineProps<{
 }>();
 
 const conversation = useConversation(toRef(props, 'session'));
-const { number, state, error, expanded, setExpanded, openLink } = conversation;
+const { number, feed, state, error, expanded, setExpanded, openLink } = conversation;
 
 /** The block shown in place of the feed, when there are no items to show. */
 const block = computed(() => {
@@ -67,12 +67,12 @@ const reading = computed(
       >
         {{ CONVERSATION_TEXT.stale }}
       </p>
-      <!-- Keyed by the open number: another session, or the same one opened again when the
-           window shows, starts at the bottom. A reset (the transcript rewritten) empties the
-           items and reads them again, so the feed follows the bottom afterwards too: the place
-           the reader was at may be gone. -->
+      <!-- Keyed by the conversation shown: another session starts at the bottom, and the same one
+           opened again when the window shows keeps the reader's place. A reset (the transcript
+           rewritten) empties the items and reads them again, so the feed follows the bottom
+           afterwards too: the place the reader was at may be gone. -->
       <VirtualFeed
-        :key="number ?? 0"
+        :key="feed"
         class="conversation-feed"
         :keys="state.keys"
         label="Conversation"

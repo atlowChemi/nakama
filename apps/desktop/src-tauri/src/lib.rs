@@ -75,6 +75,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             popover::PopoverShown,
             decisions::PendingPermissionsChanged,
             conversation::ConversationChanged,
+            window::MainWindowShown,
         ])
 }
 

@@ -82,7 +82,7 @@ export const Failed: Story = {
   args: { state: 'failed', output: 'error[E0425]: cannot find value `x`', expanded: true },
 };
 
-/** Denied from Nakama: who decided shows on the collapsed line, in place of the state. */
+/** Denied from Nakama: who denied it shows on the collapsed line, in place of "Denied". */
 export const Denied: Story = {
   args: {
     name: 'Write',
@@ -94,9 +94,35 @@ export const Denied: Story = {
     expanded: false,
   },
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('.tool-call-state')?.textContent).toBe(
+    await expect(canvasElement.querySelector('.tool-call-state')).toBeNull();
+    await expect(canvasElement.querySelector('.tool-call-decision')?.textContent).toBe(
       'Denied from Nakama',
     );
+  },
+};
+
+/** Allowed from Nakama, then failed: the state still shows, with who allowed it after it. */
+export const AllowedThenFailed: Story = {
+  args: {
+    state: 'failed',
+    decision: 'Allowed from Nakama',
+    output: 'error: could not compile `nakama-core`',
+  },
+  play: async ({ canvasElement }) => {
+    const line = toggle(canvasElement).textContent ?? '';
+    await expect(line).toContain('Failed');
+    await expect(line).toContain('Allowed from Nakama');
+    await expect(line.indexOf('Failed')).toBeLessThan(line.indexOf('Allowed from Nakama'));
+  },
+};
+
+/** Allowed from Nakama and still running: it says so. */
+export const AllowedRunning: Story = {
+  args: { state: 'running', decision: 'Allowed from Nakama', duration: null, output: null },
+  play: async ({ canvasElement }) => {
+    const line = toggle(canvasElement).textContent ?? '';
+    await expect(line).toContain('Running');
+    await expect(line).toContain('Allowed from Nakama');
   },
 };
 

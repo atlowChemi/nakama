@@ -175,6 +175,7 @@ export const events = {
 	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
 	conversationChanged: makeEvent<ConversationChanged, ConversationChanged>("conversation-changed"),
 	destinationRequested: makeEvent<DestinationRequested, DestinationRequested>("destination-requested"),
+	mainWindowShown: makeEvent<MainWindowShown, MainWindowShown>("main-window-shown"),
 	pendingPermissionsChanged: makeEvent<PendingPermissionsChanged, PendingPermissionsChanged>("pending-permissions-changed"),
 	popoverShown: makeEvent<PopoverShown, PopoverShown>("popover-shown"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
@@ -778,6 +779,16 @@ export type LoginItemStatus = {
 	state: LoginItemState,
 	/**  What the user should know: why it is unavailable, or that it needs their approval. */
 	note: string | null,
+};
+
+/**
+ *  Nakama showed or hid the main window, sent to its page: closing the window hides it (PRD 06
+ *  FR-1). The page stops reading what it only shows while the window is hidden, and not when the
+ *  webview only says it is out of sight (another window over it, another Space).
+ */
+export type MainWindowShown = {
+	/**  Shown (`true`) or hidden. */
+	shown: boolean,
 };
 
 /**

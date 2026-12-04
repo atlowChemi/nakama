@@ -56,7 +56,13 @@ afterEach(() => {
   Reflect.deleteProperty(document, 'visibilityState');
 });
 
-/** Shows or hides the window, as the webview says it. */
+/** Nakama shows or hides the main window. */
+async function setShown(shown: boolean): Promise<void> {
+  await events.mainWindowShown.emit({ shown });
+  await flushPromises();
+}
+
+/** The page goes in or out of sight, as the webview says it: another window over it, say. */
 function setVisible(visible: boolean): void {
   Object.defineProperty(document, 'visibilityState', {
     configurable: true,
@@ -227,31 +233,86 @@ describe('ConversationView', () => {
     );
   });
 
+  it('takes an empty transcript path for none', async () => {
+    openError = { kind: 'no_transcript' };
+    for (const path of ['', '  ']) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one view at a time
+      const { view } = await render(summary('s1', { transcript_path: path }));
+      expect(view.find('[data-test="conversation-block"]').text()).toContain('No transcript yet');
+      wrapper?.unmount();
+      wrapper = null;
+    }
+  });
+
   it('says when the session is gone', async () => {
     openError = { kind: 'no_session' };
     const { view } = await render();
     expect(view.find('[data-test="conversation-block"]').text()).toContain('The session is gone');
   });
 
-  it('closes while the window is hidden, and reads again once it shows', async () => {
+  it('closes while Nakama hides the window, and reads again once it shows', async () => {
     const { view } = await render();
     const first = opened();
     await send(first, openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
 
-    setVisible(false);
-    await flushPromises();
+    await setShown(false);
     expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: first });
     const count = calls.length;
     await send(first, openedWith([{ id: 'late', kind: 'notice', text: 'while hidden' }]));
     expect(view.text()).not.toContain('while hidden');
     expect(calls).toHaveLength(count);
 
-    setVisible(true);
-    await flushPromises();
+    await setShown(true);
     const second = opened();
     expect(second).not.toBe(first);
     await send(second, openedWith([{ id: 'n', kind: 'notice', text: 'again' }]));
     expect(view.text()).toContain('again');
+  });
+
+  it('keeps the reader in place when the same conversation opens again', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
+    const feed = view.find('[data-test="conversation-feed"]').element;
+
+    await setShown(false);
+    await setShown(true);
+    // Read again in the background: what was read stays, with no "Reading" in its place.
+    const [reset, items, meta, loaded] = openedWith([
+      { id: 'n', kind: 'notice', text: 'before' },
+      { id: 'm', kind: 'notice', text: 'written while hidden' },
+    ]);
+    await send(opened(), [reset!, items!, meta!]);
+    expect(view.text()).toContain('before');
+    expect(view.text()).not.toContain('written while hidden');
+    expect(view.find('[data-test="conversation-reading"]').exists()).toBe(false);
+
+    await send(opened(), [loaded!]);
+    expect(view.text()).toContain('written while hidden');
+    expect(view.find('[data-test="conversation-feed"]').element).toBe(feed);
+  });
+
+  it('starts again at the bottom when the transcript was rewritten while hidden', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
+    const feed = view.find('[data-test="conversation-feed"]').element;
+
+    await setShown(false);
+    await setShown(true);
+    await send(opened(), openedWith([{ id: 'x', kind: 'notice', text: 'rewritten' }]));
+    expect(view.text()).toContain('rewritten');
+    expect(view.text()).not.toContain('before');
+    expect(view.find('[data-test="conversation-feed"]').element).not.toBe(feed);
+  });
+
+  it('keeps reading while the page is only out of sight', async () => {
+    await render();
+    const number = opened();
+    setVisible(false);
+    await flushPromises();
+    expect(calls.some((call) => call.cmd === 'close_conversation')).toBe(false);
+    setVisible(true);
+    await flushPromises();
+    expect(opened()).toBe(number);
   });
 
   it('closes the conversation when the page goes', async () => {

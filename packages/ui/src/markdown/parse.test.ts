@@ -159,6 +159,18 @@ describe('streaming', () => {
     });
   });
 
+  it('takes off only the quote markers of the quotes the fence is in', () => {
+    // Not in a quote: `> ```` is a line of the fence's text.
+    const text = parseMarkdown('```md\n> ```', { streaming: true });
+    expect(text[0]).toMatchObject({ type: 'code', complete: false });
+    // In one quote: a second marker is the fence's text too.
+    const deeper = parseMarkdown('> ```md\n> > ```', { streaming: true });
+    expect(deeper[0]?.type === 'quote' && deeper[0].children[0]).toMatchObject({
+      type: 'code',
+      complete: false,
+    });
+  });
+
   it('does not take a line with an info string, or a shorter run, for a closing fence', () => {
     const info = parseMarkdown('```md\nHere is one:\n```ts', { streaming: true });
     expect(info[0]).toMatchObject({ type: 'code', complete: false });

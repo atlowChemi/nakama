@@ -17,7 +17,8 @@ const props = withDefaults(
     duration?: string | null;
     /**
      * Who let it run or stopped it, in words ("Denied from Nakama"), when that is worth saying. It
-     * shows on the collapsed line, in place of the state.
+     * shows on the collapsed line after the state, and in its place on a denied call, which it
+     * already says.
      */
     decision?: string | null;
     /** What it returned. */
@@ -38,8 +39,10 @@ const STATE_LABEL: Record<ToolCallState, string | null> = {
   failed: 'Failed',
   denied: 'Denied',
 };
-/** Who decided says more than the state alone, so it shows on the collapsed line in its place. */
-const stateLabel = computed(() => props.decision ?? STATE_LABEL[props.state]);
+/** The state in words. A denied call's decision says it was denied, and by whom, in its place. */
+const stateLabel = computed(() =>
+  props.state === 'denied' && props.decision ? null : STATE_LABEL[props.state],
+);
 
 const detailLine = useTemplateRef<HTMLElement>('detailLine');
 /** The one-line detail is cut short: the whole of it shows when expanded. */
@@ -64,6 +67,7 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
         detail
       }}</span>
       <span v-if="stateLabel" class="tool-call-state">{{ stateLabel }}</span>
+      <span v-if="decision" class="tool-call-decision">{{ decision }}</span>
       <span v-if="duration" class="tool-call-duration">{{ duration }}</span>
     </template>
     <p v-if="detail && detailCut" class="tool-call-full mono">{{ detail }}</p>
@@ -90,6 +94,7 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
 }
 
 .tool-call-state,
+.tool-call-decision,
 .tool-call-duration {
   flex: none;
   margin-inline-start: auto;
@@ -98,9 +103,13 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the first item after the detail is pushed to the end; the rest follow it. */
 .tool-call-detail + .tool-call-state,
+.tool-call-detail + .tool-call-decision,
+.tool-call-detail + .tool-call-duration,
+.tool-call-state + .tool-call-decision,
 .tool-call-state + .tool-call-duration,
-.tool-call-detail + .tool-call-duration {
+.tool-call-decision + .tool-call-duration {
   margin-inline-start: 0;
 }
 
@@ -109,7 +118,8 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
 }
 
 .tool-call--failed .tool-call-state,
-.tool-call--denied .tool-call-state {
+.tool-call--denied .tool-call-state,
+.tool-call--denied .tool-call-decision {
   color: var(--color-amber);
 }
 

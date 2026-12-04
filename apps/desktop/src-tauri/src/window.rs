@@ -20,7 +20,10 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
+use specta::Type;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
+use tauri_specta::Event;
 
 /// The main window's label, in `tauri.conf.json`.
 pub const MAIN: &str = "main";
@@ -33,6 +36,15 @@ pub enum Dock {
     Shown,
     /// An accessory app: only the menu bar item.
     Hidden,
+}
+
+/// Nakama showed or hid the main window, sent to its page: closing the window hides it (PRD 06
+/// FR-1). The page stops reading what it only shows while the window is hidden, and not when the
+/// webview only says it is out of sight (another window over it, another Space).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type, tauri_specta::Event)]
+pub struct MainWindowShown {
+    /// Shown (`true`) or hidden.
+    pub shown: bool,
 }
 
 /// One step of opening or hiding the window.
@@ -128,6 +140,15 @@ fn run<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, steps: &[Step]
         };
         if let Err(error) = result {
             tracing::warn!(%error, ?step, "could not change the main window");
+            continue;
+        }
+        let shown = match step {
+            Step::Show => true,
+            Step::Hide => false,
+            Step::Dock(_) | Step::Focus => continue,
+        };
+        if let Err(error) = (MainWindowShown { shown }).emit_to(app, MAIN) {
+            tracing::warn!(%error, shown, "could not tell the main window it was shown or hidden");
         }
     }
 }
