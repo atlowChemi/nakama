@@ -440,6 +440,45 @@ export const HeldMessage: Story = {
   },
 };
 
+/**
+ * A Bash command highlighted on its line (CNV-7), and a file path left plain: only commands are
+ * code. Coloured once Shiki has loaded, in the code colours on the code background.
+ */
+export const HighlightedCommand: Story = {
+  render: () =>
+    inWindow(
+      [
+        waiting(
+          'bash',
+          'alpha',
+          [wait(permission('Bash', 'rm -rf "target/debug" && cargo build'), 90)],
+          {
+            title: 'Clean build',
+          },
+        ),
+        waiting('edit', 'beta', [wait(permission('Edit', 'src/main.rs'), 60)], {
+          title: 'Fix the parser',
+        }),
+      ],
+      'auto',
+    ),
+  play: async ({ canvasElement }) => {
+    const [command, path] = rows(canvasElement).map((row) =>
+      row.querySelector<HTMLElement>('[data-test="popover-row-summary"]')!,
+    );
+    await waitFor(() => expect(command).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const coloured = [...command!.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
+      span.style.color.includes('--shiki-token-'),
+    );
+    await expect(coloured.length).toBeGreaterThan(0);
+    await expect(command).toHaveTextContent('rm -rf "target/debug" && cargo build');
+    await expect(path).not.toHaveAttribute('data-highlighted');
+    await expect(path).toHaveTextContent('src/main.rs');
+  },
+};
+
 /** Nothing needs you (the board's C): Q17's copy and what is working and idle. */
 export const NothingNeedsYou: Story = {
   render: () =>

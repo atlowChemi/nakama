@@ -5,6 +5,7 @@ import Disclosure from '@nakama/ui/conversation/Disclosure.vue';
 import MessageCard from '@nakama/ui/conversation/MessageCard.vue';
 import QuestionCard from '@nakama/ui/conversation/QuestionCard.vue';
 import ToolCallRow from '@nakama/ui/conversation/ToolCallRow.vue';
+import { commandLanguage } from '@nakama/ui/markdown/highlight';
 import Markdown from '@nakama/ui/markdown/Markdown.vue';
 import { planHeading, planProgress } from '@nakama/ui/plan/plan';
 import PlanSteps from '@nakama/ui/plan/PlanSteps.vue';
@@ -105,6 +106,7 @@ function openLink(href: string): void {
       v-else-if="item.kind === 'tool_call'"
       :name="item.name"
       :detail="toolDetail(item)"
+      :lang="commandLanguage(item.name)"
       :state="item.status"
       :duration="
         item.duration_ms === null || item.duration_ms === undefined

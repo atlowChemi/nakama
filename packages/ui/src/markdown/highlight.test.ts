@@ -1,8 +1,13 @@
+import { mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 
+import CodeBlock from '../blocks/CodeBlock.vue';
+import CodeLine from '../blocks/CodeLine.vue';
+import ToolCallRow from '../conversation/ToolCallRow.vue';
 import {
   cachedHighlight,
+  commandLanguage,
   highlight,
   highlightable,
   languageOf,
@@ -121,5 +126,86 @@ describe('useHighlight', () => {
     );
     expect(remounted.value).toHaveLength(2);
     expect(tokenize).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('commandLanguage', () => {
+  it('reads a Bash call’s summary as a shell command', () => {
+    expect(commandLanguage('Bash')).toBe('bash');
+    expect(commandLanguage(' Bash ')).toBe('bash');
+  });
+
+  it('leaves paths, patterns and unknown tools plain', () => {
+    for (const tool of ['Edit', 'Read', 'Grep', 'WebFetch', 'bash', '', null, undefined]) {
+      expect(commandLanguage(tool)).toBeNull();
+    }
+  });
+});
+
+/** The coloured spans in `element`. */
+function tokens(element: Element): string[] {
+  return [...element.querySelectorAll('span[style]')].map((span) => span.textContent);
+}
+
+describe('highlighted commands (CNV-7)', () => {
+  it('shows a CodeBlock plain at first, then coloured, with the same text', async () => {
+    const view = mount(CodeBlock, { props: { code: 'echo block-first', lang: 'bash' } });
+    const pre = view.find<HTMLElement>('pre');
+    expect(pre.text()).toBe('echo block-first');
+
+    await vi.waitFor(() => {
+      expect(pre.attributes('data-highlighted')).toBe('true');
+    });
+    expect(tokens(pre.element)).toEqual(['echo block-first']);
+    expect(pre.text()).toBe('echo block-first');
+    view.unmount();
+  });
+
+  it('leaves a CodeBlock or CodeLine without a language plain, loading nothing', async () => {
+    tokenize.mockClear();
+    const block = mount(CodeBlock, { props: { code: 'src/plain.rs' } });
+    const line = mount(CodeLine, { props: { code: 'src/plain.rs' } });
+    await nextTick();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(tokens(block.find<HTMLElement>('pre').element)).toEqual([]);
+    expect(block.find('pre').attributes('data-highlighted')).toBeUndefined();
+    expect(line.find('code').attributes('data-highlighted')).toBeUndefined();
+    expect(tokenize).not.toHaveBeenCalled();
+    block.unmount();
+    line.unmount();
+  });
+
+  it('colours a CodeLine’s command and keeps it on its element', async () => {
+    const view = mount(CodeLine, { props: { code: 'echo line-only', lang: 'bash' } });
+    const code = view.find<HTMLElement>('[data-test="code-line"]');
+    await vi.waitFor(() => {
+      expect(code.attributes('data-highlighted')).toBe('true');
+    });
+    expect(tokens(code.element)).toEqual(['echo line-only']);
+    view.unmount();
+  });
+
+  it('colours a tool call’s command, never its output', async () => {
+    const view = mount(ToolCallRow, {
+      props: {
+        name: 'Bash',
+        detail: 'echo row-only',
+        lang: 'bash',
+        state: 'succeeded',
+        output: 'row-only',
+        expanded: true,
+      },
+    });
+    const detail = view.find<HTMLElement>('.tool-call-detail');
+    await vi.waitFor(() => {
+      expect(detail.attributes('data-highlighted')).toBe('true');
+    });
+    expect(tokens(detail.element)).toEqual(['echo row-only']);
+    expect(detail.text()).toBe('echo row-only');
+    expect(tokens(view.find<HTMLElement>('.tool-call-output').element)).toEqual([]);
+    expect(view.find('.tool-call-output').text()).toBe('row-only');
+    view.unmount();
   });
 });

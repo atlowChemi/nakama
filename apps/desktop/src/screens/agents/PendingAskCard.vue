@@ -84,7 +84,12 @@ function pick(label: string): void {
 
     <template v-if="ask.kind === 'permission'">
       <p class="pending-ask-ask" data-test="pending-ask-ask">{{ ask.ask }}</p>
-      <CodeBlock v-if="ask.summary" :code="ask.summary" data-test="pending-ask-summary" />
+      <CodeBlock
+        v-if="ask.summary"
+        :code="ask.summary"
+        :lang="ask.lang"
+        data-test="pending-ask-summary"
+      />
       <p v-else-if="ask.message" class="pending-ask-text" data-test="pending-ask-message">
         {{ ask.message }}
       </p>

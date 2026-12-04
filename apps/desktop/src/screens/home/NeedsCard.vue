@@ -125,7 +125,12 @@ function describedBy(tooltip: string | undefined): string {
 
     <template v-if="need.kind === 'permission'">
       <p class="need-ask" data-test="need-ask">{{ need.ask }}</p>
-      <CodeBlock v-if="need.summary" :code="need.summary" data-test="need-summary" />
+      <CodeBlock
+        v-if="need.summary"
+        :code="need.summary"
+        :lang="need.lang"
+        data-test="need-summary"
+      />
       <p v-else-if="need.message" class="need-text" data-test="need-message">
         {{ need.message }}
       </p>
