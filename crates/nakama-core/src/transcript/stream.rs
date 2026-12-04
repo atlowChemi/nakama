@@ -30,7 +30,7 @@ pub const ITEMS_PER_EVENT: usize = 500;
 
 /// Where `source`'s transcript is, and which kind it is: `None` for a sub-agent id that cannot
 /// name a file.
-fn resolve(source: &TranscriptSource) -> Option<(PathBuf, TranscriptKind)> {
+pub(super) fn resolve(source: &TranscriptSource) -> Option<(PathBuf, TranscriptKind)> {
     match source {
         TranscriptSource::Session { path } => Some((path.clone(), TranscriptKind::Session)),
         TranscriptSource::Subagent {
@@ -122,8 +122,8 @@ impl Conversation {
                 events.push(EventBody::Reset);
             }
             // A fragment a crashed writer left, joined to the next line, is the parser's to undo.
-            Chunk::Line(line) | Chunk::Rejoined { line, .. } => {
-                parser.push_line(line);
+            Chunk::Line { line, at } | Chunk::Rejoined { line, at, .. } => {
+                parser.push_line_at(line, at);
             }
             Chunk::Oversized => parser.push_oversized(),
         });

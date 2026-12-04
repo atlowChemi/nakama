@@ -56,6 +56,14 @@ export const commands = {
 	 */
 	closeConversation: (conversation: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("close_conversation", { conversation }, options),
 	/**
+	 *  The data of the image at `at` in the conversation of session `key`, or of its sub-agent
+	 *  `agent_id`: an item's `Image::at`. Only a PNG, JPEG, GIF or WebP of at most `MAX_IMAGE_BYTES`
+	 *  comes back, as base64 for a `data:` URL; anything else at that place is refused. The
+	 *  transcript is found as `open_conversation` finds it, and read only for this call: the image is
+	 *  kept nowhere.
+	 */
+	conversationImage: (key: SessionKey, agentId: string | null, at: ImageAt, options?: InvokeOptions) => __TAURI_INVOKE<ImageData>("conversation_image", { key, agentId, at }, options),
+	/**
 	 *  Opens a link from a message outside the app (ADR 0003): only an absolute `http`, `https` or
 	 *  `mailto` URL, in the app macOS chooses for it. Rejects with an `OpenLinkError` otherwise.
 	 */
@@ -425,6 +433,33 @@ export type ConversationChanged = {
 	change: ConversationChange,
 };
 
+/**  Why an image could not be read. */
+export type ConversationImageError = 
+/**  The session database could not be opened at startup. */
+{ kind: "unavailable" } | 
+/**  Reading the database failed. */
+{ kind: "storage"; 
+/**  What went wrong. */
+message: string } | 
+/**  Nakama has no such session (or the ignore list hides it). */
+{ kind: "no_session" } | 
+/**  The session's agent reported no transcript file it can be read from. */
+{ kind: "no_transcript" } | 
+/**  The call came from a webview other than the main window. */
+{ kind: "not_main_window" } | 
+/**  The transcript is missing or cannot be read. */
+{ kind: "unreadable" } | 
+/**
+ *  There is no image at that place: the transcript changed, or the place names something
+ *  else.
+ */
+{ kind: "gone" } | 
+/**
+ *  The image is there, but is not one the view shows: not a PNG, JPEG, GIF or WebP, not
+ *  base64, or larger than `MAX_IMAGE_BYTES`.
+ */
+{ kind: "not_shown" };
+
 /**  Facts about the whole conversation rather than one item. */
 export type ConversationMeta = {
 	/**  The session's name, set by the user or the app. */
@@ -582,6 +617,68 @@ message: string } |
 { kind: "storage"; 
 /**  What went wrong. */
 message: string };
+
+/**
+ *  An image in a prompt or a tool's result.
+ * 
+ *  An item carries where the image is and what it is, never its data, so a feed update stays
+ *  small however many images the conversation holds. The view asks for one image's data when it
+ *  shows it (the app's `conversation_image` command, with [`Self::at`]).
+ */
+export type Image = {
+	/**
+	 *  Its type, when it is one the view shows. `None` for any other type, which is never shown
+	 *  and whose name is not carried.
+	 */
+	media_type?: ImageType | null,
+	/**  Its size in bytes, decoded. */
+	bytes: number,
+	/**
+	 *  Where it is, to ask for its data. `None` when it is not shown: a type the view does not
+	 *  show, larger than [`MAX_IMAGE_BYTES`], not base64 data, or read from a line whose place in
+	 *  the file is not known.
+	 */
+	at?: ImageAt | null,
+};
+
+/**
+ *  Where an [`Image`] is in its transcript: the line, and the content block in it.
+ * 
+ *  Reading it again checks the block is still an image the view shows, of the same size, so a
+ *  transcript rewritten since cannot make it read something else.
+ */
+export type ImageAt = {
+	/**  Where the line starts, in bytes from the start of the file. */
+	line_at: number,
+	/**  The line's length in bytes, without its newline. */
+	line_bytes: number,
+	/**  Which block of the message's content: the image, or the tool result that holds it. */
+	block: number,
+	/**  For an image in a tool result, which block of the result's content. */
+	part?: number | null,
+};
+
+/**  One image's data, as the view shows it. */
+export type ImageData = {
+	/**  Its type. */
+	media_type: ImageType,
+	/**
+	 *  The image, base64-encoded: only the base64 alphabet and `=` padding, so it can go into a
+	 *  `data:` URL as it is.
+	 */
+	base64: string,
+};
+
+/**  The image types the view shows. Any other type, SVG among them, is not shown. */
+export type ImageType = 
+/**  PNG. */
+"image/png" | 
+/**  JPEG. */
+"image/jpeg" | 
+/**  GIF. */
+"image/gif" | 
+/**  WebP. */
+"image/webp";
 
 /**
  *  What is known about a prompt that arrived through the inbox, for matching it to a message
@@ -1084,8 +1181,8 @@ export type ProjectLocation = {
 export type Prompt = {
 	/**  The text as written, without any wrapper the agent added. */
 	text: string,
-	/**  Images attached to it, which are not carried. */
-	images?: number,
+	/**  Images attached to it: where each is, never its data ([`Image`]). */
+	images?: Image[],
 	/**  Who wrote it. */
 	author: PromptAuthor,
 	/**  It arrived while a turn was running and joined that turn instead of starting one. */
@@ -1670,6 +1767,8 @@ export type ToolCall = {
 	subagent?: SubagentLaunch | null,
 	/**  The id of the background command it started. */
 	background_task_id?: string | null,
+	/**  Images in the result: where each is, never its data ([`Image`]). */
+	images?: Image[],
 };
 
 /**  Where a tool call stands. */

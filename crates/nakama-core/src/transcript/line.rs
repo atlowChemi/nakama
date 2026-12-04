@@ -76,7 +76,23 @@ pub(super) struct Block {
     pub tool_use_id: Text,
     pub content: ResultContent,
     pub is_error: Flag,
+    pub source: Lenient<ImageSource>,
 }
+
+/// An image block's `source`: how its data is given, its type, and the size of its data. The data
+/// itself is scanned, never kept.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ImageSource {
+    #[serde(rename = "type")]
+    pub kind: Text,
+    pub media_type: Text,
+    pub data: DataSize,
+}
+
+/// The decoded size of a string of base64 data; `None` when it is not one (`text::base64_size`).
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct DataSize(pub Option<u64>);
 
 /// A line's `type` alone: what a long line is read as first, so a kind the view skips is never
 /// read in full.
@@ -87,8 +103,8 @@ pub(super) struct KindOnly {
     pub kind: Text,
 }
 
-/// A tool result's `content`: a string, or blocks of which only the text is read. An image's data
-/// is skipped unread.
+/// A tool result's `content`: a string, or blocks of which the text and an image's size are read.
+/// An image's data is scanned, never kept.
 #[derive(Debug, Default)]
 pub(super) enum ResultContent {
     #[default]
@@ -104,6 +120,7 @@ pub(super) struct ResultBlock {
     #[serde(rename = "type")]
     pub kind: Text,
     pub text: Text,
+    pub source: Lenient<ImageSource>,
 }
 
 /// Who wrote a prompt.
@@ -287,6 +304,37 @@ impl<'de> Deserialize<'de> for Text {
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Text, A::Error> {
                 drain_map(map).map(|()| Text(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+impl<'de> Deserialize<'de> for DataSize {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = DataSize;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any value")
+            }
+            // serde_json hands a string over borrowed, from the line or its scratch buffer: its
+            // size is read and nothing is copied.
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<DataSize, E> {
+                Ok(DataSize(super::text::base64_size(value)))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<DataSize, E> {
+                Ok(DataSize(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<DataSize, E> {
+                Ok(DataSize(None))
+            }
+            ignore_rest!();
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<DataSize, A::Error> {
+                drain_seq(seq).map(|()| DataSize(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataSize, A::Error> {
+                drain_map(map).map(|()| DataSize(None))
             }
         }
         deserializer.deserialize_any(V)

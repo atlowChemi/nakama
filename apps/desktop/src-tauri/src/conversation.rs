@@ -12,6 +12,9 @@
 //! events of the number it has open. Events of a conversation it just closed may still arrive
 //! after `close_conversation` returns, because they leave through a queue (below).
 //!
+//! An item carries where each image is, never its data: `conversation_image` reads one image when
+//! the view shows it (CNV-8), from the same transcript, found the same way.
+//!
 //! Only the main window reads conversations: its commands are refused from any other webview,
 //! and the events go to it alone. A page that loads in it (a reload) closes every conversation,
 //! so none goes on being read for a page that is gone.
@@ -38,13 +41,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 
 use nakama_core::transcript::{
-    Command, ConversationId, Event, EventBody, SentMessages, TranscriptSource, Transcripts,
+    Command, ConversationId, Event, EventBody, ImageAt, ImageData, ImageError, SentMessages,
+    TranscriptSource, Transcripts, read_image,
 };
 use nakama_schema::SessionKey;
 use serde::Serialize;
 use specta::Type;
 use tauri::webview::{PageLoadEvent, PageLoadPayload};
-use tauri::{AppHandle, Manager, Runtime, State, Webview};
+use tauri::{AppHandle, Manager, Runtime, State, Webview, async_runtime};
 use tauri_specta::Event as _;
 
 use crate::sessions::{SessionReader, SessionsError};
@@ -347,6 +351,79 @@ pub fn close_conversation<R: Runtime>(
     if webview.label() == window::MAIN {
         conversations.close(conversation);
     }
+}
+
+/// Why an image could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConversationImageError {
+    /// The session database could not be opened at startup.
+    Unavailable,
+    /// Reading the database failed.
+    Storage {
+        /// What went wrong.
+        message: String,
+    },
+    /// Nakama has no such session (or the ignore list hides it).
+    NoSession,
+    /// The session's agent reported no transcript file it can be read from.
+    NoTranscript,
+    /// The call came from a webview other than the main window.
+    NotMainWindow,
+    /// The transcript is missing or cannot be read.
+    Unreadable,
+    /// There is no image at that place: the transcript changed, or the place names something
+    /// else.
+    Gone,
+    /// The image is there, but is not one the view shows: not a PNG, JPEG, GIF or WebP, not
+    /// base64, or larger than `MAX_IMAGE_BYTES`.
+    NotShown,
+}
+
+impl From<OpenConversationError> for ConversationImageError {
+    fn from(error: OpenConversationError) -> Self {
+        match error {
+            OpenConversationError::Unavailable => Self::Unavailable,
+            OpenConversationError::Storage { message } => Self::Storage { message },
+            OpenConversationError::NoSession => Self::NoSession,
+            OpenConversationError::NoTranscript => Self::NoTranscript,
+            OpenConversationError::NotMainWindow => Self::NotMainWindow,
+        }
+    }
+}
+
+impl From<ImageError> for ConversationImageError {
+    fn from(error: ImageError) -> Self {
+        match error {
+            ImageError::Unreadable => Self::Unreadable,
+            ImageError::Gone => Self::Gone,
+            ImageError::NotShown => Self::NotShown,
+        }
+    }
+}
+
+/// The data of the image at `at` in the conversation of session `key`, or of its sub-agent
+/// `agent_id`: an item's `Image::at`. Only a PNG, JPEG, GIF or WebP of at most `MAX_IMAGE_BYTES`
+/// comes back, as base64 for a `data:` URL; anything else at that place is refused. The
+/// transcript is found as `open_conversation` finds it, and read only for this call: the image is
+/// kept nowhere.
+#[tauri::command]
+#[specta::specta]
+pub async fn conversation_image<R: Runtime>(
+    webview: Webview<R>,
+    reader: State<'_, SessionReader>,
+    key: SessionKey,
+    agent_id: Option<String>,
+    at: ImageAt,
+) -> Result<ImageData, ConversationImageError> {
+    if webview.label() != window::MAIN {
+        return Err(ConversationImageError::NotMainWindow);
+    }
+    let source = source_of(&reader, key, agent_id).await?;
+    async_runtime::spawn_blocking(move || read_image(&source, at))
+        .await
+        .map_err(|_| ConversationImageError::Unreadable)?
+        .map_err(ConversationImageError::from)
 }
 
 #[cfg(test)]

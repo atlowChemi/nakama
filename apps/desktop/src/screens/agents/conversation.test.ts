@@ -6,7 +6,6 @@ import {
   compactionText,
   decisionText,
   emptyConversation,
-  imagesText,
   openErrorText,
   promptByline,
   questionView,
@@ -212,13 +211,11 @@ describe('texts', () => {
     expect(openErrorText({ kind: 'not_main_window' }, false).hint).toContain('main window');
   });
 
-  it('words commands, compaction and images', () => {
+  it('words commands and compaction', () => {
     expect(slashText('model', 'opus')).toBe('/model opus');
     expect(slashText('/clear', null)).toBe('/clear');
     expect(slashText(null, null)).toBe('Command');
     expect(compactionText(120_000, 18_000)).toBe('Conversation compacted from 120k to 18k tokens');
     expect(compactionText(null, 18_000)).toBe('Conversation compacted');
-    expect(imagesText(0)).toBeNull();
-    expect(imagesText(2)).toBe('2 images attached');
   });
 });

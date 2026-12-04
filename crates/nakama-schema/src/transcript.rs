@@ -82,9 +82,9 @@ pub enum ItemBody {
 pub struct Prompt {
     /// The text as written, without any wrapper the agent added.
     pub text: String,
-    /// Images attached to it, which are not carried.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub images: u32,
+    /// Images attached to it: where each is, never its data ([`Image`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
     /// Who wrote it.
     pub author: PromptAuthor,
     /// It arrived while a turn was running and joined that turn instead of starting one.
@@ -320,6 +320,9 @@ pub struct ToolCall {
     /// The id of the background command it started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_task_id: Option<String>,
+    /// Images in the result: where each is, never its data ([`Image`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
 }
 
 /// The most characters of a tool's output an item carries.
@@ -327,6 +330,101 @@ pub const MAX_OUTPUT_CHARS: usize = 100_000;
 
 /// The most characters of each string in a tool's input an item carries.
 pub const MAX_INPUT_CHARS: usize = 4_096;
+
+/// The largest image the view shows, in bytes once decoded: twice the 5 MB the Claude API takes
+/// for one image, so any image the agent was sent fits.
+pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// An image in a prompt or a tool's result.
+///
+/// An item carries where the image is and what it is, never its data, so a feed update stays
+/// small however many images the conversation holds. The view asks for one image's data when it
+/// shows it (the app's `conversation_image` command, with [`Self::at`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct Image {
+    /// Its type, when it is one the view shows. `None` for any other type, which is never shown
+    /// and whose name is not carried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<ImageType>,
+    /// Its size in bytes, decoded.
+    #[cfg_attr(feature = "specta", specta(type = u32))]
+    pub bytes: u64,
+    /// Where it is, to ask for its data. `None` when it is not shown: a type the view does not
+    /// show, larger than [`MAX_IMAGE_BYTES`], not base64 data, or read from a line whose place in
+    /// the file is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<ImageAt>,
+}
+
+/// The image types the view shows. Any other type, SVG among them, is not shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub enum ImageType {
+    /// PNG.
+    #[serde(rename = "image/png")]
+    Png,
+    /// JPEG.
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    /// GIF.
+    #[serde(rename = "image/gif")]
+    Gif,
+    /// WebP.
+    #[serde(rename = "image/webp")]
+    Webp,
+}
+
+impl ImageType {
+    /// The type named `media_type`, ignoring ASCII case, when it is one the view shows.
+    #[must_use]
+    pub fn parse(media_type: &str) -> Option<Self> {
+        [Self::Png, Self::Jpeg, Self::Gif, Self::Webp]
+            .into_iter()
+            .find(|kind| kind.as_str().eq_ignore_ascii_case(media_type))
+    }
+
+    /// Its media type, as a `data:` URL names it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+/// Where an [`Image`] is in its transcript: the line, and the content block in it.
+///
+/// Reading it again checks the block is still an image the view shows, of the same size, so a
+/// transcript rewritten since cannot make it read something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ImageAt {
+    /// Where the line starts, in bytes from the start of the file.
+    #[cfg_attr(feature = "specta", specta(type = u32))]
+    pub line_at: u64,
+    /// The line's length in bytes, without its newline.
+    pub line_bytes: u32,
+    /// Which block of the message's content: the image, or the tool result that holds it.
+    pub block: u32,
+    /// For an image in a tool result, which block of the result's content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
+}
+
+/// One image's data, as the view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ImageData {
+    /// Its type.
+    pub media_type: ImageType,
+    /// The image, base64-encoded: only the base64 alphabet and `=` padding, so it can go into a
+    /// `data:` URL as it is.
+    pub base64: String,
+}
 
 /// One question of an `AskUserQuestion` call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -608,14 +706,6 @@ impl ParseStats {
 )]
 fn is_false(value: &bool) -> bool {
     !value
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if passes a reference"
-)]
-fn is_zero(value: &u32) -> bool {
-    *value == 0
 }
 
 /// The UI's name for one open conversation.

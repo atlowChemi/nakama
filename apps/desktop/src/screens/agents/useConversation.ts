@@ -19,6 +19,7 @@ import {
   isOpenConversationError,
   openErrorText,
 } from './conversation';
+import { provideConversationImages } from './useConversationImages';
 import { useWindowShown } from './useWindowShown';
 
 export interface Conversation {
@@ -62,12 +63,15 @@ let lastNumber = 0;
  * conversation closes, and opens again, read from the start, once the window shows. What was read
  * before stays in view meanwhile, and the new reading replaces it once it is all read: in place
  * when it only adds to it, so the reader keeps their place. A page that goes (a reload) closes it
- * too. Call it in a component's setup.
+ * too. The items below the caller can read their images (`provideConversationImages`). Call it in
+ * a component's setup.
  */
 export function useConversation(
   session: Readonly<Ref<SessionSummary | null>>,
   visible: Readonly<Ref<boolean>> = useWindowShown(),
 ): Conversation {
+  // The items read their images through the view (CNV-8).
+  provideConversationImages(session);
   const number = ref<number | null>(null);
   const feed = ref(0);
   /**

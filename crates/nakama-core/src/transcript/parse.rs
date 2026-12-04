@@ -8,13 +8,13 @@ use nakama_schema::{Plan, PlanChange, PlanStep, PlanStepStatus};
 use serde_json::Value;
 
 use super::item::{
-    Answer, AskedQuestion, AssistantText, Compaction, ConversationMeta, DecidedBy, Decision,
-    InboxPrompt, Item, ItemBody, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice, ParseStats,
-    PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome,
-    QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand, SlashCommand, SubagentLaunch,
-    TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
+    Answer, AskedQuestion, AssistantText, Compaction, ConversationMeta, DecidedBy, Decision, Image,
+    ImageAt, ImageType, InboxPrompt, Item, ItemBody, MAX_IMAGE_BYTES, MAX_INPUT_CHARS,
+    MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor,
+    Question, QuestionOutcome, QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand,
+    SlashCommand, SubagentLaunch, TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
 };
-use super::line::{Block, Content, KindOnly, Line, Origin, RawUsage};
+use super::line::{Block, Content, ImageSource, KindOnly, Line, Origin, RawUsage, ResultContent};
 use super::text::{self, INTERRUPT_PREFIX, NO_PREFERENCE};
 
 /// Desktop's plan tool.
@@ -140,6 +140,9 @@ pub struct Parser {
     taken: usize,
     usage_taken: usize,
     dirty: BTreeSet<usize>,
+    /// Where the line being read is in its file, and its length: known when it came through
+    /// [`Parser::push_line_at`].
+    place: Option<(u64, usize)>,
 }
 
 impl fmt::Debug for Parser {
@@ -191,6 +194,7 @@ impl Parser {
             taken: 0,
             usage_taken: 0,
             dirty: BTreeSet::new(),
+            place: None,
         }
     }
 
@@ -238,22 +242,37 @@ impl Parser {
     /// mid-line, then wrote the next line after the fragment), that line is still read. Returns
     /// `false` when nothing in the line could be read.
     pub fn push_line(&mut self, line: &[u8]) -> bool {
+        self.push_line_from(line, None)
+    }
+
+    /// Reads one line, as [`Self::push_line`] does, that starts `at` bytes into its file. Its
+    /// images can then be read again from the file ([`ImageAt`]); a line pushed without its place
+    /// gives images without one.
+    pub fn push_line_at(&mut self, line: &[u8], at: u64) -> bool {
+        self.push_line_from(line, Some(at))
+    }
+
+    fn push_line_from(&mut self, line: &[u8], at: Option<u64>) -> bool {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.iter().all(u8::is_ascii_whitespace) {
             return true;
         }
         self.stats.lines += 1;
-        if self.read_line(line) {
-            return true;
-        }
-        self.stats.malformed += 1;
-        match text::trailing_line(line) {
-            Some(start) => {
-                self.stats.lines += 1;
-                self.read_line(&line[start..])
+        self.place = at.map(|at| (at, line.len()));
+        let read = self.read_line(line);
+        let read = read || {
+            self.stats.malformed += 1;
+            match text::trailing_line(line) {
+                Some(start) => {
+                    self.stats.lines += 1;
+                    self.place = at.map(|at| (at + start as u64, line.len() - start));
+                    self.read_line(&line[start..])
+                }
+                None => false,
             }
-            None => false,
-        }
+        };
+        self.place = None;
+        read
     }
 
     /// Reads one line; `false` when it is not a JSON object.
@@ -419,10 +438,10 @@ impl Parser {
 
     fn user_blocks(&mut self, line: &Line, blocks: &[Block], at_ms: Option<i64>) {
         let mut texts = Vec::new();
-        let mut images = 0;
-        for block in blocks {
+        let mut images = Vec::new();
+        for (index, block) in blocks.iter().enumerate() {
             match block.kind.as_deref() {
-                Some("tool_result") => self.tool_result(line, block, at_ms),
+                Some("tool_result") => self.tool_result(line, block, index, at_ms),
                 Some("text") => {
                     let value = block.text.as_deref().unwrap_or_default();
                     if value.starts_with(INTERRUPT_PREFIX) {
@@ -432,11 +451,11 @@ impl Parser {
                         texts.push(value);
                     }
                 }
-                Some("image") => images += 1,
+                Some("image") => images.push(self.image(block.source.get(), index, None)),
                 other => self.unknown(&[Some("user"), other]),
             }
         }
-        if texts.is_empty() && images == 0 {
+        if texts.is_empty() && images.is_empty() {
             return;
         }
         if line.is_meta.0 {
@@ -571,7 +590,7 @@ impl Parser {
             source.at_ms,
             ItemBody::Prompt(Prompt {
                 text: content.to_owned(),
-                images: 0,
+                images: Vec::new(),
                 author,
                 mid_turn: source.mid_turn,
             }),
@@ -740,7 +759,50 @@ impl Parser {
         self.last_command = None;
     }
 
-    fn tool_result(&mut self, line: &Line, block: &Block, at_ms: Option<i64>) {
+    /// An image block of the line being read: block `block` of its message, or block `part` of
+    /// that block's tool result. Where it is goes with it only when the view may show it.
+    fn image(&self, source: Option<&ImageSource>, block: usize, part: Option<usize>) -> Image {
+        let media_type = source
+            .and_then(|source| source.media_type.as_deref())
+            .and_then(ImageType::parse);
+        let bytes = source
+            .filter(|source| source.kind.is("base64"))
+            .and_then(|source| source.data.0);
+        let at = || -> Option<ImageAt> {
+            media_type?;
+            bytes.filter(|&bytes| bytes <= MAX_IMAGE_BYTES)?;
+            let (line_at, line_bytes) = self.place?;
+            Some(ImageAt {
+                line_at,
+                line_bytes: u32::try_from(line_bytes).ok()?,
+                block: u32::try_from(block).ok()?,
+                part: match part {
+                    Some(part) => Some(u32::try_from(part).ok()?),
+                    None => None,
+                },
+            })
+        };
+        Image {
+            media_type,
+            bytes: bytes.unwrap_or(0),
+            at: at(),
+        }
+    }
+
+    /// The images in a tool result, block `block` of its message.
+    fn result_images(&self, block: &Block, index: usize) -> Vec<Image> {
+        let ResultContent::Blocks(parts) = &block.content else {
+            return Vec::new();
+        };
+        parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.kind.is("image"))
+            .map(|(part, image)| self.image(image.source.get(), index, Some(part)))
+            .collect()
+    }
+
+    fn tool_result(&mut self, line: &Line, block: &Block, block_index: usize, at_ms: Option<i64>) {
         let Some(index) = block
             .tool_use_id
             .as_deref()
@@ -761,6 +823,7 @@ impl Parser {
                 .is_some_and(|decision| decision.decision.is("reject"));
         let failed = block.is_error.0;
         let result = line.tool_use_result.get();
+        let images = self.result_images(block, block_index);
         let mut task = None;
         match &mut self.items[index].body {
             ItemBody::ToolCall(call) => {
@@ -776,6 +839,7 @@ impl Parser {
                     call.output = Some(output);
                     call.output_truncated = truncated;
                 }
+                call.images = images;
                 call.decision = decision(line);
                 call.duration_ms = duration_ms;
                 if let Some(result) = result {
@@ -929,6 +993,7 @@ impl Parser {
                 duration_ms: None,
                 subagent: None,
                 background_task_id: None,
+                images: Vec::new(),
             }),
         };
         let id = self.item_id(line, part);

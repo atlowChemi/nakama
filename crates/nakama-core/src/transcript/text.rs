@@ -310,6 +310,31 @@ pub(super) fn strip_ansi(text: &str) -> String {
     out
 }
 
+/// The decoded size of `data`, when it is standard base64 with padding: only `A`–`Z`, `a`–`z`,
+/// `0`–`9`, `+` and `/`, then at most two `=`, in a length that is a multiple of four. `None`
+/// otherwise, an empty string included.
+pub(super) fn base64_size(data: &str) -> Option<u64> {
+    let bytes = data.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = bytes
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|&&b| b == b'=')
+        .count();
+    let body = &bytes[..bytes.len() - padding];
+    if !body
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    {
+        return None;
+    }
+    let size = bytes.len() / 4 * 3 - padding;
+    u64::try_from(size).ok()
+}
+
 /// The text of a tool result's `content`: a string, or blocks whose text is joined. Images are
 /// written as `[image]`.
 pub(super) fn result_text(content: &ResultContent) -> Option<String> {

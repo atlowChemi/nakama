@@ -567,3 +567,88 @@ fn opening_a_conversation_writes_no_transcript_text_to_the_database() {
         assert!(!contains(marker), "{marker} reached the database");
     }
 }
+
+/// A 1×1 PNG, made for these tests.
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+/// A human prompt holding one image of `media_type`.
+fn image_line(uuid: &str, media_type: &str) -> String {
+    serde_json::json!({
+        "type": "user",
+        "uuid": uuid,
+        "timestamp": "2026-12-03T10:00:00.000Z",
+        "message": {"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": PNG}}
+        ]},
+    })
+    .to_string()
+}
+
+fn image_from(
+    app: &tauri::App<MockRuntime>,
+    label: &str,
+    id: &str,
+    at: ImageAt,
+) -> Result<ImageData, ConversationImageError> {
+    async_runtime::block_on(conversation_image(
+        webview(app, label),
+        app.state(),
+        key(id),
+        None,
+        at,
+    ))
+}
+
+#[test]
+fn an_image_is_read_by_its_place_only_for_the_main_window() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(&transcript, &image_line("p1", "image/png"));
+    append(&transcript, &image_line("p2", "image/svg+xml"));
+    let (app, changes) = app_with(
+        dir.path(),
+        &[started("s1", Some(transcript.to_str().unwrap()))],
+    );
+    assert_eq!(open(&app, 1, "s1", None), Ok(()));
+    let seen = until(&changes, is_loaded);
+    let images: Vec<_> = seen
+        .iter()
+        .filter_map(|changed| match &changed.change {
+            EventBody::Items { appended, .. } => Some(appended.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|item| match item.body {
+            ItemBody::Prompt(prompt) => prompt.images,
+            other => panic!("not a prompt: {other:?}"),
+        })
+        .collect();
+    let at = images[0][0].at.expect("a PNG has a place");
+    assert_eq!(images[1][0].at, None, "an SVG has none");
+
+    let image = image_from(&app, window::MAIN, "s1", at).unwrap();
+    assert_eq!(image.base64, PNG);
+    assert_eq!(
+        image_from(&app, "popover", "s1", at),
+        Err(ConversationImageError::NotMainWindow)
+    );
+    assert_eq!(
+        image_from(&app, window::MAIN, "unknown", at),
+        Err(ConversationImageError::NoSession)
+    );
+    // The SVG's line, named by a made-up place.
+    let svg = ImageAt {
+        line_at: at.line_at + u64::from(at.line_bytes) + 1,
+        line_bytes: u32::try_from(image_line("p2", "image/svg+xml").len()).unwrap(),
+        ..at
+    };
+    assert_eq!(
+        image_from(&app, window::MAIN, "s1", svg),
+        Err(ConversationImageError::NotShown)
+    );
+    assert_eq!(
+        image_from(&app, window::MAIN, "s1", ImageAt { block: 1, ..at }),
+        Err(ConversationImageError::Gone)
+    );
+}
