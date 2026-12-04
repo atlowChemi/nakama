@@ -2,6 +2,7 @@
 import { durationText } from '@nakama/ui/conversation/conversation';
 import ConversationDivider from '@nakama/ui/conversation/ConversationDivider.vue';
 import Disclosure from '@nakama/ui/conversation/Disclosure.vue';
+import ImageTiles from '@nakama/ui/conversation/ImageTiles.vue';
 import MessageCard from '@nakama/ui/conversation/MessageCard.vue';
 import QuestionCard from '@nakama/ui/conversation/QuestionCard.vue';
 import ToolCallRow from '@nakama/ui/conversation/ToolCallRow.vue';
@@ -14,7 +15,6 @@ import type { Item } from '../../bindings';
 import {
   compactionText,
   decisionText,
-  imagesText,
   itemTime,
   peerByline,
   promptByline,
@@ -26,6 +26,7 @@ import {
 } from './conversation';
 import { railPlan } from './details';
 import { ASKED_BELOW } from './pending';
+import { useImageTiles } from './useConversationImages';
 
 const props = defineProps<{
   /** The item: agent and user output, shown as text or sanitized markdown only. */
@@ -54,6 +55,14 @@ const plan = computed(() => {
   return { steps, heading: planHeading(planProgress(steps)) };
 });
 
+/** A prompt's images, and an expanded tool call's (CNV-8): each read once it shows. */
+const images = useImageTiles(() => {
+  const { item } = props;
+  if (item.kind === 'prompt') return item.images ?? [];
+  if (item.kind === 'tool_call' && props.expanded) return item.images ?? [];
+  return [];
+});
+
 const question = computed(() => (props.item.kind === 'question' ? questionView(props.item) : null));
 
 function toggle(expanded: boolean): void {
@@ -76,8 +85,8 @@ function openLink(href: string): void {
       :time="when.time"
       :datetime="when.datetime"
     >
-      <p class="conversation-text">{{ item.text }}</p>
-      <p v-if="imagesText(item.images)" class="conversation-note">{{ imagesText(item.images) }}</p>
+      <p v-if="item.text" class="conversation-text">{{ item.text }}</p>
+      <ImageTiles v-if="images.length > 0" :images data-test="prompt-images" />
     </MessageCard>
 
     <MessageCard
@@ -101,23 +110,30 @@ function openLink(href: string): void {
       <p class="conversation-text">{{ item.text }}</p>
     </Disclosure>
 
-    <ToolCallRow
-      v-else-if="item.kind === 'tool_call'"
-      :name="item.name"
-      :detail="toolDetail(item)"
-      :state="item.status"
-      :duration="
-        item.duration_ms === null || item.duration_ms === undefined
-          ? null
-          : durationText(item.duration_ms)
-      "
-      :decision="decisionText(item.decision)"
-      :decision-denies="item.decision?.allowed === false"
-      :output="item.output ?? null"
-      :truncated="item.output_truncated ?? false"
-      :expanded
-      @update:expanded="toggle"
-    />
+    <template v-else-if="item.kind === 'tool_call'">
+      <ToolCallRow
+        :name="item.name"
+        :detail="toolDetail(item)"
+        :state="item.status"
+        :duration="
+          item.duration_ms === null || item.duration_ms === undefined
+            ? null
+            : durationText(item.duration_ms)
+        "
+        :decision="decisionText(item.decision)"
+        :decision-denies="item.decision?.allowed === false"
+        :output="item.output ?? null"
+        :truncated="item.output_truncated ?? false"
+        :expanded
+        @update:expanded="toggle"
+      />
+      <ImageTiles
+        v-if="expanded && images.length > 0"
+        class="conversation-tool-images"
+        :images
+        data-test="tool-images"
+      />
+    </template>
 
     <Disclosure v-else-if="item.kind === 'task_result'" :expanded @update:expanded="toggle">
       <template #summary>
@@ -207,6 +223,10 @@ function openLink(href: string): void {
 .conversation-item {
   /* Items space themselves with padding: the feed measures each item's box. */
   padding-block: 6px;
+}
+
+.conversation-tool-images {
+  padding-inline-start: 12px;
 }
 
 .conversation-text {

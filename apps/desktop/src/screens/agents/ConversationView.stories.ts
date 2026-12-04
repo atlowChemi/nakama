@@ -6,7 +6,13 @@ import { h } from 'vue';
 import type { Attention, SessionSummary } from '../../bindings';
 import { fakeBackend, liveSessions } from '../../test-utils/backend';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
-import { conversationFixture, HOSTILE_REPLY, longConversation } from './conversationFixtures';
+import {
+  conversationFixture,
+  HOSTILE_REPLY,
+  imageConversation,
+  imageData,
+  longConversation,
+} from './conversationFixtures';
 import ConversationView from './ConversationView.vue';
 
 const SESSION = summary('s1', { transcript_path: '/Users/dev/.claude/projects/s1.jsonl' });
@@ -249,6 +255,63 @@ export const Empty: Story = {
           canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
         ).toContain('Nothing said yet'),
       { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
+
+/**
+ * Pasted images and a tool's screenshot (CNV-8): a thumbnail for each image that can be shown,
+ * read when it shows; a note for one gone from the transcript, one of a type never shown and one
+ * over the size limit. The screenshot shows once its call is expanded. A thumbnail opens a larger
+ * view, which Escape closes.
+ */
+export const Images: Story = {
+  beforeEach: () =>
+    fakeBackend({
+      conversations: { 'claude-code:s1': imageConversation() },
+      images: imageData(),
+    }),
+  play: async ({ canvasElement }) => {
+    const prompt = await waitFor(
+      () => {
+        const found = canvasElement.querySelector<HTMLElement>('[data-test="prompt-images"]');
+        if (!found) throw new Error('no prompt images');
+        return found;
+      },
+      { timeout: LOAD_MARGIN_MS },
+    );
+    await waitFor(() =>
+      expect(prompt.querySelectorAll('[data-test="image-tile"]')).toHaveLength(1),
+    );
+    await waitFor(() => expect(prompt.textContent).toContain('No longer in the transcript'));
+    await expect(prompt.textContent).toContain('Not shown: not a PNG, JPEG, GIF or WebP');
+    await expect(prompt.textContent).toContain('Not shown: 14 MB, over the 10 MB limit');
+    const tile = prompt.querySelector<HTMLButtonElement>('[data-test="image-tile"]');
+    await expect(tile?.querySelector('img')?.getAttribute('src')).toMatch(
+      /^data:image\/png;base64,/,
+    );
+
+    // Opened from the keyboard, closed with Escape.
+    tile?.focus();
+    await userEvent.keyboard('{Enter}');
+    const viewer = prompt.parentElement?.querySelector<HTMLDialogElement>(
+      '[data-test="image-viewer"]',
+    );
+    await waitFor(() => expect(viewer?.open).toBe(true));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(viewer?.open).toBe(false));
+    await expect(document.activeElement).toBe(tile);
+
+    // The tool's screenshot shows once its call is expanded.
+    await expect(canvasElement.querySelector('[data-test="tool-images"]')).toBeNull();
+    const call = canvasElement.querySelector<HTMLButtonElement>(
+      '[data-kind="tool_call"] button[aria-expanded]',
+    );
+    await userEvent.click(call ?? canvasElement);
+    await waitFor(() =>
+      expect(
+        canvasElement.querySelectorAll('[data-test="tool-images"] [data-test="image-tile"]'),
+      ).toHaveLength(1),
     );
   },
 };

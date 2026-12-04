@@ -34,7 +34,12 @@ pub enum Chunk<'a> {
     /// every line follows again from the start.
     Reset,
     /// One complete line, without its newline.
-    Line(&'a [u8]),
+    Line {
+        /// The line.
+        line: &'a [u8],
+        /// Where it starts, in bytes from the start of the file.
+        at: u64,
+    },
     /// One complete line whose start was read by an earlier call: `line[resumed_at..]` was written
     /// after it. When the writer crashed mid-line and started a new line, the joined line is not
     /// valid, and `line[resumed_at..]` alone may be.
@@ -43,6 +48,8 @@ pub enum Chunk<'a> {
         line: &'a [u8],
         /// Where the bytes this call read begin.
         resumed_at: usize,
+        /// Where the line starts, in bytes from the start of the file.
+        at: u64,
     },
     /// A line longer than [`MAX_LINE_BYTES`], skipped.
     Oversized,
@@ -66,6 +73,8 @@ pub struct Tail {
     identity: Option<(u64, u64)>,
     offset: u64,
     partial: Vec<u8>,
+    /// Where the partial line starts in the file.
+    partial_at: u64,
     /// The partial line is past [`Self::max_line`]: drop bytes until its newline.
     oversized: bool,
     head: Vec<u8>,
@@ -85,6 +94,7 @@ impl Tail {
             identity: None,
             offset: 0,
             partial: Vec::new(),
+            partial_at: 0,
             oversized: false,
             head: Vec::new(),
             last: None,
@@ -196,6 +206,7 @@ impl Tail {
             };
             budget -= count;
             let chunk = &buffer[..count];
+            let chunk_at = self.offset;
             if self.head.len() < HEAD_BYTES && self.offset == self.head.len() as u64 {
                 let take = (HEAD_BYTES - self.head.len()).min(count);
                 self.head.extend_from_slice(&chunk[..take]);
@@ -205,6 +216,7 @@ impl Tail {
             let mut start = 0;
             for index in newlines(chunk) {
                 let piece = &chunk[start..index];
+                let piece_at = chunk_at + start as u64;
                 start = index + 1;
                 if std::mem::take(&mut self.oversized)
                     || self.partial.len() + piece.len() > self.max_line
@@ -215,15 +227,23 @@ impl Tail {
                     continue;
                 }
                 if self.partial.is_empty() {
-                    handle(Chunk::Line(piece));
+                    handle(Chunk::Line {
+                        line: piece,
+                        at: piece_at,
+                    });
                 } else {
                     self.partial.extend_from_slice(piece);
+                    let at = self.partial_at;
                     match resumed_at.take() {
                         Some(resumed_at) => handle(Chunk::Rejoined {
                             line: &self.partial,
                             resumed_at,
+                            at,
                         }),
-                        None => handle(Chunk::Line(&self.partial)),
+                        None => handle(Chunk::Line {
+                            line: &self.partial,
+                            at,
+                        }),
                     }
                     self.partial.clear();
                 }
@@ -234,6 +254,9 @@ impl Tail {
                 self.partial.clear();
                 self.oversized = true;
             } else {
+                if self.partial.is_empty() {
+                    self.partial_at = chunk_at + start as u64;
+                }
                 self.partial.extend_from_slice(rest);
             }
         }
