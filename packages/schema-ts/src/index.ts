@@ -178,7 +178,7 @@ export type Decision =
  *  answer, as typed; Claude reads it word for word.
  */
 ({ other: {
-	/**  What the user typed: never blank, at most 20,000 characters. */
+	/**  What the user typed: never blank (`is_blank`), at most 20,000 characters. */
 	text: string,
 } }) & { answer?: never };
 

@@ -32,7 +32,7 @@ export interface QuestionWait {
 }
 
 /** Why an answer was not sent, as the card tells it. */
-export type AnswerFailure = AnswerError['kind'];
+export type AnswerFailure = AnswerError['kind'] | 'empty' | 'too_long';
 
 /**
  * How a question card can be answered:
@@ -40,7 +40,8 @@ export type AnswerFailure = AnswerError['kind'];
  *   as the answer to the `AskUserQuestion` call Nakama holds (Q84);
  * - `sending`: `option` is on its way, and the buttons wait;
  * - `sent`: `option` was sent, and the buttons are gone, for this wait only;
- * - `failed`: nothing was sent; the buttons stay to try again only when `failure` is `failed`;
+ * - `failed`: nothing was sent; the buttons stay to try again only when `failure` is `failed`,
+ *   `unavailable`, or (words for "Other") `empty` or `too_long`;
  * - `session`: answer in the session (FR-15): its options show, but do nothing.
  */
 export type QuestionReply =
@@ -84,12 +85,23 @@ export const OTHER_FIELD = 'Your answer';
 export const OTHER_SEND = 'Send';
 /** The most characters an answer in words takes: the backend's cap, as for a message. */
 export const OTHER_MAX_CHARS = 20_000;
-/** Under the field once the words are longer than that. */
+/** Under the field once the words are longer than that, and the note if the backend refused them so. */
 export const OTHER_TOO_LONG = 'At most 20,000 characters.';
+/** The note when the backend refused the words as blank. */
+export const OTHER_EMPTY = 'Type an answer to send it.';
+
+/**
+ * Whether `text` is blank: nothing but white space, as `\s` with U+0085 added. The backend and
+ * the helper refuse blank words by the same rule (`nakama_schema::request::is_blank`), so the
+ * field never sends what they refuse.
+ */
+export function isBlank(text: string): boolean {
+  return /^[\s\u0085]*$/u.test(text);
+}
 
 /** Whether `text` can be sent as an answer in words: not blank, and within the cap. */
 export function sendsWords(text: string): boolean {
-  return text.trim() !== '' && !tooLong(text);
+  return !isBlank(text) && !tooLong(text);
 }
 
 /** Whether `text` is longer than {@link OTHER_MAX_CHARS}, counted as the backend counts. */
@@ -157,12 +169,17 @@ export function questionReplyOf(
  * answered in the session or moved on.
  */
 export function heldAnswerFailureOf(cause: unknown): AnswerFailure {
-  return typeof cause === 'object' &&
-    cause !== null &&
-    'kind' in cause &&
-    cause.kind === 'not_pending'
-    ? 'not_asking'
-    : 'failed';
+  if (typeof cause !== 'object' || cause === null || !('kind' in cause)) return 'failed';
+  switch (cause.kind) {
+    case 'not_pending':
+      return 'not_asking';
+    case 'empty':
+      return 'empty';
+    case 'too_long':
+      return 'too_long';
+    default:
+      return 'failed';
+  }
 }
 
 /** An `answer_question` rejection as an {@link AnswerFailure}. */
@@ -187,7 +204,11 @@ export function picksOptions(reply: QuestionReply): boolean {
   return (
     reply.state === 'options' ||
     reply.state === 'sending' ||
-    (reply.state === 'failed' && (reply.failure === 'failed' || reply.failure === 'unavailable'))
+    (reply.state === 'failed' &&
+      (reply.failure === 'failed' ||
+        reply.failure === 'unavailable' ||
+        reply.failure === 'empty' ||
+        reply.failure === 'too_long'))
   );
 }
 
@@ -201,6 +222,8 @@ export function questionNote(reply: QuestionReply, launcher: string | null): str
       return SENT;
     case 'failed':
       if (reply.failure === 'not_asking') return ANSWERED_IN_SESSION;
+      if (reply.failure === 'empty') return OTHER_EMPTY;
+      if (reply.failure === 'too_long') return OTHER_TOO_LONG;
       if (
         reply.failure === 'not_live' ||
         reply.failure === 'skips_prompts' ||

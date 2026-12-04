@@ -639,6 +639,48 @@ describe('NeedsSection (HOM-3)', () => {
     expect(answered).toEqual([]);
   });
 
+  it('forgets the words of “Other” when the same agent asks again (review)', async () => {
+    const session = endOfTurn('ask_user_question', false);
+    listed = [session];
+    pending = [heldQuestion(session)];
+    mockBackend();
+    const view = await render();
+    const card = () => view.get('[data-test="need"]');
+    await card().get('[data-test="need-other"]').trigger('click');
+    await flushPromises();
+    const field = card().get<HTMLTextAreaElement>('[data-test="need-words-field"]');
+    await field.setValue('Amend it');
+    await field.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(answered).toHaveLength(1);
+    expect(document.activeElement).toBe(field.element);
+
+    // The same agent asks its next question: the same card, a new wait, held again.
+    const asked: Attention = { ...session.attentions[0]!, since: agoUs(5) };
+    const next = { ...session, attention: asked, attentions: [asked] };
+    await events.pendingPermissionsChanged.emit({
+      pending: [{ ...heldQuestion(next), id: 'attention-q2' }],
+      decided: [],
+    });
+    await events.sessionsChanged.emit({ sessions: [next] });
+    await flushPromises();
+    expect(view.findAll('[data-test="need"]')).toHaveLength(1);
+    expect(card().find('[data-test="need-words"]').exists()).toBe(false);
+    const other = card().get('[data-test="need-other"]');
+    expect(other.attributes('aria-expanded')).toBe('false');
+    expect(other.attributes('aria-disabled')).toBeUndefined();
+    expect(document.activeElement).toBe(other.element);
+
+    // Opened again, the field is empty: one more Enter sends nothing.
+    await other.trigger('click');
+    await flushPromises();
+    const again = card().get<HTMLTextAreaElement>('[data-test="need-words-field"]');
+    expect(again.element.value).toBe('');
+    await again.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(answered).toHaveLength(1);
+  });
+
   it('shows Claude Code’s own question Nakama does not hold, or a session not known to run, to answer in the session (FR-15)', async () => {
     for (const session of [endOfTurn('ask_user_question'), endOfTurn('end_of_turn', false)]) {
       listed = [session];

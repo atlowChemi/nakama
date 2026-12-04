@@ -413,6 +413,35 @@ fn a_question_whose_input_was_not_kept_exactly_is_never_held() {
     assert_eq!(batch.messages.len(), 1);
 }
 
+/// Review: a question the lenient read would take for one pick, but whose input as sent the helper
+/// could not answer (a second, unreadable question; a `multiSelect` that is not a bool), is
+/// never held: `{}` at once, and the session's own picker answers it.
+#[test]
+fn a_question_it_could_not_answer_as_sent_is_never_held() {
+    let base: serde_json::Value =
+        serde_json::from_slice(&fixture("PermissionRequest-AskUserQuestion.json")).unwrap();
+    let mut extra = base.clone();
+    extra["tool_input"]["questions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!(5));
+    let mut text_flag = base;
+    text_flag["tool_input"]["questions"][0]["multiSelect"] = serde_json::json!("true");
+    for payload in [extra, text_flag] {
+        let dir = TempDir::new();
+        let seen = fake_app(&dir.socket(), Backend::Silent);
+        let (output, elapsed) = run(
+            permission_hook(&dir.0, &dir.socket()),
+            &serde_json::to_vec(&payload).unwrap(),
+        );
+        assert_printed(&output, "{}");
+        assert!(elapsed < PROMPTLY, "took {elapsed:?}");
+        let batch = batch(&seen);
+        assert_eq!(batch.request, None, "{payload}");
+        assert_eq!(batch.messages.len(), 1);
+    }
+}
+
 /// "Other": the user's own words answer the question as typed, though no option is labelled so.
 #[test]
 fn other_words_allow_the_call_with_them_as_the_answer() {

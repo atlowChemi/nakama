@@ -4,7 +4,7 @@ import AttentionCard from '@nakama/ui/cards/AttentionCard.vue';
 import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
-import { computed, nextTick, ref, useId, useTemplateRef } from 'vue';
+import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue';
 
 import type { PermissionChoice } from '../../bindings';
 import {
@@ -14,6 +14,7 @@ import {
   keepsDecisions,
   type PermissionReply,
   replyNote,
+  waitKey,
 } from '../../replies/permissions';
 import {
   OTHER,
@@ -123,6 +124,24 @@ const offersOther = computed(
 const otherTooLong = computed(() => tooLong(otherText.value));
 /** Send does nothing: the options cannot be used, or the words are blank or too long. */
 const wordsInert = computed(() => optionsInert.value || !sendsWords(otherText.value));
+
+/**
+ * The card stays when the same agent asks again (its id is the session's and agent's), so the
+ * field closes and forgets its words for each new wait: they answered the last question, not
+ * this one. Focus in the field moves to the "Other" button, so it is not lost.
+ */
+const otherButton = useTemplateRef<HTMLButtonElement>('otherButton');
+watch(
+  () => waitKey(props.need),
+  async () => {
+    const hadFocus = wordsField.value !== null && document.activeElement === wordsField.value;
+    otherOpen.value = false;
+    otherText.value = '';
+    if (!hadFocus) return;
+    await nextTick();
+    otherButton.value?.focus();
+  },
+);
 
 async function onOther(): Promise<void> {
   if (optionsInert.value) return;
@@ -261,6 +280,7 @@ function describedBy(tooltip: string | undefined): string {
         <!-- Q84: "Other" opens a field for the user's own words, sent as typed. -->
         <button
           v-if="offersOther"
+          ref="otherButton"
           type="button"
           class="btn"
           :aria-expanded="otherOpen"

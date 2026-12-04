@@ -113,6 +113,17 @@ describe('a held AskUserQuestion (Q84)', () => {
     );
     expect(heldAnswerFailureOf({ kind: 'not_pending' })).toBe('not_asking');
     expect(heldAnswerFailureOf({ kind: 'mismatch' })).toBe('failed');
+    expect(heldAnswerFailureOf({ kind: 'empty' })).toBe('empty');
+    expect(heldAnswerFailureOf({ kind: 'too_long' })).toBe('too_long');
+    expect(heldAnswerFailureOf(new Error('ipc'))).toBe('failed');
+    // Each says why, and the field stays to fix the words and send again.
+    for (const [failure, note] of [
+      ['empty', 'Type an answer to send it.'],
+      ['too_long', 'At most 20,000 characters.'],
+    ] as const) {
+      expect(questionNote({ state: 'failed', failure }, null)).toBe(note);
+      expect(picksOptions({ state: 'failed', failure })).toBe(true);
+    }
   });
 });
 
@@ -131,6 +142,10 @@ describe('answers in words, “Other” (Q84)', () => {
     expect(sendsWords(' Teal \n')).toBe(true);
     expect(sendsWords('')).toBe(false);
     expect(sendsWords(' \n\t ')).toBe(false);
+    // Blank as the backend sees it: `\s` with U+0085 (NEL), the byte order mark included.
+    expect(sendsWords('\u0085')).toBe(false);
+    expect(sendsWords('\ufeff\u00a0\u2028\u3000')).toBe(false);
+    expect(sendsWords('\u200b')).toBe(true);
     expect(sendsWords('x'.repeat(20_000))).toBe(true);
     expect(tooLong('x'.repeat(20_001))).toBe(true);
     // Characters, as the backend counts them, not UTF-16 units.

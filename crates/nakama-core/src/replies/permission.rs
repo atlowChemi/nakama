@@ -80,6 +80,8 @@ use nakama_schema::{
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use nakama_schema::request::is_blank;
+
 use super::message::MAX_CHARS;
 
 use crate::ingest::{Responder, ResponseFuture, Unanswered};
@@ -401,7 +403,7 @@ impl Decisions {
                 Choice::Answer(label) if !held.decision.options.contains(label) => {
                     return Err(DecideError::Mismatch);
                 }
-                Choice::Other(text) if text.trim().is_empty() => return Err(DecideError::Empty),
+                Choice::Other(text) if is_blank(text) => return Err(DecideError::Empty),
                 Choice::Other(text) if text.chars().nth(MAX_CHARS).is_some() => {
                     return Err(DecideError::TooLong);
                 }

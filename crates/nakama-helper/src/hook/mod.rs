@@ -74,9 +74,12 @@ pub fn run(hook_name: &str) {
         .flatten();
     // A held question's answer goes back in the call's own input (Q84): kept here, never sent.
     // Only as Claude Code sent it: an input it would not recognise is no answer (probe Q-9).
+    // And only one the helper can answer as sent: the lenient copy `hold_for` read skips what it
+    // cannot read, so it may see one question where the input has more.
     let input = (hold == Some(permission::Hold::Question))
         .then(|| bytes.as_deref().and_then(permission::raw_input))
-        .flatten();
+        .flatten()
+        .filter(permission::answerable);
     drop(bytes);
     let hold = hold.filter(|hold| *hold == permission::Hold::Permission || input.is_some());
     if hold.is_none() {

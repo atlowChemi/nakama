@@ -411,6 +411,11 @@ fn a_held_question_takes_other_words_as_typed() {
         (Choice::Answer("Purple".to_owned()), DecideError::Mismatch),
         (Choice::Other(String::new()), DecideError::Empty),
         (Choice::Other(" \n\t ".to_owned()), DecideError::Empty),
+        // Blank as the webview sees it too (`\s` with U+0085).
+        (
+            Choice::Other("\u{85}\u{feff}".to_owned()),
+            DecideError::Empty,
+        ),
         (
             Choice::Other("x".repeat(MAX_CHARS + 1)),
             DecideError::TooLong,

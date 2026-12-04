@@ -44,6 +44,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nakama_schema::request::is_blank;
 use nakama_schema::{
     Batch, Decision, Message, PermissionDecision, PermissionDecisionRequest, ReportingTool,
     Request, RequestBody, ResponseBody, SCHEMA_VERSION, SessionEvent,
@@ -213,10 +214,7 @@ pub fn output(
 /// `input` with `answers` set to `{"<question>": "<option>"}`, the question's text as the input
 /// has it. `None` unless the input asks one question offering exactly that option.
 pub fn answer_output(input: Map<String, Value>, option: &str) -> Option<Vec<u8>> {
-    let [asked] = input.get("questions")?.as_array()?.as_slice() else {
-        return None;
-    };
-    let offered = asked
+    let offered = the_question(&input)?
         .get("options")?
         .as_array()?
         .iter()
@@ -231,20 +229,49 @@ pub fn answer_output(input: Map<String, Value>, option: &str) -> Option<Vec<u8>>
 /// ("Other"): as [`answer_output`], with `text` as typed, whether or not it is an option's label.
 /// `None` for blank words, or unless the input asks one question.
 pub fn other_output(input: Map<String, Value>, text: &str) -> Option<Vec<u8>> {
-    if text.trim().is_empty() {
+    if is_blank(text) {
         return None;
     }
     answered(input, text)
 }
 
-/// `input` with `answers` set to `{"<question>": "<answer>"}`, allowed: the output of
-/// [`answer_output`] and [`other_output`]. Every other field of `input` is kept as it is,
-/// `questions` included (probe Q-9). `None` unless the input asks one question.
-fn answered(mut input: Map<String, Value>, answer: &str) -> Option<Vec<u8>> {
+/// Whether the helper can answer `input`, the call's own input as sent ([`raw_input`]): it asks
+/// exactly one question, an object whose `question` is text, that takes one option
+/// (`multiSelect` absent or `false`) of at least one labelled. A question is held only then, so
+/// one the helper cannot answer is never shown as answered while the session still asks.
+pub fn answerable(input: &Map<String, Value>) -> bool {
+    the_question(input).is_some_and(|asked| {
+        asked
+            .get("options")
+            .and_then(Value::as_array)
+            .is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|option| option.get("label").and_then(Value::as_str).is_some())
+            })
+    })
+}
+
+/// The one question `input` asks, as sent: exactly one, an object whose `question` is text and
+/// whose `multiSelect` is absent or `false`. `None` otherwise.
+fn the_question(input: &Map<String, Value>) -> Option<&Map<String, Value>> {
     let [asked] = input.get("questions")?.as_array()?.as_slice() else {
         return None;
     };
-    let question = asked.get("question")?.as_str()?.to_owned();
+    let asked = asked.as_object()?;
+    asked.get("question")?.as_str()?;
+    matches!(asked.get("multiSelect"), None | Some(Value::Bool(false))).then_some(asked)
+}
+
+/// `input` with `answers` set to `{"<question>": "<answer>"}`, allowed: the output of
+/// [`answer_output`] and [`other_output`]. Every other field of `input` is kept as it is,
+/// `questions` included (probe Q-9). `None` unless the input is [`answerable`], the rule the hold
+/// is judged by.
+fn answered(mut input: Map<String, Value>, answer: &str) -> Option<Vec<u8>> {
+    if !answerable(&input) {
+        return None;
+    }
+    let question = the_question(&input)?.get("question")?.as_str()?.to_owned();
     let mut answers = Map::new();
     answers.insert(question, Value::from(answer));
     input.insert("answers".to_owned(), Value::Object(answers));
@@ -522,7 +549,7 @@ mod tests {
         );
         // A label typed in full is still the user's words.
         assert!(output(Hold::Question, other("feed"), Some(input(ONE_QUESTION))).is_some());
-        for text in ["", " ", "\n\t"] {
+        for text in ["", " ", "\n\t", "\u{85}", "\u{feff}"] {
             assert_eq!(
                 output(Hold::Question, other(text), Some(input(ONE_QUESTION))),
                 None,
@@ -596,6 +623,41 @@ mod tests {
         ] {
             assert_eq!(raw_input(payload), None);
         }
+    }
+
+    /// Review: the lenient copy the hold is judged by skips what it cannot read, so the input as
+    /// sent decides too. A question the helper could not answer from it is never held.
+    #[test]
+    fn only_an_input_it_can_answer_as_sent_is_answerable() {
+        assert!(answerable(&input(ONE_QUESTION)));
+        let unanswerable = [
+            r#"{"questions":[{"question":"A?","options":[{"label":"x"}]},5]}"#,
+            r#"{"questions":[5,{"question":"A?","options":[{"label":"x"}]}]}"#,
+            r#"{"questions":[{"question":"A?","multiSelect":"true","options":[{"label":"x"}]}]}"#,
+            r#"{"questions":[{"question":"A?","multiSelect":true,"options":[{"label":"x"}]}]}"#,
+            r#"{"questions":[{"question":"A?","multiSelect":null,"options":[{"label":"x"}]}]}"#,
+            r#"{"questions":[{"question":"A?","options":[{"label":7}]}]}"#,
+            r#"{"questions":[{"question":"A?","options":"x"}]}"#,
+            r#"{"questions":[{"question":"A?"}]}"#,
+            r#"{"questions":[{"question":["A?"],"options":[{"label":"x"}]}]}"#,
+            r#"{"questions":["A?"]}"#,
+        ];
+        for json in unanswerable {
+            assert!(!answerable(&input(json)), "{json}");
+            for decision in [
+                Decision::Answer { option: "x".into() },
+                Decision::Other { text: "y".into() },
+            ] {
+                assert_eq!(
+                    output(Hold::Question, decision, Some(input(json))),
+                    None,
+                    "{json}"
+                );
+            }
+        }
+        assert!(answerable(&input(
+            r#"{"questions":[{"question":"A?","multiSelect":false,"options":[{"label":"x"},5]}]}"#
+        )));
     }
 
     #[test]

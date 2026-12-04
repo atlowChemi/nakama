@@ -47,7 +47,7 @@
             "other": {
               "properties": {
                 "text": {
-                  "description": "What the user typed: never blank, at most 20,000 characters.",
+                  "description": "What the user typed: never blank (`is_blank`), at most 20,000 characters.",
                   "type": "string"
                 }
               },

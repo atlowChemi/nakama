@@ -135,9 +135,18 @@ pub enum Decision {
     /// as Claude Code's own picker offers it). The helper allows the call with `text` as the
     /// answer, as typed; Claude reads it word for word.
     Other {
-        /// What the user typed: never blank, at most 20,000 characters.
+        /// What the user typed: never blank ([`is_blank`]), at most 20,000 characters.
         text: String,
     },
+}
+
+/// Whether `text` is blank: nothing but white space, as JavaScript's `\s` with U+0085 added
+/// (Unicode white space and the byte order mark). The webview, the app and the helper all refuse
+/// blank words for "Other" ([`Decision::Other`]) by this one rule, so none of them sends what
+/// another refuses.
+#[must_use]
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
 }
 
 /// Body of a `rejected` response: why the app will not answer a request.

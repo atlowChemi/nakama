@@ -515,3 +515,22 @@ fn an_answer_before_the_timeout_returns_at_once() {
     assert!(begun.elapsed() < Duration::from_secs(30));
     app.join().expect("app thread");
 }
+
+/// "Other": one rule for blank words, the same as the webview's (`\s` with U+0085).
+#[test]
+fn blank_words_are_white_space_as_javascript_and_rust_both_see_it() {
+    for blank in [
+        "",
+        " ",
+        "\t\n\r",
+        "\u{85}",
+        "\u{feff}",
+        "\u{a0}\u{2028}\u{3000}",
+        "\u{b}\u{c}",
+    ] {
+        assert!(nakama_schema::request::is_blank(blank), "{blank:?}");
+    }
+    for words in ["a", " a ", "\u{200b}", "\u{85}x"] {
+        assert!(!nakama_schema::request::is_blank(words), "{words:?}");
+    }
+}
