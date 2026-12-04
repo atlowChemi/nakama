@@ -36,8 +36,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sessions::get_session,
             sessions::mark_session_read,
             reveal::reveal_transcript,
-            conversation::open_conversation,
-            conversation::close_conversation,
+            conversation::open_conversation::<tauri::Wry>,
+            conversation::close_conversation::<tauri::Wry>,
             links::open_link,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
@@ -75,6 +75,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             popover::PopoverShown,
             decisions::PendingPermissionsChanged,
             conversation::ConversationChanged,
+            window::MainWindowShown,
         ])
 }
 
@@ -164,6 +165,8 @@ pub fn run() {
         })
         // Closing the window hides it.
         .on_window_event(window::on_window_event)
+        // A reload closes the conversations the page had open.
+        .on_page_load(conversation::on_page_load)
         .build(context)
         .expect("error while building the Nakama app");
     // No Dock icon until the window opens (window.rs). Set here, on the built app, so tao applies

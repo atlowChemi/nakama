@@ -27,7 +27,7 @@ const CHECKS = {
 const meta = {
   title: 'Components/Conversation/QuestionCard',
   component: QuestionCard,
-  args: { questions: [RUNTIME], state: 'answered' },
+  args: { title: 'Claude asked', questions: [RUNTIME], state: 'answered' },
   render: (args) => ({
     setup: () => () => h('div', { style: { maxWidth: '560px' } }, [h(QuestionCard, args)]),
   }),

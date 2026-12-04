@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { expect, userEvent } from 'storybook/test';
+import { expect, userEvent, waitFor } from 'storybook/test';
 import { h, ref } from 'vue';
 
 import ToolCallRow from './ToolCallRow.vue';
@@ -82,7 +82,7 @@ export const Failed: Story = {
   args: { state: 'failed', output: 'error[E0425]: cannot find value `x`', expanded: true },
 };
 
-/** Denied from Nakama: the state and who decided. */
+/** Denied from Nakama: who denied it shows on the collapsed line, in place of "Denied". */
 export const Denied: Story = {
   args: {
     name: 'Write',
@@ -91,7 +91,46 @@ export const Denied: Story = {
     duration: null,
     decision: 'Denied from Nakama',
     output: 'Permission to use Write has been denied.',
-    expanded: true,
+    expanded: false,
+  },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.tool-call-state')).toBeNull();
+    await expect(canvasElement.querySelector('.tool-call-decision')?.textContent).toBe(
+      'Denied from Nakama',
+    );
+  },
+};
+
+/** Allowed from Nakama, then failed: the state still shows, with who allowed it after it. */
+export const AllowedThenFailed: Story = {
+  args: {
+    state: 'failed',
+    decision: 'Allowed from Nakama',
+    output: 'error: could not compile `nakama-core`',
+  },
+  play: async ({ canvasElement }) => {
+    const line = toggle(canvasElement).textContent ?? '';
+    await expect(line).toContain('Failed');
+    await expect(line).toContain('Allowed from Nakama');
+    await expect(line.indexOf('Failed')).toBeLessThan(line.indexOf('Allowed from Nakama'));
+  },
+};
+
+/** Allowed from Nakama and still running: it says so. */
+export const AllowedRunning: Story = {
+  args: { state: 'running', decision: 'Allowed from Nakama', duration: null, output: null },
+  play: async ({ canvasElement }) => {
+    const line = toggle(canvasElement).textContent ?? '';
+    await expect(line).toContain('Running');
+    await expect(line).toContain('Allowed from Nakama');
+  },
+};
+
+/** A short detail that fits its line is not repeated in the body. */
+export const ShortDetail: Story = {
+  args: { detail: 'ls', expanded: true },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.tool-call-full')).toBeNull();
   },
 };
 
@@ -107,8 +146,10 @@ export const LongCommand: Story = {
   play: async ({ canvasElement }) => {
     const line = canvasElement.querySelector<HTMLElement>('.tool-call-detail');
     await expect(line!.scrollWidth).toBeGreaterThan(line!.clientWidth);
-    await expect(canvasElement.querySelector('.tool-call-full')?.textContent).toContain(
-      'very-long-pattern-very-long-pattern-',
+    await waitFor(() =>
+      expect(canvasElement.querySelector('.tool-call-full')?.textContent).toContain(
+        'very-long-pattern-very-long-pattern-',
+      ),
     );
   },
 };

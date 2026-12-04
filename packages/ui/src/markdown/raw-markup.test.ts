@@ -4,18 +4,27 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const folder = new URL('./', import.meta.url);
-/** The renderer's own files: everything here but tests and stories. */
-const sources = readdirSync(folder).filter(
-  (name) => /\.(ts|vue)$/u.test(name) && !/\.(test|stories)\.ts$/u.test(name),
-);
 
-/** A source file's text. */
+/** A folder's own source files, everything but tests and stories, as paths from `src/`. */
+function sourcesIn(name: string): string[] {
+  return readdirSync(new URL(`../${name}/`, import.meta.url))
+    .filter((file) => /\.(ts|vue)$/u.test(file) && !/\.(test|stories)\.ts$/u.test(file))
+    .map((file) => `${name}/${file}`);
+}
+
+/** The renderer's own files. */
+const sources = sourcesIn('markdown').map((path) => path.slice('markdown/'.length));
+/** Every file that draws agent output: the renderer's, and the conversation components'. */
+const drawing = [...sourcesIn('markdown'), ...sourcesIn('conversation')];
+
+/** A source file's text, by its path from `src/`, or from `markdown/` for {@link sources}. */
 function sourceOf(name: string): string {
-  return readFileSync(new URL(name, folder), 'utf8');
+  const path = name.includes('/') ? `../${name}` : name;
+  return readFileSync(new URL(path, folder), 'utf8');
 }
 
 describe('markdown and highlighting code', () => {
-  it.each(sources)('%s inserts no markup from strings', (name) => {
+  it.each(drawing)('%s inserts no markup from strings', (name) => {
     expect(sourceOf(name)).not.toMatch(
       /v-html|innerHTML|outerHTML|insertAdjacentHTML|document\.write/u,
     );

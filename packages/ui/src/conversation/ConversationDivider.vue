@@ -11,12 +11,11 @@ defineSlots<{
 </script>
 
 <template>
-  <!-- A point in the conversation rather than a message: a labelled rule across it, and what the
-       slot adds under it. Other attributes (data-test) go to the wrapper. -->
+  <!-- A point in the conversation rather than a message: its label as text, between two drawn
+       rules, and what the slot adds under it. The label is read like any line of the
+       conversation. Other attributes (data-test) go to the wrapper. -->
   <div class="conversation-point">
-    <div class="conversation-divider" role="separator" :aria-label="label">
-      <span aria-hidden="true">{{ label }}</span>
-    </div>
+    <p class="conversation-divider">{{ label }}</p>
     <div v-if="$slots.default" class="conversation-divider-more"><slot /></div>
   </div>
 </template>
@@ -24,6 +23,7 @@ defineSlots<{
 <style scoped>
 .conversation-divider {
   display: flex;
+  margin: 0;
   align-items: center;
   gap: 10px;
   color: var(--color-muted);

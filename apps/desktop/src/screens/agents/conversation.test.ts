@@ -39,6 +39,18 @@ describe('applyChange', () => {
       conversationFixture().map((item) => item.id),
     );
 
+    const keys = state.keys;
+    expect(keys).toEqual(conversationFixture().map((item) => item.id));
+    applyChange(state, {
+      event: 'items',
+      appended: [],
+      updated: [text('tx1', 'Changed')],
+      usage: [],
+      stats: CLEAN_STATS,
+    });
+    // Nothing added: the feed's keys stay the same array.
+    expect(state.keys).toBe(keys);
+
     const running: Item = { ...text('late', 'more'), at_ms: 1 };
     applyChange(state, {
       event: 'items',
@@ -51,6 +63,8 @@ describe('applyChange', () => {
     const rewritten = state.items[state.index.get('tx1') ?? -1];
     expect(rewritten?.kind === 'text' && rewritten.text).toBe('Rewritten');
     expect(state.items.filter((item) => item.id === 'tx1')).toHaveLength(1);
+    expect(state.keys).not.toBe(keys);
+    expect(state.keys).toEqual(state.items.map((item) => item.id));
   });
 
   it('forgets everything on a reset', () => {
@@ -90,6 +104,7 @@ describe('applyChange', () => {
       });
     }
     expect(state.items).toHaveLength(items.length);
+    expect(state.keys).toHaveLength(items.length);
     expect(performance.now() - started).toBeLessThan(500);
   });
 });
@@ -188,11 +203,13 @@ describe('questionView', () => {
 
 describe('texts', () => {
   it('says why a conversation could not open', () => {
-    expect(openErrorText({ kind: 'no_transcript' })?.title).toBe('No transcript yet');
-    expect(openErrorText({ kind: 'storage', message: 'disk I/O error' })?.hint).toBe(
+    expect(openErrorText({ kind: 'no_transcript' }, false).title).toBe('No transcript yet');
+    expect(openErrorText({ kind: 'no_transcript' }, true).hint).toContain('does not read');
+    expect(openErrorText({ kind: 'storage', message: 'disk I/O error' }, false).hint).toBe(
       'disk I/O error',
     );
-    expect(openErrorText({ kind: 'no_session' })).toBeNull();
+    expect(openErrorText({ kind: 'no_session' }, false).title).toBe('The session is gone');
+    expect(openErrorText({ kind: 'not_main_window' }, false).hint).toContain('main window');
   });
 
   it('words commands, compaction and images', () => {

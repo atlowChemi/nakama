@@ -41,9 +41,19 @@ export function register(registrations: readonly LanguageRegistration[]): void {
   highlighter.loadLanguageSync([...registrations]);
 }
 
+/** Lines longer than this stay one plain token: a minified file must not stall the page. */
+const MAX_LINE_CHARS = 1000;
+/** The most time spent on one line, in milliseconds; the rest of the line stays plain. */
+const LINE_TIME_LIMIT_MS = 50;
+
 /** `code` in `lang` as lines of tokens, each coloured by a CSS variable of the theme. */
 export function tokenize(code: string, lang: string): HighlightedLine[] {
-  const { tokens } = highlighter.codeToTokens(code, { lang, theme: THEME });
+  const { tokens } = highlighter.codeToTokens(code, {
+    lang,
+    theme: THEME,
+    tokenizeMaxLineLength: MAX_LINE_CHARS,
+    tokenizeTimeLimit: LINE_TIME_LIMIT_MS,
+  });
   return tokens.map((line) =>
     line.map((token) => ({
       text: token.content,

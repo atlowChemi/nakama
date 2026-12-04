@@ -3,7 +3,7 @@ import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
 import { computed, toRef } from 'vue';
 
-import type { SessionSummary } from '../../bindings';
+import type { Item, SessionSummary } from '../../bindings';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
@@ -16,14 +16,31 @@ const props = defineProps<{
 }>();
 
 const conversation = useConversation(toRef(props, 'session'));
-const { number, items, keys, state, error, expanded, setExpanded, openLink } = conversation;
+const { number, feed, state, error, expanded, setExpanded, openLink } = conversation;
 
 /** The block shown in place of the feed, when there are no items to show. */
 const block = computed(() => {
   if (error.value) return error.value;
-  if (items.value.length > 0) return null;
+  if (state.value.items.length > 0) return null;
   if (state.value.unavailable) return unavailableText(state.value.unavailable);
   return state.value.loaded ? CONVERSATION_TEXT.empty : null;
+});
+
+/** The last items handed to the composer, and what they were copied from. */
+let copied: { keys: readonly string[]; from: readonly Item[]; items: readonly Item[] } | null =
+  null;
+
+/**
+ * The items, for the composer, which finds the messages sent from here among them. The feed reads
+ * `state.items` in place, but the composer needs a new array to see a change: it gets one when an
+ * item is added (`keys` changes) or the conversation is read again, not on every event.
+ */
+const composerItems = computed(() => {
+  const { keys, items } = state.value;
+  if (copied?.keys !== keys || copied.from !== items) {
+    copied = { keys, from: items, items: [...items] };
+  }
+  return copied.items;
 });
 
 /** The prompts waiting in the session's queue, for the composer's Waiting state. */
@@ -31,7 +48,8 @@ const queued = computed(() => state.value.meta?.queued ?? []);
 
 /** Still reading, with nothing to show yet. */
 const reading = computed(
-  () => !block.value && items.value.length === 0 && !state.value.loaded && number.value !== null,
+  () =>
+    !block.value && state.value.items.length === 0 && !state.value.loaded && number.value !== null,
 );
 </script>
 
@@ -66,20 +84,24 @@ const reading = computed(
       >
         {{ CONVERSATION_TEXT.stale }}
       </p>
+      <!-- Keyed by the conversation shown: another session starts at the bottom, and the same one
+           opened again when the window shows keeps the reader's place. A reset (the transcript
+           rewritten) empties the items and reads them again, so the feed follows the bottom
+           afterwards too: the place the reader was at may be gone. -->
       <VirtualFeed
-        :key="number ?? 0"
+        :key="feed"
         class="conversation-feed"
-        :keys
+        :keys="state.keys"
         label="Conversation"
         :busy="!state.loaded"
         data-test="conversation-feed"
       >
         <template #default="{ index }">
           <ConversationItem
-            v-if="items[index]"
-            :item="items[index]"
-            :expanded="expanded(items[index].id)"
-            @update:expanded="setExpanded(items[index].id, $event)"
+            v-if="state.items[index]"
+            :item="state.items[index]"
+            :expanded="expanded(state.items[index].id)"
+            @update:expanded="setExpanded(state.items[index].id, $event)"
             @open-link="openLink"
           />
         </template>
@@ -88,7 +110,7 @@ const reading = computed(
     <SessionComposer
       v-if="offersComposer(session)"
       :session
-      :items
+      :items="composerItems"
       :queued
       :loaded="state.loaded"
       :unreadable="state.unavailable !== null"

@@ -29,6 +29,23 @@ export function parseMarkdown(source: string, options: ParseOptions = {}): MdBlo
   return reader.blocks(null);
 }
 
+/** One `>` marker that opens a line inside a block quote, after any indent (a list's, say). */
+const QUOTE_MARKER = /^\s*>[ \t]?/u;
+
+/**
+ * `line` without the `depth` quote markers it starts with, inside `depth` block quotes; null when
+ * it has fewer, so it is not in those quotes.
+ */
+function unquoted(line: string, depth: number): string | null {
+  let rest = line;
+  for (let level = 0; level < depth; level += 1) {
+    const marker = QUOTE_MARKER.exec(rest);
+    if (!marker) return null;
+    rest = rest.slice(marker[0].length);
+  }
+  return rest;
+}
+
 /** Only block markers: `#`, `-`, `*`, `+`, `>`, a list number, or a run of `=` or `-`. */
 const MARKERS_ONLY = /^\s*(?:#{1,6}|[-*+]|>+|\d{1,9}[.)]|=+|-+)\s*$/u;
 
@@ -50,6 +67,8 @@ function closing(type: string): string {
 
 class Reader {
   private at = 0;
+  /** How many block quotes the token being read is in. */
+  private quotes = 0;
 
   constructor(
     private readonly tokens: readonly Token[],
@@ -104,8 +123,12 @@ class Reader {
       case 'bullet_list_open':
       case 'ordered_list_open':
         return this.list(token, key);
-      case 'blockquote_open':
-        return { type: 'quote', key, children: this.blocks('blockquote_close') };
+      case 'blockquote_open': {
+        this.quotes += 1;
+        const children = this.blocks('blockquote_close');
+        this.quotes -= 1;
+        return { type: 'quote', key, children };
+      }
       case 'table_open':
         return this.table(key);
       case 'hr':
@@ -137,12 +160,20 @@ class Reader {
     return token.content ? { type: 'text', key, text: token.content } : null;
   }
 
-  /** Whether a fence's closing marker was written (it was, when its last line is one). */
+  /**
+   * Whether a fence's closing marker was written: its last line, inside the quote markers of the
+   * quotes the fence is in and no more, is a run of the opening's character at least as long, and
+   * nothing else (a closing fence takes no info string, so ```` ```ts ```` there opens nothing and
+   * closes nothing; nor does `> ```` in a fence that is not in a quote, which is the fence's text).
+   */
   private fenceClosed(token: Token): boolean {
     const [start, end] = token.map ?? [0, 0];
     if (end - start < 2) return false;
-    const last = this.lines[end - 1]?.trim() ?? '';
-    return last.length >= token.markup.length && last.startsWith(token.markup);
+    const last = unquoted(this.lines[end - 1] ?? '', this.quotes)?.trim();
+    if (last === undefined) return false;
+    const char = token.markup.charAt(0);
+    if (last.length < token.markup.length) return false;
+    return last === char.repeat(last.length);
   }
 
   private inlineUntil(until: string): MdInline[] {

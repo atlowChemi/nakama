@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 
-import { cachedHighlight, highlight, languageOf } from './highlight';
+import {
+  cachedHighlight,
+  highlight,
+  highlightable,
+  languageOf,
+  MAX_HIGHLIGHT_CHARS,
+  MAX_HIGHLIGHT_LINES,
+} from './highlight';
 import type * as Shiki from './shiki';
 import { useHighlight } from './useHighlight';
 
@@ -46,6 +53,36 @@ describe('highlight', () => {
     expect(cachedHighlight('let a = 1;', 'ts')).toBe(first);
     await highlight('let a = 1;', 'rust');
     expect(tokenize).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a block too large to highlight on the main thread plain', async () => {
+    tokenize.mockClear();
+    const tall = 'x\n'.repeat(MAX_HIGHLIGHT_LINES);
+    const wide = 'x'.repeat(MAX_HIGHLIGHT_CHARS + 1);
+    expect(highlightable('x\n'.repeat(MAX_HIGHLIGHT_LINES - 1))).toBe(true);
+    expect(highlightable(tall)).toBe(false);
+    expect(highlightable(wide)).toBe(false);
+    expect(await highlight(tall, 'ts')).toBeNull();
+    expect(await highlight(wide, 'ts')).toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+  });
+
+  it('highlights one block per task, so the page paints between them', async () => {
+    tokenize.mockClear();
+    let tasks = 0;
+    const counting = setInterval(() => {
+      tasks += 1;
+    }, 0);
+    const seen: number[] = [];
+    const once = (code: string) => {
+      seen.push(tasks);
+      return [[{ text: code, color: null, italic: false, bold: false }]];
+    };
+    tokenize.mockImplementationOnce(once).mockImplementationOnce(once).mockImplementationOnce(once);
+    await Promise.all([highlight('a', 'ts'), highlight('b', 'ts'), highlight('c', 'ts')]);
+    clearInterval(counting);
+    expect(seen).toHaveLength(3);
+    expect(new Set(seen).size).toBe(3);
   });
 
   it('leaves an unknown language plain without loading anything', async () => {

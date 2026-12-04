@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, useTemplateRef } from 'vue';
 
+import { useOverflow } from '../blocks/useOverflow';
 import type { ToolCallState } from './conversation';
 import Disclosure from './Disclosure.vue';
 
@@ -14,7 +15,11 @@ const props = withDefaults(
     state: ToolCallState;
     /** How long it took, already in words ("1.2 s"). */
     duration?: string | null;
-    /** Who let it run or stopped it, in words ("Allowed from Nakama"), when that is worth saying. */
+    /**
+     * Who let it run or stopped it, in words ("Denied from Nakama"), when that is worth saying. It
+     * shows on the collapsed line after the state, and in its place on a denied call, which it
+     * already says.
+     */
     decision?: string | null;
     /** What it returned. */
     output?: string | null;
@@ -34,7 +39,14 @@ const STATE_LABEL: Record<ToolCallState, string | null> = {
   failed: 'Failed',
   denied: 'Denied',
 };
-const stateLabel = computed(() => STATE_LABEL[props.state]);
+/** The state in words. A denied call's decision says it was denied, and by whom, in its place. */
+const stateLabel = computed(() =>
+  props.state === 'denied' && props.decision ? null : STATE_LABEL[props.state],
+);
+
+const detailLine = useTemplateRef<HTMLElement>('detailLine');
+/** The one-line detail is cut short: the whole of it shows when expanded. */
+const detailCut = useOverflow(detailLine, 'inline');
 const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No output.'));
 </script>
 
@@ -50,12 +62,15 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
   >
     <template #summary>
       <span class="tool-call-name">{{ name }}</span>
-      <span v-if="detail" class="tool-call-detail mono">{{ detail }}</span>
+      <!-- Keyed by its text: a new detail is a new element, measured again. -->
+      <span v-if="detail" ref="detailLine" :key="detail" class="tool-call-detail mono">{{
+        detail
+      }}</span>
       <span v-if="stateLabel" class="tool-call-state">{{ stateLabel }}</span>
+      <span v-if="decision" class="tool-call-decision">{{ decision }}</span>
       <span v-if="duration" class="tool-call-duration">{{ duration }}</span>
     </template>
-    <p v-if="decision" class="tool-call-decision">{{ decision }}</p>
-    <p v-if="detail && detail.length > 80" class="tool-call-full mono">{{ detail }}</p>
+    <p v-if="detail && detailCut" class="tool-call-full mono">{{ detail }}</p>
     <pre v-if="output" class="tool-call-output mono" tabindex="0"><code>{{ output }}</code></pre>
     <p v-else class="tool-call-empty">{{ empty }}</p>
     <p v-if="truncated" class="tool-call-cut">The output is cut short here.</p>
@@ -79,6 +94,7 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
 }
 
 .tool-call-state,
+.tool-call-decision,
 .tool-call-duration {
   flex: none;
   margin-inline-start: auto;
@@ -87,9 +103,13 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the first item after the detail is pushed to the end; the rest follow it. */
 .tool-call-detail + .tool-call-state,
+.tool-call-detail + .tool-call-decision,
+.tool-call-detail + .tool-call-duration,
+.tool-call-state + .tool-call-decision,
 .tool-call-state + .tool-call-duration,
-.tool-call-detail + .tool-call-duration {
+.tool-call-decision + .tool-call-duration {
   margin-inline-start: 0;
 }
 
@@ -98,11 +118,11 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
 }
 
 .tool-call--failed .tool-call-state,
-.tool-call--denied .tool-call-state {
+.tool-call--denied .tool-call-state,
+.tool-call--denied .tool-call-decision {
   color: var(--color-amber);
 }
 
-.tool-call-decision,
 .tool-call-empty,
 .tool-call-cut {
   margin: 0 0 8px;

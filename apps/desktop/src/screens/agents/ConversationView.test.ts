@@ -8,6 +8,7 @@ import {
   events,
   type Item,
   type OpenConversationError,
+  type SentMessage,
   type SessionSummary,
 } from '../../bindings';
 import { summary } from '../home/fixtures';
@@ -18,6 +19,8 @@ import ConversationView from './ConversationView.vue';
 let calls: { cmd: string; conversation?: number; id?: string; url?: string }[] = [];
 /** `open_conversation` rejects with this while set. */
 let openError: OpenConversationError | null = null;
+/** The messages sent from Nakama to the session, as `sent_messages` returns them. */
+let outbox: SentMessage[] = [];
 let wrapper: VueWrapper | null = null;
 
 const RESPONSE = { message_id: null, model: null };
@@ -29,6 +32,7 @@ function argsOf(args: unknown): Record<string, unknown> {
 beforeEach(() => {
   calls = [];
   openError = null;
+  outbox = [];
   mockIPC(
     (cmd, raw) => {
       const args = argsOf(raw);
@@ -43,6 +47,7 @@ beforeEach(() => {
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         throw openError;
       }
+      if (cmd === 'sent_messages') return outbox;
       return null;
     },
     { shouldMockEvents: true },
@@ -53,7 +58,23 @@ afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
   clearMocks();
+  Reflect.deleteProperty(document, 'visibilityState');
 });
+
+/** Nakama shows or hides the main window. */
+async function setShown(shown: boolean): Promise<void> {
+  await events.mainWindowShown.emit({ shown });
+  await flushPromises();
+}
+
+/** The page goes in or out of sight, as the webview says it: another window over it, say. */
+function setVisible(visible: boolean): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => (visible ? 'visible' : 'hidden'),
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
 
 /** The number the last `open_conversation` named. */
 function opened(): number {
@@ -207,6 +228,133 @@ describe('ConversationView', () => {
     openError = { kind: 'no_transcript' };
     const { view } = await render();
     expect(view.find('[data-test="conversation-block"]').text()).toContain('No transcript yet');
+  });
+
+  it('tells a transcript it does not read from none', async () => {
+    openError = { kind: 'no_transcript' };
+    const { view } = await render(summary('s1', { transcript_path: 'relative/s1.jsonl' }));
+    expect(view.find('[data-test="conversation-block"]').text()).toContain(
+      'The agent named a transcript Nakama does not read',
+    );
+  });
+
+  it('takes an empty transcript path for none', async () => {
+    openError = { kind: 'no_transcript' };
+    for (const path of ['', '  ']) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one view at a time
+      const { view } = await render(summary('s1', { transcript_path: path }));
+      expect(view.find('[data-test="conversation-block"]').text()).toContain('No transcript yet');
+      wrapper?.unmount();
+      wrapper = null;
+    }
+  });
+
+  it('says when the session is gone', async () => {
+    openError = { kind: 'no_session' };
+    const { view } = await render();
+    expect(view.find('[data-test="conversation-block"]').text()).toContain('The session is gone');
+  });
+
+  it('closes while Nakama hides the window, and reads again once it shows', async () => {
+    const { view } = await render();
+    const first = opened();
+    await send(first, openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
+
+    await setShown(false);
+    expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: first });
+    const count = calls.length;
+    await send(first, openedWith([{ id: 'late', kind: 'notice', text: 'while hidden' }]));
+    expect(view.text()).not.toContain('while hidden');
+    expect(calls).toHaveLength(count);
+
+    await setShown(true);
+    const second = opened();
+    expect(second).not.toBe(first);
+    await send(second, openedWith([{ id: 'n', kind: 'notice', text: 'again' }]));
+    expect(view.text()).toContain('again');
+  });
+
+  it('keeps the reader in place when the same conversation opens again', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
+    const feed = view.find('[data-test="conversation-feed"]').element;
+
+    await setShown(false);
+    await setShown(true);
+    // Read again in the background: what was read stays, with no "Reading" in its place.
+    const [reset, items, meta, loaded] = openedWith([
+      { id: 'n', kind: 'notice', text: 'before' },
+      { id: 'm', kind: 'notice', text: 'written while hidden' },
+    ]);
+    await send(opened(), [reset!, items!, meta!]);
+    expect(view.text()).toContain('before');
+    expect(view.text()).not.toContain('written while hidden');
+    expect(view.find('[data-test="conversation-reading"]').exists()).toBe(false);
+
+    await send(opened(), [loaded!]);
+    expect(view.text()).toContain('written while hidden');
+    expect(view.find('[data-test="conversation-feed"]').element).toBe(feed);
+  });
+
+  it('starts again at the bottom when the transcript was rewritten while hidden', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
+    const feed = view.find('[data-test="conversation-feed"]').element;
+
+    await setShown(false);
+    await setShown(true);
+    await send(opened(), openedWith([{ id: 'x', kind: 'notice', text: 'rewritten' }]));
+    expect(view.text()).toContain('rewritten');
+    expect(view.text()).not.toContain('before');
+    expect(view.find('[data-test="conversation-feed"]').element).not.toBe(feed);
+  });
+
+  it('keeps reading while the page is only out of sight', async () => {
+    await render();
+    const number = opened();
+    setVisible(false);
+    await flushPromises();
+    expect(calls.some((call) => call.cmd === 'close_conversation')).toBe(false);
+    setVisible(true);
+    await flushPromises();
+    expect(opened()).toBe(number);
+  });
+
+  it('closes the conversation when the page goes', async () => {
+    await render();
+    const number = opened();
+    window.dispatchEvent(new Event('pagehide'));
+    await flushPromises();
+    expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: number });
+  });
+
+  it('shows the composer a message sent from here once the conversation has it', async () => {
+    outbox = [{ text: 'Run the tests', at_ms: Date.now() }];
+    const { view } = await render(summary('s1', { process: { pid: 4242, liveness: 'running' } }));
+    await send(opened(), openedWith([]));
+    expect(view.findAll('[data-test="composer-delivery"]').map((line) => line.text())).toEqual([
+      'Sent',
+    ]);
+
+    // Read in place by the feed, it still reaches the composer.
+    await send(opened(), [
+      {
+        event: 'items',
+        appended: [
+          {
+            id: 'p1',
+            at_ms: Date.now(),
+            kind: 'prompt',
+            text: 'Run the tests',
+            author: { type: 'inbox', sent_from_nakama: true, sent_at_ms: Date.now() },
+          },
+        ],
+        updated: [],
+        usage: [],
+        stats: CLEAN_STATS,
+      },
+    ]);
+    expect(view.find('[data-test="composer-pending"]').exists()).toBe(false);
   });
 
   it('says when nothing was said yet', async () => {

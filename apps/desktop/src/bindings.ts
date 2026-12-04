@@ -42,12 +42,17 @@ export const commands = {
 	 *  `reset`, until `close_conversation`. Opening a number already open reads the new source
 	 *  instead. A transcript that is missing or unreadable is reported by an `unavailable` event and
 	 *  read once it is back; rejects with an `OpenConversationError` only when there is no session or
-	 *  no transcript path to read.
+	 *  no transcript path to read, or when the call is not the main window's.
+	 * 
+	 *  A `close_conversation` of the number, or another open of it, that arrives before this one
+	 *  has looked the session up wins: this one then opens nothing, and still resolves.
 	 */
 	openConversation: (conversation: number, key: SessionKey, agentId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_conversation", { conversation, key, agentId }, options),
 	/**
-	 *  Stops reading `conversation`. Events of it already queued may still arrive: keep only those
-	 *  of the conversation you have open. Closing a number not open does nothing.
+	 *  Stops reading `conversation`, and cancels an open of it under way. Events of it already
+	 *  queued may still arrive: keep only those of the conversation you have open. Closing a number
+	 *  not open does nothing, and so does a call that is not the main window's. Run off the main
+	 *  thread, like `open_conversation`: a close waits for a call of the sink under way.
 	 */
 	closeConversation: (conversation: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("close_conversation", { conversation }, options),
 	/**
@@ -170,6 +175,7 @@ export const events = {
 	connectionMenuPicked: makeEvent<ConnectionMenuPicked, ConnectionMenuPicked>("connection-menu-picked"),
 	conversationChanged: makeEvent<ConversationChanged, ConversationChanged>("conversation-changed"),
 	destinationRequested: makeEvent<DestinationRequested, DestinationRequested>("destination-requested"),
+	mainWindowShown: makeEvent<MainWindowShown, MainWindowShown>("main-window-shown"),
 	pendingPermissionsChanged: makeEvent<PendingPermissionsChanged, PendingPermissionsChanged>("pending-permissions-changed"),
 	popoverShown: makeEvent<PopoverShown, PopoverShown>("popover-shown"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
@@ -776,6 +782,16 @@ export type LoginItemStatus = {
 };
 
 /**
+ *  Nakama showed or hid the main window, sent to its page: closing the window hides it (PRD 06
+ *  FR-1). The page stops reading what it only shows while the window is hidden, and not when the
+ *  webview only says it is out of sight (another window over it, another Space).
+ */
+export type MainWindowShown = {
+	/**  Shown (`true`) or hidden. */
+	shown: boolean,
+};
+
+/**
  *  Why a session cannot be messaged, or why a message was not sent. Nothing was sent for any of
  *  them except `timed_out` and `write_failed`, when the session may still have taken it.
  */
@@ -849,7 +865,9 @@ message: string } |
  *  The session's agent reported no transcript file, or not as an absolute `.jsonl` path with
  *  no `..`.
  */
-{ kind: "no_transcript" };
+{ kind: "no_transcript" } | 
+/**  The call came from a webview other than the main window, which alone reads conversations. */
+{ kind: "not_main_window" };
 
 /**  Why a link was not opened. */
 export type OpenLinkError = 

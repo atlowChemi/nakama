@@ -28,6 +28,11 @@ import type {
 export interface ConversationState {
   /** Every item, in the order it was written. */
   readonly items: Item[];
+  /**
+   * The items' ids, in order, for the feed. A new array only when an item is added or a reset
+   * forgets them, so an item rewritten in place does not change it.
+   */
+  keys: readonly string[];
   /** Each item's index in {@link items}, by id. */
   readonly index: Map<string, number>;
   /** The conversation's facts: its title, permission mode, queued prompts. */
@@ -40,18 +45,22 @@ export interface ConversationState {
 
 /** A conversation before anything was read. */
 export function emptyConversation(): ConversationState {
-  return { items: [], index: new Map(), meta: null, loaded: false, unavailable: null };
+  return { items: [], keys: [], index: new Map(), meta: null, loaded: false, unavailable: null };
 }
 
-/** Puts `item` in place: replaces the item with its id, or adds it at the end. */
-function put(state: ConversationState, item: Item): void {
+/**
+ * Puts `item` in place: replaces the item with its id, or adds it at the end. Returns the id when
+ * the item is new.
+ */
+function put(state: ConversationState, item: Item): string | null {
   const at = state.index.get(item.id);
-  if (at === undefined) {
-    state.index.set(item.id, state.items.length);
-    state.items.push(item);
-  } else {
+  if (at !== undefined) {
     state.items[at] = item;
+    return null;
   }
+  state.index.set(item.id, state.items.length);
+  state.items.push(item);
+  return item.id;
 }
 
 /**
@@ -63,16 +72,22 @@ export function applyChange(state: ConversationState, change: ConversationChange
   switch (change.event) {
     case 'reset':
       state.items.length = 0;
+      state.keys = [];
       state.index.clear();
       state.meta = null;
       state.loaded = false;
       state.unavailable = null;
       break;
-    case 'items':
+    case 'items': {
       state.unavailable = null;
-      for (const item of change.appended) put(state, item);
-      for (const item of change.updated) put(state, item);
+      const added: string[] = [];
+      for (const item of [...change.appended, ...change.updated]) {
+        const id = put(state, item);
+        if (id !== null) added.push(id);
+      }
+      if (added.length > 0) state.keys = [...state.keys, ...added];
       break;
+    }
     case 'meta':
       state.meta = change.meta;
       break;
@@ -105,6 +120,16 @@ export const CONVERSATION_TEXT = {
     title: 'No transcript yet',
     hint: 'The agent has not said where it writes this conversation. It shows here once it does.',
   },
+  /** The agent named a file, but not as a path Nakama reads. */
+  notATranscript: {
+    title: 'The transcript cannot be read',
+    hint: 'The agent named a transcript Nakama does not read: an absolute path to a .jsonl file. The details stay beside it.',
+  },
+  /** Nakama no longer has the session: it ended and was removed, or it is ignored now. */
+  noSession: {
+    title: 'The session is gone',
+    hint: 'Nakama no longer has this session, so there is no conversation to read.',
+  },
   /** Above what was read, when the file went away after. */
   stale: 'The transcript cannot be read right now. What was read before still shows.',
 } as const;
@@ -114,10 +139,15 @@ export function unavailableText(reason: Unavailable): { title: string; hint: str
   return reason === 'missing' ? CONVERSATION_TEXT.missing : CONVERSATION_TEXT.unreadable;
 }
 
-/** Why a conversation could not be opened, as a block; null for no session (it left the list). */
+/**
+ * Why a conversation could not be opened, as a block. `reported` is whether the session's agent
+ * named a transcript: the backend refuses one that is not an absolute `.jsonl` path, and says so
+ * the same way as none.
+ */
 export function openErrorText(
   error: OpenConversationError,
-): { title: string; hint: string } | null {
+  reported: boolean,
+): { title: string; hint: string } {
   switch (error.kind) {
     case 'unavailable':
       return {
@@ -127,14 +157,25 @@ export function openErrorText(
     case 'storage':
       return { title: 'The conversation cannot be read', hint: error.message };
     case 'no_session':
-      return null;
+      return CONVERSATION_TEXT.noSession;
+    case 'not_main_window':
+      return {
+        title: 'The conversation cannot be read',
+        hint: 'Only Nakama’s main window reads conversations.',
+      };
     case 'no_transcript':
       break;
   }
-  return CONVERSATION_TEXT.noTranscript;
+  return reported ? CONVERSATION_TEXT.notATranscript : CONVERSATION_TEXT.noTranscript;
 }
 
-const OPEN_ERROR_KINDS = new Set<string>(['unavailable', 'storage', 'no_session', 'no_transcript']);
+const OPEN_ERROR_KINDS = new Set<string>([
+  'unavailable',
+  'storage',
+  'no_session',
+  'no_transcript',
+  'not_main_window',
+]);
 
 /** Whether `cause` is `open_conversation`'s error. */
 export function isOpenConversationError(cause: unknown): cause is OpenConversationError {

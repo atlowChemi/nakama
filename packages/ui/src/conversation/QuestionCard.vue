@@ -2,6 +2,8 @@
 import type { ShownQuestion, QuestionState } from './conversation';
 
 defineProps<{
+  /** Who asked, as the card's heading: "Claude asked", "An MCP server asked". */
+  title: string;
   /** What was asked, each with its options and the answer it got. */
   questions: readonly ShownQuestion[];
   /** What became of the questions as a whole. */
@@ -17,12 +19,12 @@ const STATE_TEXT: Record<QuestionState, string> = {
 </script>
 
 <template>
-  <!-- Questions the agent asked (AskUserQuestion), read-only: each question, its options with the
+  <!-- Questions an agent or tool asked, read-only: each question, its options with the
        one picked marked, and what became of it. Answering from here comes later (RPL-5). Other
        attributes (data-test) go to the card. -->
   <article class="question-card" :class="`question-card--${state}`">
     <header class="question-card-head">
-      <span class="question-card-title">Claude asked</span>
+      <span class="question-card-title">{{ title }}</span>
       <span class="question-card-state">{{ STATE_TEXT[state] }}</span>
     </header>
     <section v-for="(asked, index) in questions" :key="index" class="question-card-question">
@@ -33,16 +35,16 @@ const STATE_TEXT: Record<QuestionState, string> = {
         :aria-label="asked.multiSelect ? 'Options, several may be picked' : 'Options'"
       >
         <li
-          v-for="option in asked.options"
-          :key="option"
+          v-for="(option, at) in asked.options"
+          :key="at"
           :class="{ 'question-card-picked': asked.picked.includes(option) }"
         >
           <span v-if="asked.picked.includes(option)" class="visually-hidden">Picked: </span
           >{{ option }}
         </li>
       </ul>
-      <p v-if="asked.other" class="question-card-other">Answered: {{ asked.other }}</p>
-      <p v-else-if="asked.skipped" class="question-card-other">Skipped</p>
+      <p v-if="asked.skipped" class="question-card-other">Skipped</p>
+      <p v-else-if="asked.other" class="question-card-other">Answered: {{ asked.other }}</p>
     </section>
   </article>
 </template>

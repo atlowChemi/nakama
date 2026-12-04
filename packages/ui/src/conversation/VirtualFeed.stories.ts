@@ -121,6 +121,33 @@ export const ScrolledUpStaysPut: Story = {
   },
 };
 
+/** A small scroll up, well inside the bottom's slack, still stops following: new items wait. */
+export const NudgedUpStaysPut: Story = {
+  play: async ({ canvasElement }) => {
+    const element = scroller(canvasElement);
+    await waitFor(() => expect(shownAtBottom(element)).toBe(true), wait);
+    // Let the list's own scrolls to the bottom settle first.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    const nudged = element.scrollTop - 5;
+    element.scrollTop = nudged;
+    element.dispatchEvent(new Event('scroll'));
+    await waitFor(
+      () => expect(canvasElement.querySelector('[data-test="jump-to-latest"]')).not.toBeNull(),
+      wait,
+    );
+    const before = element.scrollTop;
+    append(5);
+    await waitFor(() => expect(rendered(canvasElement)).toContain('item-199'), wait);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    await expect(Math.abs(element.scrollTop - before)).toBeLessThan(2);
+    await expect(shownAtBottom(element)).toBe(false);
+  },
+};
+
 /** Ten thousand items: only a few dozen are in the page, and the list says how many there are. */
 export const Long: Story = {
   args: { keys: keys(10_000) },

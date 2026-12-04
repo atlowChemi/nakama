@@ -677,7 +677,8 @@ pub struct Event {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 // `ConversationChange` in TypeScript, apart from the session events' `EventBody`. The name never
-// reaches the JSON: the enum is tagged by `event`.
+// reaches the JSON: the enum is tagged by `event`. specta 2.0.0-rc.28 takes a type's name only
+// from `serde(rename)`: it refuses `specta(rename)` on a type and points to serde's.
 #[serde(
     rename = "ConversationChange",
     tag = "event",

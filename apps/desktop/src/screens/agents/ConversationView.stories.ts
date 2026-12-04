@@ -167,6 +167,7 @@ export const TranscriptMissing: Story = {
 
 /** The agent has not said where its transcript is. */
 export const NoTranscript: Story = {
+  args: { session: summary('s1') },
   beforeEach: () => fakeBackend({ conversationError: { kind: 'no_transcript' } }),
   play: async ({ canvasElement }) => {
     await waitFor(
@@ -174,6 +175,35 @@ export const NoTranscript: Story = {
         expect(
           canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
         ).toContain('No transcript yet'),
+      { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
+
+/** The agent named a transcript that is not a path Nakama reads. */
+export const NotATranscript: Story = {
+  args: { session: summary('s1', { transcript_path: 'notes/s1.txt' }) },
+  beforeEach: () => fakeBackend({ conversationError: { kind: 'no_transcript' } }),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(
+          canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
+        ).toContain('Nakama does not read'),
+      { timeout: LOAD_MARGIN_MS },
+    );
+  },
+};
+
+/** Nakama no longer has the session. */
+export const NoSession: Story = {
+  beforeEach: () => fakeBackend({ conversationError: { kind: 'no_session' } }),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      () =>
+        expect(
+          canvasElement.querySelector('[data-test="conversation-block"]')?.textContent,
+        ).toContain('The session is gone'),
       { timeout: LOAD_MARGIN_MS },
     );
   },
