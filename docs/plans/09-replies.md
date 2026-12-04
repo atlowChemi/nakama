@@ -142,6 +142,9 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Note (RPL-P1):** the session asks in its own window from the start, not only after the hold.
   The card says so while it waits ("Also asking in the session"), and resolves as soon as the
   helper's connection closes because the user answered there.
+  - **Decided (2026-12-04, by the user):** a hang-up always resolves the call, whatever the user
+    chose in the session, so a session whose request was denied there shows Working, not a stale
+    Needs you, until its next event. A timeout or shutdown resolves nothing.
 - **Done when:** All sub-issues are closed.
 - **Sub-issues:**
   - RPL-2a · Decisions on Home cards ([#62](https://github.com/atlowChemi/nakama/issues/62))

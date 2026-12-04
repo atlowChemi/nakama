@@ -11,11 +11,13 @@
 //! 3. The helper prints Claude Code's decision output for allow and deny ([`decision_output`]),
 //!    and [`NO_DECISION`] for anything else.
 //!
-//! The hold has no time limit of Nakama's own: it waits as long as Claude Code lets the hook run,
-//! the `timeout` the installer writes on the entry
-//! ([`nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS`]), which the request carries as its
-//! `timeout_ms`. When the user answers in the session, Claude Code's `SIGTERM` ends the process at
-//! once, printing nothing; the app sees the connection close and drops the request.
+//! The hold has no time limit of Nakama's own: it waits about as long as Claude Code lets the hook
+//! run, the `timeout` the installer writes on the entry
+//! ([`nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS`]), less [`HOLD_MARGIN`]. The request
+//! carries that as its `timeout_ms` (spec question Q82), and the helper reads a little longer
+//! ([`ANSWER_GRACE`]), so the app's wait ends first and it knows the hold timed out. When the
+//! user answers in the session, Claude Code's `SIGTERM` ends the process at once, printing
+//! nothing; the app sees the connection close, drops the request, and closes the wait.
 //!
 //! What is never held ([`hold_for`]): `AskUserQuestion`, which fires `PermissionRequest` too but
 //! is a question (HKH-3), and requests from anything but Claude Code itself, which may not show a
@@ -56,6 +58,22 @@ pub const HOLD_ENV: &str = "NAKAMA_PERMISSION_HOLD_MS";
 /// ends it first.
 const WATCHDOG_MARGIN: Duration = Duration::from_secs(1);
 
+/// How much shorter than the hook's `timeout` the hold is (spec question Q82): the request times
+/// out in the app, and the helper prints its answer, before Claude Code ends the hook. So the
+/// app sees a hang-up only when the user answered in the session.
+pub const HOLD_MARGIN: Duration = Duration::from_secs(30);
+
+/// How long past the request's `timeout_ms` the helper still reads for the answer, at most
+/// ([`answer_grace`]). The app's timer starts once the batch is stored, a moment after the
+/// helper's, so the helper waits a little longer and the app gives up first.
+pub const ANSWER_GRACE: Duration = Duration::from_secs(2);
+
+/// The grace after a hold of `wait`: [`ANSWER_GRACE`], or a tenth of a shorter hold's time (the
+/// short holds tests set with [`HOLD_ENV`]).
+fn answer_grace(wait: Duration) -> Duration {
+    ANSWER_GRACE.min(wait / 10)
+}
+
 /// What a `PermissionRequest` is held for.
 ///
 /// Only permissions for now. Answering an `AskUserQuestion` from Nakama (allow with
@@ -79,7 +97,7 @@ pub fn hold_for(tool: &ReportingTool, tool_name: Option<&str>) -> Option<Hold> {
     }
 }
 
-/// How long a request is held: as long as Claude Code lets the hook run
+/// How long a request is held: [`HOLD_MARGIN`] less than Claude Code lets the hook run
 /// ([`nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS`]), or, in debug builds only, the
 /// value of [`HOLD_ENV`].
 pub fn hold_time() -> Duration {
@@ -93,10 +111,12 @@ pub fn hold_time() -> Duration {
     Duration::from_secs(u64::from(
         nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS,
     ))
+    .saturating_sub(HOLD_MARGIN)
 }
 
 /// Sends `event` (the attention) with a `permission_decision` request for it to the socket at
-/// `path`, and waits up to `wait` for the app's decision. Returns what to print: the decision
+/// `path`, asking the app to answer within `wait`, and waits up to `wait` plus its grace
+/// ([`answer_grace`]) for the decision. Returns what to print: the decision
 /// output for allow or deny, `None` for anything else (undecided, rejected, no app, no answer).
 pub fn hold(
     path: PathBuf,
@@ -108,8 +128,9 @@ pub fn hold(
     let id = request.id.clone();
     let batch = Batch::with_request(vec![Message::SessionEvent(event)], request);
     // The hold outlasts the run's usual budget by design.
-    crate::watchdog::extend(budgets.connect + budgets.write + wait + WATCHDOG_MARGIN);
-    let response = transport::exchange(path, &batch, budgets, wait)?;
+    let read = wait + answer_grace(wait);
+    crate::watchdog::extend(budgets.connect + budgets.write + read + WATCHDOG_MARGIN);
+    let response = transport::exchange(path, &batch, budgets, read)?;
     if response.id != id {
         return None;
     }
@@ -241,14 +262,26 @@ mod tests {
         assert_eq!(huge.timeout_ms, u32::MAX);
     }
 
-    /// The hold is the installed hook's timeout, which the app's ceiling matches.
+    /// The hold ends a margin before the installed hook's timeout (Q82), and the helper's whole
+    /// wait, grace and watchdog included, still ends before it. The app's ceiling never cuts the
+    /// hold short.
     #[test]
-    fn the_hold_is_the_installed_timeout() {
+    fn the_hold_ends_before_the_installed_timeout() {
+        let installed = Duration::from_secs(u64::from(
+            nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS,
+        ));
+        let hold = installed.saturating_sub(HOLD_MARGIN);
+        assert!(hold + ANSWER_GRACE + WATCHDOG_MARGIN + Duration::from_secs(10) < installed);
+        assert!(
+            hold <= Duration::from_millis(u64::from(nakama_schema::limits::MAX_REQUEST_WAIT_MS))
+        );
+        if std::env::var_os(HOLD_ENV).is_none() {
+            assert_eq!(hold_time(), hold);
+        }
+        assert_eq!(answer_grace(hold), ANSWER_GRACE);
         assert_eq!(
-            Duration::from_secs(u64::from(
-                nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS
-            )),
-            Duration::from_millis(u64::from(nakama_schema::limits::MAX_REQUEST_WAIT_MS))
+            answer_grace(Duration::from_millis(100)),
+            Duration::from_millis(10)
         );
     }
 }

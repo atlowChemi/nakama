@@ -58,12 +58,16 @@ async function fitsTheCard(canvas: HTMLElement): Promise<void> {
 /**
  * A Needs you card on Home (HOM-3, PRD 07 FR-3): a permission or a question, how long it has
  * waited, the project, launching app and session, the ask and its answers, and a link to the
- * conversation. The answers are shown but cannot be used until replies land (PRD 09).
+ * conversation. Allow once and Deny answer a permission Nakama holds (RPL-2a); a question's
+ * options are shown but cannot be used until RPL-5 lands.
  */
 const meta = {
   title: 'Screens/Home/NeedsCard',
   component: NeedsCard,
-  args: { need: need(bash('cargo add serde --features derive')) },
+  args: {
+    need: need(bash('cargo add serde --features derive')),
+    reply: { state: 'held', id: 'request-1' },
+  },
   render: (args) => ({
     setup: () => () => h('div', { style: { maxWidth: '380px' } }, [h(NeedsCard, args)]),
   }),
@@ -75,8 +79,99 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Wants to run a command: Allow once and Deny. */
-export const Permission: Story = {};
+/** The card's answer buttons and its note. */
+function decisions(canvas: HTMLElement) {
+  const buttons = [...canvas.querySelectorAll<HTMLElement>('[data-test="need-action"]')];
+  return {
+    labels: buttons.map((button) => button.textContent.trim()),
+    disabled: buttons.map((button) => button.getAttribute('aria-disabled') === 'true'),
+    note: canvas.querySelector('[data-test="need-note"]')?.textContent.trim(),
+  };
+}
+
+/**
+ * Wants to run a command, held by Nakama (RPL-2a): Allow once and Deny, and the session asks
+ * too. No remaining time is shown (Q82).
+ */
+export const Permission: Story = {
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['Allow once', 'Deny'],
+      disabled: [false, false],
+      note: 'Also asking in the session',
+    });
+  },
+};
+
+/** Not held by Nakama (an older helper, or asked before Nakama started): answer in the session. */
+export const PermissionInSession: Story = {
+  args: { reply: { state: 'session' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: [],
+      disabled: [],
+      note: 'Answer in Terminal. Nakama is not holding this request.',
+    });
+  },
+};
+
+/** The answer is on its way: the buttons wait. */
+export const PermissionSending: Story = {
+  args: { reply: { state: 'sending', id: 'request-1', choice: 'allow' } },
+  play: async ({ canvasElement }) => {
+    await expect(decisions(canvasElement).disabled).toEqual([true, true]);
+  },
+};
+
+/**
+ * Answered from Nakama: what was decided, beside the buttons, which stay but do nothing so focus
+ * on one is not lost. The note, a live region, says the choice too.
+ */
+export const PermissionDecided: Story = {
+  args: { reply: { state: 'decided', choice: 'allow' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(canvasElement.querySelector('[data-test="need-decided"]')).toHaveTextContent(
+      'Allowed',
+    );
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['Allow once', 'Deny'],
+      disabled: [true, true],
+      note: 'Allowed. Sent to the session.',
+    });
+    await expect(canvasElement.querySelector('[data-test="need-note"]')).toHaveAttribute(
+      'role',
+      'status',
+    );
+  },
+};
+
+/** The answer could not be sent: the buttons stay to try again. */
+export const PermissionFailed: Story = {
+  args: { reply: { state: 'failed', id: 'request-1', failure: 'failed' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['Allow once', 'Deny'],
+      disabled: [false, false],
+      note: 'Could not send your answer. Try again, or answer in Terminal.',
+    });
+  },
+};
+
+/** Answered in the session before Nakama's answer arrived: the buttons stay, inert. */
+export const PermissionAnsweredInSession: Story = {
+  args: { reply: { state: 'failed', id: 'request-1', failure: 'not_pending' } },
+  play: async ({ canvasElement }) => {
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['Allow once', 'Deny'],
+      disabled: [true, true],
+      note: 'Already answered in the session.',
+    });
+  },
+};
 
 /** Reported by another agent: its tool tag sits beside the project (HOM-5). */
 export const OtherTool: Story = {

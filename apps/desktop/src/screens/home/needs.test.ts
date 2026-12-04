@@ -99,6 +99,7 @@ describe('needsOf', () => {
       launcher: 'Terminal',
       title: 'Hook helper',
       subAgent: false,
+      agentId: null,
       href: '#/agents/claude-code/perm',
       ask: 'Wants to run Bash',
       summary: 'cargo add serde',

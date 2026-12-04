@@ -6,7 +6,7 @@ import { NOTHING_NEEDS_YOU } from './needs';
 import NeedsCard from './NeedsCard.vue';
 import { useNeeds } from './useNeeds';
 
-const { items, hold } = useNeeds(
+const { items, hold, replyOf, decide } = useNeeds(
   useTemplateRef<HTMLElement>('section'),
   useTemplateRef<HTMLElement>('heading'),
 );
@@ -30,7 +30,12 @@ const { items, hold } = useNeeds(
     <h2 id="needs-heading" ref="heading" tabindex="-1" class="needs-heading">Needs you</h2>
     <ul v-if="items.length > 0" class="needs-list" data-test="needs-list">
       <li v-for="item in items" :key="item.need.id">
-        <NeedsCard :need="item.need" :answered="item.answered" />
+        <NeedsCard
+          :need="item.need"
+          :answered="item.answered"
+          :reply="item.need.kind === 'permission' ? replyOf(item.need) : undefined"
+          @decide="(choice) => decide(item.need, choice)"
+        />
       </li>
     </ul>
     <EmptyState

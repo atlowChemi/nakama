@@ -5,7 +5,8 @@ import CollapseList from '@nakama/ui/rows/CollapseList.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import { useId, useTemplateRef } from 'vue';
 
-import type { SessionsError } from '../bindings';
+import type { PermissionChoice, SessionsError } from '../bindings';
+import type { PermissionReply } from '../replies/permissions';
 import type { ConnectionState } from '../screens/home/projects';
 import { sessionsErrorText } from '../screens/home/projects';
 import PopoverMark from './PopoverMark.vue';
@@ -19,6 +20,7 @@ import {
   OPEN_NAKAMA,
   QUIT_NAKAMA,
   REPLY_NOTE,
+  showsReplyNote,
 } from './rows';
 import { usePopoverFocus } from './usePopoverFocus';
 
@@ -34,12 +36,15 @@ const props = withDefaults(
     error?: SessionsError | null;
     /** True until the sessions are first listed: nothing is said about them yet. */
     loading?: boolean;
+    /** How a permission row can be answered (RPL-2); without it, only in the session. */
+    replyOf?: ((row: Row) => PermissionReply) | null;
   }>(),
-  { error: null, loading: false },
+  { error: null, loading: false, replyOf: null },
 );
 
 const emit = defineEmits<{
   open: [row: Row];
+  decide: [row: Row, choice: PermissionChoice];
   openApp: [];
   connect: [];
   quit: [];
@@ -73,7 +78,7 @@ defineExpose({
         ><span data-test="popover-oldest"
           >{{ OLDEST }} <RelativeTime :since-us="rows[0]!.sinceUs" /></span
       ></template>
-      <template v-if="rows.length > 0" #notice>
+      <template v-if="showsReplyNote(rows)" #notice>
         <p :id="noteId" class="popover-note" data-test="popover-note">
           <svg
             width="14"
@@ -105,7 +110,13 @@ defineExpose({
         >
           <CollapseList label="Sessions that need you" data-test="popover-rows">
             <li v-for="row in rows" :key="row.id">
-              <PopoverRow :row :note-id="noteId" @open="emit('open', row)" />
+              <PopoverRow
+                :row
+                :note-id="noteId"
+                :reply="row.kind === 'permission' && replyOf ? replyOf(row) : undefined"
+                @open="emit('open', row)"
+                @decide="(choice) => emit('decide', row, choice)"
+              />
             </li>
           </CollapseList>
         </div>

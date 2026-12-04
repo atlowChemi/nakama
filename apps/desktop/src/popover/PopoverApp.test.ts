@@ -4,7 +4,12 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { computeAccessibleDescription, computeAccessibleName } from 'dom-accessibility-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type ConnectionStatus, events, type SessionSummary } from '../bindings';
+import {
+  type ConnectionStatus,
+  events,
+  type PendingPermission,
+  type SessionSummary,
+} from '../bindings';
 import { status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
 import { liveSessions } from '../test-utils/backend';
@@ -14,6 +19,8 @@ import PopoverApp from './PopoverApp.vue';
 let wrapper: VueWrapper | null = null;
 /** Every command the page sent, with its arguments, in order. */
 let calls: { cmd: string; args: unknown }[] = [];
+/** The permission requests Nakama holds (RPL-2). */
+let pending: PendingPermission[] = [];
 
 function mockBackend(
   sessions: SessionSummary[],
@@ -27,6 +34,8 @@ function mockBackend(
           return liveSessions(sessions, NOW_MS);
         case 'installer_status':
           return status(state);
+        case 'list_pending_permissions':
+          return { pending, decided: [] };
         default:
           return null;
       }
@@ -70,7 +79,22 @@ function key(init: KeyboardEventInit): void {
 
 beforeEach(() => {
   calls = [];
+  pending = [];
 });
+
+/**
+ * Nakama holds the permission of `session`'s wait: asked once the wait began. (The page moves the
+ * sessions to the real now as it lists them, so this is a minute ahead of it.)
+ */
+function hold(session: SessionSummary, id: string): PendingPermission {
+  return {
+    id,
+    session: session.key,
+    agent_id: null,
+    tool_name: 'Bash',
+    asked: (Date.now() + 60_000) * 1000,
+  };
+}
 
 afterEach(() => {
   wrapper?.unmount();
@@ -100,31 +124,56 @@ describe('the menu bar popover', () => {
     );
   });
 
-  it('shows the reply buttons disabled, each pointing to the note and naming the app', async () => {
+  it('shows a question’s options disabled, each pointing to the note and naming the app', async () => {
     const view = await render(boardSessions());
     const note = view.get('[data-test="popover-note"]').element;
+    expect(note.textContent).toContain('Answer questions in each session’s own app for now.');
     const buttons = view.findAll<HTMLButtonElement>('[data-test="popover-row-answer"]');
-    expect(buttons.map((button) => button.text())).toEqual([
-      'Allow once',
-      'Deny',
-      'Keep behind a flag',
-      'Remove it',
-      'Allow once',
-      'Deny',
-    ]);
+    expect(buttons.map((button) => button.text())).toEqual(['Keep behind a flag', 'Remove it']);
     for (const button of buttons) {
       expect(button.attributes('aria-disabled')).toBe('true');
       expect(button.attributes('aria-describedby')).toContain(note.id);
     }
     expect(computeAccessibleDescription(buttons[0]!.element)).toContain(
-      'Answer in Terminal for now.',
-    );
-    expect(computeAccessibleDescription(buttons[2]!.element)).toContain(
       'Answer in Claude Desktop for now.',
     );
     // Pressing one does nothing.
     await buttons[0]!.trigger('click');
     expect(sent('popover_open')).toEqual([]);
+  });
+
+  it('answers a permission Nakama holds from its row (RPL-2)', async () => {
+    const [login, , terraform] = boardSessions();
+    pending = [hold(login!, 'attention-login')];
+    const view = await render(boardSessions());
+    const [first, , last] = rows(view);
+    // Held: Allow once and Deny, and the session asks too (no remaining time, Q82).
+    const decisions = first!.querySelectorAll<HTMLButtonElement>(
+      '[data-test="popover-row-decision"]',
+    );
+    expect([...decisions].map((button) => button.textContent.trim())).toEqual([
+      'Allow once',
+      'Deny',
+    ]);
+    expect(computeAccessibleDescription(decisions[0]!)).toBe('Also asking in the session');
+    // Not held: answered in the session only.
+    expect(last!.querySelector('[data-test="popover-row-decision"]')).toBeNull();
+    expect(last!.querySelector('[data-test="popover-row-reply-note"]')!.textContent).toBe(
+      'Answer in VS Code. Nakama is not holding this request.',
+    );
+    expect(terraform).toBeDefined();
+
+    decisions[1]!.click();
+    await flushPromises();
+    expect(sent('decide_permission')).toEqual([{ id: 'attention-login', choice: 'deny' }]);
+    expect(sent('popover_open')).toEqual([]);
+    expect(first!.querySelector('[data-test="popover-row-decided"]')!.textContent).toBe('Denied');
+    // The buttons stay, inert, so focus is not lost.
+    expect(
+      [...first!.querySelectorAll('[data-test="popover-row-decision"]')].map((button) =>
+        button.getAttribute('aria-disabled'),
+      ),
+    ).toEqual(['true', 'true']);
   });
 
   it('opens a row’s session in the window from its title, Open, the row itself, or Return', async () => {

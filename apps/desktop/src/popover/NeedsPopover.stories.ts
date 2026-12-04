@@ -5,6 +5,7 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 import { h, ref } from 'vue';
 
 import type { SessionSummary } from '../bindings';
+import type { PermissionReply } from '../replies/permissions';
 import { summary } from '../screens/home/fixtures';
 import { liveSessions } from '../test-utils/backend';
 import {
@@ -18,7 +19,7 @@ import {
   waiting,
 } from './fixtures';
 import NeedsPopover from './NeedsPopover.vue';
-import { popoverRows, quietLine } from './rows';
+import { type PopoverRow, popoverRows, quietLine } from './rows';
 import { naturalHeight } from './useContentHeight';
 
 /** The popover's window: 380 points wide, and as tall as the board's tallest (640). */
@@ -71,24 +72,31 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /**
- * As SHL-5 ships it (the board's A): replies are not built yet, so the buttons are aria-disabled,
- * one note says why and each button's tooltip names the session's own app.
+ * Nothing held by Nakama (the board's A): each permission says to answer in its session; a
+ * question's options are aria-disabled, one note says why and each button's tooltip names the
+ * session's own app.
  */
 export const RepliesNotEnabled: Story = {
   render: () => inWindow(boardSessions(), 'auto'),
   play: async ({ canvasElement }) => {
     const note = canvasElement.querySelector('[data-test="popover-note"]')!;
-    await expect(note).toHaveTextContent('Answer in each session’s own app for now.');
+    await expect(note).toHaveTextContent('Answer questions in each session’s own app for now.');
+    await expect(canvasElement.querySelectorAll('[data-test="popover-row-decision"]')).toHaveLength(
+      0,
+    );
+    const notes = [
+      ...canvasElement.querySelectorAll<HTMLElement>('[data-test="popover-row-reply-note"]'),
+    ];
+    await expect(notes.map((line) => line.textContent.trim())).toEqual([
+      'Answer in Terminal. Nakama is not holding this request.',
+      'Answer in VS Code. Nakama is not holding this request.',
+    ]);
     const buttons = [
       ...canvasElement.querySelectorAll<HTMLElement>('[data-test="popover-row-answer"]'),
     ];
     await expect(buttons.map((button) => button.textContent.trim())).toEqual([
-      'Allow once',
-      'Deny',
       'Keep behind a flag',
       'Remove it',
-      'Allow once',
-      'Deny',
     ]);
     await expect(buttons.map((button) => button.getAttribute('aria-disabled'))).toEqual(
       buttons.map(() => 'true'),
@@ -102,11 +110,95 @@ export const RepliesNotEnabled: Story = {
       () => {
         const tip = openTooltip();
         if (!tip) throw new Error('no tooltip');
-        return expect(tip).toHaveTextContent('Answer in Terminal for now.');
+        return expect(tip).toHaveTextContent('Answer in Claude Desktop for now.');
       },
       { timeout: SHOW_DELAY_MS + LOAD_MARGIN_MS },
     );
     buttons[0]!.blur();
+    // Closed again, so it covers no row's title when the hit areas are checked.
+    await waitFor(() => expect(openTooltip()).toBeNull());
+  },
+};
+
+/** The popover with `reply` for every permission row, as Nakama would answer it (RPL-2c). */
+function withReplies(reply: (row: PopoverRow) => PermissionReply) {
+  return {
+    setup: () => () =>
+      h('div', { style: `width: ${WIDTH}px; height: auto`, 'data-test': 'window' }, [
+        h(NeedsPopover, { ...props(boardSessions()), replyOf: reply }),
+      ]),
+  };
+}
+
+/**
+ * Nakama holds both permissions (RPL-2c): Allow once and Deny answer them from here, and the
+ * line beside them says the session asks too. No remaining time is shown (Q82).
+ */
+export const PermissionHeld: Story = {
+  render: () => withReplies((row) => ({ state: 'held', id: row.id })),
+  play: async ({ canvasElement }) => {
+    const buttons = [
+      ...canvasElement.querySelectorAll<HTMLElement>('[data-test="popover-row-decision"]'),
+    ];
+    await expect(buttons.map((button) => button.textContent.trim())).toEqual([
+      'Allow once',
+      'Deny',
+      'Allow once',
+      'Deny',
+    ]);
+    await expect(buttons.map((button) => button.getAttribute('aria-disabled'))).toEqual(
+      buttons.map(() => null),
+    );
+    await expect(
+      [...canvasElement.querySelectorAll('[data-test="popover-row-reply-note"]')].map((line) =>
+        line.textContent.trim(),
+      ),
+    ).toEqual(['Also asking in the session', 'Also asking in the session']);
+    await expect(canvasElement.textContent).not.toMatch(/left|remaining/i);
+  },
+};
+
+/** One answer on its way, and one sent (RPL-2c). */
+export const PermissionStates: Story = {
+  render: () =>
+    withReplies((row) =>
+      row.key.id === 'login'
+        ? { state: 'sending', id: row.id, choice: 'allow' }
+        : { state: 'decided', choice: 'deny' },
+    ),
+  play: async ({ canvasElement }) => {
+    const [sending, , decided] = rows(canvasElement);
+    const buttons = [
+      ...sending!.querySelectorAll<HTMLElement>('[data-test="popover-row-decision"]'),
+    ];
+    await expect(buttons.map((button) => button.getAttribute('aria-disabled'))).toEqual([
+      'true',
+      'true',
+    ]);
+    await expect(decided!.querySelector('[data-test="popover-row-decided"]')).toHaveTextContent(
+      'Denied',
+    );
+    await expect(decided!.querySelector('[data-test="popover-row-reply-note"]')).toHaveTextContent(
+      'Denied. Sent to the session.',
+    );
+    // The buttons stay, inert, so focus on one is not lost.
+    await expect(
+      [...decided!.querySelectorAll('button[data-test="popover-row-decision"]')].map((button) =>
+        button.getAttribute('aria-disabled'),
+      ),
+    ).toEqual(['true', 'true']);
+  },
+};
+
+/** Sending failed: the buttons stay to try again, and the line says what to do. */
+export const PermissionFailed: Story = {
+  render: () => withReplies((row) => ({ state: 'failed', id: row.id, failure: 'failed' })),
+  play: async ({ canvasElement }) => {
+    const [first] = rows(canvasElement);
+    await expect(first!.querySelectorAll('[data-test="popover-row-decision"]')).toHaveLength(2);
+    await expect(first!.querySelector('[data-test="popover-row-reply-note"]')).toHaveTextContent(
+      'Could not send your answer. Try again, or answer in Terminal.',
+    );
   },
 };
 

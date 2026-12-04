@@ -1,6 +1,9 @@
 import { useNow } from '@nakama/ui/time/useNow';
 import { computed, nextTick, type Ref, ref, shallowRef, watch } from 'vue';
 
+import type { PermissionChoice } from '../../bindings';
+import { decidableId, type PermissionReply } from '../../replies/permissions';
+import { usePermissions } from '../../replies/usePermissions';
 import { type Need, type NeedItem, needsOf, holdNeeds } from './needs';
 import { type Hold, useHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
@@ -11,6 +14,10 @@ export interface Needs {
   readonly items: Readonly<Ref<readonly NeedItem[]>>;
   /** Bind on the section: see {@link useHold}. */
   readonly hold: Pick<Hold, 'onPointer' | 'onFocus'>;
+  /** How a permission card can be answered (RPL-2); reactive. */
+  readonly replyOf: (need: Need) => PermissionReply;
+  /** Answers a permission card Nakama holds with Allow once or Deny. */
+  readonly decide: (need: Need, choice: PermissionChoice) => void;
 }
 
 /** The first control in `element`, to give focus to. */
@@ -62,5 +69,11 @@ export function useNeeds(
   }
 
   watch([live, held], () => void update());
-  return { items, hold: { onPointer, onFocus } };
+
+  const permissions = usePermissions();
+  function decide(need: Need, choice: PermissionChoice): void {
+    const id = need.kind === 'permission' ? decidableId(permissions.replyOf(need)) : null;
+    if (id !== null) void permissions.decide(need, id, choice);
+  }
+  return { items, hold: { onPointer, onFocus }, replyOf: permissions.replyOf, decide };
 }

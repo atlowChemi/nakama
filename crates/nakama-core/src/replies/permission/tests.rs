@@ -137,6 +137,15 @@ fn respond(decisions: &Decisions, event: &SessionEvent) -> ResponseFuture {
     )
 }
 
+/// Drops `answer` unanswered for `why`, as the ingest server does: the future first, then
+/// [`Responder::unanswered`].
+fn drop_for(decisions: &Decisions, answer: ResponseFuture, event: &SessionEvent, why: Unanswered) {
+    drop(answer);
+    decisions
+        .responder()
+        .unanswered(&request_for(&event.id), why);
+}
+
 /// Polls `future` once: its answer if it has one.
 fn poll(future: &mut ResponseFuture) -> Option<ResponseBody> {
     match future
@@ -168,7 +177,7 @@ fn after(more: impl IntoIterator<Item = SessionEvent>) -> SessionState {
 fn recording(decisions: &Decisions) -> std::sync::Arc<Mutex<Vec<Vec<String>>>> {
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&seen);
-    decisions.on_change(move |pending| {
+    decisions.on_change(move |pending, _| {
         sink.lock()
             .unwrap()
             .push(pending.into_iter().map(|decision| decision.id).collect());
@@ -475,4 +484,176 @@ fn the_last_report_is_the_current_set() {
         assert_eq!(now.len(), THREADS / 2);
         drop(answers);
     }
+}
+
+/// Records every event [`Decisions`] writes of its own.
+fn writing(decisions: &Decisions) -> std::sync::Arc<Mutex<Vec<SessionEvent>>> {
+    let written = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&written);
+    decisions.write_resolutions(move |event| sink.lock().unwrap().push(event));
+    written
+}
+
+/// The call each written event resolves, by event id.
+fn resolved(written: &Mutex<Vec<SessionEvent>>) -> Vec<(String, Option<String>)> {
+    written
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| match &event.body {
+            EventBody::AttentionResolved(body) => {
+                assert!(!body.no_reminder);
+                assert_eq!(event.session, key());
+                assert_eq!(event.tool, ReportingTool::ClaudeCode);
+                assert!(event.timestamp > Timestamp::from_micros(40));
+                (event.id.clone(), body.tool_use_id.clone())
+            }
+            other => panic!("not a resolution: {other:?}"),
+        })
+        .collect()
+}
+
+/// RPL-2 (FR-4, FR-5): a decision in Nakama closes the session's wait at once, and so does the
+/// helper hanging up because the user answered in the session (AC-7).
+#[test]
+fn a_decision_or_a_hang_up_resolves_the_wait_of_the_call() {
+    let want = vec![(
+        "nakama-resolved-attention-1".to_owned(),
+        Some("call-1".to_owned()),
+    )];
+    for choice in [Choice::Allow, Choice::Deny] {
+        let decisions = Decisions::new();
+        let written = writing(&decisions);
+        let _answer = ask(&decisions, &attention());
+        assert!(resolved(&written).is_empty());
+        decisions.decide("attention-1", choice).unwrap();
+        assert_eq!(resolved(&written), want, "{choice:?}");
+    }
+
+    let decisions = Decisions::new();
+    let written = writing(&decisions);
+    let answer = ask(&decisions, &attention());
+    drop_for(&decisions, answer, &attention(), Unanswered::HungUp);
+    assert_eq!(resolved(&written), want, "hung up");
+
+    // What the reducer makes of it: the wait closes, and the call runs on.
+    let mut events = before();
+    events.push(attention());
+    events.extend(written.lock().unwrap().iter().cloned());
+    let state = state(&events);
+    assert!(state.attentions().is_empty());
+    assert_eq!(state.status(), crate::reducer::Status::Working);
+}
+
+/// No resolution when the session moved on by itself, when the request was answered and then
+/// its future dropped, or when the wait is not tied to its call.
+#[test]
+fn only_an_answered_wait_of_a_known_call_is_resolved() {
+    let decisions = Decisions::new();
+    let written = writing(&decisions);
+    let answer = ask(&decisions, &attention());
+    decisions.sessions_changed(&[after([at(
+        50,
+        "done",
+        tool_finished(ToolOutcome::Succeeded),
+    )])]);
+    drop(answer);
+    assert!(resolved(&written).is_empty(), "the session moved on");
+
+    let answer = ask(&decisions, &attention());
+    decisions.decide("attention-1", Choice::Allow).unwrap();
+    drop_for(&decisions, answer, &attention(), Unanswered::HungUp);
+    assert_eq!(resolved(&written).len(), 1, "decided once, dropped after");
+
+    // No `tool.started` for the call yet: the wait is not tied to it.
+    let decisions = Decisions::new();
+    let written = writing(&decisions);
+    let mut events = before();
+    events.truncate(2);
+    events.push(attention());
+    decisions.sessions_changed(&[state(&events)]);
+    let _answer = respond(&decisions, &attention());
+    decisions.decide("attention-1", Choice::Allow).unwrap();
+    assert!(resolved(&written).is_empty(), "no call");
+}
+
+/// A request that timed out, or that the producer broke the protocol on, may still be asked in
+/// the session: no resolution, though it leaves the offer (Q82).
+#[test]
+fn a_timed_out_hold_resolves_nothing() {
+    for why in [Unanswered::TimedOut, Unanswered::Pipelined] {
+        let decisions = Decisions::new();
+        let written = writing(&decisions);
+        let answer = ask(&decisions, &attention());
+        drop_for(&decisions, answer, &attention(), why);
+        assert!(decisions.pending().is_empty(), "{why:?}");
+        assert!(resolved(&written).is_empty(), "{why:?}");
+        // Told twice, or about a request it never held: nothing.
+        decisions
+            .responder()
+            .unanswered(&request_for("attention-1"), Unanswered::HungUp);
+        decisions
+            .responder()
+            .unanswered(&request_for("nothing"), Unanswered::HungUp);
+        assert!(resolved(&written).is_empty(), "{why:?}");
+    }
+
+    // A dropped future the server never explains (it stopped) resolves nothing either.
+    let decisions = Decisions::new();
+    let written = writing(&decisions);
+    drop(ask(&decisions, &attention()));
+    assert!(decisions.pending().is_empty());
+    assert!(resolved(&written).is_empty());
+}
+
+/// RPL-2: what was decided here is remembered, newest last, and reported with the pending set,
+/// so every window shows it. A deleted session's decisions are forgotten.
+#[test]
+fn decisions_are_remembered_and_reported() {
+    let decisions = Decisions::new();
+    let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    decisions.on_change(move |_, decided: Vec<DecidedRequest>| {
+        sink.lock().unwrap().push(
+            decided
+                .into_iter()
+                .map(|decided| (decided.request.id, decided.choice))
+                .collect::<Vec<_>>(),
+        );
+    });
+    let _answer = ask(&decisions, &attention());
+    decisions.decide("attention-1", Choice::Deny).unwrap();
+    let want = vec![("attention-1".to_owned(), Choice::Deny)];
+    assert_eq!(seen.lock().unwrap().last(), Some(&want));
+    assert_eq!(
+        decisions
+            .decided()
+            .into_iter()
+            .map(|decided| (decided.request.id, decided.choice))
+            .collect::<Vec<_>>(),
+        want
+    );
+    assert_eq!(decisions.decided()[0].request.session, key());
+
+    decisions.sessions_removed(&[key()]);
+    assert!(decisions.decided().is_empty());
+}
+
+/// Only the last [`DECIDED_KEPT`] decisions are kept.
+#[test]
+fn only_the_last_decisions_are_kept() {
+    let decisions = Decisions::new();
+    for index in 0..=DECIDED_KEPT {
+        let mut event = attention();
+        event.id = format!("attention-{index}");
+        let _answer = ask(&decisions, &event);
+        decisions.decide(&event.id, Choice::Allow).unwrap();
+    }
+    let decided = decisions.decided();
+    assert_eq!(decided.len(), DECIDED_KEPT);
+    assert_eq!(decided[0].request.id, "attention-1");
+    assert_eq!(
+        decided.last().map(|decided| decided.request.id.as_str()),
+        Some(format!("attention-{DECIDED_KEPT}").as_str())
+    );
 }

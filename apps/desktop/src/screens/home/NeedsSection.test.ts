@@ -5,23 +5,50 @@ import { type DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/tes
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 
-import { type Attention, events, type SessionSummary } from '../../bindings';
+import {
+  type Attention,
+  events,
+  type PendingPermission,
+  type SessionSummary,
+} from '../../bindings';
 import { agoUs, fixture, folder, HOME, NOW_MS, summary } from './fixtures';
 import NeedsSection from './NeedsSection.vue';
 import { HOLD_MAX_MS } from './useExpiryHold';
 
 let listed: SessionSummary[] = [];
+/** The permission requests Nakama holds (RPL-2). */
+let pending: PendingPermission[] = [];
+/** Every `decide_permission` call, and how the next one answers. */
+let decided: unknown[] = [];
+let decideAnswer: () => unknown = () => null;
 let wrapper: VueWrapper | null = null;
 
 function mockBackend(): void {
   mockIPC(
-    (cmd) => {
+    (cmd, args) => {
       if (cmd === 'list_sessions') return listed;
       if (cmd === 'plugin:path|resolve_directory') return HOME;
+      if (cmd === 'list_pending_permissions') return { pending, decided: [] };
+      if (cmd === 'decide_permission') {
+        decided.push(args);
+        return decideAnswer();
+      }
       return undefined;
     },
     { shouldMockEvents: true },
   );
+}
+
+/** The fixture's permission, held by Nakama. */
+function heldPermission(): PendingPermission {
+  const session = listed.find((candidate) => candidate.key.id === 'a-perm')!;
+  return {
+    id: 'attention-perm',
+    session: session.key,
+    agent_id: null,
+    tool_name: 'Bash',
+    asked: session.attentions[0]?.since ?? session.attention!.since,
+  };
 }
 
 /** The section inside a `<main>`, as the shell renders screens, so axe checks landmarks. */
@@ -101,6 +128,9 @@ const answer = async (id: string, title: string) => {
 describe('NeedsSection (HOM-3)', () => {
   beforeEach(() => {
     listed = fixture();
+    pending = [heldPermission()];
+    decided = [];
+    decideAnswer = () => null;
     vi.useFakeTimers({ now: NOW_MS, toFake: ['Date', 'setInterval', 'clearInterval'] });
   });
 
@@ -128,6 +158,7 @@ describe('NeedsSection (HOM-3)', () => {
         mcp_server: null,
       };
       listed = fixture();
+      pending = [heldPermission()];
       const asking = listed.find((session) => session.key.id === 'a-question')!;
       Object.assign(asking, {
         launcher: { kind: 'claude_desktop', name: 'Claude Desktop' },
@@ -168,26 +199,111 @@ describe('NeedsSection (HOM-3)', () => {
     AXE_TIMEOUT_MS,
   );
 
-  it('shows every button but keeps it from acting, and says why and where to answer', async () => {
+  it('answers a held permission with Allow once, and says the session asks too (RPL-2)', async () => {
     mockBackend();
     const view = await render();
-    const [question, perm] = view.findAll('[data-test="need"]');
-    for (const card of [question!, perm!]) {
-      const note = card.find('[data-test="need-note"]');
-      expect(note.text()).toBe(
-        'Answer in the app the session runs in for now. Answering from Nakama comes in a later version.',
-      );
-      const id = note.attributes('id');
-      expect(id).toBeTruthy();
-      for (const button of card.findAll('button')) {
-        expect(button.attributes('aria-disabled')).toBe('true');
-        expect(button.attributes('disabled')).toBeUndefined();
-        expect(button.attributes('aria-describedby')?.split(' ')).toContain(id);
-      }
+    const perm = view.findAll('[data-test="need"]')[1]!;
+    const note = perm.find('[data-test="need-note"]');
+    // No remaining time (Q82): the session asks in its own window as well (FR-4).
+    expect(note.text()).toBe('Also asking in the session');
+    const buttons = perm.findAll('[data-test="need-action"]');
+    expect(buttons.map((button) => button.text())).toEqual(['Allow once', 'Deny']);
+    expect(perm.find('.btn-primary').text()).toBe('Allow once');
+    for (const button of buttons) {
+      expect(button.attributes('aria-disabled')).toBeUndefined();
+      expect(button.attributes('aria-describedby')?.split(' ')).toContain(note.attributes('id'));
     }
+    const allow = perm.find<HTMLElement>('[data-test="need-action"]').element;
+    allow.focus();
+    await buttons[0]!.trigger('click');
+    await flushPromises();
+    expect(decided).toEqual([{ id: 'attention-perm', choice: 'allow' }]);
+    // What was chosen, beside the buttons, which stay but do nothing, so focus stays put.
+    expect(perm.find('[data-test="need-decided"]').text()).toBe('Allowed');
+    const after = perm.findAll('[data-test="need-action"]');
+    expect(after.map((button) => button.attributes('aria-disabled'))).toEqual(['true', 'true']);
+    expect(document.activeElement).toBe(allow);
+    // The note is a live region from the start, and says the choice too.
+    expect(perm.find('[data-test="need-note"]').attributes('role')).toBe('status');
+    expect(perm.find('[data-test="need-note"]').text()).toBe('Allowed. Sent to the session.');
+    await after[1]!.trigger('click');
+    await flushPromises();
+    expect(decided).toHaveLength(1);
+  });
+
+  it('denies, and says so when the session answered first', async () => {
+    mockBackend();
+    decideAnswer = () => {
+      // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+      throw { kind: 'not_pending' };
+    };
+    const view = await render();
+    const perm = view.findAll('[data-test="need"]')[1]!;
+    await perm.findAll('[data-test="need-action"]')[1]!.trigger('click');
+    await flushPromises();
+    expect(decided).toEqual([{ id: 'attention-perm', choice: 'deny' }]);
+    expect(perm.find('[data-test="need-note"]').text()).toBe('Already answered in the session.');
+    const buttons = perm.findAll('[data-test="need-action"]');
+    expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual(['true', 'true']);
+  });
+
+  it('keeps the buttons to try again when sending failed', async () => {
+    mockBackend();
+    decideAnswer = () => {
+      throw new Error('no backend');
+    };
+    const view = await render();
+    const perm = view.findAll('[data-test="need"]')[1]!;
+    await perm.findAll('[data-test="need-action"]')[0]!.trigger('click');
+    await flushPromises();
+    expect(perm.find('[data-test="need-note"]').text()).toBe(
+      'Could not send your answer. Try again, or answer in the session.',
+    );
+    decideAnswer = () => null;
+    await perm.findAll('[data-test="need-action"]')[0]!.trigger('click');
+    await flushPromises();
+    expect(decided).toHaveLength(2);
+    expect(perm.find('[data-test="need-decided"]').text()).toBe('Allowed');
+  });
+
+  it('follows the held requests live: a request no longer held is answered in the session', async () => {
+    mockBackend();
+    const view = await render();
+    const perm = () => view.findAll('[data-test="need"]')[1]!;
+    await events.pendingPermissionsChanged.emit({ pending: [], decided: [] });
+    await flushPromises();
+    expect(perm().findAll('[data-test="need-action"]')).toHaveLength(0);
+    expect(perm().find('[data-test="need-note"]').text()).toBe(
+      'Answer in the session. Nakama is not holding this request.',
+    );
+    await events.pendingPermissionsChanged.emit({ pending: [heldPermission()], decided: [] });
+    await flushPromises();
+    expect(perm().findAll('[data-test="need-action"]')).toHaveLength(2);
+  });
+
+  it('shows a choice made in another window (the popover)', async () => {
+    mockBackend();
+    const view = await render();
+    const perm = () => view.findAll('[data-test="need"]')[1]!;
+    await events.pendingPermissionsChanged.emit({
+      pending: [],
+      decided: [{ request: heldPermission(), choice: 'deny' }],
+    });
+    await flushPromises();
+    expect(perm().find('[data-test="need-decided"]').text()).toBe('Denied');
+    expect(perm().find('[data-test="need-note"]').text()).toBe('Denied. Sent to the session.');
+    expect(decided).toEqual([]);
+  });
+
+  it('keeps a question’s buttons from acting until quick replies, and says where to answer', async () => {
+    mockBackend();
+    const view = await render();
+    const question = view.findAll('[data-test="need"]')[0]!;
+    expect(question.find('[data-test="need-note"]').text()).toBe(
+      'Answer in the app the session runs in for now. Answering from Nakama comes in a later version.',
+    );
     // The question in the fixture offers no options: only the note and the link.
-    expect(question!.findAll('button')).toHaveLength(0);
-    expect(perm!.find('.btn-primary').text()).toBe('Allow once');
+    expect(question.findAll('button')).toHaveLength(0);
   });
 
   it('names the session in each link for screen readers', async () => {

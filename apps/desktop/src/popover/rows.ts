@@ -118,9 +118,17 @@ export const NOT_CONNECTED = {
   action: 'Connect Claude Code',
 } as const;
 
-/** The note at the top while replies are not built (RPL-2, RPL-5): every button points to it. */
+/**
+ * The note at the top while questions cannot be answered from Nakama (RPL-5): a question's
+ * disabled buttons point to it. Permissions are answered from their rows (RPL-2).
+ */
 export const REPLY_NOTE =
-  'Answer in each session’s own app for now. Replying from Nakama comes in a later version.';
+  'Answer questions in each session’s own app for now. Answering them from Nakama comes in a later version.';
+
+/** Whether the note at the top is shown: a question shows its options as disabled buttons. */
+export function showsReplyNote(rows: readonly PopoverRow[]): boolean {
+  return rows.some((row) => row.kind === 'question' && row.answers.mode === 'inline');
+}
 
 /** A disabled button's tooltip, naming the session's own app. */
 export function answerInText(launcher: string | null): string {

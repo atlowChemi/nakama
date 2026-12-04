@@ -4,10 +4,12 @@ import {
   type ConfirmOutcome,
   type ConnectionStatus,
   type ConversationChange,
+  type DecidedPermission,
   events,
   type InstallerError,
   type Item,
   type OpenConversationError,
+  type PendingPermission,
   type RevealError,
   type Review,
   type SessionSummary,
@@ -36,6 +38,8 @@ export interface FakeBackend {
   readonly pins?: readonly string[];
   /** `reveal_transcript` rejects with this instead of selecting the file. */
   readonly revealError?: RevealError;
+  /** The requests Nakama holds, for `list_pending_permissions`; omit for none. */
+  readonly pendingPermissions?: readonly PendingPermission[];
   /** Commands that never answer, to show a screen while it loads. */
   readonly pending?: readonly string[];
   /**
@@ -58,6 +62,8 @@ export interface FakeBackend {
 export function fakeBackend(backend: FakeBackend = {}): () => void {
   let pins = [...(backend.pins ?? [])];
   const sessions = [...(backend.sessions ?? [])];
+  let held = [...(backend.pendingPermissions ?? [])];
+  const decided: DecidedPermission[] = [];
   const pinned = () => pins.map((project) => ({ project, pinned_at: 0 }));
   mockIPC(
     (cmd, args) => {
@@ -108,6 +114,23 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
             throw backend.revealError;
           }
           return null;
+        case 'list_pending_permissions':
+          return { pending: held, decided };
+        case 'decide_permission': {
+          const id = typeof args === 'object' && args !== null && 'id' in args ? args.id : null;
+          const request = held.find((each) => each.id === id);
+          if (!request) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw { kind: 'not_pending' };
+          }
+          const choice =
+            typeof args === 'object' && args !== null && 'choice' in args && args.choice === 'deny'
+              ? 'deny'
+              : 'allow';
+          held = held.filter((each) => each !== request);
+          decided.push({ request, choice });
+          return null;
+        }
         case 'installer_status':
           if (backend.statusError) {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it

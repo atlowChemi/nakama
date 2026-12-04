@@ -189,13 +189,14 @@ fn decision(decision: Decision) -> ResponseBody {
     ResponseBody::PermissionDecision(PermissionDecision { decision })
 }
 
-/// The request names the attention event its batch carries, and holds for the installed timeout.
+/// The request names the attention event its batch carries, and holds for 30 s less than the
+/// installed timeout, so the app's wait ends before Claude Code ends the hook (Q82).
 fn assert_asks_about_its_attention(batch: &Batch) {
     let request = batch.request.as_ref().expect("a request");
     assert_eq!(request.schema_version, SCHEMA_VERSION);
     assert_eq!(
         request.timeout_ms,
-        nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS * 1000
+        nakama_schema::hooks::PERMISSION_REQUEST_TIMEOUT_SECS * 1000 - 30_000
     );
     let RequestBody::PermissionDecision(body) = &request.body;
     let [Message::SessionEvent(event)] = batch.messages.as_slice() else {
@@ -413,7 +414,7 @@ impl App {
     fn start(dir: &TempDir) -> Self {
         let decisions = Decisions::new();
         let (sender, pending) = mpsc::channel();
-        decisions.on_change(move |now| {
+        decisions.on_change(move |now, _| {
             let _ = sender.send(now);
         });
         let config = IngestConfig::new(dir.socket(), dir.0.join("nakama.db"));
