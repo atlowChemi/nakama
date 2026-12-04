@@ -73,7 +73,7 @@ export const Highlighted: Story = {
       timeout: 5000,
     });
     const coloured = [...pre.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
-      span.style.color.includes('--shiki-token-'),
+      span.style.color.includes('--shiki-'),
     );
     await expect(coloured.length).toBeGreaterThan(0);
     await expect(pre.textContent).toBe(

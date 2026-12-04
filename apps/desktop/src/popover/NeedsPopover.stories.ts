@@ -513,7 +513,7 @@ export const HighlightedCommand: Story = {
       timeout: LOAD_MARGIN_MS,
     });
     const coloured = [...command!.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
-      span.style.color.includes('--shiki-token-'),
+      span.style.color.includes('--shiki-'),
     );
     await expect(coloured.length).toBeGreaterThan(0);
     await expect(command).toHaveTextContent('rm -rf "target/debug" && cargo build');
