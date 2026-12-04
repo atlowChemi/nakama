@@ -438,6 +438,13 @@ export type ConversationMeta = {
 	 *  agent takes it (RPL-4).
 	 */
 	queued: QueuedPrompt[],
+	/**
+	 *  The agent's plan as the conversation leaves it: Claude Desktop's newest `update_plan`
+	 *  with the progress since, the step in progress done once a `wrap_up` ends the turn. `None`
+	 *  until a plan with steps is read. Written as the agent works, so it holds even when the
+	 *  hooks that report the plan never reached Nakama.
+	 */
+	plan?: Plan | null,
 };
 
 /**  Why `decide_permission` did nothing. */

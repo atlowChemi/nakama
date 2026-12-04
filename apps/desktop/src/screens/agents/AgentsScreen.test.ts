@@ -7,9 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { h } from 'vue';
 import { createMemoryHistory, type Router, RouterView } from 'vue-router';
 
-import { type Attention, events, type RevealError, type SessionSummary } from '../../bindings';
+import {
+  type Attention,
+  type ConversationChange,
+  events,
+  type RevealError,
+  type SessionSummary,
+} from '../../bindings';
 import { createAppRouter, sessionPath } from '../../shell/router';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
+import { CLEAN_STATS } from './conversationFixtures';
 import { agentsFixture, DESKTOP_PID } from './fixtures';
 import { ENDED_PAGE } from './list';
 
@@ -25,6 +32,8 @@ let revealed: string[] = [];
 let revealError: RevealError | null = null;
 /** `reveal_transcript` answers once this settles, while set. */
 let revealGate: Promise<void> | null = null;
+/** The conversation number the last `open_conversation` named. */
+let openedConversation: number | null = null;
 
 /** `reveal_transcript`'s answer: after {@link revealGate}, {@link revealError} or nothing. */
 async function answerReveal(): Promise<null> {
@@ -46,6 +55,10 @@ function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; mess
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         if (error) throw error;
         return sessions;
+      }
+      if (cmd === 'open_conversation') {
+        openedConversation = conversationArg(args);
+        return null;
       }
       if (cmd === 'reveal_transcript') {
         revealed.push(keyId(args));
@@ -80,6 +93,15 @@ function keyId(args: unknown): string {
     }
   }
   throw new Error('the command needs a session key');
+}
+
+/** The conversation `open_conversation` was asked for, or `null` without one. */
+function conversationArg(args: unknown): number | null {
+  if (typeof args === 'object' && args !== null && 'conversation' in args) {
+    const { conversation } = args;
+    if (typeof conversation === 'number') return conversation;
+  }
+  return null;
 }
 
 function markArgs(args: unknown): { id: string; through: number | null } {
@@ -176,6 +198,7 @@ afterEach(() => {
   revealed = [];
   revealError = null;
   revealGate = null;
+  openedConversation = null;
   // Back to jsdom's own answer.
   Reflect.deleteProperty(document, 'visibilityState');
   resetTooltips();
@@ -837,6 +860,38 @@ describe('the Agents screen', () => {
       const none = rail(view).find('[data-test="rail-plan"]');
       expect(none.find('h2').text()).toBe('Plan');
       expect(none.find('[data-test="rail-no-plan"]').text()).toContain('No plan shared');
+    });
+
+    it('shows the plan the transcript leaves over the one the hooks reported', async () => {
+      // The hooks of the newest `update_plan` calls never reached Nakama: the summary still has
+      // an older plan, at step 2 of 4. The transcript has three steps, all done.
+      const { view } = await render(DESKTOP);
+      const heading = () => rail(view).find('[data-test="rail-plan"] h2').text();
+      expect(heading()).toBe('Plan · step 2 of 4');
+      const conversation = openedConversation;
+      if (conversation === null) throw new Error('no conversation was opened');
+      const steps = ['Restart', 'Send', 'Walk through'].map((content) => ({
+        content,
+        status: 'completed' as const,
+      }));
+      const changes: ConversationChange[] = [
+        { event: 'reset' },
+        { event: 'meta', meta: { queued: [], plan: { steps } } },
+      ];
+      for (const change of changes) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- in order, as the backend sends them
+        await events.conversationChanged.emit({ conversation, change });
+      }
+      await flushPromises();
+      // Not before the transcript is all read: an older plan may still be ahead of the newest.
+      expect(heading()).toBe('Plan · step 2 of 4');
+
+      await events.conversationChanged.emit({
+        conversation,
+        change: { event: 'loaded', stats: CLEAN_STATS },
+      });
+      await flushPromises();
+      expect(heading()).toBe('Plan · all 3 done');
     });
 
     it('follows the plan as it advances', async () => {

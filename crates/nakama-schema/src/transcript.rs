@@ -571,6 +571,12 @@ pub struct ConversationMeta {
     /// Prompts waiting to be delivered, oldest first. A message Nakama sent is here until the
     /// agent takes it (RPL-4).
     pub queued: Vec<QueuedPrompt>,
+    /// The agent's plan as the conversation leaves it: Claude Desktop's newest `update_plan`
+    /// with the progress since, the step in progress done once a `wrap_up` ends the turn. `None`
+    /// until a plan with steps is read. Written as the agent works, so it holds even when the
+    /// hooks that report the plan never reached Nakama.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 /// What was read, and what was left out.
