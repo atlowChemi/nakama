@@ -4,6 +4,7 @@ import { computed } from 'vue';
 
 import AgentsList from './AgentsList.vue';
 import ConversationHeader from './ConversationHeader.vue';
+import ConversationView from './ConversationView.vue';
 import { headerMode } from './details';
 import DetailsRail from './DetailsRail.vue';
 import { agentRow, CONVERSATION, type RoutedSession } from './list';
@@ -18,10 +19,10 @@ const props = defineProps<{
 const list = useAgentsList(() => props.session);
 const { session: selected, loading } = list;
 
-/** What the conversation area says until the conversation view is built (CNV-3). */
+/** What the conversation area says when no conversation shows. */
 const pane = computed(() => {
   if (!props.session) return CONVERSATION.pick;
-  if (selected.value) return CONVERSATION.coming;
+  if (selected.value) return null;
   return loading.value ? null : CONVERSATION.missing;
 });
 /** The open session's header, as its row names it. */
@@ -38,7 +39,11 @@ const { error: markError, markRead } = useMarkSeen(selected);
   <div class="agents-frame" data-test="agents-screen">
     <div class="agents" :class="{ 'agents--rail': selected && header }">
       <AgentsList class="agents-side" :list />
-      <section class="agents-conversation" aria-labelledby="conversation-heading">
+      <section
+        class="agents-conversation"
+        :class="{ 'agents-conversation--open': selected }"
+        aria-labelledby="conversation-heading"
+      >
         <ConversationHeader v-if="header" :row="header" :mode :error="markError" @mark="markRead" />
         <h2 v-else id="conversation-heading" class="visually-hidden">Conversation</h2>
         <EmptyState
@@ -49,6 +54,7 @@ const { error: markError, markRead } = useMarkSeen(selected);
           tone="plain"
           data-test="conversation-pane"
         />
+        <ConversationView v-else-if="selected" :session="selected" />
       </section>
       <DetailsRail
         v-if="selected && header"
@@ -97,6 +103,11 @@ const { error: markError, markRead } = useMarkSeen(selected);
 .agents-pane {
   flex: 1;
   justify-content: center;
+}
+
+/* The conversation's feed scrolls itself, under the header. */
+.agents-conversation--open {
+  overflow: hidden;
 }
 
 .agents--rail {
@@ -148,6 +159,12 @@ const { error: markError, markRead } = useMarkSeen(selected);
   .agents-side {
     border-inline-end: 0;
     border-block-end: 1px solid var(--color-border);
+  }
+
+  /* Stacked, the page scrolls: the feed gets a height of its own. */
+  .agents-conversation--open {
+    height: min(80vh, 760px);
+    overflow: hidden;
   }
 }
 </style>

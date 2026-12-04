@@ -320,15 +320,11 @@ export const LEFT_LABEL = 'Left';
 /** What screen readers hear on a row that left the list, while the hold keeps it. */
 export const LEFT_NOTE = 'Left this list. It goes once the pointer or focus leaves the list.';
 
-/** What the conversation area says until the conversation view is built (CNV-3). */
+/** What the conversation area says when no conversation shows: none picked, or no such session. */
 export const CONVERSATION = {
   pick: {
     title: 'Pick a session',
     hint: 'Its conversation shows here.',
-  },
-  coming: {
-    title: 'The conversation comes in a later version',
-    hint: 'Prompts, Claude’s messages and the tools it ran will show here, live.',
   },
   missing: {
     title: 'Nakama has no such session',

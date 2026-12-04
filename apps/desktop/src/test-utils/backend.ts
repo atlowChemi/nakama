@@ -3,12 +3,16 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import {
   type ConfirmOutcome,
   type ConnectionStatus,
+  type ConversationChange,
   events,
   type InstallerError,
+  type Item,
+  type OpenConversationError,
   type RevealError,
   type Review,
   type SessionSummary,
 } from '../bindings';
+import { openedWith } from '../screens/agents/conversationFixtures';
 
 /** A made-up home folder: paths under it show as `~/…`. */
 export const STORY_HOME = '/Users/dev';
@@ -34,6 +38,15 @@ export interface FakeBackend {
   readonly revealError?: RevealError;
   /** Commands that never answer, to show a screen while it loads. */
   readonly pending?: readonly string[];
+  /**
+   * The conversation `open_conversation` sends for each session, by `source:id`; a session not
+   * here has an empty one.
+   */
+  readonly conversations?: Readonly<Record<string, readonly Item[]>>;
+  /** What `open_conversation` sends instead of a conversation: any changes, such as unavailable. */
+  readonly conversationChanges?: readonly ConversationChange[];
+  /** `open_conversation` rejects with this instead. */
+  readonly conversationError?: OpenConversationError;
 }
 
 /**
@@ -69,6 +82,25 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
         }
         case 'mark_session_read':
           markRead(sessions, args);
+          return null;
+        case 'open_conversation': {
+          if (backend.conversationError) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw backend.conversationError;
+          }
+          const { conversation, key } = openArgs(args);
+          const items = backend.conversations?.[`${key.source}:${key.id}`] ?? [];
+          const changes = backend.conversationChanges ?? openedWith(items);
+          // As the backend does: the events follow the open, on their own.
+          setTimeout(() => {
+            for (const change of changes) {
+              void events.conversationChanged.emit({ conversation, change });
+            }
+          }, 0);
+          return null;
+        }
+        case 'close_conversation':
+        case 'open_link':
           return null;
         case 'reveal_transcript':
           if (backend.revealError) {
@@ -151,6 +183,25 @@ function markArgs(args: unknown): {
     }
   }
   throw new Error('fakeBackend: mark_session_read needs a key and through');
+}
+
+/** The arguments of `open_conversation`. */
+function openArgs(args: unknown): { conversation: number; key: { source: string; id: string } } {
+  if (typeof args === 'object' && args !== null && 'conversation' in args && 'key' in args) {
+    const { conversation, key } = args;
+    if (
+      typeof conversation === 'number' &&
+      typeof key === 'object' &&
+      key !== null &&
+      'source' in key &&
+      'id' in key &&
+      typeof key.source === 'string' &&
+      typeof key.id === 'string'
+    ) {
+      return { conversation, key: { source: key.source, id: key.id } };
+    }
+  }
+  throw new Error('fakeBackend: open_conversation needs a number and a key');
 }
 
 /** The `project` argument of a pin command. */

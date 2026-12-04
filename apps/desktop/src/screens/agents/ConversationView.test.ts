@@ -1,0 +1,217 @@
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { h, ref } from 'vue';
+
+import {
+  type ConversationChange,
+  events,
+  type Item,
+  type OpenConversationError,
+  type SessionSummary,
+} from '../../bindings';
+import { summary } from '../home/fixtures';
+import { CLEAN_STATS, HOSTILE_REPLY, openedWith } from './conversationFixtures';
+import ConversationView from './ConversationView.vue';
+
+/** Each command the view sent, with the conversation number or URL it named. */
+let calls: { cmd: string; conversation?: number; id?: string; url?: string }[] = [];
+/** `open_conversation` rejects with this while set. */
+let openError: OpenConversationError | null = null;
+let wrapper: VueWrapper | null = null;
+
+const RESPONSE = { message_id: null, model: null };
+
+function argsOf(args: unknown): Record<string, unknown> {
+  return typeof args === 'object' && args !== null ? { ...args } : {};
+}
+
+beforeEach(() => {
+  calls = [];
+  openError = null;
+  mockIPC(
+    (cmd, raw) => {
+      const args = argsOf(raw);
+      const key = argsOf(args['key']);
+      calls.push({
+        cmd,
+        conversation: typeof args['conversation'] === 'number' ? args['conversation'] : undefined,
+        id: typeof key['id'] === 'string' ? key['id'] : undefined,
+        url: typeof args['url'] === 'string' ? args['url'] : undefined,
+      });
+      if (cmd === 'open_conversation' && openError) {
+        // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+        throw openError;
+      }
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+});
+
+afterEach(() => {
+  wrapper?.unmount();
+  wrapper = null;
+  clearMocks();
+});
+
+/** The number the last `open_conversation` named. */
+function opened(): number {
+  const open = calls.findLast((call) => call.cmd === 'open_conversation');
+  if (open?.conversation === undefined) throw new Error('nothing was opened');
+  return open.conversation;
+}
+
+async function send(conversation: number, changes: readonly ConversationChange[]): Promise<void> {
+  for (const change of changes) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- in order, as the backend sends them
+    await events.conversationChanged.emit({ conversation, change });
+  }
+  await flushPromises();
+}
+
+async function render(session: SessionSummary = summary('s1')) {
+  const current = ref(session);
+  wrapper = mount(
+    { render: () => h(ConversationView, { session: current.value }) },
+    {
+      attachTo: document.body,
+    },
+  );
+  await flushPromises();
+  return { view: wrapper, current };
+}
+
+const kinds = (view: VueWrapper) =>
+  view
+    .findAll<HTMLElement>('[data-test="conversation-item"]')
+    .map((item) => item.attributes('data-kind'));
+
+describe('ConversationView', () => {
+  it('opens the session’s conversation and shows its items in order', async () => {
+    const { view } = await render();
+    expect(view.find('[data-test="conversation-reading"]').exists()).toBe(true);
+
+    const items: Item[] = [
+      { id: 'p', kind: 'prompt', text: 'Fix it', author: { type: 'human' } },
+      { id: 'r', kind: 'text', text: 'On it.', response: RESPONSE },
+      { id: 'i', kind: 'interrupt' },
+    ];
+    await send(opened(), openedWith(items));
+    expect(kinds(view)).toEqual(['prompt', 'text', 'interrupt']);
+    expect(view.find('[data-test="conversation-feed"]').attributes('aria-busy')).toBeUndefined();
+  });
+
+  it('shows HTML and script in a message as text (PRD 08 AC-4)', async () => {
+    const { view } = await render();
+    await send(
+      opened(),
+      openedWith([{ id: 'x', kind: 'text', text: HOSTILE_REPLY, response: RESPONSE }]),
+    );
+    const item = view.find('[data-test="conversation-item"]');
+    expect(item.text()).toContain('<script>window.hostile = true</script>');
+    expect(item.findAll('script, img, iframe')).toHaveLength(0);
+    expect(item.findAll('a')).toHaveLength(0);
+  });
+
+  it('opens a message’s link outside the app', async () => {
+    const { view } = await render();
+    await send(
+      opened(),
+      openedWith([
+        {
+          id: 'x',
+          kind: 'text',
+          text: 'See [the docs](https://example.com/docs).',
+          response: RESPONSE,
+        },
+      ]),
+    );
+    await view.find('a').trigger('click');
+    expect(calls.filter((call) => call.cmd === 'open_link').map((call) => call.url)).toEqual([
+      'https://example.com/docs',
+    ]);
+  });
+
+  it('keeps a tool call open while it is updated', async () => {
+    const { view } = await render();
+    const running: Item = {
+      id: 't',
+      kind: 'tool_call',
+      tool_use_id: 't',
+      name: 'Bash',
+      input: { command: 'pnpm test' },
+      response: RESPONSE,
+      status: 'running',
+    };
+    await send(opened(), openedWith([running]));
+    const toggle = () => view.find('[data-test="tool-call"] button');
+    expect(toggle().attributes('aria-expanded')).toBe('false');
+    await toggle().trigger('click');
+    expect(toggle().attributes('aria-expanded')).toBe('true');
+    expect(view.text()).toContain('No output yet.');
+
+    await send(opened(), [
+      {
+        event: 'items',
+        appended: [],
+        updated: [{ ...running, status: 'succeeded', output: 'all green' }],
+        usage: [],
+        stats: CLEAN_STATS,
+      },
+    ]);
+    expect(toggle().attributes('aria-expanded')).toBe('true');
+    expect(view.find('[data-test="tool-call"]').text()).toContain('all green');
+  });
+
+  it('closes the old conversation when another session opens, and ignores its late events', async () => {
+    const { view, current } = await render(summary('s1'));
+    const first = opened();
+    current.value = summary('s2');
+    await flushPromises();
+    const second = opened();
+    expect(second).not.toBe(first);
+    expect(
+      calls.some((call) => call.cmd === 'close_conversation' && call.conversation === first),
+    ).toBe(true);
+    expect(calls.findLast((call) => call.cmd === 'open_conversation')?.id).toBe('s2');
+
+    await send(first, openedWith([{ id: 'old', kind: 'notice', text: 'from s1' }]));
+    expect(view.text()).not.toContain('from s1');
+    await send(second, openedWith([{ id: 'new', kind: 'notice', text: 'from s2' }]));
+    expect(view.text()).toContain('from s2');
+  });
+
+  it('closes the conversation when it goes', async () => {
+    await render();
+    const number = opened();
+    wrapper?.unmount();
+    wrapper = null;
+    expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: number });
+  });
+
+  it('says when the transcript is gone, and keeps what was read before (PRD 08 FR-8)', async () => {
+    const { view } = await render();
+    await send(opened(), [{ event: 'reset' }, { event: 'unavailable', reason: 'missing' }]);
+    expect(view.find('[data-test="conversation-block"]').text()).toContain(
+      'The transcript is gone',
+    );
+
+    await send(opened(), openedWith([{ id: 'n', kind: 'notice', text: 'kept' }]));
+    await send(opened(), [{ event: 'unavailable', reason: 'unreadable' }]);
+    expect(view.find('[data-test="conversation-stale"]').exists()).toBe(true);
+    expect(view.text()).toContain('kept');
+  });
+
+  it('says why it could not open', async () => {
+    openError = { kind: 'no_transcript' };
+    const { view } = await render();
+    expect(view.find('[data-test="conversation-block"]').text()).toContain('No transcript yet');
+  });
+
+  it('says when nothing was said yet', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith([]));
+    expect(view.find('[data-test="conversation-block"]').text()).toContain('Nothing said yet');
+  });
+});
