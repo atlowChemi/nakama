@@ -1,27 +1,15 @@
-import { onScopeDispose, readonly, type Ref, ref, type ShallowRef, shallowRef, watch } from 'vue';
+import { readonly, type Ref, ref, watch } from 'vue';
 
 import { commands, type SessionSummary } from '../../bindings';
 import { sessionId } from '../../sessions/useSessions';
 import { describeError } from '../home/errors';
+import { usePageVisible } from './usePageVisible';
 
 export interface MarkSeen {
   /** Why marking the session read failed, in words; null when nothing failed. */
   readonly error: Readonly<Ref<string | null>>;
   /** Mark as read (PRD 08 FR-2a): marks the open session read through its newest message. */
   readonly markRead: () => Promise<void>;
-}
-
-/** Whether the page is shown: false while the window is hidden or minimised. */
-function usePageVisible(): Readonly<ShallowRef<boolean>> {
-  const visible = shallowRef(document.visibilityState === 'visible');
-  const update = (): void => {
-    visible.value = document.visibilityState === 'visible';
-  };
-  document.addEventListener('visibilitychange', update);
-  onScopeDispose(() => {
-    document.removeEventListener('visibilitychange', update);
-  });
-  return visible;
 }
 
 /**

@@ -124,6 +124,7 @@ function openLink(href: string): void {
 
     <QuestionCard
       v-else-if="item.kind === 'question' && question"
+      title="Claude asked"
       :questions="question.questions"
       :state="question.state"
     />

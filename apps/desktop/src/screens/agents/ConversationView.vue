@@ -16,12 +16,12 @@ const props = defineProps<{
 }>();
 
 const conversation = useConversation(toRef(props, 'session'));
-const { number, items, keys, state, error, expanded, setExpanded, openLink } = conversation;
+const { number, state, error, expanded, setExpanded, openLink } = conversation;
 
 /** The block shown in place of the feed, when there are no items to show. */
 const block = computed(() => {
   if (error.value) return error.value;
-  if (items.value.length > 0) return null;
+  if (state.value.items.length > 0) return null;
   if (state.value.unavailable) return unavailableText(state.value.unavailable);
   return state.value.loaded ? CONVERSATION_TEXT.empty : null;
 });
@@ -31,7 +31,8 @@ const queued = computed(() => state.value.meta?.queued ?? []);
 
 /** Still reading, with nothing to show yet. */
 const reading = computed(
-  () => !block.value && items.value.length === 0 && !state.value.loaded && number.value !== null,
+  () =>
+    !block.value && state.value.items.length === 0 && !state.value.loaded && number.value !== null,
 );
 </script>
 
@@ -66,20 +67,24 @@ const reading = computed(
       >
         {{ CONVERSATION_TEXT.stale }}
       </p>
+      <!-- Keyed by the open number: another session, or the same one opened again when the
+           window shows, starts at the bottom. A reset (the transcript rewritten) empties the
+           items and reads them again, so the feed follows the bottom afterwards too: the place
+           the reader was at may be gone. -->
       <VirtualFeed
         :key="number ?? 0"
         class="conversation-feed"
-        :keys
+        :keys="state.keys"
         label="Conversation"
         :busy="!state.loaded"
         data-test="conversation-feed"
       >
         <template #default="{ index }">
           <ConversationItem
-            v-if="items[index]"
-            :item="items[index]"
-            :expanded="expanded(items[index].id)"
-            @update:expanded="setExpanded(items[index].id, $event)"
+            v-if="state.items[index]"
+            :item="state.items[index]"
+            :expanded="expanded(state.items[index].id)"
+            @update:expanded="setExpanded(state.items[index].id, $event)"
             @open-link="openLink"
           />
         </template>

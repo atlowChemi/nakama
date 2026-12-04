@@ -53,7 +53,17 @@ afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
   clearMocks();
+  Reflect.deleteProperty(document, 'visibilityState');
 });
+
+/** Shows or hides the window, as the webview says it. */
+function setVisible(visible: boolean): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => (visible ? 'visible' : 'hidden'),
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
 
 /** The number the last `open_conversation` named. */
 function opened(): number {
@@ -207,6 +217,49 @@ describe('ConversationView', () => {
     openError = { kind: 'no_transcript' };
     const { view } = await render();
     expect(view.find('[data-test="conversation-block"]').text()).toContain('No transcript yet');
+  });
+
+  it('tells a transcript it does not read from none', async () => {
+    openError = { kind: 'no_transcript' };
+    const { view } = await render(summary('s1', { transcript_path: 'relative/s1.jsonl' }));
+    expect(view.find('[data-test="conversation-block"]').text()).toContain(
+      'The agent named a transcript Nakama does not read',
+    );
+  });
+
+  it('says when the session is gone', async () => {
+    openError = { kind: 'no_session' };
+    const { view } = await render();
+    expect(view.find('[data-test="conversation-block"]').text()).toContain('The session is gone');
+  });
+
+  it('closes while the window is hidden, and reads again once it shows', async () => {
+    const { view } = await render();
+    const first = opened();
+    await send(first, openedWith([{ id: 'n', kind: 'notice', text: 'before' }]));
+
+    setVisible(false);
+    await flushPromises();
+    expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: first });
+    const count = calls.length;
+    await send(first, openedWith([{ id: 'late', kind: 'notice', text: 'while hidden' }]));
+    expect(view.text()).not.toContain('while hidden');
+    expect(calls).toHaveLength(count);
+
+    setVisible(true);
+    await flushPromises();
+    const second = opened();
+    expect(second).not.toBe(first);
+    await send(second, openedWith([{ id: 'n', kind: 'notice', text: 'again' }]));
+    expect(view.text()).toContain('again');
+  });
+
+  it('closes the conversation when the page goes', async () => {
+    await render();
+    const number = opened();
+    window.dispatchEvent(new Event('pagehide'));
+    await flushPromises();
+    expect(calls.at(-1)).toMatchObject({ cmd: 'close_conversation', conversation: number });
   });
 
   it('says when nothing was said yet', async () => {
