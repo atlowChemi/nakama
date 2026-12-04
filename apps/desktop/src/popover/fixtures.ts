@@ -35,6 +35,11 @@ export function question(
   };
 }
 
+/** A message from another session held for approval in the session (Q86). */
+export function heldMessage(): AttentionRequest {
+  return { type: 'held_message', message: 'A message from another session needs your approval' };
+}
+
 /** A session in project `project` waiting on `waits`, oldest first. */
 export function waiting(
   id: string,

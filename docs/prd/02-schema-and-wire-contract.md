@@ -28,7 +28,7 @@ defines how messages are framed on the Unix socket.
   session, and the session's inbox socket path.
   The event body is **nested** under `body` and tagged by `kind` (no `serde(flatten)`).
 - **FR-3 Event kinds.** `session.started`, `session.updated`, `session.ended`, `turn.started`,
-  `tool.started`, `tool.finished`, `attention.requested` (permission or question, with options),
+  `tool.started`, `tool.finished`, `attention.requested` (permission, question with options, or a held message),
   `attention.resolved`, `turn.finished`, `turn.failed`. Body fields per kind follow the hook mapping
   in PRD 04 (title, prompt preview, tool name and one-line summary, question and options, last
   assistant message preview, permission mode, effort, transcript path, plan progress). A

@@ -112,6 +112,30 @@ export const PermissionMessage: Story = {
   },
 };
 
+/**
+ * A message from another session held for approval in the session (Q86): it says so, has no
+ * Allow or Deny, since only the session can approve it, and links to the conversation.
+ */
+export const HeldMessage: Story = {
+  args: {
+    need: need({
+      type: 'held_message',
+      message: 'A message from another session needs your approval',
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(canvasElement.querySelector('[data-test="need-ask"]')).toHaveTextContent(
+      'A message from another session needs your approval in the session',
+    );
+    await expect(canvasElement.querySelector('[data-test="attention-kind"]')).toHaveTextContent(
+      'Held message',
+    );
+    await expect(canvasElement.querySelectorAll('button')).toHaveLength(0);
+    await expect(canvasElement.querySelector('[data-test="need-open"]')).not.toBeNull();
+  },
+};
+
 /** A question with the agent's options as buttons; an option's description shows on hover. */
 export const Question: Story = {
   args: {

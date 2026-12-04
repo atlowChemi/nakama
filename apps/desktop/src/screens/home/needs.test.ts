@@ -4,7 +4,9 @@ import type { Attention, AttentionRequest, SessionSummary } from '../../bindings
 import { agoUs, fixture, folder, HOME, summary } from './fixtures';
 import {
   answerElsewhereText,
+  HELD_MESSAGE_ASK,
   holdNeeds,
+  KIND_LABEL,
   needsOf,
   permissionAsk,
   type PermissionNeed,
@@ -102,6 +104,21 @@ describe('needsOf', () => {
       summary: 'cargo add serde',
       message: null,
     });
+  });
+
+  it('makes a held message a card of its own kind, never a permission (Q86, PRD 09 AC-8)', () => {
+    const held: AttentionRequest = {
+      type: 'held_message',
+      message: 'A message from another session needs your approval',
+    };
+    const session = waiting('held', [wait(bash('ls'), 120), wait(held, 60)]);
+    const needs = needsOf([session]);
+    expect(needs.map((need) => need.kind)).toEqual(['permission', 'held_message']);
+    expect(needs[1]).not.toHaveProperty('ask');
+    expect(KIND_LABEL.held_message).toBe('Held message');
+    expect(HELD_MESSAGE_ASK).toBe(
+      'A message from another session needs your approval in the session',
+    );
   });
 
   it('shows the agent’s message only when a permission has no summary', () => {
@@ -223,6 +240,29 @@ describe('holdNeeds', () => {
       { need: older, answered: true },
       { need: newer, answered: false },
       { need: fresh, answered: false },
+    ]);
+  });
+
+  it("keeps a held message apart from its agent's permission, and two held messages apart", () => {
+    const held = (secondsAgo: number) =>
+      wait({ type: 'held_message', message: 'A message from another session' }, secondsAgo);
+    const both = needsOf([waiting('s', [wait(bash('ls'), 90), held(60), held(30)])]);
+    expect(both.map((need) => need.kind)).toEqual(['permission', 'held_message', 'held_message']);
+    expect(new Set(both.map((need) => need.id)).size).toBe(3);
+
+    // The permission is answered while the hold is on: only its card is marked answered.
+    const [permission, first, second] = both;
+    const shown = holdNeeds([], both, false);
+    expect(holdNeeds(shown, [first!, second!], true)).toEqual([
+      { need: permission, answered: true },
+      { need: first, answered: false },
+      { need: second, answered: false },
+    ]);
+    // And when a held message is let through, the other stays.
+    expect(holdNeeds(shown, [permission!, second!], true)).toEqual([
+      { need: permission, answered: false },
+      { need: first, answered: true },
+      { need: second, answered: false },
     ]);
   });
 });

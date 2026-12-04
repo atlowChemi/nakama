@@ -1021,6 +1021,44 @@ fn only_a_permission_prompt_notification_is_a_reminder() {
 }
 
 #[test]
+fn only_the_exact_held_message_text_is_a_held_message() {
+    // Q86 (RPL-P2): a terminal holding a peer message reminds with exactly this message. Any
+    // other text, a near miss included, stays a permission reminder.
+    let notification = |message: &str| {
+        let payload = json!({
+            "session_id": "s",
+            "prompt_id": "p",
+            "notification_type": "permission_prompt",
+            "message": message,
+        });
+        attention_of(&map_json("Notification", &payload).unwrap()).clone()
+    };
+    let held = notification("A message from another session needs your approval");
+    assert!(!held.reminder);
+    assert_eq!(held.prompt_id.as_deref(), Some("p"));
+    assert_eq!(
+        held.request,
+        AttentionRequest::HeldMessage {
+            message: Some("A message from another session needs your approval".to_owned()),
+        }
+    );
+    for other in [
+        "Claude needs your permission",
+        "Claude needs your permission to use Bash",
+        "A message from another session needs your approval.",
+        "a message from another session needs your approval",
+        " A message from another session needs your approval",
+    ] {
+        let body = notification(other);
+        assert!(body.reminder, "{other}");
+        assert!(
+            matches!(body.request, AttentionRequest::Permission { .. }),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn mcp_forms_wait_in_the_terminal_and_never_in_claude_desktop() {
     let form = json!({
         "session_id": "s",

@@ -7,7 +7,16 @@ import { h, ref } from 'vue';
 import type { SessionSummary } from '../bindings';
 import { summary } from '../screens/home/fixtures';
 import { liveSessions } from '../test-utils/backend';
-import { boardSessions, manySessions, NOW_MS, question, wait, waiting } from './fixtures';
+import {
+  boardSessions,
+  heldMessage,
+  manySessions,
+  NOW_MS,
+  permission,
+  question,
+  wait,
+  waiting,
+} from './fixtures';
 import NeedsPopover from './NeedsPopover.vue';
 import { popoverRows, quietLine } from './rows';
 import { naturalHeight } from './useContentHeight';
@@ -304,6 +313,38 @@ export const OptionsThatDoNotFit: Story = {
       { timeout: LOAD_MARGIN_MS },
     );
     await expect(canvasElement.querySelector('[data-test="popover-row-answer"]')).toBeNull();
+  },
+};
+
+/**
+ * A message from another session held for approval in the session (Q86), beside a permission in
+ * the same session: a row of its own, saying so, with no answers, only Open.
+ */
+export const HeldMessage: Story = {
+  render: () =>
+    inWindow(
+      [
+        waiting(
+          'held',
+          'alpha',
+          [wait(permission('Bash', 'pnpm test'), 90), wait(heldMessage(), 30)],
+          { title: 'Release notes', launcher: { kind: 'terminal', name: 'Terminal' } },
+        ),
+      ],
+      'auto',
+    ),
+  play: async ({ canvasElement }) => {
+    const [first, held] = rows(canvasElement);
+    await expect(first).toHaveAttribute('data-kind', 'permission');
+    await expect(held).toHaveAttribute('data-kind', 'held_message');
+    await expect(held!.querySelector('[data-test="attention-row-kind"]')).toHaveTextContent(
+      'Held message',
+    );
+    await expect(held!.querySelector('[data-test="popover-row-ask"]')).toHaveTextContent(
+      'A message from another session needs your approval in the session',
+    );
+    await expect(held!.querySelectorAll('button')).toHaveLength(0);
+    await expect(held!.querySelector('[data-test="attention-row-open"]')).not.toBeNull();
   },
 };
 

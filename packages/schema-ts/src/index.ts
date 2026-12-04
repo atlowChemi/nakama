@@ -36,7 +36,18 @@ options?: AttentionOption[];
  *  Whether more than one option may be chosen. Always sent; optional on input only, where
  *  a missing value reads as `false`.
  */
-multi_select?: boolean };
+multi_select?: boolean } | 
+/**
+ *  A message from another session waits for the user's approval in the session (spec
+ *  question Q86, PRD 09 FR-16). A terminal session that holds a peer message fires
+ *  `Notification` (`permission_prompt`) with exactly the message `HELD_MESSAGE` and no
+ *  `PermissionRequest`. Nothing in Nakama can approve it: it is answered in the session. It
+ *  is a wait of its own, never joined to a permission wait, and closes on the session's next
+ *  event.
+ */
+{ type: "held_message"; 
+/**  Claude Code's message, in full. */
+message?: string | null };
 
 /**
  *  Body of `attention.requested`.

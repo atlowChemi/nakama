@@ -92,6 +92,26 @@
             "question"
           ],
           "type": "object"
+        },
+        {
+          "description": "A message from another session waits for the user's approval in the session (spec\nquestion Q86, PRD 09 FR-16). A terminal session that holds a peer message fires\n`Notification` (`permission_prompt`) with exactly the message `HELD_MESSAGE` and no\n`PermissionRequest`. Nothing in Nakama can approve it: it is answered in the session. It\nis a wait of its own, never joined to a permission wait, and closes on the session's next\nevent.",
+          "properties": {
+            "message": {
+              "description": "Claude Code's message, in full.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "held_message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },

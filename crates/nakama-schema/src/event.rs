@@ -661,7 +661,23 @@ pub enum AttentionRequest {
         #[serde(default)]
         multi_select: bool,
     },
+    /// A message from another session waits for the user's approval in the session (spec
+    /// question Q86, PRD 09 FR-16). A terminal session that holds a peer message fires
+    /// `Notification` (`permission_prompt`) with exactly the message [`HELD_MESSAGE`] and no
+    /// `PermissionRequest`. Nothing in Nakama can approve it: it is answered in the session. It
+    /// is a wait of its own, never joined to a permission wait, and closes on the session's next
+    /// event.
+    HeldMessage {
+        /// Claude Code's message, in full.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
 }
+
+/// The `message` of Claude Code's `Notification` (`permission_prompt`) for a peer message held
+/// for approval ([`AttentionRequest::HeldMessage`], RPL-P2). Matched exactly: any other text is a
+/// permission reminder.
+pub const HELD_MESSAGE: &str = "A message from another session needs your approval";
 
 /// Where a question came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

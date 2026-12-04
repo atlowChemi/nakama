@@ -250,7 +250,7 @@ describe('types inside bodies', () => {
     expectTypeOf<ToolOutcome>().toEqualTypeOf<'succeeded' | 'failed'>();
   });
 
-  test('an attention request is a permission or a question, tagged by type', () => {
+  test('an attention request is a permission, a question or a held message, tagged by type', () => {
     // `options` and `multi_select` are always sent; they are optional because serde defaults them
     // on input. Neither accepts `null`.
     expectTypeOf<AttentionRequest>().toEqualTypeOf<
@@ -266,6 +266,10 @@ describe('types inside bodies', () => {
           question: string;
           options?: AttentionOption[];
           multi_select?: boolean;
+        }
+      | {
+          type: 'held_message';
+          message?: string | null;
         }
     >();
     expectTypeOf<QuestionOrigin>().toEqualTypeOf<

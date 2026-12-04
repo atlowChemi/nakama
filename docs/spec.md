@@ -383,7 +383,7 @@ One Rust crate, `nakama-schema`, defines every type that crosses a process bound
 - A batch may carry a **request** (a permission decision, later an MCP call): the app stores the batch, then writes exactly one response line on the same connection. A batch without one gets nothing back.
 - Every session event carries a schema version, a producer-generated id (for deduplication), a timestamp, the session key (source and session id), and optionally the agent PID, working directory, project folder, host session id and title (Claude Desktop's), parent session and the inbox socket path, plus a nested `body` tagged by `kind`.
 - A `tool.finished` may carry the host session the call started (its id and title), which the backend uses to link a started session to the one that started it.
-- Event kinds: `session.started`, `session.updated`, `session.ended`, `turn.started`, `tool.started`, `tool.finished`, `attention.requested` (permission or question, with options), `attention.resolved`, `turn.finished`, `turn.failed`.
+- Event kinds: `session.started`, `session.updated`, `session.ended`, `turn.started`, `tool.started`, `tool.finished`, `attention.requested` (permission, question with options, or a held message), `attention.resolved`, `turn.finished`, `turn.failed`.
 - Usage snapshots carry the provider, where the numbers came from, when they were observed, and windows labelled by duration.
 - Panel operations: upsert, rows upsert, rows remove, log append, remove.
 - Limits live in the schema (preview lengths, log size, batch size) and are enforced at validation.

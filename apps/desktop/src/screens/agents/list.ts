@@ -2,7 +2,7 @@ import { type DisplayStatus, STATUS_APPEARANCE } from '@nakama/ui/status/status'
 
 import type { SessionKey, SessionStatus, SessionSummary } from '../../bindings';
 import { sessionId } from '../../sessions/useSessions';
-import { needOf, waitsOf } from '../home/needs';
+import { HELD_MESSAGE_ASK, needOf, waitsOf } from '../home/needs';
 import {
   compareSessions,
   projectName,
@@ -142,6 +142,7 @@ function askOf(session: SessionSummary): string | null {
   if (!wait) return null;
   const need = needOf(session, wait, null);
   if (need.kind === 'question') return need.question;
+  if (need.kind === 'held_message') return HELD_MESSAGE_ASK;
   return [need.ask, need.summary ?? need.message].filter(Boolean).join(' · ');
 }
 

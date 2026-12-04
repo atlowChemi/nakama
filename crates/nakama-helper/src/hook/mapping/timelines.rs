@@ -1,4 +1,4 @@
-//! Golden tests from the probes' sanitized timelines (HKH-P1, HKH-P1b, HKH-P2): every hook run of
+//! Golden tests from the probes' sanitized timelines (HKH-P1, HKH-P1b, HKH-P2, RPL-P2): every hook run of
 //! a scenario goes through the mapping, and the events through the backend's reducer
 //! (`nakama_core::reducer`), as Nakama would see them. At chosen moments the session must have
 //! the status and attention the scenario shows, and must have the same state whatever order the
@@ -11,7 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nakama_core::reducer::{SessionState, Status, replay};
-use nakama_schema::{AttentionRequest, QuestionOrigin, ReportingTool, SessionEvent, Timestamp};
+use nakama_schema::{
+    AttentionRequest, HELD_MESSAGE, QuestionOrigin, ReportingTool, SessionEvent, Timestamp,
+};
 use serde_json::Value;
 
 use super::{Envelope, to_event};
@@ -36,9 +38,17 @@ enum Want {
         origin: QuestionOrigin,
         since: u64,
     },
+    /// Needs you for a peer message held for approval in the session (Q86), since `since` (ms).
+    Held {
+        since: u64,
+    },
 }
 
-use Want::{Failed, Idle, Permission, Question, Working};
+use Want::{Failed, Held, Idle, Permission, Question, Working};
+
+const fn held(since: u64) -> Want {
+    Held { since }
+}
 
 const fn main(since: u64) -> Want {
     Permission {
@@ -276,6 +286,44 @@ const SCENARIOS: &[(&str, &[(u64, Want)])] = &[
         "hkh-p2/desktop-plain-question",
         &[(1662, Idle), (77400, Idle)],
     ),
+    // RPL-P2 (Q86, PRD 09 AC-8): a terminal holding a peer message for approval reminds with
+    // its own message and no `PermissionRequest`: a held message, never a permission. The
+    // session's next event closes it; one still held keeps its wait.
+    (
+        "rpl-p2/cli-bypass-busy",
+        &[
+            (1494, Working),
+            (9374, held(9374)),
+            (31361, Working),
+            (31509, Working),
+            (33852, Idle),
+        ],
+    ),
+    (
+        "rpl-p2/cli-bypass-held",
+        &[
+            (10747, Idle),
+            (111_234, held(111_234)),
+            (122_377, Working),
+            (126_096, Idle),
+            (142_166, held(142_166)),
+            (356_083, held(142_166)),
+        ],
+    ),
+    (
+        "rpl-p2/cli-bypass-no-permission-request",
+        &[
+            (4885, Working),
+            (5110, Working),
+            (6694, Idle),
+            (66879, Idle),
+        ],
+    ),
+    // Desktop fires nothing for a held message.
+    (
+        "rpl-p2/desktop-bypass-held",
+        &[(2676, Idle), (1_000_000, Idle)],
+    ),
 ];
 
 /// When the scenarios start, in microseconds since the epoch.
@@ -293,8 +341,17 @@ fn events(scenario: &str) -> Vec<(u64, SessionEvent)> {
 /// [`events`], with each `PermissionRequest` stamped 1 ms before the `PreToolUse` of its call
 /// when `early`: `PreToolUse` runs async, so its helper can be stamped later.
 fn events_stamped(scenario: &str, early: bool) -> Vec<(u64, SessionEvent)> {
+    events_with(scenario, early, &[])
+}
+
+/// [`events_stamped`], with `extra` hook runs added after the scenario's own.
+fn events_with(scenario: &str, early: bool, extra: &[Value]) -> Vec<(u64, SessionEvent)> {
     let path = timelines_dir().join(format!("{scenario}.jsonl"));
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{scenario}: {error}"));
+    let mut text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{scenario}: {error}"));
+    for record in extra {
+        text.push_str(&record.to_string());
+        text.push('\n');
+    }
     let mut events = Vec::new();
     for (line, record) in text.lines().enumerate() {
         let record: Value = serde_json::from_str(record).unwrap();
@@ -388,8 +445,24 @@ fn mismatch(state: &SessionState, want: Want) -> Option<String> {
                         if *asked == origin && !options.is_empty()
                 )
         }
+        Held { since: ms } => {
+            state.status() == Status::NeedsYou
+                && attentions.len() == 1
+                && attentions[0].since() == since(ms)
+                && is_held(&attentions[0])
+        }
     };
     (!ok).then(|| format!("want {want:?}, got {:?} {attentions:#?}", state.status()))
+}
+
+/// Whether `attention` is a held peer message (Q86), with Claude Code's message, on no call.
+fn is_held(attention: &nakama_core::reducer::Attention) -> bool {
+    attention.tool_use_id.is_none()
+        && attention.agent_id.is_none()
+        && matches!(
+            &attention.request,
+            AttentionRequest::HeldMessage { message: Some(message) } if message == HELD_MESSAGE
+        )
 }
 
 /// A small deterministic generator for shuffles.
@@ -533,7 +606,7 @@ fn a_denied_or_dismissed_prompt_is_closed_after_the_grace() {
 #[test]
 fn every_scenario_is_checked() {
     let mut missing = Vec::new();
-    for probe in ["hkh-p1", "hkh-p1b", "hkh-p2"] {
+    for probe in ["hkh-p1", "hkh-p1b", "hkh-p2", "rpl-p2"] {
         for entry in fs::read_dir(timelines_dir().join(probe)).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
             let scenario = format!("{probe}/{}", name.trim_end_matches(".jsonl"));
@@ -658,6 +731,11 @@ fn a_permission_stamped_before_its_call_shows_the_same_waits() {
                             AttentionRequest::Question { origin: asked, .. } if *asked == origin
                         )
                 }
+                Held { .. } => {
+                    state.status() == Status::NeedsYou
+                        && attentions.len() == 1
+                        && is_held(&attentions[0])
+                }
             };
             if !ok {
                 failures.push(format!(
@@ -681,4 +759,72 @@ fn desktops_plan_is_stored() {
     let plan = state.facts().current_plan().expect("a plan");
     assert_eq!(plan.steps.len(), 2);
     assert_eq!(plan.progress(), (0, 2));
+}
+
+#[test]
+fn a_held_message_never_joins_or_closes_a_permission_wait() {
+    // PRD 09 AC-8: a held-message reminder (RPL-P2) arrives while a permission prompt is open
+    // (HKH-P1 `cli-allow-after-wait`: asked at 1279, reminded at 7306, allowed at 21925). It is a
+    // wait of its own: the permission stays open and tied to its call, its own reminder still
+    // joins it, so Nakama never answers it as unreminded (HKH-9), and the call finishing closes
+    // both.
+    let scenario = "hkh-p1/cli-allow-after-wait";
+    let text = fs::read_to_string(timelines_dir().join(format!("{scenario}.jsonl"))).unwrap();
+    let mut reminder: Value = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["payload"]["notification_type"] == "permission_prompt")
+        .unwrap();
+    reminder["t_ms"] = 3000.into();
+    reminder["payload"]["message"] = HELD_MESSAGE.into();
+    let events = events_with(scenario, false, &[reminder]);
+
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut failures = Vec::new();
+    for at_ms in [3000, 7306, 21924, 21925] {
+        let prefix: Vec<SessionEvent> = events
+            .iter()
+            .filter(|(t_ms, _)| *t_ms <= at_ms)
+            .map(|(_, event)| event.clone())
+            .collect();
+        let state = replay(&prefix).unwrap();
+        let attentions = state.attentions();
+        let ok = if at_ms < 21925 {
+            state.status() == Status::NeedsYou
+                && attentions.len() == 2
+                && is_permission_at(&attentions[0], 1279)
+                && is_held(&attentions[1])
+                && attentions[1].since() == Timestamp::from_micros(START_US + 3_000_000)
+                && (at_ms < 7306 || state.unreminded_permissions().is_empty())
+        } else {
+            state.status() == Status::Working
+        };
+        if !ok {
+            failures.push(format!("@{at_ms}: {:?} {attentions:#?}", state.status()));
+        }
+        for _ in 0..50 {
+            let mut shuffled = prefix.clone();
+            for i in (1..shuffled.len()).rev() {
+                shuffled.swap(i, rng.below(i + 1));
+            }
+            if observable(&replay(&shuffled).unwrap()) != observable(&state) {
+                failures.push(format!("@{at_ms}: arrival order changed the state"));
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Whether `attention` is the permission asked at `since_ms`, tied to its call.
+fn is_permission_at(attention: &nakama_core::reducer::Attention, since_ms: u64) -> bool {
+    attention.since() == Timestamp::from_micros(START_US + since_ms * 1000)
+        && attention.tool_use_id.is_some()
+        && matches!(
+            &attention.request,
+            AttentionRequest::Permission {
+                tool_name: Some(_),
+                ..
+            }
+        )
 }

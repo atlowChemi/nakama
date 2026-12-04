@@ -67,17 +67,17 @@ to Nakama. It never slows down or breaks a session, whether or not Nakama is run
 
 ### Hook mapping
 
-| Claude Code hook                                          | Event                                              | Status effect                               |
-| --------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------- |
-| `SessionStart`                                            | `session.started` (title if set)                   | Idle                                        |
-| `UserPromptSubmit`                                        | `turn.started` (prompt preview, `session_title`)   | Working                                     |
-| `PreToolUse`                                              | `tool.started` (tool, one-line summary)            | Working                                     |
-| `PreToolUse` for `AskUserQuestion`                        | `attention.requested` (question, options)          | Needs you                                   |
-| `PostToolUse`, `PostToolUseFailure`                       | `tool.finished` (session started, FR-9a)           | Working                                     |
-| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission)                 | Needs you                                   |
-| `Stop`                                                    | `turn.finished` (`last_assistant_message` preview) | Idle, or Needs you after a Desktop question |
-| `StopFailure`                                             | `turn.failed`                                      | Idle with error                             |
-| `SessionEnd`                                              | `session.ended`                                    | Ended                                       |
+| Claude Code hook                                          | Event                                                | Status effect                               |
+| --------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------- |
+| `SessionStart`                                            | `session.started` (title if set)                     | Idle                                        |
+| `UserPromptSubmit`                                        | `turn.started` (prompt preview, `session_title`)     | Working                                     |
+| `PreToolUse`                                              | `tool.started` (tool, one-line summary)              | Working                                     |
+| `PreToolUse` for `AskUserQuestion`                        | `attention.requested` (question, options)            | Needs you                                   |
+| `PostToolUse`, `PostToolUseFailure`                       | `tool.finished` (session started, FR-9a)             | Working                                     |
+| `PermissionRequest`, `Notification` (`permission_prompt`) | `attention.requested` (permission; held message Q86) | Needs you                                   |
+| `Stop`                                                    | `turn.finished` (`last_assistant_message` preview)   | Idle, or Needs you after a Desktop question |
+| `StopFailure`                                             | `turn.failed`                                        | Idle with error                             |
+| `SessionEnd`                                              | `session.ended`                                      | Ended                                       |
 
 Additional hooks, not in the spec's table, that prior art ([Orca](../prior-art.md)) registers for
 good reasons. Each is confirmed by the HKH-P1 probe before it is mapped:

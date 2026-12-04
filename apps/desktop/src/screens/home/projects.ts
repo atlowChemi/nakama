@@ -642,6 +642,7 @@ export function sessionTitle(session: SessionSummary): string {
 
 function attentionPhrase(request: AttentionRequest): string {
   if (request.type === 'question') return 'asked a question';
+  if (request.type === 'held_message') return 'holds a message for approval';
   return request.tool_name ? `permission for ${request.tool_name}` : 'asked for permission';
 }
 
