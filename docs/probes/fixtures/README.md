@@ -4,8 +4,9 @@ Sanitized timelines from the hook captures behind [HKH-P1](../HKH-P1-permission-
 [HKH-P2](../HKH-P2-agent-needs-input.md), [ING-P1](../ING-P1-desktop-liveness.md) (`hkh-p1/`,
 `hkh-p2/`, `ing-p1/`), [HKH-P1b](../HKH-P1b-second-capture.md) (`hkh-p1b/`), and the M3 probes
 [CNV-P1](../CNV-P1-transcripts.md), [RPL-P1](../RPL-P1-permission-hold.md),
-[RPL-P2](../RPL-P2-bypass-messages.md) and [RPL-P3](../RPL-P3-askuserquestion.md) (`cnv-p1/`,
-`rpl-p1/`, `rpl-p2/`, `rpl-p3/`). One JSON Lines file per scenario, in time order:
+[RPL-P2](../RPL-P2-bypass-messages.md), [RPL-P3](../RPL-P3-askuserquestion.md) and
+[RPL-P4](../RPL-P4-askuserquestion-hook.md) (`cnv-p1/`, `rpl-p1/`, `rpl-p2/`, `rpl-p3/`,
+`rpl-p4/`). One JSON Lines file per scenario, in time order:
 
 - **First line:** `{"scenario": "<probe>/<name>", "note": "<what the owner did>"}`.
 - **A hook run:** `t_ms` (milliseconds from the scenario's first hook), `hook`, `session` (the
@@ -18,7 +19,10 @@ Sanitized timelines from the hook captures behind [HKH-P1](../HKH-P1-permission-
   from the hold's start; `inbox-sent` for a message the kit posted (`text`, `target_mode`, and
   `reply`, what the socket sent back).
   Prompts, commands and probe messages that the [M3 steps](../M3-probe-steps.md) give word for word
-  are kept, since they are generic; everything else is a placeholder as below.
+  are kept, since they are generic; everything else is a placeholder as below. In `rpl-p4/`, the
+  probe's own `AskUserQuestion` question and option texts are kept too, so the printed
+  `updatedInput` can be compared with the call's `tool_input`, and `transcript-results.jsonl`
+  holds the `tool_result` line of each answered or denied question.
 - **A process exit:** `t_ms`, `liveness: "NOTE_EXIT"`, `process` (an agent `P<n>`, the
   `disclaimer` wrapping it, `Claude.app` or `shell`).
 

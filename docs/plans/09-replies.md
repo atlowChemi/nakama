@@ -59,8 +59,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Result (2026-12-03):** [RPL-P3](../probes/RPL-P3-askuserquestion.md). A message never answers
   `AskUserQuestion`, in either launcher: it queues and arrives after the question closes. Q8 is
   answered: quick replies by message are for end-of-turn questions only. Spec question Q84
-  (answered): Nakama answers `AskUserQuestion` through its `PermissionRequest` hook instead, once
-  RPL-P4 confirms that works.
+  (answered): Nakama answers `AskUserQuestion` through its `PermissionRequest` hook instead, which
+  RPL-P4 confirmed.
 
 ### RPL-P4 · Probe: answering `AskUserQuestion` through the permission hook
 
@@ -68,7 +68,7 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Kind:** probe
 - **Stage:** M3
 - **Blocked by:** none
-- **Build:** Run the follow-up rows of the [M3 steps](../probes/M3-probe-steps.md#follow-up-rows-not-run-yet)
+- **Build:** Run the follow-up rows of the [M3 steps](../probes/M3-probe-steps.md#follow-up-rows-rpl-p4)
   in a terminal and a Desktop session using the default permission mode. Rows Q-6 to Q-9: while a
   session waits on `AskUserQuestion`, the hook answers with allow and `updatedInput` = the original
   `tool_input` plus `answers`: an offered option (Q-6), a label that is not an option (Q-7), the
@@ -81,6 +81,13 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Tests:** Recorded observations and outputs.
 - **Done when:** The write-up confirms or rejects Q84's answer for both launchers, and says what the
   session does after a held permission ends with no decision.
+- **Result (2026-12-04):** [RPL-P4](../probes/RPL-P4-askuserquestion-hook.md). Q84 is confirmed in both launchers: allow with
+  `updatedInput` = the original `tool_input` plus `answers` closes the question at once and Claude
+  gets the answer. A label that is not an option is taken as a free answer, so Nakama offers
+  "Other" and checks a clicked option against the offered labels (#258). An input the schema
+  rejects is a denial, so Nakama sends the whole original input or `{}`. Answering in the session
+  does not stop the hook, so the app ends the hold on the call's next event. A hold that ends with
+  `{}` leaves the session's own prompt open and in charge (Q82).
 
 ### RPL-1 · Permission hold in the helper
 
@@ -115,7 +122,8 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
   helper `SIGTERM`: the helper exits at once with no output, and the app resolves the attention
   when the connection closes. In `bypassPermissions` no `PermissionRequest` fires (RPL-P2). If the
   hook timeout passes, Claude Code discards the hook's output, so it makes no decision; the session
-  most likely goes on asking in its own prompt (not tested: row P1-8, RPL-P4).
+  most likely goes on asking in its own prompt: a hold that ends with `{}` leaves it open and in
+  charge (RPL-P4, row P1-8); the timeout itself is not tested.
 - **Tests:** PRD 09 AC-1 with a fake backend; no permission rule written anywhere; the installed
   `PermissionRequest` entry has `timeout` 86400, and a user's `timeout` on another entry is kept.
 - **Done when:** A real default-mode session can be allowed and denied from a test client.
@@ -211,6 +219,10 @@ Milestone: [09 Replies](https://github.com/atlowChemi/nakama/milestone/9)
 - **Tests:** PRD 09 AC-6.
 - **Done when:** A Desktop question can be answered from Nakama in one click.
 - **Note (RPL-P3, Q84):** a message does not answer `AskUserQuestion`, so its buttons go through
-  the permission hook. If RPL-P4 rejects that, the card shows the options with "Answer in the
-  session" and Open conversation instead (FR-15), the helper keeps printing `{}` for it, and Q84
-  reopens.
+  the permission hook, which RPL-P4 confirmed in both launchers.
+- **Note (RPL-P4):** send the call's own `tool_input` with only `answers` set: an input the tool's
+  schema rejects is a denial, and the question is lost. A clicked option must be an offered label;
+  "Other" sends the user's words as typed, which Claude Code takes as a free answer. Answering in
+  the session sends the hook no signal, so the app ends the hold on the call's `PostToolUse` or
+  `PostToolUseFailure`, `Stop`, or the next `UserPromptSubmit`, and the helper prints `{}`
+  ([#258](https://github.com/atlowChemi/nakama/pull/258)).

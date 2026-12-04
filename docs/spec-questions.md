@@ -1669,7 +1669,7 @@ as it is specified. Where a question touches v1, it is only through the four "do
   (2 to 5 ms after `PreToolUse`). It is the same question: RPL-1 does not hold it, and RPL-2
   offers its options, never Allow or Deny. Allowing it would answer nothing. (Overridden by
   [Q84](#q84--answering-askuserquestion-through-the-permission-hook): allowing it with
-  `updatedInput` holding `answers` answers it; RPL-5 adds that after RPL-P4.)
+  `updatedInput` holding `answers` answers it, confirmed by RPL-P4; RPL-5 adds it.)
 - **RPL-P3 (2026-12-03):** a peer message with an option's text does not answer `AskUserQuestion`,
   in either launcher. It queues behind the open question and arrives in the same turn after the
   user answers or dismisses it, so Claude reads it as a peer's note
@@ -1677,9 +1677,9 @@ as it is specified. Where a question touches v1, it is only through the four "do
 - **Answer (2026-12-03):** the proposal's fallback. Quick replies by message apply to end-of-turn
   questions only (Desktop's next-step questions, a question in Claude's text). An
   `AskUserQuestion` card shows its options with "Answer in the session" and Open conversation.
-  [Q84](#q84--answering-askuserquestion-through-the-permission-hook) (answered 2026-12-03) answers
-  it through the permission hook instead, once probe RPL-P4 confirms that works; until then the card
-  says to answer in the session.
+  [Q84](#q84--answering-askuserquestion-through-the-permission-hook) (answered 2026-12-03,
+  confirmed by probe RPL-P4 on 2026-12-04) answers it through the permission hook instead; until
+  RPL-5 ships, the card says to answer in the session.
 - **Affects:** RPL-5, PRD 09 FR-14 and FR-15.
 
 ### Q82 · Who holds the permission hold time: the app or the helper
@@ -1716,7 +1716,7 @@ as it is specified. Where a question touches v1, it is only through the four "do
   shows that the session is also asking, not a countdown. If the app hangs, the session waits at
   most the cap; if the app quits or crashes, the connection closes and the helper stops waiting at
   once. Before RPL-1 ships, check that `{}` after a long hold leaves the session's prompt open (row
-  P1-8 of the [M3 steps](probes/M3-probe-steps.md), not run yet).
+  P1-8 of the [M3 steps](probes/M3-probe-steps.md); it does, RPL-P4).
 - **Whichever option wins** needs three things:
   1. The installer's `PermissionRequest` hook `timeout` is at least the ceiling, so Claude Code
      never kills a helper that is still waiting.
@@ -1744,8 +1744,10 @@ as it is specified. Where a question touches v1, it is only through the four "do
   - **When the timeout passes:** Claude Code cancels the hook and discards its output, so it makes
     no decision (documented). What `PermissionRequest` then does is not documented. RPL-P1 showed
     the session's own prompt is open for the whole hold, and an answer with no decision leaves it
-    as it is, so the session most likely goes on asking in its own prompt. Not tested: row P1-8 of
-    the [M3 steps](probes/M3-probe-steps.md) checks the nearest case (`{}` after a 20 s hold).
+    as it is, so the session most likely goes on asking in its own prompt. The nearest case is
+    tested ([RPL-P4](probes/RPL-P4-askuserquestion-hook.md), row P1-8, 2026-12-04): a hold that ends with `{}` after 20 s left the
+    prompt open and usable in both launchers, and the user's answer there decided. The timeout
+    itself is not tested.
   - **The app's ceiling:** SCH-4 clamps `timeout_ms` to `MAX_REQUEST_WAIT_MS` (10 minutes). RPL-1
     raises it for permission requests to the hook timeout, or the app would drop a held request
     after 10 minutes while the helper still waits. The helper sends a `timeout_ms` a margin under
@@ -1783,6 +1785,26 @@ as it is specified. Where a question touches v1, it is only through the four "do
   `PermissionRequest` with Q82's hold and answer a picked option with allow and `updatedInput` =
   the original `tool_input` plus `answers`. RPL-2 and RPL-5 are blocked by RPL-P4. If RPL-P4 shows it does not work, the card falls back to option 1 and this
   question reopens.
+- **RPL-P4 (2026-12-04): confirmed in both launchers** ([RPL-P4](probes/RPL-P4-askuserquestion-hook.md)). Allow with `updatedInput` =
+  the call's own `tool_input` plus `answers` (`{"<question text>": "<label>"}`) closes the question
+  at once; Claude gets the answer, `PostToolUse` fires with it, and the transcript records the
+  hook's decision (`permissionDecision.source: "hook"`). Desktop's question card closes too. Three
+  more findings shape RPL-5:
+  1. **Any string is taken.** A label that is not an option reaches Claude word for word, as a
+     typed answer would. Decided by the user on 2026-12-04: Nakama offers an "Other" answer in the
+     user's own words, as Claude Code's own picker does, and a clicked option must be one the
+     question offers ([#258](https://github.com/atlowChemi/nakama/pull/258)).
+  2. **A malformed input is a denial.** `answers` without `questions` failed the tool's schema and
+     counted as the hook denying the call: no `PostToolUse`, and Claude said it could not ask.
+     Nakama sends the original `tool_input` with only `answers` set, or `{}`.
+  3. **Answering in the session does not stop the hook.** The user's pick wins and the hook's later
+     output is ignored, but the hook gets no `SIGTERM` (unlike a held permission, RPL-P1). The app
+     ends the hold itself on the call's `PostToolUse` or `PostToolUseFailure`, `Stop`, or the next
+     `UserPromptSubmit`.
+
+  A hold that ends with `{}` (row P1-8) leaves the session's own prompt open and usable, and the
+  user's answer there decides, in both launchers (Q82).
+
 - **Affects:** RPL-P4, RPL-5 (the helper holds `AskUserQuestion` too), RPL-2 (the question's card gets working option
   buttons), RPL-5, PRD 09 FR-14 and FR-15, Q8.
 
