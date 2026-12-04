@@ -37,6 +37,11 @@ impl Messages {
     pub const fn new(outbox: Arc<Outbox>) -> Self {
         Self { outbox }
     }
+
+    /// The outbox: quick replies (RPL-5) are sent through it too, so they are marked the same.
+    pub(crate) fn outbox(&self) -> &Outbox {
+        &self.outbox
+    }
 }
 
 /// A message the session's inbox took: it is **Sent**.

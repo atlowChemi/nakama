@@ -9,6 +9,8 @@ import {
 } from '../bindings';
 import { listenInScope, useConnection } from '../installer/connection';
 import { decidableId, type PermissionReply } from '../replies/permissions';
+import type { QuestionReply } from '../replies/questions';
+import { useAnswers } from '../replies/useAnswers';
 import { usePermissions } from '../replies/usePermissions';
 import type { ConnectionState } from '../screens/home/projects';
 import { useSessions } from '../sessions/useSessions';
@@ -31,6 +33,10 @@ export interface Popover {
   readonly replyOf: (row: PopoverRow) => PermissionReply;
   /** Answers a permission row Nakama holds with Allow once or Deny. */
   readonly decide: (row: PopoverRow, choice: PermissionChoice) => void;
+  /** How a question row can be answered (RPL-5); reactive. */
+  readonly answerOf: (row: PopoverRow) => QuestionReply;
+  /** Sends a question row's option to its session. */
+  readonly answer: (row: PopoverRow, option: string) => void;
   /** Opens the window as it was (Open Nakama, ⌘O). */
   readonly openApp: () => void;
   /** Opens the window on Connect. */
@@ -60,7 +66,12 @@ export function usePopover(): Popover {
   const { sessions, loading, error } = useSessions();
   const { connection } = useConnection();
   const permissions = usePermissions();
+  const answers = useAnswers();
   return {
+    answerOf: (row) => (row.kind === 'question' ? answers.replyOf(row) : { state: 'session' }),
+    answer: (row, option) => {
+      if (row.kind === 'question') void answers.answer(row, option);
+    },
     replyOf: permissions.replyOf,
     decide: (row, choice) => {
       const id = row.kind === 'permission' ? decidableId(permissions.replyOf(row)) : null;

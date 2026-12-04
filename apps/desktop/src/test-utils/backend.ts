@@ -146,6 +146,8 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           return null;
         case 'list_pending_permissions':
           return { pending: held, decided };
+        case 'list_answered_questions':
+          return [];
         case 'decide_permission': {
           const id = typeof args === 'object' && args !== null && 'id' in args ? args.id : null;
           const request = held.find((each) => each.id === id);

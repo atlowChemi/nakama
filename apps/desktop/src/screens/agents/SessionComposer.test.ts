@@ -13,6 +13,7 @@ import { NOT_DELIVERED_AFTER_MS } from '../../replies/delivery';
 import { summary } from '../home/fixtures';
 import { MAX_MESSAGE_CHARS } from './composer';
 import SessionComposer from './SessionComposer.vue';
+import { RECHECK_MS } from './useComposer';
 
 const LIVE = summary('s1', { process: { pid: 4242, liveness: 'running' } });
 
@@ -184,12 +185,22 @@ describe('SessionComposer (RPL-4)', () => {
   });
 
   it('keeps the text after a send that failed before writing, and does not follow it (review C)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const view = await render();
     sendError = { kind: 'failed', message: 'permission denied' };
     await write(view, 'Hello');
     expect(deliveryOf(view)).toEqual([]);
     expect(view.get('[data-test="composer-unavailable"]').text()).toContain(
       'Nakama could not post the message.',
+    );
+    // A one-off failure: the inbox is checked again soon, not only on the session's next event.
+    const checks = calls.filter((call) => call.cmd === 'messaging_status').length;
+    vi.advanceTimersByTime(RECHECK_MS);
+    await flushPromises();
+    expect(calls.filter((call) => call.cmd === 'messaging_status')).toHaveLength(checks + 1);
+    expect(view.find('[data-test="composer-unavailable"]').exists()).toBe(false);
+    expect(view.get<HTMLTextAreaElement>('[data-test="composer-field"]').element.value).toBe(
+      'Hello',
     );
   });
 

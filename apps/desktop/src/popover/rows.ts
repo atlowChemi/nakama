@@ -1,4 +1,5 @@
 import type { SessionSummary } from '../bindings';
+import { picksOptions, type QuestionReply } from '../replies/questions';
 import {
   compareNeeds,
   type HeldMessageNeed,
@@ -70,7 +71,9 @@ export function popoverRows(sessions: readonly SessionSummary[]): PopoverRow[] {
       if (need.kind !== 'question') {
         rows.push(need);
       } else {
-        const options = need.options.map((option) => option.label.trim());
+        // Untrimmed, as the agent wrote them: a pick sends its label back, and the backend and
+        // `useAnswers` take only a label the question offers, exactly.
+        const options = need.options.map((option) => option.label);
         rows.push({ ...need, answers: answersOf(options, need.multiSelect) });
       }
     }
@@ -119,20 +122,30 @@ export const NOT_CONNECTED = {
 } as const;
 
 /**
- * The note at the top while questions cannot be answered from Nakama (RPL-5): a question's
- * disabled buttons point to it. Permissions are answered from their rows (RPL-2).
+ * The note at the top of the popover, when a question shows its options but they cannot be used:
+ * Claude Code's own questions and MCP forms are answered in the session (PRD 09 FR-15). Those
+ * disabled buttons point to it. Permissions (RPL-2) and end-of-turn questions (RPL-5) are
+ * answered from their rows.
  */
-export const REPLY_NOTE =
-  'Answer questions in each session’s own app for now. Answering them from Nakama comes in a later version.';
+export const REPLY_NOTE = 'Some questions can only be answered in their session.';
 
-/** Whether the note at the top is shown: a question shows its options as disabled buttons. */
-export function showsReplyNote(rows: readonly PopoverRow[]): boolean {
-  return rows.some((row) => row.kind === 'question' && row.answers.mode === 'inline');
+/**
+ * Whether the note at the top is shown: a question shows its options as disabled buttons, its
+ * reply being `session` (`replyOf`).
+ */
+export function showsReplyNote(
+  rows: readonly PopoverRow[],
+  replyOf: (row: QuestionRow) => QuestionReply,
+): boolean {
+  return rows.some(
+    (row) =>
+      row.kind === 'question' && row.answers.mode === 'inline' && !picksOptions(replyOf(row)),
+  );
 }
 
-/** A disabled button's tooltip, naming the session's own app. */
+/** A disabled option's tooltip, naming the session's own app. */
 export function answerInText(launcher: string | null): string {
-  return `Replying from Nakama comes later. Answer in ${launcher ?? 'the session’s own app'} for now.`;
+  return launcher ? `Answer in the session, in ${launcher}.` : 'Answer in the session.';
 }
 
 /** The header's note beside the count: how long the oldest ask has waited ("oldest 12m"). */

@@ -94,6 +94,7 @@ usual.
 
 - **RPL-5 and PRD 09 FR-14, FR-15:** quick replies send messages only for end-of-turn questions.
   An `AskUserQuestion` card's options answer through the permission hook, as RPL-P4 confirmed.
+  RPL-2's Allow once and Deny and RPL-5's end-of-turn quick replies never needed it.
 - **RPL-4:** a message sent while a question is open shows **Sent** until it is delivered after the
   question closes. The composer can say so when the session is waiting on `AskUserQuestion`: "The
   session is waiting on a question. Your message arrives after it is answered."
