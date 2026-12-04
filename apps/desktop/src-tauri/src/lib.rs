@@ -253,6 +253,15 @@ fn start_sessions(
         on_removed(keys);
     };
     let server = server.with_responder(decisions.responder());
+    // A held request answered here or in the session closes its wait at once (RPL-2, AC-7).
+    let writer = server.event_writer();
+    decisions.write_resolutions(move |event| {
+        if !writer.write(vec![event]) {
+            tracing::warn!(
+                "could not queue a permission's resolution: the session's next event closes it"
+            );
+        }
+    });
     tray::count_from(app.handle(), reader.clone());
     notify::restore_from(app.handle(), reader.clone());
     app.manage(reader);

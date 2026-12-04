@@ -110,6 +110,44 @@ impl Queue {
             queue: self.sender.downgrade(),
         }
     }
+
+    pub(super) fn event_writer(&self) -> EventWriter {
+        EventWriter {
+            queue: self.sender.downgrade(),
+        }
+    }
+}
+
+/// Writes Nakama's own events (such as a held permission's resolution, RPL-2) through the store
+/// thread, in order with the batches, without waiting for them to be committed. Like
+/// retention's synthetic ends, they skip the intake. A session they change is reported through
+/// `on_change` like any other change.
+///
+/// It does not keep the store thread alive: once the server has shut down, nothing is written.
+#[derive(Debug, Clone)]
+pub struct EventWriter {
+    queue: mpsc::WeakSender<Job>,
+}
+
+impl EventWriter {
+    /// Queues `events` as one batch of Nakama's own. Never blocks: `false` when the queue is full
+    /// or the server has stopped, and the events are dropped (the session's next event shows the
+    /// same).
+    #[must_use]
+    pub fn write(&self, events: Vec<SessionEvent>) -> bool {
+        let Some(queue) = self.queue.upgrade() else {
+            return false;
+        };
+        // Nobody waits for the commit: the store thread ignores a dropped receiver.
+        let (done, _) = oneshot::channel();
+        queue
+            .try_send(Job::Batch {
+                events,
+                own: true,
+                done,
+            })
+            .is_ok()
+    }
 }
 
 /// Records when the user saw a session (PRD 03 FR-18b: opened its conversation in Nakama, or

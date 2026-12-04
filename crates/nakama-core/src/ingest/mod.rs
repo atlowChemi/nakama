@@ -149,9 +149,9 @@ use crate::retention::{self, RetentionConfig};
 use crate::store::{self, Intake, NoIntake, Store, StoreError};
 
 pub use live::LiveIntake;
-pub use respond::{Responder, ResponseFuture, Unsupported};
+pub use respond::{Responder, ResponseFuture, Unanswered, Unsupported};
 pub use socket::{SOCKET_DIR, SOCKET_FILE, default_socket_path, lock_path};
-pub use writer::{MarkSeenError, SeenWriter};
+pub use writer::{EventWriter, MarkSeenError, SeenWriter};
 
 /// How long [`IngestServer::run`] waits, by default, for open connections to finish after it is
 /// told to shut down.
@@ -306,6 +306,13 @@ impl IngestServer {
     #[must_use]
     pub fn seen_writer(&self) -> SeenWriter {
         self.retention.queue.seen_writer()
+    }
+
+    /// Writes Nakama's own events through the store thread without waiting ([`EventWriter`]).
+    /// Usable before [`IngestServer::run`] (events wait in the queue for it to start).
+    #[must_use]
+    pub fn event_writer(&self) -> EventWriter {
+        self.retention.queue.event_writer()
     }
 
     /// Whether liveness follows a session's process, shared with the caller: it answers from

@@ -1,7 +1,15 @@
 import { computed, type ComputedRef, getCurrentScope, onScopeDispose, type Ref } from 'vue';
 
-import { commands, type Destination, events, type SessionsError } from '../bindings';
+import {
+  commands,
+  type Destination,
+  events,
+  type PermissionChoice,
+  type SessionsError,
+} from '../bindings';
 import { listenInScope, useConnection } from '../installer/connection';
+import { decidableId, type PermissionReply } from '../replies/permissions';
+import { usePermissions } from '../replies/usePermissions';
 import type { ConnectionState } from '../screens/home/projects';
 import { useSessions } from '../sessions/useSessions';
 import { needsYouCount, type PopoverRow, popoverRows, quietLine } from './rows';
@@ -19,6 +27,10 @@ export interface Popover {
   readonly error: Readonly<Ref<SessionsError | null>>;
   /** Opens a row's session in the window. */
   readonly open: (row: PopoverRow) => void;
+  /** How a permission row can be answered (RPL-2); reactive. */
+  readonly replyOf: (row: PopoverRow) => PermissionReply;
+  /** Answers a permission row Nakama holds with Allow once or Deny. */
+  readonly decide: (row: PopoverRow, choice: PermissionChoice) => void;
   /** Opens the window as it was (Open Nakama, ⌘O). */
   readonly openApp: () => void;
   /** Opens the window on Connect. */
@@ -47,7 +59,13 @@ function openOn(destination: Destination | null): void {
 export function usePopover(): Popover {
   const { sessions, loading, error } = useSessions();
   const { connection } = useConnection();
+  const permissions = usePermissions();
   return {
+    replyOf: permissions.replyOf,
+    decide: (row, choice) => {
+      const id = row.kind === 'permission' ? decidableId(permissions.replyOf(row)) : null;
+      if (id !== null) void permissions.decide(row, id, choice);
+    },
     rows: computed(() => popoverRows(sessions.value)),
     count: computed(() => needsYouCount(sessions.value)),
     quiet: computed(() => quietLine(sessions.value)),

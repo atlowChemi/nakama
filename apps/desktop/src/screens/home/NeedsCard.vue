@@ -6,6 +6,15 @@ import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
 
+import type { PermissionChoice } from '../../bindings';
+import {
+  decidableId,
+  DECIDED_LABEL,
+  DECISIONS,
+  keepsDecisions,
+  type PermissionReply,
+  replyNote,
+} from '../../replies/permissions';
 import {
   ANSWERED,
   ANSWERED_LABEL,
@@ -16,7 +25,6 @@ import {
   MULTI_SELECT_HINT,
   type Need,
   OPEN_CONVERSATION,
-  PERMISSION_ACTIONS,
   SUB_AGENT,
 } from './needs';
 
@@ -25,18 +33,47 @@ const props = withDefaults(
     need: Need;
     /** Answered while the hold kept the card in place (see useNeeds): it is dimmed and says so. */
     answered?: boolean;
+    /** How a permission can be answered from here (RPL-2); without one, only in the session. */
+    reply?: PermissionReply;
   }>(),
-  { answered: false },
+  { answered: false, reply: () => ({ state: 'session' }) },
 );
+
+const emit = defineEmits<{
+  /** Allow once or Deny was chosen on a permission Nakama holds. */
+  decide: [choice: PermissionChoice];
+}>();
 
 /** The explanation under the buttons, which every button points to. */
 const noteId = useId();
-const note = computed(() => (props.answered ? ANSWERED : answerElsewhereText(props.need.launcher)));
-const hasActions = computed(
-  () =>
-    props.need.kind === 'permission' ||
-    (props.need.kind === 'question' && props.need.options.length > 0),
+const note = computed(() => {
+  if (props.answered) return ANSWERED;
+  if (props.need.kind === 'permission') return replyNote(props.reply, props.need.launcher);
+  return answerElsewhereText(props.need.launcher);
+});
+/** What was chosen here, beside the buttons. */
+const decidedLabel = computed(() =>
+  props.need.kind === 'permission' && props.reply.state === 'decided'
+    ? DECIDED_LABEL[props.reply.choice]
+    : null,
 );
+/**
+ * Allow once and Deny while Nakama holds the request. Once a choice was made here or came too
+ * late, or the card was answered while the hold keeps it in place, they stay, inert, so focus on
+ * one is not lost; the note says what happened.
+ */
+const decisions = computed(
+  () => props.need.kind === 'permission' && (props.answered || keepsDecisions(props.reply)),
+);
+/** The buttons do nothing: a choice is on its way or made, or the wait is over. */
+const inert = computed(() => props.answered || decidableId(props.reply) === null);
+const hasActions = computed(
+  () => decisions.value || (props.need.kind === 'question' && props.need.options.length > 0),
+);
+
+function onDecide(choice: PermissionChoice): void {
+  if (!inert.value) emit('decide', choice);
+}
 /** A held message is approved in the session only: no buttons, so nothing to explain. */
 const hasNote = computed(() => props.answered || props.need.kind !== 'held_message');
 
@@ -107,19 +144,27 @@ function describedBy(tooltip: string | undefined): string {
     </template>
 
     <template v-if="hasActions" #actions>
-      <template v-if="need.kind === 'permission'">
+      <template v-if="decisions">
+        <!-- RPL-2: Nakama holds the request, so these answer it. While one is on its way, and
+             once one was chosen, both are aria-disabled, so a second click sends nothing, and
+             focus stays where it was. -->
         <button
-          v-for="(label, index) in PERMISSION_ACTIONS"
-          :key="label"
+          v-for="(decision, index) in DECISIONS"
+          :key="decision.choice"
           type="button"
           class="btn"
           :class="{ 'btn-primary': index === 0 }"
-          aria-disabled="true"
+          :aria-disabled="inert || undefined"
           :aria-describedby="noteId"
           data-test="need-action"
+          :data-choice="decision.choice"
+          @click="onDecide(decision.choice)"
         >
-          {{ label }}
+          {{ decision.label }}
         </button>
+        <span v-if="decidedLabel" class="need-decided" data-test="need-decided">
+          {{ decidedLabel }}
+        </span>
       </template>
       <template v-else-if="need.kind === 'question'">
         <Tooltip
@@ -144,7 +189,17 @@ function describedBy(tooltip: string | undefined): string {
     </template>
 
     <template #footer>
-      <p v-if="hasNote" :id="noteId" class="need-note" data-test="need-note">{{ note }}</p>
+      <!-- A permission's note is a live region from the start, so what happened to a choice is
+           read out where focus already is. -->
+      <p
+        v-if="hasNote"
+        :id="noteId"
+        class="need-note"
+        :role="need.kind === 'permission' ? 'status' : undefined"
+        data-test="need-note"
+      >
+        <span v-if="decidedLabel" class="visually-hidden">{{ decidedLabel }}. </span>{{ note }}
+      </p>
       <a :href="need.href" class="need-open" data-test="need-open"
         >{{ OPEN_CONVERSATION }}<span class="visually-hidden">: {{ need.title }}</span></a
       >
@@ -188,6 +243,14 @@ function describedBy(tooltip: string | undefined): string {
 .need-ask {
   font-weight: var(--weight-medium);
   overflow-wrap: anywhere;
+}
+
+/* What was chosen here, where the buttons were. */
+.need-decided {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font-weight: var(--weight-medium);
 }
 
 /* Agent text in full, its own line breaks kept. */

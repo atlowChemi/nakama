@@ -19,7 +19,7 @@ use tokio::net::UnixStream;
 
 use super::Counters;
 use super::line::{Line, read_line};
-use super::respond::{self, Responder};
+use super::respond::{self, Responder, Unanswered};
 use super::writer::{SubmitError, WriterHandle};
 
 /// Lines up to this size are validated on the connection's task; longer ones on Tokio's blocking
@@ -300,7 +300,8 @@ enum Waited {
 ///
 /// While the responder works, the connection is watched. When the producer closes it, or the
 /// request's [`timeout_ms`](Request::timeout_ms) passes (clamped to
-/// `timeouts.max_request_wait`), the responder's future is dropped and nothing is written. Bytes
+/// `timeouts.max_request_wait`), the responder's future is dropped, the responder is told why
+/// ([`Responder::unanswered`]), and nothing is written. Bytes
 /// that arrive before the answer are a protocol error (a producer waits for its answer before it
 /// sends more): the request is answered `rejected` and the connection closed, its later lines
 /// unread. This keeps the hang-up watch on, since bytes left in the buffer would hide a close
@@ -326,6 +327,7 @@ async fn answer(
     let body = match waited {
         Waited::Answered(body) => body,
         Waited::TimedOut => {
+            responder.unanswered(&request, Unanswered::TimedOut);
             Counters::bump(&counters.requests_dropped);
             tracing::debug!(
                 kind,
@@ -339,6 +341,7 @@ async fn answer(
             return true;
         }
         Waited::HungUp => {
+            responder.unanswered(&request, Unanswered::HungUp);
             Counters::bump(&counters.requests_dropped);
             tracing::debug!(
                 kind,
@@ -350,6 +353,7 @@ async fn answer(
             return false;
         }
         Waited::Pipelined => {
+            responder.unanswered(&request, Unanswered::Pipelined);
             // Counted by `reply`: a response when the rejection is written, else a drop.
             tracing::warn!(
                 reason = "pipelined",

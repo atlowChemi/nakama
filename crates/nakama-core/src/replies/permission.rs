@@ -8,9 +8,9 @@
 //!
 //! - the user decides in Nakama ([`Decisions::decide`]): the helper gets allow or deny;
 //! - the helper stops waiting: Claude Code ended the hook (the user answered in the session, which
-//!   sends it `SIGTERM`, or the hook's `timeout` passed), so its connection closed, or the
-//!   request's own `timeout_ms` passed. The ingest server then drops the answer's future, which
-//!   takes the decision off offer;
+//!   sends it `SIGTERM`), so its connection closed, or the request's own `timeout_ms` passed. The
+//!   ingest server then drops the answer's future, which takes the decision off offer, and says
+//!   which of the two it was ([`crate::ingest::Responder::unanswered`]);
 //! - the session moved on without it ([`Decisions::sessions_changed`]): its attention closed
 //!   (the call finished or failed, the turn ended or was interrupted, a newer wait, the session
 //!   ended) or the session was deleted. The helper gets `undecided`, prints the neutral answer and
@@ -34,22 +34,44 @@
 //!
 //! The ingest server does not learn whether an answer reached the helper (SCH-4): a decision made
 //! in the instant the helper gives up is lost, and the session's next event shows what happened.
+//!
+//! # Resolving the wait (RPL-2, PRD 09 FR-4, FR-5 and AC-7)
+//!
+//! Claude Code fires no hook when its prompt is answered: Allow shows only as the call's
+//! `PostToolUse` once the tool finished, and Deny in the terminal fires nothing at all (HKH-P1).
+//! But a held request that ends by the user's decision in Nakama, or by the helper hanging up
+//! (the user answered in the session, which sends it `SIGTERM`), means the prompt is closed. So
+//! [`Decisions`] then writes Nakama's own `attention.resolved` for the wait's call, through the
+//! writer the app gives it ([`Decisions::write_resolutions`]), and every surface leaves Needs you
+//! at once. A wait not tied to its call yet gets none: the session's next event closes it. A
+//! request the session moved on from needs none.
+//!
+//! A request whose `timeout_ms` passed gets none either: the prompt may still be open in the
+//! session. The helper sends a `timeout_ms` a margin under the hook's `timeout`, so the request
+//! times out here before Claude Code ends the hook, and a hang-up means the user answered (or the
+//! helper died, which cannot be told apart from it).
+//!
+//! # What was decided (RPL-2)
+//!
+//! [`Decisions`] remembers the last [`DECIDED_KEPT`] requests decided in Nakama
+//! ([`DecidedRequest`]) and reports them with the pending set, so every window says what was
+//! chosen, not only the one where the user chose it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nakama_schema::{
-    AttentionRequest, AttentionRequested, Decision, EventBody, Message, PermissionDecision,
-    PermissionDecisionRequest, RejectReason, Rejection, Request, RequestBody, ResponseBody,
-    SessionKey, Timestamp,
+    AttentionRequest, AttentionRequested, AttentionResolved, Decision, EventBody, Message,
+    PermissionDecision, PermissionDecisionRequest, RejectReason, Rejection, ReportingTool, Request,
+    RequestBody, ResponseBody, SCHEMA_VERSION, SessionEvent, SessionKey, Timestamp,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
 
-use crate::ingest::{Responder, ResponseFuture};
+use crate::ingest::{Responder, ResponseFuture, Unanswered};
 use crate::reducer::SessionState;
 
 /// A held permission request the user can still decide in Nakama.
@@ -70,7 +92,8 @@ pub struct PendingDecision {
 
 /// The user's decision in Nakama on a [`PendingDecision`]. Allowing is for this one call only
 /// (PRD 09 FR-3): Nakama never writes a permission rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Choice {
     /// Run the tool call ("Allow once").
     Allow,
@@ -85,6 +108,22 @@ impl From<Choice> for Decision {
             Choice::Deny => Self::Deny,
         }
     }
+}
+
+/// How many decided requests [`Decisions`] remembers; the oldest go first.
+pub const DECIDED_KEPT: usize = 64;
+
+/// How many requests dropped unanswered wait for [`Responder::unanswered`] to say why. The ingest
+/// server says so right after the drop, so only a stopped server leaves any behind.
+const DROPPED_KEPT: usize = 16;
+
+/// A request the user decided in Nakama, remembered after it ended (module docs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DecidedRequest {
+    /// The request as it was pending.
+    pub request: PendingDecision,
+    /// What the user chose.
+    pub choice: Choice,
 }
 
 /// Why [`Decisions::decide`] did nothing.
@@ -105,8 +144,11 @@ impl std::fmt::Display for DecideError {
 
 impl std::error::Error for DecideError {}
 
-/// Called with every pending decision each time the set changes.
-type Listener = Box<dyn Fn(Vec<PendingDecision>) + Send + Sync>;
+/// Called with every pending decision, and the decided ones remembered, each time either changes.
+type Listener = Box<dyn Fn(Vec<PendingDecision>, Vec<DecidedRequest>) + Send + Sync>;
+
+/// Writes Nakama's own events to the store ([`Decisions::write_resolutions`]).
+type Writer = Box<dyn Fn(SessionEvent) + Send + Sync>;
 
 /// The held permission requests and their answers. Cheap to clone: clones share the same set.
 #[derive(Clone, Default)]
@@ -119,6 +161,8 @@ struct Shared {
     /// Locked after `listener` when both are needed ([`Decisions::changed`]), never before.
     book: Mutex<Book>,
     listener: Mutex<Option<Listener>>,
+    /// Never locked while `book` or `listener` is.
+    writer: Mutex<Option<Writer>>,
     /// Tells two entries of the same id apart, so a dropped answer removes only its own.
     serial: AtomicU64,
 }
@@ -130,6 +174,10 @@ struct Book {
     /// Each session's open permission waits, as the last committed batch left them. Sessions
     /// with none are left out.
     waits: HashMap<SessionKey, Vec<Wait>>,
+    /// The last [`DECIDED_KEPT`] requests decided in Nakama, oldest first.
+    decided: VecDeque<DecidedRequest>,
+    /// Requests whose answer's future was dropped unanswered, until the ingest server says why.
+    dropped: VecDeque<PendingDecision>,
 }
 
 impl Book {
@@ -137,10 +185,44 @@ impl Book {
     /// asked no later than the request. An agent waits on one thing at a time, so a newer wait
     /// of it closes this one.
     fn waits_on(&self, decision: &PendingDecision) -> bool {
-        self.waits.get(&decision.session).is_some_and(|waits| {
-            waits
-                .iter()
-                .any(|wait| wait.agent_id == decision.agent_id && wait.since <= decision.asked)
+        self.wait_of(decision).is_some()
+    }
+
+    /// The open wait `decision` belongs to: the newest of its agent asked no later than it.
+    fn wait_of(&self, decision: &PendingDecision) -> Option<&Wait> {
+        self.waits
+            .get(&decision.session)?
+            .iter()
+            .filter(|wait| wait.agent_id == decision.agent_id && wait.since <= decision.asked)
+            .max_by_key(|wait| wait.since)
+    }
+
+    /// Nakama's own `attention.resolved` for the call of `decision`'s wait, `None` when the wait
+    /// is not tied to its call or no longer open.
+    fn resolution(&self, decision: &PendingDecision) -> Option<SessionEvent> {
+        let wait = self.wait_of(decision)?;
+        let tool_use_id = wait.tool_use_id.clone()?;
+        // After the request in any case, so it is newer than the wait it closes.
+        let timestamp = Timestamp::now().max(Timestamp::from_micros(
+            decision.asked.as_micros().saturating_add(1),
+        ));
+        Some(SessionEvent {
+            schema_version: SCHEMA_VERSION,
+            id: format!("nakama-resolved-{}", decision.id),
+            timestamp,
+            session: decision.session.clone(),
+            tool: wait.tool.clone(),
+            pid: None,
+            cwd: None,
+            project_dir: None,
+            host_session_id: None,
+            host_title: None,
+            parent_session: None,
+            inbox_socket: None,
+            body: EventBody::AttentionResolved(AttentionResolved {
+                tool_use_id: Some(tool_use_id),
+                ..AttentionResolved::default()
+            }),
         })
     }
 
@@ -158,14 +240,23 @@ impl Book {
     }
 }
 
-/// An open permission attention: which agent asks, and since when.
+/// An open permission attention: which agent asks, since when, and for which call when known.
 struct Wait {
     agent_id: Option<String>,
     since: Timestamp,
+    tool_use_id: Option<String>,
+    /// The tool that reports the session, for Nakama's own events about it.
+    tool: ReportingTool,
 }
 
 /// `state`'s open permission waits.
 fn waits(state: &SessionState) -> Vec<Wait> {
+    let tool = state
+        .facts()
+        .tool
+        .get()
+        .cloned()
+        .unwrap_or(ReportingTool::Unknown { process_name: None });
     state
         .attentions()
         .iter()
@@ -173,6 +264,8 @@ fn waits(state: &SessionState) -> Vec<Wait> {
         .map(|attention| Wait {
             agent_id: attention.agent_id.clone(),
             since: attention.since(),
+            tool_use_id: attention.tool_use_id.clone(),
+            tool: tool.clone(),
         })
         .collect()
 }
@@ -199,11 +292,23 @@ impl Decisions {
         Self::default()
     }
 
-    /// Calls `listener` with every pending decision each time one is added or ends. It runs on
-    /// whichever thread changed the set (the ingest server's tasks, its store thread, a command):
-    /// it must return quickly and must not call back into this set.
-    pub fn on_change(&self, listener: impl Fn(Vec<PendingDecision>) + Send + Sync + 'static) {
+    /// Calls `listener` with every pending decision ([`Decisions::pending`]) and the decided ones
+    /// remembered ([`Decisions::decided`]) each time one is added or ends. It runs on whichever
+    /// thread changed the set (the ingest server's tasks, its store thread, a command): it must
+    /// return quickly and must not call back into this set.
+    pub fn on_change(
+        &self,
+        listener: impl Fn(Vec<PendingDecision>, Vec<DecidedRequest>) + Send + Sync + 'static,
+    ) {
         *lock(&self.shared.listener) = Some(Box::new(listener));
+    }
+
+    /// Writes Nakama's own `attention.resolved` through `write` each time a held request ends
+    /// because the user answered it, here or in the session (module docs): decided here, or the
+    /// helper hung up. `write` must not block: it is called from the ingest server's tasks and
+    /// from commands.
+    pub fn write_resolutions(&self, write: impl Fn(SessionEvent) + Send + Sync + 'static) {
+        *lock(&self.shared.writer) = Some(Box::new(write));
     }
 
     /// The pending decisions, oldest first.
@@ -218,11 +323,16 @@ impl Decisions {
         pending
     }
 
+    /// The requests decided in Nakama, the last [`DECIDED_KEPT`], oldest first.
+    #[must_use]
+    pub fn decided(&self) -> Vec<DecidedRequest> {
+        lock(&self.shared.book).decided.iter().cloned().collect()
+    }
+
     /// The responder for the ingest server ([`crate::ingest::IngestServer::with_responder`]).
     #[must_use]
     pub fn responder(&self) -> impl Responder + 'static {
-        let decisions = self.clone();
-        move |request: Request, messages: Vec<Message>| decisions.respond(&request, &messages)
+        Answering(self.clone())
     }
 
     /// Answers the held request `id` with the user's `choice`.
@@ -231,14 +341,33 @@ impl Decisions {
     ///
     /// [`DecideError::NotPending`] when no held request has that id.
     pub fn decide(&self, id: &str, choice: Choice) -> Result<(), DecideError> {
-        let entry = lock(&self.shared.book)
-            .pending
-            .remove(id)
-            .ok_or(DecideError::NotPending)?;
+        let (entry, resolution) = {
+            let mut book = lock(&self.shared.book);
+            let entry = book.pending.remove(id).ok_or(DecideError::NotPending)?;
+            let resolution = book.resolution(&entry.decision);
+            book.decided.push_back(DecidedRequest {
+                request: entry.decision.clone(),
+                choice,
+            });
+            if book.decided.len() > DECIDED_KEPT {
+                book.decided.pop_front();
+            }
+            (entry, resolution)
+        };
         // The helper may have hung up an instant ago; its answer is then lost (SCH-4).
         let _ = entry.answer.send(choice.into());
         self.changed();
+        self.write(resolution);
         Ok(())
+    }
+
+    /// Writes Nakama's own event, if there is one and a writer.
+    fn write(&self, event: Option<SessionEvent>) {
+        if let Some(event) = event
+            && let Some(write) = lock(&self.shared.writer).as_ref()
+        {
+            write(event);
+        }
     }
 
     /// Takes the decisions of `changed` sessions off offer once their attention has closed: the
@@ -274,6 +403,8 @@ impl Decisions {
             for key in removed {
                 book.waits.remove(key);
             }
+            book.decided
+                .retain(|decided| !removed.contains(&decided.request.session));
             book.take_where(|_, decision| removed.contains(&decision.session))
         };
         self.end(ended);
@@ -371,15 +502,49 @@ impl Decisions {
     }
 
     /// Removes `id`'s entry if it is still the one numbered `serial`: its helper stopped waiting.
+    /// Whether the session's own prompt was answered depends on why, which the ingest server says
+    /// next ([`Decisions::unanswered`]), so the request waits for it in `dropped`.
     fn forget(&self, id: &str, serial: u64) {
         let removed = {
-            let pending = &mut lock(&self.shared.book).pending;
-            let current = pending.get(id).is_some_and(|entry| entry.serial == serial);
-            current && pending.remove(id).is_some()
+            let mut book = lock(&self.shared.book);
+            let current = book
+                .pending
+                .get(id)
+                .is_some_and(|entry| entry.serial == serial);
+            let removed = current.then(|| book.pending.remove(id)).flatten();
+            if let Some(entry) = &removed {
+                book.dropped.push_back(entry.decision.clone());
+                if book.dropped.len() > DROPPED_KEPT {
+                    book.dropped.pop_front();
+                }
+            }
+            removed.is_some()
         };
         if removed {
             self.changed();
         }
+    }
+
+    /// The ingest server dropped `request`'s answer for `why`. A hang-up means the user answered
+    /// in the session: its wait gets Nakama's own `attention.resolved`. A timeout or a protocol
+    /// error says nothing about the prompt, so the session's next event closes it (module docs).
+    fn unanswered(&self, request: &Request, why: Unanswered) {
+        let RequestBody::PermissionDecision(PermissionDecisionRequest { event_id }) = &request.body;
+        let resolution = {
+            let mut book = lock(&self.shared.book);
+            let Some(at) = book
+                .dropped
+                .iter()
+                .position(|decision| &decision.id == event_id)
+            else {
+                return;
+            };
+            let decision = book.dropped.remove(at);
+            decision
+                .filter(|_| why == Unanswered::HungUp)
+                .and_then(|decision| book.resolution(&decision))
+        };
+        self.write(resolution);
     }
 
     /// Reports the pending set to the listener. The set is read with the listener's lock held,
@@ -388,8 +553,21 @@ impl Decisions {
     fn changed(&self) {
         let listener = lock(&self.shared.listener);
         if let Some(listener) = listener.as_ref() {
-            listener(self.pending());
+            listener(self.pending(), self.decided());
         }
+    }
+}
+
+/// [`Decisions`] as the ingest server's responder.
+struct Answering(Decisions);
+
+impl Responder for Answering {
+    fn respond(&self, request: Request, messages: Vec<Message>) -> ResponseFuture {
+        self.0.respond(&request, &messages)
+    }
+
+    fn unanswered(&self, request: &Request, why: Unanswered) {
+        self.0.unanswered(request, why);
     }
 }
 

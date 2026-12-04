@@ -59,6 +59,8 @@ interface NeedBase {
   readonly title: string;
   /** Whether one of the session's sub-agents waits, rather than its main agent. */
   readonly subAgent: boolean;
+  /** The sub-agent that waits; null for the main agent. */
+  readonly agentId: string | null;
   /** Where "Open conversation" goes: the session in the Agents screen. */
   readonly href: string;
 }
@@ -140,6 +142,7 @@ export function needOf(session: SessionSummary, wait: Attention, home: string | 
     launcher: text(session.launcher?.name),
     title: sessionTitle(session),
     subAgent: wait.agent_id !== null,
+    agentId: wait.agent_id,
     href: sessionHref(session.key),
   };
   const { request } = wait;

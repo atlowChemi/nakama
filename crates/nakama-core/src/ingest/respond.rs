@@ -30,8 +30,26 @@ pub trait Responder: Send + Sync {
     ///
     /// The future is dropped unanswered when the producer closes the connection first, or when
     /// the request's [`timeout_ms`](Request::timeout_ms) passes; dropping it is the signal that the
-    /// producer has stopped waiting.
+    /// producer has stopped waiting. [`Responder::unanswered`] then says which.
     fn respond(&self, request: Request, messages: Vec<Message>) -> ResponseFuture;
+
+    /// Says why the future [`Responder::respond`] gave for `request` was dropped unanswered,
+    /// right after it was dropped. Not called when the server stops with requests still waiting.
+    /// Does nothing unless a responder needs to know.
+    fn unanswered(&self, request: &Request, why: Unanswered) {
+        let _ = (request, why);
+    }
+}
+
+/// Why a request was dropped unanswered ([`Responder::unanswered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The producer closed the connection: it stopped waiting.
+    HungUp,
+    /// The request's [`timeout_ms`](Request::timeout_ms) passed (or the server's ceiling).
+    TimedOut,
+    /// The producer sent more on the connection before the answer, so the request was rejected.
+    Pipelined,
 }
 
 impl<F> Responder for F

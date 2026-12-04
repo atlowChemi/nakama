@@ -9,12 +9,13 @@
 //!
 //! A pending request belongs to the session's open permission attention of the same agent
 //! (`agent_id`, `None` for the main agent): an agent asks for one thing at a time. An attention
-//! with no pending request can only be answered in the session, unless it was just decided here:
-//! after a decision the attention stays open until the session reports what followed (the call's
-//! `PostToolUse` once allowed, the turn's end once denied), so the UI must remember what it
-//! decided until then.
+//! with no pending request can only be answered in the session. When a request ends (decided here,
+//! or the helper hung up because the session answered), [`Decisions`] writes the wait's own
+//! `attention.resolved`, so the attention closes at once and the session leaves Needs you.
+//! [`Decisions`] also remembers the last requests decided here ([`DecidedPermission`]) and sends
+//! them with every change, so Home and the popover both say what was chosen.
 
-use nakama_core::replies::permission::{self, Choice, Decisions, PendingDecision};
+use nakama_core::replies::permission::{self, Choice, DecidedRequest, Decisions, PendingDecision};
 use nakama_schema::{SessionKey, Timestamp};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -49,12 +50,46 @@ impl From<PendingDecision> for PendingPermission {
     }
 }
 
+/// A permission request decided in Nakama, remembered after it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct DecidedPermission {
+    /// The request as it was pending.
+    pub request: PendingPermission,
+    /// What the user chose.
+    pub choice: PermissionChoice,
+}
+
+impl From<DecidedRequest> for DecidedPermission {
+    fn from(decided: DecidedRequest) -> Self {
+        Self {
+            request: decided.request.into(),
+            choice: match decided.choice {
+                Choice::Allow => PermissionChoice::Allow,
+                Choice::Deny => PermissionChoice::Deny,
+            },
+        }
+    }
+}
+
+/// The pending permissions and the recent decisions, as `list_pending_permissions` gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PermissionRequests {
+    /// Every pending permission, the oldest first.
+    pub pending: Vec<PendingPermission>,
+    /// The last requests decided in Nakama, the oldest first.
+    pub decided: Vec<DecidedPermission>,
+}
+
 fn convert(pending: Vec<PendingDecision>) -> Vec<PendingPermission> {
     pending.into_iter().map(PendingPermission::from).collect()
 }
 
+fn convert_decided(decided: Vec<DecidedRequest>) -> Vec<DecidedPermission> {
+    decided.into_iter().map(DecidedPermission::from).collect()
+}
+
 /// The user's answer to a pending permission. Allowing is for this one call only (PRD 09 FR-3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionChoice {
     /// "Allow once": run the tool call.
@@ -89,19 +124,22 @@ impl From<permission::DecideError> for DecideError {
     }
 }
 
-/// The pending permissions changed: replace the whole list with `pending`.
+/// The pending permissions or the recent decisions changed: replace both lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type, tauri_specta::Event)]
 pub struct PendingPermissionsChanged {
     /// Every pending permission, the oldest first.
     pub pending: Vec<PendingPermission>,
+    /// The last requests decided in Nakama, the oldest first.
+    pub decided: Vec<DecidedPermission>,
 }
 
 /// Sends [`PendingPermissionsChanged`] to the webview each time `decisions` changes.
 pub fn emit_changes<R: Runtime>(app: &AppHandle<R>, decisions: &Decisions) {
     let app = app.clone();
-    decisions.on_change(move |pending| {
+    decisions.on_change(move |pending, decided| {
         let changed = PendingPermissionsChanged {
             pending: convert(pending),
+            decided: convert_decided(decided),
         };
         if let Err(error) = changed.emit(&app) {
             tracing::warn!(%error, "could not send pending_permissions_changed to the webview");
@@ -109,15 +147,18 @@ pub fn emit_changes<R: Runtime>(app: &AppHandle<R>, decisions: &Decisions) {
     });
 }
 
-/// Lists the pending permissions, the oldest first.
+/// Lists the pending permissions and the recent decisions, the oldest first.
 #[tauri::command]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "Tauri hands commands their state by value"
 )]
-pub fn list_pending_permissions(decisions: State<'_, Decisions>) -> Vec<PendingPermission> {
-    convert(decisions.pending())
+pub fn list_pending_permissions(decisions: State<'_, Decisions>) -> PermissionRequests {
+    PermissionRequests {
+        pending: convert(decisions.pending()),
+        decided: convert_decided(decisions.decided()),
+    }
 }
 
 /// Answers the pending permission `id`: the session's hook gets the decision at once. Rejects
@@ -149,7 +190,13 @@ mod tests {
         let app = tauri::test::mock_app();
         app.manage(Decisions::new());
         let decisions = app.state::<Decisions>();
-        assert!(list_pending_permissions(decisions.clone()).is_empty());
+        assert_eq!(
+            list_pending_permissions(decisions.clone()),
+            PermissionRequests {
+                pending: Vec::new(),
+                decided: Vec::new(),
+            }
+        );
         assert_eq!(
             decide_permission(decisions, "nothing".to_owned(), PermissionChoice::Allow),
             Err(DecideError::NotPending)
@@ -162,6 +209,10 @@ mod tests {
         let deny: PermissionChoice = serde_json::from_str("\"deny\"").unwrap();
         assert_eq!(Choice::from(allow), Choice::Allow);
         assert_eq!(Choice::from(deny), Choice::Deny);
+        assert_eq!(
+            serde_json::to_value(PermissionChoice::Allow).unwrap(),
+            serde_json::json!("allow")
+        );
         assert_eq!(
             serde_json::to_value(DecideError::NotPending).unwrap(),
             serde_json::json!({"kind": "not_pending"})

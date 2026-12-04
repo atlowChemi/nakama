@@ -14,7 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use nakama_core::ingest::{IngestServer, ResponseFuture};
+use nakama_core::ingest::{IngestServer, Responder, ResponseFuture, Unanswered};
 use nakama_schema::framing::{encode_batch, read_response};
 use nakama_schema::{
     AttentionRequest, AttentionRequested, Batch, Decision, EventBody, Message, PermissionDecision,
@@ -110,31 +110,52 @@ impl Drop for DropSignal {
     }
 }
 
-/// A responder that never answers, and the channels that say when it was asked and when its
-/// future was dropped.
+/// A responder that never answers, and the channels that say when it was asked, when its
+/// future was dropped, and why ([`Responder::unanswered`]).
 struct Pending {
     asked: mpsc::Receiver<()>,
     dropped: mpsc::Receiver<()>,
+    why: mpsc::Receiver<Unanswered>,
+}
+
+/// The responder half of [`Pending`].
+struct NeverAnswers {
+    senders: Mutex<(mpsc::Sender<()>, mpsc::Sender<()>, mpsc::Sender<Unanswered>)>,
+}
+
+impl Responder for NeverAnswers {
+    fn respond(&self, _: Request, _: Vec<Message>) -> ResponseFuture {
+        let (asked, dropped, _) = &*self.senders.lock().expect("senders");
+        asked.send(()).expect("test running");
+        let signal = DropSignal(dropped.clone());
+        Box::pin(async move {
+            let _signal = signal;
+            std::future::pending::<ResponseBody>().await
+        })
+    }
+
+    fn unanswered(&self, _: &Request, why: Unanswered) {
+        let (_, _, reason) = &*self.senders.lock().expect("senders");
+        let _ = reason.send(why);
+    }
 }
 
 impl Pending {
-    fn new() -> (
-        Self,
-        impl Fn(Request, Vec<Message>) -> ResponseFuture + Send + Sync,
-    ) {
+    fn new() -> (Self, NeverAnswers) {
         let (asked_tx, asked) = mpsc::channel();
         let (dropped_tx, dropped) = mpsc::channel();
-        let senders = Mutex::new((asked_tx, dropped_tx));
-        let responder = move |_: Request, _: Vec<Message>| -> ResponseFuture {
-            let (asked, dropped) = &*senders.lock().expect("senders");
-            asked.send(()).expect("test running");
-            let signal = DropSignal(dropped.clone());
-            Box::pin(async move {
-                let _signal = signal;
-                std::future::pending::<ResponseBody>().await
-            })
+        let (why_tx, why) = mpsc::channel();
+        let responder = NeverAnswers {
+            senders: Mutex::new((asked_tx, dropped_tx, why_tx)),
         };
-        (Self { asked, dropped }, responder)
+        (
+            Self {
+                asked,
+                dropped,
+                why,
+            },
+            responder,
+        )
     }
 
     fn was_asked(&self) {
@@ -148,6 +169,14 @@ impl Pending {
         self.dropped
             .recv_timeout(PROMPTLY)
             .expect("the request was dropped promptly");
+    }
+
+    /// Fails unless the request's future is dropped within [`PROMPTLY`] and the responder is told
+    /// it was for `why`.
+    fn is_dropped_promptly_for(&self, why: Unanswered) {
+        self.is_dropped_promptly();
+        let told = self.why.recv_timeout(PROMPTLY).expect("told why");
+        assert_eq!(told, why);
     }
 }
 
@@ -286,7 +315,7 @@ fn a_producer_that_hangs_up_drops_its_request() {
     let error = read_response(&mut BufReader::new(&stream)).expect_err("no answer");
     assert!(error.is_timeout(), "{error}");
     drop(stream);
-    pending.is_dropped_promptly();
+    pending.is_dropped_promptly_for(Unanswered::HungUp);
 
     let (stats, _) = server.stop();
     assert_eq!((stats.responses, stats.requests_dropped), (0, 1));
@@ -334,7 +363,7 @@ fn bytes_before_the_answer_reject_the_request_and_close() {
         panic!("not rejected: {response:?}");
     };
     assert_eq!(rejection.reason, RejectReason::Invalid);
-    pending.is_dropped_promptly();
+    pending.is_dropped_promptly_for(Unanswered::Pipelined);
     // The server closed the connection: the stream ends without the producer closing it.
     let mut rest = Vec::new();
     reader.read_to_end(&mut rest).expect("the server closed");
@@ -358,7 +387,7 @@ fn a_request_past_its_timeout_is_dropped_unanswered() {
         &server.socket,
         &permission_request("s1", "request-1", Duration::from_millis(1)),
     );
-    pending.is_dropped_promptly();
+    pending.is_dropped_promptly_for(Unanswered::TimedOut);
     // The connection still reads: this batch is stored after the request is dropped.
     (&stream)
         .write_all(&line(event("s1", "later", 20)))
@@ -390,7 +419,7 @@ fn a_request_waits_no_longer_than_the_ceiling() {
     let mut batch = permission_request("s1", "request-1", LONG);
     batch.request.as_mut().expect("a request").timeout_ms = u32::MAX;
     let stream = send_request(&server.socket, &batch);
-    pending.is_dropped_promptly();
+    pending.is_dropped_promptly_for(Unanswered::TimedOut);
     let mut reader = BufReader::new(&stream);
     assert!(
         rest_after_close(&stream, &mut reader).is_empty(),

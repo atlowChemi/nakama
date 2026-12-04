@@ -140,8 +140,8 @@ export const commands = {
 	 *  it, up to its limit (see [`place`]), keeping its top where it is.
 	 */
 	popoverResize: (height: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("popover_resize", { height }, options),
-	/**  Lists the pending permissions, the oldest first. */
-	listPendingPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PendingPermission[]>("list_pending_permissions", undefined, options),
+	/**  Lists the pending permissions and the recent decisions, the oldest first. */
+	listPendingPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionRequests>("list_pending_permissions", undefined, options),
 	/**
 	 *  Answers the pending permission `id`: the session's hook gets the decision at once. Rejects
 	 *  with a `DecideError` when it is no longer pending.
@@ -432,6 +432,14 @@ export type DecidedBy =
 "hook" | 
 /**  A source this version does not know. */
 "other";
+
+/**  A permission request decided in Nakama, remembered after it ended. */
+export type DecidedPermission = {
+	/**  The request as it was pending. */
+	request: PendingPermission,
+	/**  What the user chose. */
+	choice: PermissionChoice,
+};
 
 /**  Who decided a tool call, and what. */
 export type Decision = {
@@ -843,10 +851,12 @@ export type PendingPermission = {
 	asked: Timestamp,
 };
 
-/**  The pending permissions changed: replace the whole list with `pending`. */
+/**  The pending permissions or the recent decisions changed: replace both lists. */
 export type PendingPermissionsChanged = {
 	/**  Every pending permission, the oldest first. */
 	pending: PendingPermission[],
+	/**  The last requests decided in Nakama, the oldest first. */
+	decided: DecidedPermission[],
 };
 
 /**  The user's answer to a pending permission. Allowing is for this one call only (PRD 09 FR-3). */
@@ -855,6 +865,14 @@ export type PermissionChoice =
 "allow" | 
 /**  Do not run it. */
 "deny";
+
+/**  The pending permissions and the recent decisions, as `list_pending_permissions` gives them. */
+export type PermissionRequests = {
+	/**  Every pending permission, the oldest first. */
+	pending: PendingPermission[],
+	/**  The last requests decided in Nakama, the oldest first. */
+	decided: DecidedPermission[],
+};
 
 /**  A project pinned on Home. */
 export type PinnedProject = {

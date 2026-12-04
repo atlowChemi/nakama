@@ -5,33 +5,57 @@ import AttentionRow from '@nakama/ui/rows/AttentionRow.vue';
 import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
-import { computed, useTemplateRef } from 'vue';
+import { computed, useId, useTemplateRef } from 'vue';
 
+import type { PermissionChoice } from '../bindings';
 import {
-  answerInText,
-  HELD_MESSAGE_ASK,
-  KIND_LABEL,
-  PERMISSION_ACTIONS,
-  type PopoverRow,
-} from './rows';
+  decidableId,
+  DECIDED_LABEL,
+  DECISIONS,
+  keepsDecisions,
+  type PermissionReply,
+  replyNote,
+} from '../replies/permissions';
+import { answerInText, HELD_MESSAGE_ASK, KIND_LABEL, type PopoverRow } from './rows';
 
-const props = defineProps<{
-  row: PopoverRow;
-  /** The note at the top that says why the buttons cannot be used yet: each button points to it. */
-  noteId: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    row: PopoverRow;
+    /** The note at the top that says why a question's buttons cannot be used yet. */
+    noteId: string;
+    /** How a permission can be answered from here (RPL-2); without one, only in the session. */
+    reply?: PermissionReply;
+  }>(),
+  { reply: () => ({ state: 'session' }) },
+);
 
 const emit = defineEmits<{
   /** Open the row's session in the window. */
   open: [];
+  /** Allow once or Deny was chosen on a permission Nakama holds. */
+  decide: [choice: PermissionChoice];
 }>();
 
-/** The disabled buttons: a permission's, or a question's own options. */
-const inline = computed<readonly string[]>(() => {
-  if (props.row.kind === 'permission') return PERMISSION_ACTIONS;
-  if (props.row.kind === 'held_message') return [];
-  return props.row.answers.mode === 'inline' ? props.row.answers.options : [];
-});
+/** A question's disabled buttons: its own options. */
+const inline = computed<readonly string[]>(() =>
+  props.row.kind === 'question' && props.row.answers.mode === 'inline'
+    ? props.row.answers.options
+    : [],
+);
+
+/** A permission's line beside its buttons: the session asks too, or what happened. */
+const replyNoteId = useId();
+const decidedLabel = computed(() =>
+  props.reply.state === 'decided' ? DECIDED_LABEL[props.reply.choice] : null,
+);
+/** Once a choice was made here or came too late the buttons stay, inert, so focus is not lost. */
+const decisions = computed(() => props.row.kind === 'permission' && keepsDecisions(props.reply));
+const inert = computed(() => decidableId(props.reply) === null);
+const permissionNote = computed(() => replyNote(props.reply, props.row.launcher));
+
+function onDecide(choice: PermissionChoice): void {
+  if (!inert.value) emit('decide', choice);
+}
 
 /** A question's options fit beside Open on one line (SHL-D1); else one "Choose in Nakama". */
 const measure = useTemplateRef<HTMLElement>('measure');
@@ -45,7 +69,7 @@ const choose = computed<string | null>(() => {
   if (row.answers.mode === 'inline' && !fits.value) return row.answers.fallback;
   return null;
 });
-const showInline = computed(() => props.row.kind === 'permission' || choose.value === null);
+const showInline = computed(() => props.row.kind === 'question' && choose.value === null);
 
 const tip = computed(() => answerInText(props.row.launcher));
 
@@ -110,7 +134,39 @@ function onOpen(event: MouseEvent): void {
 
     <template #actions>
       <div ref="box" class="row-answers">
-        <template v-if="showInline">
+        <template v-if="row.kind === 'permission'">
+          <!-- RPL-2: Nakama holds the request, so these answer it; aria-disabled while one is on
+               its way and once one was chosen. Each points to the line beside them, a live
+               region from the start. -->
+          <template v-if="decisions">
+            <button
+              v-for="(decision, index) in DECISIONS"
+              :key="decision.choice"
+              type="button"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': index === 0 }"
+              :aria-disabled="inert || undefined"
+              :aria-describedby="replyNoteId"
+              data-test="popover-row-decision"
+              :data-choice="decision.choice"
+              @click="onDecide(decision.choice)"
+            >
+              {{ decision.label }}
+            </button>
+          </template>
+          <span v-if="decidedLabel" class="row-decided" data-test="popover-row-decided">{{
+            decidedLabel
+          }}</span>
+          <span
+            :id="replyNoteId"
+            class="row-reply-note"
+            role="status"
+            data-test="popover-row-reply-note"
+            ><span v-if="decidedLabel" class="visually-hidden">{{ decidedLabel }}. </span
+            >{{ permissionNote }}</span
+          >
+        </template>
+        <template v-else-if="showInline">
           <Tooltip
             v-for="(label, index) in inline"
             :key="`${index}:${label}`"
@@ -121,9 +177,6 @@ function onOpen(event: MouseEvent): void {
               :ref="button.trigger"
               type="button"
               class="btn btn-sm"
-              :class="{
-                'btn-primary': row.kind === 'permission' && label === PERMISSION_ACTIONS[0],
-              }"
               aria-disabled="true"
               :aria-describedby="describedBy(button.attrs['aria-describedby'])"
               data-test="popover-row-answer"
@@ -198,6 +251,23 @@ function onOpen(event: MouseEvent): void {
   gap: 14px 6px;
   width: 100%;
   min-width: 0;
+}
+
+.row-decided {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* Beside the buttons, or alone: the session asks too, or what happened. */
+.row-reply-note {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
 }
 
 .row-answers-measure {
