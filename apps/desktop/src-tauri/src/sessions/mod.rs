@@ -1342,6 +1342,18 @@ impl SessionReader {
             .and_then(|state| SessionSummary::visible(state, &self.places, &ignore)))
     }
 
+    /// What posting a message to session `key` needs: its summary as Home shows it (whether its
+    /// process runs as far as Nakama follows it), and the inbox socket and agent PID its events
+    /// reported. `None` when there is no such session.
+    pub(crate) async fn inbox(&self, key: SessionKey) -> Result<Option<Inbox>, SessionsError> {
+        let state = self.read(move |store| store.session(&key)).await?;
+        Ok(state.map(|state| Inbox {
+            summary: SessionSummary::resolved(&state, &self.places),
+            socket: state.facts().inbox_socket.get().cloned(),
+            pid: state.facts().pid.get().copied(),
+        }))
+    }
+
     /// Sends every session again with the next change event, after the ignore list changed:
     /// visible ones as summaries, ignored ones under `hidden` (module docs). Does nothing before
     /// the change events have started.
@@ -1392,6 +1404,17 @@ impl SessionReader {
             let _ = seen.send(change);
         }
     }
+}
+
+/// A session as posting a message to it sees it ([`SessionReader::inbox`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Inbox {
+    /// The session's summary.
+    pub summary: SessionSummary,
+    /// The inbox socket its events reported.
+    pub socket: Option<String>,
+    /// The agent process's PID.
+    pub pid: Option<u32>,
 }
 
 /// Lists every session, most recently active first. Rejects with a `SessionsError` when the

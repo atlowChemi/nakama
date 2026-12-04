@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
-    MessageError, TIMEOUT, check_socket, message_line, named_pid, post, post_to, post_within,
+    MessageError, MessageErrorKind, TIMEOUT, check_socket, message_line, named_pid, post, post_to,
+    post_within,
 };
 
 /// This test process's PID: the agent PID of every inbox it listens on itself.
@@ -475,4 +476,54 @@ fn a_large_message_is_posted_whole() {
     block_on(post_to(&path, own_pid(), &text)).expect("posted");
     let received = reader.join().expect("the reader");
     assert_eq!(content_of(&received), text);
+}
+
+/// RPL-4: the composer checks the inbox before offering itself, without posting anything.
+#[test]
+fn the_check_finds_the_same_errors_without_posting() {
+    let inbox = Inbox::new();
+    assert!(super::check(Some(inbox.path_str()), Some(own_pid())).is_ok());
+    inbox.listener.set_nonblocking(true).expect("non-blocking");
+    assert!(inbox.listener.accept().is_err(), "the check connected");
+
+    let kind =
+        |socket: Option<&str>, pid: Option<u32>| super::check(socket, pid).unwrap_err().kind();
+    assert_eq!(kind(None, Some(own_pid())), MessageErrorKind::NoSocket);
+    assert_eq!(
+        kind(Some(inbox.path_str()), None),
+        MessageErrorKind::NoSocket
+    );
+    assert_eq!(
+        kind(Some("relative.sock"), Some(own_pid())),
+        MessageErrorKind::NoSocket
+    );
+    assert_eq!(
+        kind(Some(inbox.path_str()), Some(own_pid() + 1)),
+        MessageErrorKind::WrongSession
+    );
+    let gone = inbox.path.clone();
+    drop(inbox);
+    std::fs::remove_file(&gone).ok();
+    assert_eq!(
+        kind(gone.to_str(), Some(own_pid())),
+        MessageErrorKind::SocketMissing
+    );
+}
+
+#[test]
+fn each_error_has_its_kind() {
+    let path = PathBuf::from("/tmp/1.sock");
+    let cases = [
+        (MessageError::NoSocket, "no_socket"),
+        (MessageError::Empty, "empty"),
+        (MessageError::WrongSession(path.clone()), "wrong_session"),
+        (MessageError::SocketMissing(path.clone()), "socket_missing"),
+        (MessageError::NotASocket(path.clone()), "not_a_socket"),
+        (MessageError::NotAccepting(path.clone()), "not_accepting"),
+        (MessageError::TimedOut(path.clone()), "timed_out"),
+        (MessageError::Io(path, std::io::Error::other("x")), "io"),
+    ];
+    for (error, kind) in cases {
+        assert_eq!(serde_json::to_value(error.kind()).unwrap(), json!(kind));
+    }
 }

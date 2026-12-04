@@ -37,6 +37,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
@@ -123,6 +124,47 @@ impl std::error::Error for MessageError {
     }
 }
 
+/// What kind of [`MessageError`] it was, without the path or the I/O error: for the UI, which
+/// shows "Messaging unavailable" with the reason (PRD 09 FR-10, FR-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MessageErrorKind {
+    /// [`MessageError::NoSocket`].
+    NoSocket,
+    /// [`MessageError::Empty`].
+    Empty,
+    /// [`MessageError::WrongSession`].
+    WrongSession,
+    /// [`MessageError::SocketMissing`].
+    SocketMissing,
+    /// [`MessageError::NotASocket`].
+    NotASocket,
+    /// [`MessageError::NotAccepting`].
+    NotAccepting,
+    /// [`MessageError::TimedOut`].
+    TimedOut,
+    /// [`MessageError::Io`].
+    Io,
+}
+
+impl MessageError {
+    /// What kind of error this is.
+    #[must_use]
+    pub const fn kind(&self) -> MessageErrorKind {
+        match self {
+            Self::NoSocket => MessageErrorKind::NoSocket,
+            Self::Empty => MessageErrorKind::Empty,
+            Self::WrongSession(_) => MessageErrorKind::WrongSession,
+            Self::SocketMissing(_) => MessageErrorKind::SocketMissing,
+            Self::NotASocket(_) => MessageErrorKind::NotASocket,
+            Self::NotAccepting(_) => MessageErrorKind::NotAccepting,
+            Self::TimedOut(_) => MessageErrorKind::TimedOut,
+            Self::Io(..) => MessageErrorKind::Io,
+        }
+    }
+}
+
 /// The line posted for `text`: `{"type":"user","message":{"role":"user","content":text}}` and a
 /// newline. JSON escaping keeps any newline in `text` inside the string, so the line ends at the
 /// only newline character in it.
@@ -150,6 +192,27 @@ pub async fn post(
         .ok_or(MessageError::NoSocket)?;
     let agent_pid = agent_pid.ok_or(MessageError::NoSocket)?;
     post_to(socket, agent_pid, text).await
+}
+
+/// Whether the session whose record holds `inbox_socket` and `agent_pid` has an inbox Nakama
+/// could post to now, without connecting to it: the path is absolute and named after the agent,
+/// and a socket of this user's is there. It does not prove the session listens; only [`post`]
+/// does.
+///
+/// # Errors
+///
+/// [`MessageError::NoSocket`], [`MessageError::WrongSession`] (the name),
+/// [`MessageError::SocketMissing`], [`MessageError::NotASocket`] and [`MessageError::Io`].
+pub fn check(inbox_socket: Option<&str>, agent_pid: Option<u32>) -> Result<(), MessageError> {
+    let socket = inbox_socket
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .ok_or(MessageError::NoSocket)?;
+    let agent_pid = agent_pid.ok_or(MessageError::NoSocket)?;
+    if named_pid(socket) != Some(agent_pid) {
+        return Err(MessageError::WrongSession(socket.to_owned()));
+    }
+    check_socket(socket, rustix::process::geteuid().as_raw())
 }
 
 /// Posts `text` as one [`message_line`] to the inbox socket at `socket`, which must be the one
