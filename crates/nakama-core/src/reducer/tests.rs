@@ -619,6 +619,144 @@ fn ended_is_terminal_until_a_newer_session_start() {
     check(cases);
 }
 
+/// Like [`check`], in every arrival order of each case's events.
+fn check_every_order(cases: Vec<Case>) {
+    let failures: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(name, events, expected)| {
+            every_order(&events).into_iter().find_map(|order| {
+                let actual = run(&order).status();
+                (actual != expected).then(|| {
+                    let keys: Vec<u64> = order
+                        .iter()
+                        .map(|event| event.timestamp.as_micros())
+                        .collect();
+                    format!("{name} in order {keys:?}: expected {expected:?}, got {actual:?}")
+                })
+            })
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `event` as process `pid` sent it.
+fn by(pid: u32, mut event: SessionEvent) -> SessionEvent {
+    event.pid = Some(pid);
+    event
+}
+
+fn ended_because(reason: &str) -> EventBody {
+    EventBody::SessionEnded(SessionEnded {
+        reason: Some(reason.to_owned()),
+    })
+}
+
+/// A Claude Desktop session resumed on a new process whose `session.started` never reached
+/// Nakama (it was not running, or the hook was lost): the new process's events revive it, in any
+/// arrival order. The dead process's own later events do not, nor do events older than the end.
+#[test]
+fn another_process_revives_an_end_whose_resume_was_missed() {
+    let exited = crate::liveness::PROCESS_EXITED_REASON;
+    let before = || {
+        vec![
+            by(100, at(10, session_started())),
+            by(100, at(20, prompt())),
+        ]
+    };
+    let exit = |pid| by(pid, at(21, ended_because(exited)));
+    let cases: Vec<Case> = vec![
+        (
+            "liveness ended the old process; the new one prompts",
+            [before(), vec![exit(100), by(200, at(30, prompt()))]].concat(),
+            Status::Working,
+        ),
+        (
+            "the new process's tool call",
+            [
+                before(),
+                vec![
+                    exit(100),
+                    by(200, at(30, tool_started(Some("b")))),
+                    by(200, at(31, turn_finished())),
+                ],
+            ]
+            .concat(),
+            Status::Idle,
+        ),
+        (
+            "a hook's end (Desktop quit), then the relaunched process",
+            [
+                before(),
+                vec![
+                    by(100, at(21, ended_because("other"))),
+                    by(200, at(30, prompt())),
+                ],
+            ]
+            .concat(),
+            Status::Working,
+        ),
+        (
+            "a process exit stored before ends named the process",
+            [
+                before(),
+                vec![at(21, ended_because(exited)), by(200, at(30, prompt()))],
+            ]
+            .concat(),
+            Status::Working,
+        ),
+        (
+            "the dead process's own later event",
+            [before(), vec![exit(100), by(100, at(30, prompt()))]].concat(),
+            Status::Ended,
+        ),
+        (
+            "another process's event older than the end",
+            [before(), vec![by(200, at(15, prompt())), exit(100)]].concat(),
+            Status::Ended,
+        ),
+        (
+            "an end that names no process stays hard",
+            [
+                before(),
+                vec![at(21, session_ended()), by(200, at(30, prompt()))],
+            ]
+            .concat(),
+            Status::Ended,
+        ),
+        (
+            "a newer end of the new process ends it again",
+            [
+                before(),
+                vec![
+                    exit(100),
+                    by(200, at(30, prompt())),
+                    by(200, at(40, ended_because(exited))),
+                ],
+            ]
+            .concat(),
+            Status::Ended,
+        ),
+    ];
+    check_every_order(cases);
+}
+
+/// The processes a session keeps are the newest few, so a session resumed many times still
+/// revives from its newest process.
+#[test]
+fn only_the_newest_processes_are_kept() {
+    let exited = crate::liveness::PROCESS_EXITED_REASON;
+    let mut events = vec![by(1, at(10, session_started()))];
+    for pid in 2..40 {
+        events.push(by(pid, at(u64::from(pid) * 10, prompt())));
+    }
+    events.push(by(39, at(1_000, ended_because(exited))));
+    events.push(by(40, at(1_010, prompt())));
+    assert_eq!(run(&events).status(), Status::Working);
+    let stored = serde_json::to_value(run(&events)).expect("serialize");
+    let kept = stored["marks"]["processes"].as_array().map_or(0, Vec::len);
+    assert!(kept <= 8, "kept {kept} processes");
+}
+
 #[test]
 fn attention_records_kind_details_and_since() {
     let state = run(&mid_turn([at(40, permission(Some("a")))]));

@@ -57,8 +57,13 @@
 //! In order of priority:
 //!
 //! - **Ended** while the newest `session.ended` is newer than the newest `session.started`. Ended
-//!   has no way out except a newer `session.started` (a resumed session), or, after a stale end
-//!   ([`STALE_REASON`]) or an end for the ignore list ([`IGNORED_REASON`]), any newer event.
+//!   has no way out except a newer `session.started` (a resumed session), a newer event of
+//!   another process than the one the end ended (a resume whose `session.started` Nakama never
+//!   got: it was not running, or the hook was lost), or, after a stale end ([`STALE_REASON`]) or an
+//!   end for the ignore list ([`IGNORED_REASON`]), any newer event. An end names its process by
+//!   its PID; an older process exit end that names none ([`crate::liveness::PROCESS_EXITED_REASON`])
+//!   counts any process's newer event, and liveness ends the session again if that process is
+//!   gone. Ends of other producers that name no process stay hard.
 //! - **Needs you** while any wait is open ("Attention", below).
 //! - **Working** while the newest activity is newer than the newest turn end (`turn.finished`,
 //!   `turn.failed` or `session.started`).
