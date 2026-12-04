@@ -131,7 +131,7 @@ describe('answersOf', () => {
     expect(answersOf([], true)).toEqual({ mode: 'none' });
   });
 
-  it('drops blank options', () => {
+  it('drops blank options, and keeps the others as the agent wrote them', () => {
     const [row] = popoverRows([
       waiting('q', 'acme-api', [
         wait(
@@ -139,13 +139,14 @@ describe('answersOf', () => {
             type: 'question',
             origin: 'ask_user_question',
             question: 'Pick',
-            options: [{ label: ' ' }, { label: 'Go' }],
+            options: [{ label: ' ' }, { label: 'Go' }, { label: 'Commit ' }],
           },
           60,
         ),
       ]),
     ]);
-    expect(row).toMatchObject({ answers: { mode: 'inline', options: ['Go'] } });
+    // Untrimmed: a pick sends its label back, and only an offered label is taken.
+    expect(row).toMatchObject({ answers: { mode: 'inline', options: ['Go', 'Commit '] } });
   });
 });
 

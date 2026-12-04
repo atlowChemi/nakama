@@ -71,7 +71,9 @@ export function popoverRows(sessions: readonly SessionSummary[]): PopoverRow[] {
       if (need.kind !== 'question') {
         rows.push(need);
       } else {
-        const options = need.options.map((option) => option.label.trim());
+        // Untrimmed, as the agent wrote them: a pick sends its label back, and the backend and
+        // `useAnswers` take only a label the question offers, exactly.
+        const options = need.options.map((option) => option.label);
         rows.push({ ...need, answers: answersOf(options, need.multiSelect) });
       }
     }

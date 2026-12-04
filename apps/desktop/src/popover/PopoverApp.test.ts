@@ -196,6 +196,24 @@ describe('the menu bar popover', () => {
     ).toEqual(['true', 'true']);
   });
 
+  it('sends an option as the agent wrote it, spaces included (RPL-5)', async () => {
+    const view = await render([
+      waiting(
+        'wrap',
+        'web-app',
+        [wait(endOfTurn('Commit these changes?', ['Commit ', 'Not yet']), 60)],
+        RUNNING,
+      ),
+    ]);
+    const [button] = view.findAll('[data-test="popover-row-answer"]');
+    await button!.trigger('click');
+    await flushPromises();
+    // The backend takes only a label the question offers, exactly.
+    expect(sent('answer_question')).toEqual([
+      { key: { source: 'claude-code', id: 'wrap' }, option: 'Commit ' },
+    ]);
+  });
+
   it('answers an end-of-turn question only in a session Nakama knows runs (RPL-5)', async () => {
     const view = await render([
       waiting('wrap', 'web-app', [wait(endOfTurn('Commit these changes?', ['Commit']), 60)]),

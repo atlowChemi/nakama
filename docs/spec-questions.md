@@ -1783,8 +1783,9 @@ as it is specified. Where a question touches v1, it is only through the four "do
   Q-6 to Q-9 of the [M3 steps](probes/M3-probe-steps.md), in both launchers). RPL-1 still prints
   `{}` at once for `AskUserQuestion`. After RPL-P4, RPL-5 makes the helper hold its
   `PermissionRequest` with Q82's hold and answer a picked option with allow and `updatedInput` =
-  the original `tool_input` plus `answers`. RPL-2 and RPL-5 are blocked by RPL-P4. If RPL-P4 shows it does not work, the card falls back to option 1 and this
-  question reopens.
+  the original `tool_input` plus `answers`. Only this hook answer waited on RPL-P4: RPL-2's Allow
+  once and Deny for permissions, and RPL-5's quick replies to end-of-turn questions by message, do
+  not need it.
 - **RPL-P4 (2026-12-04): confirmed in both launchers** ([RPL-P4](probes/RPL-P4-askuserquestion-hook.md)). Allow with `updatedInput` =
   the call's own `tool_input` plus `answers` (`{"<question text>": "<label>"}`) closes the question
   at once; Claude gets the answer, `PostToolUse` fires with it, and the transcript records the
