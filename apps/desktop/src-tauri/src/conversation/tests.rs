@@ -149,10 +149,12 @@ fn open_from(
     ))
 }
 
-/// Changes until `done` holds for one, which is the last returned.
+/// Changes until `done` holds for one, which is the last returned. The changes before it are
+/// returned too, not left for the next call: wait for changes of several conversations, which
+/// come in any order, in one call.
 fn until(
     changes: &mpsc::Receiver<ConversationChanged>,
-    done: impl Fn(&ConversationChanged) -> bool,
+    mut done: impl FnMut(&ConversationChanged) -> bool,
 ) -> Vec<ConversationChanged> {
     let deadline = Instant::now() + WAIT;
     let mut seen = Vec::new();
@@ -349,11 +351,14 @@ fn closing_all_stops_every_conversation() {
     };
     assert!(conversations.open(&conversations.begin(1), source()));
     assert!(conversations.open(&conversations.begin(2), source()));
-    for conversation in [1, 2] {
-        until(&changes, |changed| {
-            changed.conversation == conversation && is_loaded(changed)
-        });
-    }
+    // Each is read on a thread of its own, so they load in either order.
+    let mut loaded = HashSet::new();
+    until(&changes, |changed| {
+        if is_loaded(changed) {
+            loaded.insert(changed.conversation);
+        }
+        loaded.len() == 2
+    });
     let opening = conversations.begin(3);
 
     conversations.close_all();
