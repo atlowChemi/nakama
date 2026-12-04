@@ -17,7 +17,10 @@
 //! carries that as its `timeout_ms` (spec question Q82), and the helper reads a little longer
 //! ([`ANSWER_GRACE`]), so the app's wait ends first and it knows the hold timed out. When the
 //! user answers in the session, Claude Code's `SIGTERM` ends the process at once, printing
-//! nothing; the app sees the connection close, drops the request, and closes the wait.
+//! nothing; the app sees the connection close, drops the request, and closes the wait. A
+//! question is different (probe Q-8): answered in the session, its hook is neither signalled nor
+//! ended, so the app answers `undecided` once the session's next event (the call's `PostToolUse`,
+//! or the turn ending) shows it was answered, and the helper prints [`NO_DECISION`].
 //!
 //! `AskUserQuestion` fires `PermissionRequest` too (HKH-3). A call with exactly one question that
 //! takes one option is held as a question (spec question Q84, [`Hold::Question`]): when the user
@@ -25,7 +28,11 @@
 //! with the answer in its input ([`answer_output`]): the call's own `tool_input`, as Claude Code
 //! sent it, with `answers` set to `{"<question>": "<option>"}`. The input is read from the
 //! payload for this output only and never sent to Nakama. Any other decision on a question, or an
-//! option the question does not offer, is no decision. **Unconfirmed:** that Claude Code takes
+//! option the question does not offer, is no decision. The user may answer in their own words
+//! instead ("Other", as Claude Code's own picker offers): the app answers [`Decision::Other`], and
+//! the helper puts the words in `answers` as typed ([`other_output`]); Claude Code takes an answer
+//! that is not one of the labels and Claude reads it word for word (probe Q-7). Blank words are no
+//! decision. **Unconfirmed:** that Claude Code takes
 //! the answer this way is what the RPL-P4 probe checks; until it does, this is a draft.
 //!
 //! What is never held ([`hold_for`]): an `AskUserQuestion` with several questions or several
@@ -127,8 +134,13 @@ fn one_pick(input: Option<&ToolInput>) -> bool {
 }
 
 /// The `tool_input` object of a `PermissionRequest` payload, as Claude Code sent it: what an
-/// answered question's output gives back with its answer ([`answer_output`]). `None` when the
-/// payload has no object there.
+/// answered question's output gives back with its answer ([`answer_output`]), every field kept.
+/// `None` when the payload has no object there.
+///
+/// Claude Code checks `updatedInput` against the tool's own schema, and treats one that fails as
+/// a denial, not as no decision: the question is lost (probe Q-9). So the answer is only ever
+/// the call's own input plus `answers`, never one rebuilt from the parts the helper reads; when
+/// there is no such input, the helper makes no decision and the session shows its own picker.
 pub fn raw_input(payload: &[u8]) -> Option<Map<String, Value>> {
     #[derive(serde::Deserialize)]
     struct Raw {
@@ -192,6 +204,7 @@ pub fn output(
             decision_output(&decision)
         }
         (Hold::Question, Decision::Answer { option }) => answer_output(input?, &option),
+        (Hold::Question, Decision::Other { text }) => other_output(input?, &text),
         _ => None,
     }
 }
@@ -199,11 +212,10 @@ pub fn output(
 /// Claude Code's output allowing an `AskUserQuestion` call answered with `option` (Q84): its own
 /// `input` with `answers` set to `{"<question>": "<option>"}`, the question's text as the input
 /// has it. `None` unless the input asks one question offering exactly that option.
-pub fn answer_output(mut input: Map<String, Value>, option: &str) -> Option<Vec<u8>> {
+pub fn answer_output(input: Map<String, Value>, option: &str) -> Option<Vec<u8>> {
     let [asked] = input.get("questions")?.as_array()?.as_slice() else {
         return None;
     };
-    let question = asked.get("question")?.as_str()?.to_owned();
     let offered = asked
         .get("options")?
         .as_array()?
@@ -212,8 +224,29 @@ pub fn answer_output(mut input: Map<String, Value>, option: &str) -> Option<Vec<
     if !offered {
         return None;
     }
+    answered(input, option)
+}
+
+/// Claude Code's output allowing an `AskUserQuestion` call answered in the user's own words
+/// ("Other"): as [`answer_output`], with `text` as typed, whether or not it is an option's label.
+/// `None` for blank words, or unless the input asks one question.
+pub fn other_output(input: Map<String, Value>, text: &str) -> Option<Vec<u8>> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    answered(input, text)
+}
+
+/// `input` with `answers` set to `{"<question>": "<answer>"}`, allowed: the output of
+/// [`answer_output`] and [`other_output`]. Every other field of `input` is kept as it is,
+/// `questions` included (probe Q-9). `None` unless the input asks one question.
+fn answered(mut input: Map<String, Value>, answer: &str) -> Option<Vec<u8>> {
+    let [asked] = input.get("questions")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let question = asked.get("question")?.as_str()?.to_owned();
     let mut answers = Map::new();
-    answers.insert(question, Value::from(option));
+    answers.insert(question, Value::from(answer));
     input.insert("answers".to_owned(), Value::Object(answers));
     serde_json::to_vec(&Output {
         hook_specific_output: Specific {
@@ -248,7 +281,7 @@ pub fn decision_output(decision: &Decision) -> Option<Vec<u8>> {
         Decision::Deny => Behavior::Deny {
             message: DENY_MESSAGE,
         },
-        Decision::Undecided | Decision::Answer { .. } => return None,
+        Decision::Undecided | Decision::Answer { .. } | Decision::Other { .. } => return None,
     };
     serde_json::to_vec(&Output {
         hook_specific_output: Specific {
@@ -465,6 +498,104 @@ mod tests {
             output(Hold::Permission, Decision::Allow, None),
             decision_output(&Decision::Allow)
         );
+    }
+
+    /// "Other": the user's own words go back as typed, a label or not; blank words, or words on
+    /// a permission, are none.
+    #[test]
+    fn other_words_answer_the_question_as_typed() {
+        let other = |text: &str| Decision::Other { text: text.into() };
+        let printed = output(
+            Hold::Question,
+            other(" Call it \"pipe\" "),
+            Some(input(ONE_QUESTION)),
+        )
+        .unwrap();
+        let printed: Value = serde_json::from_slice(&printed).unwrap();
+        assert_eq!(
+            printed["hookSpecificOutput"]["decision"]["updatedInput"]["answers"],
+            serde_json::json!({ "Which name?": " Call it \"pipe\" " })
+        );
+        assert_eq!(
+            printed["hookSpecificOutput"]["decision"]["behavior"],
+            "allow"
+        );
+        // A label typed in full is still the user's words.
+        assert!(output(Hold::Question, other("feed"), Some(input(ONE_QUESTION))).is_some());
+        for text in ["", " ", "\n\t"] {
+            assert_eq!(
+                output(Hold::Question, other(text), Some(input(ONE_QUESTION))),
+                None,
+                "{text:?}"
+            );
+        }
+        assert_eq!(output(Hold::Question, other("feed"), None), None);
+        assert_eq!(output(Hold::Permission, other("yes"), None), None);
+        assert_eq!(decision_output(&other("yes")), None);
+    }
+
+    /// Probe Q-9: the output's `updatedInput` is the call's own input, every field as sent
+    /// (unknown ones too), plus `answers`; nothing is rebuilt or dropped.
+    #[test]
+    fn the_answer_is_the_calls_own_input_plus_answers() {
+        let sent = r#"{"questions":[{"question":"Which name?","header":"Name","multiSelect":false,"options":[{"label":"stream","description":"Matches the crate","preview":{"kind":"text","lines":[1,2.5,null]}},{"label":"feed"}],"extra":true}],"metadata":{"source":"plan","n":12345678901234,"x":-0.125},"answers":{"Which name?":"stale"},"unknown":[{"a":"\u00e9\ud83d\ude00"}]}"#;
+        for decision in [
+            Decision::Answer {
+                option: "feed".into(),
+            },
+            Decision::Other {
+                text: "pipe".into(),
+            },
+        ] {
+            let printed = output(Hold::Question, decision.clone(), Some(input(sent))).unwrap();
+            let printed: Value = serde_json::from_slice(&printed).unwrap();
+            let mut updated = printed["hookSpecificOutput"]["decision"]["updatedInput"].clone();
+            let answers = updated.as_object_mut().unwrap().remove("answers").unwrap();
+            let mut original: Value = serde_json::from_str(sent).unwrap();
+            original.as_object_mut().unwrap().remove("answers");
+            assert_eq!(updated, original, "{decision:?}");
+            assert_eq!(answers.as_object().unwrap().len(), 1, "{decision:?}");
+        }
+    }
+
+    /// Probe Q-9: an input the helper cannot answer from whole is no decision, never a partial
+    /// `updatedInput`, so the session shows its own picker.
+    #[test]
+    fn an_input_it_cannot_answer_from_whole_is_no_decision() {
+        let decisions = [
+            Decision::Answer {
+                option: "feed".into(),
+            },
+            Decision::Other {
+                text: "pipe".into(),
+            },
+        ];
+        let inputs = [
+            r#"{"answers":{"Which name?":"feed"}}"#,
+            r#"{"questions":"Which name?"}"#,
+            r#"{"questions":[]}"#,
+            r#"{"questions":[{"options":[{"label":"feed"}]}]}"#,
+            r#"{"questions":[{"question":7,"options":[{"label":"feed"}]}]}"#,
+            r#"{"questions":[{"question":"A?","options":[{"label":"feed"}]},{"question":"B?","options":[{"label":"feed"}]}]}"#,
+        ];
+        for decision in &decisions {
+            assert_eq!(output(Hold::Question, decision.clone(), None), None);
+            for json in inputs {
+                assert_eq!(
+                    output(Hold::Question, decision.clone(), Some(input(json))),
+                    None,
+                    "{decision:?} {json}"
+                );
+            }
+        }
+        // No `tool_input` object in the payload, or not JSON: no input at all.
+        for payload in [
+            &br#"{"tool_input":null}"#[..],
+            br#"{"tool_input":[1]}"#,
+            b"{",
+        ] {
+            assert_eq!(raw_input(payload), None);
+        }
     }
 
     #[test]

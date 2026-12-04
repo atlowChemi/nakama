@@ -24,6 +24,8 @@ export interface Needs {
   readonly answerOf: (need: Need) => QuestionReply;
   /** Sends a question card's option to its session. */
   readonly answer: (need: Need, option: string) => void;
+  /** Answers a held `AskUserQuestion` card in the user's own words ("Other"). */
+  readonly answerInWords: (need: Need, text: string) => void;
 }
 
 /** The first control in `element`, to give focus to. */
@@ -88,6 +90,9 @@ export function useNeeds(
   function answer(need: Need, option: string): void {
     if (need.kind === 'question') void answers.answer(need, option);
   }
+  function answerInWords(need: Need, text: string): void {
+    if (need.kind === 'question') void answers.answerInWords(need, text);
+  }
   return {
     items,
     hold: { onPointer, onFocus },
@@ -95,5 +100,6 @@ export function useNeeds(
     decide,
     answerOf,
     answer,
+    answerInWords,
   };
 }

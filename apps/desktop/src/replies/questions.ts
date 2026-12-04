@@ -62,9 +62,47 @@ export const SENDS_A_MESSAGE = 'Sends your choice to the session as a message.';
 /** The note when Nakama cannot reach the session. */
 export const CANNOT_MESSAGE = 'Nakama cannot message this session. Answer in the session.';
 
-/** What a question card shows once an option was sent: "Sent “Commit”". */
+/** How much of an answer in words "Sent “…”" quotes; a longer one is cut with "…". */
+const SENT_QUOTE_CHARS = 80;
+
+/** What a question card shows once an option, or an answer in words, was sent: "Sent “Commit”". */
 export function sentLabel(option: string): string {
-  return `Sent “${option}”`;
+  const chars = Array.from(option);
+  const quoted =
+    chars.length > SENT_QUOTE_CHARS ? `${chars.slice(0, SENT_QUOTE_CHARS - 1).join('')}…` : option;
+  return `Sent “${quoted}”`;
+}
+
+/**
+ * "Other" (Q84, the user's decision): a held `AskUserQuestion` also takes the user's own words,
+ * as Claude Code's own picker offers, sent as typed (`answer_held_question_in_words`).
+ */
+export const OTHER = 'Other';
+/** The field's label. */
+export const OTHER_FIELD = 'Your answer';
+/** The button that sends it. */
+export const OTHER_SEND = 'Send';
+/** The most characters an answer in words takes: the backend's cap, as for a message. */
+export const OTHER_MAX_CHARS = 20_000;
+/** Under the field once the words are longer than that. */
+export const OTHER_TOO_LONG = 'At most 20,000 characters.';
+
+/** Whether `text` can be sent as an answer in words: not blank, and within the cap. */
+export function sendsWords(text: string): boolean {
+  return text.trim() !== '' && !tooLong(text);
+}
+
+/** Whether `text` is longer than {@link OTHER_MAX_CHARS}, counted as the backend counts. */
+export function tooLong(text: string): boolean {
+  return Array.from(text).length > OTHER_MAX_CHARS;
+}
+
+/**
+ * Whether `wait`'s card offers "Other": Claude Code's own question, while its options can be
+ * picked (only a held call's can).
+ */
+export function takesWords(wait: Pick<QuestionWait, 'origin'>, reply: QuestionReply): boolean {
+  return wait.origin === 'ask_user_question' && picksOptions(reply);
 }
 
 /**

@@ -5,6 +5,9 @@ import {
   answerable,
   answerFailureOf,
   heldAnswerFailureOf,
+  sendsWords,
+  takesWords,
+  tooLong,
   CANNOT_MESSAGE,
   picksOptions,
   questionNote,
@@ -119,5 +122,34 @@ describe('answerFailureOf', () => {
     expect(answerFailureOf({ kind: 'failed', message: 'x' })).toBe('failed');
     expect(answerFailureOf({ kind: 'something new' })).toBe('failed');
     expect(answerFailureOf(new Error('no backend'))).toBe('failed');
+  });
+});
+
+describe('answers in words, “Other” (Q84)', () => {
+  it('takes words that are not blank, up to the backend’s cap in characters', () => {
+    expect(sendsWords('Teal')).toBe(true);
+    expect(sendsWords(' Teal \n')).toBe(true);
+    expect(sendsWords('')).toBe(false);
+    expect(sendsWords(' \n\t ')).toBe(false);
+    expect(sendsWords('x'.repeat(20_000))).toBe(true);
+    expect(tooLong('x'.repeat(20_001))).toBe(true);
+    // Characters, as the backend counts them, not UTF-16 units.
+    expect(tooLong('😀'.repeat(20_000))).toBe(false);
+    expect(sendsWords('😀'.repeat(20_000))).toBe(true);
+  });
+
+  it('is offered on Claude Code’s own question only while its options can be picked', () => {
+    const asked = { origin: 'ask_user_question' } as const;
+    expect(takesWords(asked, { state: 'options', held: 'attention-q' })).toBe(true);
+    expect(takesWords(asked, { state: 'sending', option: 'Teal', held: 'attention-q' })).toBe(true);
+    expect(takesWords(asked, { state: 'session' })).toBe(false);
+    expect(takesWords(asked, { state: 'sent', option: 'Teal' })).toBe(false);
+    expect(takesWords(asked, { state: 'failed', failure: 'not_asking' })).toBe(false);
+    expect(takesWords({ origin: 'end_of_turn' }, { state: 'options', held: null })).toBe(false);
+  });
+
+  it('quotes a long answer cut short once sent', () => {
+    expect(sentLabel('x'.repeat(80))).toBe(`Sent “${'x'.repeat(80)}”`);
+    expect(sentLabel('x'.repeat(81))).toBe(`Sent “${'x'.repeat(79)}…”`);
   });
 });

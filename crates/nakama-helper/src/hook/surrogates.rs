@@ -13,7 +13,9 @@
 const REPLACEMENT: &[u8; 6] = br"\ufffd";
 
 /// Overwrites every lone surrogate escape in `json` with [`REPLACEMENT`] (see the module docs).
-pub fn replace_lone_surrogates(json: &mut [u8]) {
+/// Returns whether it replaced any: the text is then no longer quite what was sent.
+pub fn replace_lone_surrogates(json: &mut [u8]) -> bool {
+    let mut replaced = false;
     let mut at = 0;
     while let Some(offset) = json[at..].iter().position(|&byte| byte == b'\\') {
         at += offset;
@@ -22,9 +24,11 @@ pub fn replace_lone_surrogates(json: &mut [u8]) {
             Escape::Lone => {
                 json[at..at + REPLACEMENT.len()].copy_from_slice(REPLACEMENT);
                 at += REPLACEMENT.len();
+                replaced = true;
             }
         }
     }
+    replaced
 }
 
 /// What to do with the escape at the start of a slice.
@@ -73,9 +77,16 @@ fn unit(bytes: &[u8]) -> Option<u16> {
 mod tests {
     use super::*;
 
+    /// `input` with its lone surrogates replaced; whether any were is checked against the text.
     fn fixed(input: &[u8]) -> String {
         let mut bytes = input.to_vec();
-        replace_lone_surrogates(&mut bytes);
+        let replaced = replace_lone_surrogates(&mut bytes);
+        assert_eq!(
+            replaced,
+            bytes != input,
+            "{}",
+            String::from_utf8_lossy(input)
+        );
         String::from_utf8(bytes).unwrap()
     }
 

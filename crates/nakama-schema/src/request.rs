@@ -111,9 +111,9 @@ pub struct PermissionDecision {
 /// The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one
 /// call (PRD 09 FR-3).
 ///
-/// A unit decision is a string (`"allow"`); [`Decision::Answer`] is an object
-/// (`{"answer":{"option":"…"}}`). A helper that does not know `answer` cannot read the response,
-/// and prints its neutral answer, as for no decision.
+/// A unit decision is a string (`"allow"`); [`Decision::Answer`] and [`Decision::Other`] are
+/// objects (`{"answer":{"option":"…"}}`, `{"other":{"text":"…"}}`). A helper that does not know
+/// one cannot read the response, and prints its neutral answer, as for no decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +130,13 @@ pub enum Decision {
     Answer {
         /// The picked option's label, exactly as the question offers it.
         option: String,
+    },
+    /// Answers a held `AskUserQuestion` with the user's own words instead of an option ("Other",
+    /// as Claude Code's own picker offers it). The helper allows the call with `text` as the
+    /// answer, as typed; Claude reads it word for word.
+    Other {
+        /// What the user typed: never blank, at most 20,000 characters.
+        text: String,
     },
 }
 

@@ -30,9 +30,13 @@
 //!
 //! Permissions for a tool call are held, and Claude Code's own questions (`AskUserQuestion`,
 //! spec question Q84): Claude Code fires `PermissionRequest` for one too, and the helper holds
-//! it so a picked option can answer it ([`Choice::Answer`]). A question is answered only with one
-//! of its own options, matched exactly as the agent wrote it, a permission only with allow or deny
-//! ([`DecideError::Mismatch`]). End-of-turn
+//! it so a picked option can answer it ([`Choice::Answer`]), or the user's own words, as Claude
+//! Code's picker offers with "Other" ([`Choice::Other`]). A picked option must be one of the
+//! question's own, matched exactly as the agent wrote it, and a permission takes only allow or
+//! deny ([`DecideError::Mismatch`]); typed words must not be blank and are at most
+//! [`MAX_CHARS`] characters, as a message. A question answered in the session ends no hook (probe
+//! Q-8: no hang-up, no signal), so its hold ends with the session's next event
+//! ([`Decisions::sessions_changed`]), as a permission's does. End-of-turn
 //! questions, MCP forms and reminders are answered `undecided` at once; the helper never asks for
 //! them.
 //!
@@ -75,6 +79,8 @@ use nakama_schema::{
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
+
+use super::message::MAX_CHARS;
 
 use crate::ingest::{Responder, ResponseFuture, Unanswered};
 use crate::reducer::SessionState;
@@ -120,12 +126,14 @@ pub enum Choice {
     Deny,
     /// Answer a held question with the option labelled so (Q84).
     Answer(String),
+    /// Answer a held question with the user's own words, as typed ("Other").
+    Other(String),
 }
 
 impl Choice {
     /// Whether this answers a question rather than a permission.
     const fn answers(&self) -> bool {
-        matches!(self, Self::Answer(_))
+        matches!(self, Self::Answer(_) | Self::Other(_))
     }
 }
 
@@ -135,6 +143,7 @@ impl From<Choice> for Decision {
             Choice::Allow => Self::Allow,
             Choice::Deny => Self::Deny,
             Choice::Answer(option) => Self::Answer { option },
+            Choice::Other(text) => Self::Other { text },
         }
     }
 }
@@ -164,6 +173,11 @@ pub enum DecideError {
     /// The choice does not fit the request: an option for a permission, allow or deny for a
     /// question, or a label the question does not offer. The request stays pending.
     Mismatch,
+    /// The words typed for "Other" are blank. The request stays pending.
+    Empty,
+    /// The words typed for "Other" are longer than [`MAX_CHARS`] characters. The request stays
+    /// pending.
+    TooLong,
 }
 
 impl std::fmt::Display for DecideError {
@@ -171,6 +185,8 @@ impl std::fmt::Display for DecideError {
         match self {
             Self::NotPending => formatter.write_str("the permission request is no longer waiting"),
             Self::Mismatch => formatter.write_str("the choice does not fit the request"),
+            Self::Empty => formatter.write_str("the answer is empty"),
+            Self::TooLong => formatter.write_str("the answer is too long"),
         }
     }
 }
@@ -372,7 +388,8 @@ impl Decisions {
     ///
     /// # Errors
     ///
-    /// [`DecideError::NotPending`] when no held request has that id.
+    /// [`DecideError::NotPending`] when no held request has that id; [`DecideError::Mismatch`],
+    /// [`DecideError::Empty`] or [`DecideError::TooLong`] when `choice` cannot answer it.
     pub fn decide(&self, id: &str, choice: Choice) -> Result<(), DecideError> {
         let (entry, resolution) = {
             let mut book = lock(&self.shared.book);
@@ -380,10 +397,15 @@ impl Decisions {
             if held.decision.is_question() != choice.answers() {
                 return Err(DecideError::Mismatch);
             }
-            if let Choice::Answer(label) = &choice
-                && !held.decision.options.contains(label)
-            {
-                return Err(DecideError::Mismatch);
+            match &choice {
+                Choice::Answer(label) if !held.decision.options.contains(label) => {
+                    return Err(DecideError::Mismatch);
+                }
+                Choice::Other(text) if text.trim().is_empty() => return Err(DecideError::Empty),
+                Choice::Other(text) if text.chars().nth(MAX_CHARS).is_some() => {
+                    return Err(DecideError::TooLong);
+                }
+                _ => {}
             }
             let entry = book.pending.remove(id).ok_or(DecideError::NotPending)?;
             let resolution = book.resolution(&entry.decision);

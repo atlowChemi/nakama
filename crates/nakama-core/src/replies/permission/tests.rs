@@ -4,10 +4,10 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use nakama_schema::{
-    AttentionRequest, AttentionRequested, Decision, EventBody, Message, PermissionDecisionRequest,
-    QuestionOrigin, RejectReason, ReportingTool, Request, RequestBody, ResponseBody,
-    SCHEMA_VERSION, SessionEvent, SessionKey, SessionStarted, Source, Timestamp, ToolFinished,
-    ToolOutcome, ToolStarted, TurnFinished, TurnStarted,
+    AttentionRequest, AttentionRequested, Decision, EventBody, Message, PermissionDecision,
+    PermissionDecisionRequest, QuestionOrigin, RejectReason, ReportingTool, Request, RequestBody,
+    ResponseBody, SCHEMA_VERSION, SessionEvent, SessionKey, SessionStarted, Source, Timestamp,
+    ToolFinished, ToolOutcome, ToolStarted, TurnFinished, TurnStarted,
 };
 
 use super::*;
@@ -398,6 +398,156 @@ fn a_held_question_takes_an_option_and_a_permission_does_not() {
     );
     assert_eq!(poll(&mut answer), None);
     assert_eq!(decisions.pending().len(), 1);
+}
+
+/// "Other" (the user's decision): a held question also takes the user's own words, sent as
+/// typed. A picked option must still be one the question offers; blank or too long words, and
+/// words for a permission, are refused, and the request stays on offer.
+#[test]
+fn a_held_question_takes_other_words_as_typed() {
+    let decisions = Decisions::new();
+    let mut answer = ask(&decisions, &at(40, "q", ask_user_question()));
+    for (choice, error) in [
+        (Choice::Answer("Purple".to_owned()), DecideError::Mismatch),
+        (Choice::Other(String::new()), DecideError::Empty),
+        (Choice::Other(" \n\t ".to_owned()), DecideError::Empty),
+        (
+            Choice::Other("x".repeat(MAX_CHARS + 1)),
+            DecideError::TooLong,
+        ),
+    ] {
+        assert_eq!(
+            decisions.decide("q", choice.clone()),
+            Err(error),
+            "{choice:?}"
+        );
+    }
+    assert_eq!(poll(&mut answer), None);
+    assert_eq!(decisions.pending().len(), 1);
+
+    decisions
+        .decide("q", Choice::Other(" Teal, please \n".to_owned()))
+        .unwrap();
+    assert_eq!(
+        poll(&mut answer),
+        Some(decided(Decision::Other {
+            text: " Teal, please \n".to_owned()
+        }))
+    );
+    let [decided] = decisions.decided().try_into().unwrap();
+    assert_eq!(decided.choice, Choice::Other(" Teal, please \n".to_owned()));
+
+    // At the cap is fine.
+    let decisions = Decisions::new();
+    let mut answer = ask(&decisions, &at(40, "q", ask_user_question()));
+    decisions
+        .decide("q", Choice::Other("x".repeat(MAX_CHARS)))
+        .unwrap();
+    assert!(matches!(
+        poll(&mut answer),
+        Some(ResponseBody::PermissionDecision(PermissionDecision {
+            decision: Decision::Other { .. }
+        }))
+    ));
+
+    // A permission takes no words.
+    let decisions = Decisions::new();
+    let mut answer = ask(&decisions, &attention());
+    assert_eq!(
+        decisions.decide("attention-1", Choice::Other("yes".to_owned())),
+        Err(DecideError::Mismatch)
+    );
+    assert_eq!(poll(&mut answer), None);
+}
+
+/// An `AskUserQuestion` call's events as the helper maps them: `PreToolUse` names the call, and
+/// its `PermissionRequest` (held) joins that attention by the input's digest (HKH-P1b).
+fn question_events() -> Vec<SessionEvent> {
+    let named = match ask_user_question() {
+        EventBody::AttentionRequested(body) => EventBody::AttentionRequested(AttentionRequested {
+            tool_use_id: Some("call-q".to_owned()),
+            input_digest: Some(DIGEST.to_owned()),
+            ..body
+        }),
+        _ => unreachable!(),
+    };
+    vec![
+        at(
+            10,
+            "start",
+            EventBody::SessionStarted(SessionStarted::default()),
+        ),
+        at(20, "prompt", EventBody::TurnStarted(TurnStarted::default())),
+        at(30, "pre-q", named),
+        held_question(),
+    ]
+}
+
+/// The held `PermissionRequest` of [`question_events`].
+fn held_question() -> SessionEvent {
+    match ask_user_question() {
+        EventBody::AttentionRequested(body) => at(
+            40,
+            "q",
+            EventBody::AttentionRequested(AttentionRequested {
+                input_digest: Some(DIGEST.to_owned()),
+                ..body
+            }),
+        ),
+        _ => unreachable!(),
+    }
+}
+
+/// Probe Q-8: a question answered in the terminal does not end its hook (no hang-up, no
+/// signal), so the session's next event must. `PostToolUse` (or a failure, the turn ending, a
+/// new prompt) takes the held question off offer: the helper gets `undecided` and prints no
+/// decision, Nakama writes nothing of its own, and a late answer from Nakama is refused.
+#[test]
+fn a_question_answered_in_the_terminal_is_no_longer_held() {
+    let finished = |outcome| {
+        EventBody::ToolFinished(ToolFinished {
+            tool_use_id: Some("call-q".to_owned()),
+            tool_name: ASK_USER_QUESTION.to_owned(),
+            outcome,
+            ..Default::default()
+        })
+    };
+    let ends = [
+        ("PostToolUse", finished(ToolOutcome::Succeeded)),
+        ("PostToolUseFailure", finished(ToolOutcome::Failed)),
+        ("Stop", EventBody::TurnFinished(TurnFinished::default())),
+        (
+            "UserPromptSubmit",
+            EventBody::TurnStarted(TurnStarted::default()),
+        ),
+    ];
+    for (case, body) in ends {
+        let decisions = Decisions::new();
+        let written = writing(&decisions);
+        decisions.sessions_changed(&[state(&question_events())]);
+        let mut answer = respond(&decisions, &held_question());
+        assert_eq!(poll(&mut answer), None, "{case}: held");
+        assert_eq!(decisions.pending().len(), 1, "{case}");
+
+        let mut events = question_events();
+        events.push(at(6_000_000, "next", body));
+        let moved_on = state(&events);
+        assert!(moved_on.attentions().is_empty(), "{case}: the card closes");
+        decisions.sessions_changed(&[moved_on]);
+        assert_eq!(
+            poll(&mut answer),
+            Some(decided(Decision::Undecided)),
+            "{case}"
+        );
+        assert!(decisions.pending().is_empty(), "{case}");
+        assert_eq!(
+            decisions.decide("q", Choice::Answer("Blue".to_owned())),
+            Err(DecideError::NotPending),
+            "{case}: a late answer"
+        );
+        assert!(decisions.decided().is_empty(), "{case}");
+        assert!(resolved(&written).is_empty(), "{case}");
+    }
 }
 
 #[test]

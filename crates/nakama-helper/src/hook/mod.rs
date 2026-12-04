@@ -73,8 +73,9 @@ pub fn run(hook_name: &str) {
         })
         .flatten();
     // A held question's answer goes back in the call's own input (Q84): kept here, never sent.
+    // Only as Claude Code sent it: an input it would not recognise is no answer (probe Q-9).
     let input = (hold == Some(permission::Hold::Question))
-        .then(|| permission::raw_input(&bytes))
+        .then(|| bytes.as_deref().and_then(permission::raw_input))
         .flatten();
     drop(bytes);
     let hold = hold.filter(|hold| *hold == permission::Hold::Permission || input.is_some());
@@ -156,8 +157,9 @@ impl Drop for Answer {
 /// small whatever the payload's size, so the wire's line cap (spec question Q30) still holds.
 ///
 /// `None` if stdin does not close in time or is not a JSON object. The bytes come back too, for a
-/// held question's input ([`permission::raw_input`]).
-fn read_payload(budget: Duration) -> Option<(HookPayload, Vec<u8>)> {
+/// held question's input ([`permission::raw_input`]), but only exactly as Claude Code sent them:
+/// none once a lone surrogate was replaced.
+fn read_payload(budget: Duration) -> Option<(HookPayload, Option<Vec<u8>>)> {
     let mut bytes = run_with_timeout(budget, || {
         let mut bytes = Vec::new();
         io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
@@ -165,14 +167,21 @@ fn read_payload(budget: Duration) -> Option<(HookPayload, Vec<u8>)> {
     .ok()?;
     #[cfg(debug_assertions)]
     crate::probe::record_stdin(&bytes);
-    let payload = parse_payload(&mut bytes)?;
-    Some((payload, bytes))
+    let replaced = replace_lone_surrogates(&mut bytes);
+    let payload = parse_object(&bytes)?;
+    Some((payload, (!replaced).then_some(bytes)))
 }
 
 /// Parses a payload: a JSON object, read into the allowlist. Anything else is `None`. Lone
 /// surrogate escapes are replaced first, so one cut emoji never fails the payload.
+#[cfg(test)]
 fn parse_payload(json: &mut [u8]) -> Option<HookPayload> {
     replace_lone_surrogates(json);
+    parse_object(json)
+}
+
+/// Parses a payload whose lone surrogates were replaced ([`parse_payload`]).
+fn parse_object(json: &[u8]) -> Option<HookPayload> {
     let mut deserializer = serde_json::Deserializer::from_slice(json);
     // Any other JSON value reads as `None`, so an array is never read as the fields in order.
     let payload: HookPayload = lenient::object(&mut deserializer).ok()??;

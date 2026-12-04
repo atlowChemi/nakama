@@ -366,13 +366,92 @@ fn an_answered_ask_user_question_allows_the_call_with_the_answer() {
     );
 }
 
-/// An option the question does not offer, or allow on a question, falls back to the session's
-/// own prompt.
+/// Probe Q-9: the answer is the call's own input, every field Claude Code sent kept as it was
+/// (fields Nakama does not know too), plus `answers`.
+#[test]
+fn the_answer_keeps_every_field_of_the_calls_input() {
+    let mut payload: serde_json::Value =
+        serde_json::from_slice(&fixture("PermissionRequest-AskUserQuestion.json")).unwrap();
+    payload["tool_input"]["metadata"] = serde_json::json!({ "source": "plan", "n": 1.5 });
+    payload["tool_input"]["questions"][0]["preview"] = serde_json::json!(["a", { "b": null }]);
+    let dir = TempDir::new();
+    let _seen = fake_app(
+        &dir.socket(),
+        Backend::Answer(decision(Decision::Answer {
+            option: "Option B".to_owned(),
+        })),
+    );
+    let (output, _) = run(
+        permission_hook(&dir.0, &dir.socket()),
+        &serde_json::to_vec(&payload).unwrap(),
+    );
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut input = payload["tool_input"].clone();
+    input["answers"] = serde_json::json!({ "Question 1?": "Option B" });
+    assert_eq!(
+        printed["hookSpecificOutput"]["decision"]["updatedInput"],
+        input
+    );
+}
+
+/// Probe Q-9: an input the helper could not keep exactly as sent (here a lone surrogate, which
+/// it must replace to read the payload) is never answered: the call is not held, `{}` at once,
+/// and the session shows its own picker.
+#[test]
+fn a_question_whose_input_was_not_kept_exactly_is_never_held() {
+    let payload = String::from_utf8(fixture("PermissionRequest-AskUserQuestion.json"))
+        .unwrap()
+        .replacen("Question 1?", "Question 1? \\ud83d", 1);
+    assert!(payload.contains(r"\ud83d"));
+    let dir = TempDir::new();
+    let seen = fake_app(&dir.socket(), Backend::Silent);
+    let (output, elapsed) = run(permission_hook(&dir.0, &dir.socket()), payload.as_bytes());
+    assert_printed(&output, "{}");
+    assert!(elapsed < PROMPTLY, "took {elapsed:?}");
+    let batch = batch(&seen);
+    assert_eq!(batch.request, None);
+    assert_eq!(batch.messages.len(), 1);
+}
+
+/// "Other": the user's own words answer the question as typed, though no option is labelled so.
+#[test]
+fn other_words_allow_the_call_with_them_as_the_answer() {
+    let dir = TempDir::new();
+    let _seen = fake_app(
+        &dir.socket(),
+        Backend::Answer(decision(Decision::Other {
+            text: "Neither, use C".to_owned(),
+        })),
+    );
+    let payload = fixture("PermissionRequest-AskUserQuestion.json");
+    let (output, elapsed) = run(permission_hook(&dir.0, &dir.socket()), &payload);
+    assert!(elapsed < PROMPTLY, "took {elapsed:?}");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    let mut input = sent["tool_input"].clone();
+    input["answers"] = serde_json::json!({ "Question 1?": "Neither, use C" });
+    assert_eq!(
+        printed,
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": { "behavior": "allow", "updatedInput": input }
+            }
+        })
+    );
+}
+
+/// An option the question does not offer, blank words, or allow on a question, fall back to the
+/// session's own prompt.
 #[test]
 fn any_other_answer_on_a_question_is_no_decision() {
     for answer in [
         Decision::Answer {
             option: "Option Z".to_owned(),
+        },
+        Decision::Other {
+            text: "  ".to_owned(),
         },
         Decision::Allow,
     ] {

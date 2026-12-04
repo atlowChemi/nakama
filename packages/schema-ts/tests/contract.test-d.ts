@@ -318,7 +318,11 @@ describe('requests and responses', () => {
     >();
     expectTypeOf<PermissionDecision>().toEqualTypeOf<{ decision: Decision }>();
     expectTypeOf<Decision>().toEqualTypeOf<
-      'allow' | 'deny' | 'undecided' | { answer: { option: string } }
+      | 'allow'
+      | 'deny'
+      | 'undecided'
+      | ({ answer: { option: string } } & { other?: never })
+      | ({ other: { text: string } } & { answer?: never })
     >();
     expectTypeOf<Rejection>().toEqualTypeOf<{ reason: RejectReason; message: string }>();
     expectTypeOf<RejectReason>().toEqualTypeOf<'invalid' | 'unsupported' | 'unavailable'>();

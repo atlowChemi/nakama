@@ -123,6 +123,9 @@ fn samples() -> String {
         Decision::Answer {
             option: "Blue".to_owned(),
         },
+        Decision::Other {
+            text: "Teal, please".to_owned(),
+        },
     ]
     .into_iter()
     .map(|decision| ResponseBody::PermissionDecision(PermissionDecision { decision }))

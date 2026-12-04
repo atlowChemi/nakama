@@ -60,13 +60,13 @@ pub struct DecidedPermission {
 }
 
 impl DecidedPermission {
-    /// `decided` as the webview sees it; `None` for a held question answered with an option,
-    /// which the question's card follows on its own (Q84).
+    /// `decided` as the webview sees it; `None` for a held question answered with an option or
+    /// with the user's own words, which the question's card follows on its own (Q84).
     fn of(decided: DecidedRequest) -> Option<Self> {
         let choice = match decided.choice {
             Choice::Allow => PermissionChoice::Allow,
             Choice::Deny => PermissionChoice::Deny,
-            Choice::Answer(_) => return None,
+            Choice::Answer(_) | Choice::Other(_) => return None,
         };
         Some(Self {
             request: decided.request.into(),
@@ -122,8 +122,12 @@ pub enum DecideError {
     /// or it was answered here already. The card resolves with the session's next change.
     NotPending,
     /// The answer does not fit the request: an option for a permission, or allow or deny for a
-    /// held question. It stays pending.
+    /// held question, or a label the question does not offer. It stays pending.
     Mismatch,
+    /// The words typed for "Other" are blank. It stays pending.
+    Empty,
+    /// The words typed for "Other" are longer than 20,000 characters. It stays pending.
+    TooLong,
 }
 
 impl From<permission::DecideError> for DecideError {
@@ -131,6 +135,8 @@ impl From<permission::DecideError> for DecideError {
         match error {
             permission::DecideError::NotPending => Self::NotPending,
             permission::DecideError::Mismatch => Self::Mismatch,
+            permission::DecideError::Empty => Self::Empty,
+            permission::DecideError::TooLong => Self::TooLong,
         }
     }
 }
@@ -248,5 +254,25 @@ pub fn answer_held_question(
 ) -> Result<(), DecideError> {
     decisions
         .decide(&id, Choice::Answer(option))
+        .map_err(DecideError::from)
+}
+
+/// Answers the held question `id` in the user's own words ("Other", as Claude Code's own picker
+/// offers): the session's hook allows the call with `text` as the answer, as typed. Rejects with a
+/// `DecideError` when it is no longer pending or is not a question, or when `text` is blank or
+/// longer than 20,000 characters.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands commands their state and arguments by value"
+)]
+pub fn answer_held_question_in_words(
+    decisions: State<'_, Decisions>,
+    id: String,
+    text: String,
+) -> Result<(), DecideError> {
+    decisions
+        .decide(&id, Choice::Other(text))
         .map_err(DecideError::from)
 }

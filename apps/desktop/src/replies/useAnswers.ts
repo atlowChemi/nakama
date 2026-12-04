@@ -11,6 +11,7 @@ import {
   type QuestionReply,
   questionReplyOf,
   type QuestionWait,
+  sendsWords,
   sentTo,
 } from './questions';
 
@@ -22,6 +23,11 @@ export interface Answers {
   readonly replyOf: (wait: QuestionWait) => QuestionReply;
   /** Sends `option` to `wait`'s session; never rejects (a failure shows on the card). */
   readonly answer: (wait: QuestionWait, option: string) => Promise<void>;
+  /**
+   * Answers `wait`'s held `AskUserQuestion` with the user's own words ("Other"), as typed;
+   * nothing for any other question, or for blank or too long words. Never rejects.
+   */
+  readonly answerInWords: (wait: QuestionWait, text: string) => Promise<void>;
 }
 
 /**
@@ -72,24 +78,49 @@ export function useAnswers(
     answered.value = next;
   }
 
-  async function answer(wait: QuestionWait, option: string): Promise<void> {
+  /** Whether `wait` takes a new answer: none on its way or sent, here or from any window. */
+  function open(wait: QuestionWait): boolean {
+    const current = answered.value.get(waitKey(wait));
+    if (current?.state === 'sending' || current?.state === 'sent') return false;
+    return sentTo(wait, sent.value) === null;
+  }
+
+  /** Sends `option` (a label, or words) for `wait` with `post`, and records how it went. */
+  async function send(
+    wait: QuestionWait,
+    option: string,
+    held: string | null,
+    post: () => Promise<unknown>,
+  ): Promise<void> {
     const key = waitKey(wait);
-    const current = answered.value.get(key);
-    if (current?.state === 'sending' || current?.state === 'sent') return;
-    if (sentTo(wait, sent.value) !== null) return;
-    const held = heldOf(wait);
-    if (!answerable(wait, held) || !wait.options.some((offered) => offered.label === option)) {
-      return;
-    }
     record(key, { state: 'sending', option, held });
     try {
-      if (held === null) await commands.answerQuestion(wait.key, option);
-      else await commands.answerHeldQuestion(held, option);
+      await post();
       record(key, { state: 'sent', option });
     } catch (cause: unknown) {
       const failure = held === null ? answerFailureOf(cause) : heldAnswerFailureOf(cause);
       record(key, { state: 'failed', failure });
     }
+  }
+
+  async function answer(wait: QuestionWait, option: string): Promise<void> {
+    if (!open(wait)) return;
+    const held = heldOf(wait);
+    if (!answerable(wait, held) || !wait.options.some((offered) => offered.label === option)) {
+      return;
+    }
+    await send(wait, option, held, () =>
+      held === null
+        ? commands.answerQuestion(wait.key, option)
+        : commands.answerHeldQuestion(held, option),
+    );
+  }
+
+  async function answerInWords(wait: QuestionWait, text: string): Promise<void> {
+    if (!open(wait)) return;
+    const held = heldOf(wait);
+    if (held === null || !answerable(wait, held) || !sendsWords(text)) return;
+    await send(wait, text, held, () => commands.answerHeldQuestionInWords(held, text));
   }
 
   return {
@@ -101,5 +132,6 @@ export function useAnswers(
         sentTo(wait, sent.value),
       ),
     answer,
+    answerInWords,
   };
 }

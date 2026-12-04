@@ -48,6 +48,9 @@ fn responses(request: &Request) -> Vec<Response> {
         Decision::Answer {
             option: "Blue".to_owned(),
         },
+        Decision::Other {
+            text: "Teal, please".to_owned(),
+        },
     ]
     .into_iter()
     .map(|decision| {
@@ -109,11 +112,15 @@ fn a_request_and_its_response_have_the_documented_shape() {
         json!({ "answer": { "option": "Blue" } })
     );
     assert_eq!(
-        shapes[4]["body"],
+        shapes[4]["body"]["decision"],
+        json!({ "other": { "text": "Teal, please" } })
+    );
+    assert_eq!(
+        shapes[5]["body"],
         json!({ "kind": "rejected", "reason": "invalid", "message": "why" })
     );
-    assert_eq!(shapes[5]["body"]["reason"], "unsupported");
-    assert_eq!(shapes[6]["body"]["reason"], "unavailable");
+    assert_eq!(shapes[6]["body"]["reason"], "unsupported");
+    assert_eq!(shapes[7]["body"]["reason"], "unavailable");
 }
 
 #[test]

@@ -4,7 +4,7 @@ import AttentionCard from '@nakama/ui/cards/AttentionCard.vue';
 import ToolTag from '@nakama/ui/tags/ToolTag.vue';
 import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
-import { computed, useId } from 'vue';
+import { computed, nextTick, ref, useId, useTemplateRef } from 'vue';
 
 import type { PermissionChoice } from '../../bindings';
 import {
@@ -15,7 +15,19 @@ import {
   type PermissionReply,
   replyNote,
 } from '../../replies/permissions';
-import { picksOptions, questionNote, type QuestionReply, sentLabel } from '../../replies/questions';
+import {
+  OTHER,
+  OTHER_FIELD,
+  OTHER_SEND,
+  OTHER_TOO_LONG,
+  picksOptions,
+  questionNote,
+  type QuestionReply,
+  sendsWords,
+  sentLabel,
+  takesWords,
+  tooLong,
+} from '../../replies/questions';
 import {
   ANSWERED,
   ANSWERED_LABEL,
@@ -46,6 +58,8 @@ const emit = defineEmits<{
   decide: [choice: PermissionChoice];
   /** A question's option was picked, to send to the session. */
   answer: [option: string];
+  /** "Other": the user's own words, to answer Claude Code's own question Nakama holds (Q84). */
+  answerInWords: [text: string];
 }>();
 
 /** The explanation under the buttons, which every button points to. */
@@ -90,6 +104,45 @@ function onDecide(choice: PermissionChoice): void {
 function onAnswer(option: string): void {
   if (!optionsInert.value) emit('answer', option);
 }
+/**
+ * "Other" (Q84, the user's decision): Claude Code's own question Nakama holds also takes the
+ * user's own words, as the session's picker offers. The button opens a field; once an answer is
+ * on its way or sent, both stay, inert, so focus is not lost.
+ */
+const otherOpen = ref(false);
+const otherText = ref('');
+const otherId = useId();
+const otherLimitId = useId();
+const wordsField = useTemplateRef<HTMLTextAreaElement>('wordsField');
+const offersOther = computed(
+  () =>
+    props.need.kind === 'question' &&
+    props.need.origin === 'ask_user_question' &&
+    (otherOpen.value || takesWords(props.need, props.answer) || props.answer.state === 'sent'),
+);
+const otherTooLong = computed(() => tooLong(otherText.value));
+/** Send does nothing: the options cannot be used, or the words are blank or too long. */
+const wordsInert = computed(() => optionsInert.value || !sendsWords(otherText.value));
+
+async function onOther(): Promise<void> {
+  if (optionsInert.value) return;
+  otherOpen.value = !otherOpen.value;
+  if (!otherOpen.value) return;
+  await nextTick();
+  wordsField.value?.focus();
+}
+
+function onSendWords(): void {
+  if (!wordsInert.value) emit('answerInWords', otherText.value);
+}
+
+/** Enter sends, as in the composer; Shift+Enter starts a new line. */
+function onWordsKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  onSendWords();
+}
+
 /** A held message is approved in the session only: no buttons, so nothing to explain. */
 const hasNote = computed(() => props.answered || props.need.kind !== 'held_message');
 
@@ -205,10 +258,62 @@ function describedBy(tooltip: string | undefined): string {
             {{ option.label }}
           </button>
         </Tooltip>
+        <!-- Q84: "Other" opens a field for the user's own words, sent as typed. -->
+        <button
+          v-if="offersOther"
+          type="button"
+          class="btn"
+          :aria-expanded="otherOpen"
+          :aria-controls="otherOpen ? otherId : undefined"
+          :aria-disabled="optionsInert || undefined"
+          :aria-describedby="noteId"
+          data-test="need-other"
+          @click="onOther"
+        >
+          {{ OTHER }}
+        </button>
         <!-- RPL-5: once sent, the options stay, inert, so focus is not lost. -->
         <span v-if="decidedLabel" class="need-decided" data-test="need-decided">
           {{ decidedLabel }}
         </span>
+        <form
+          v-if="offersOther && otherOpen"
+          :id="otherId"
+          class="need-words"
+          data-test="need-words"
+          @submit.prevent="onSendWords"
+        >
+          <textarea
+            ref="wordsField"
+            v-model="otherText"
+            class="need-words-field"
+            rows="2"
+            :aria-label="OTHER_FIELD"
+            :placeholder="OTHER_FIELD"
+            :readonly="optionsInert"
+            :aria-invalid="otherTooLong || undefined"
+            :aria-describedby="otherTooLong ? `${otherLimitId} ${noteId}` : noteId"
+            data-test="need-words-field"
+            @keydown="onWordsKeydown"
+          />
+          <button
+            type="submit"
+            class="btn btn-primary"
+            :aria-disabled="wordsInert || undefined"
+            :aria-describedby="noteId"
+            data-test="need-words-send"
+          >
+            {{ OTHER_SEND }}
+          </button>
+          <p
+            v-if="otherTooLong"
+            :id="otherLimitId"
+            class="need-words-limit"
+            data-test="need-words-limit"
+          >
+            {{ OTHER_TOO_LONG }}
+          </p>
+        </form>
       </template>
     </template>
 
@@ -279,6 +384,37 @@ function describedBy(tooltip: string | undefined): string {
 
 .need-form,
 .need-hint {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+/* "Other": the field takes its own line under the options. */
+.need-words {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.need-words-field {
+  flex: 1 1 12rem;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  line-height: var(--leading-body);
+  resize: vertical;
+}
+
+.need-words-field::placeholder {
+  color: var(--color-subtle);
+}
+
+.need-words-limit {
+  flex-basis: 100%;
   color: var(--color-muted);
   font-size: var(--text-xs);
 }

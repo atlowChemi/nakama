@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Decision": {
-      "description": "The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one\ncall (PRD 09 FR-3).\n\nA unit decision is a string (`\"allow\"`); `Answer` is an object\n(`{\"answer\":{\"option\":\"…\"}}`). A helper that does not know `answer` cannot read the response,\nand prints its neutral answer, as for no decision.",
+      "description": "The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one\ncall (PRD 09 FR-3).\n\nA unit decision is a string (`\"allow\"`); `Answer` and `Other` are\nobjects (`{\"answer\":{\"option\":\"…\"}}`, `{\"other\":{\"text\":\"…\"}}`). A helper that does not know\none cannot read the response, and prints its neutral answer, as for no decision.",
       "oneOf": [
         {
           "const": "allow",
@@ -37,6 +37,28 @@
           },
           "required": [
             "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answers a held `AskUserQuestion` with the user's own words instead of an option (\"Other\",\nas Claude Code's own picker offers it). The helper allows the call with `text` as the\nanswer, as typed; Claude reads it word for word.",
+          "properties": {
+            "other": {
+              "properties": {
+                "text": {
+                  "description": "What the user typed: never blank, at most 20,000 characters.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "other"
           ],
           "type": "object"
         }
