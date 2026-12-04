@@ -84,21 +84,51 @@ function asksMidTurn(request: AttentionRequest): boolean {
 }
 
 /**
- * Whether the transcript's own card for a pending `AskUserQuestion` gives way to the card at the
- * end: the session's main agent waits on such a question, so the two would ask the same thing.
- * A sub-agent's question is in its own transcript, not this one.
- */
-export function askedAtTheEnd(session: SessionSummary): boolean {
-  return waitsOf(session).some((wait) => wait.agent_id === null && asksMidTurn(wait.request));
-}
-
-/**
  * Whether `item` is a question still waiting for its answer in the transcript, that the card at
  * the end asks in full. That card shows a call's first question only, as Home's does: a call that
  * asks several keeps its own card, so none of them goes unseen.
  */
-export function isPendingQuestion(item: Item): boolean {
+function askedInFull(item: Item): boolean {
   return item.kind === 'question' && item.outcome.state === 'pending' && item.questions.length <= 1;
+}
+
+/**
+ * The transcript items whose own card gives way to the card at the end, by id: each pending
+ * `AskUserQuestion` the session's main agent waits on, so the two do not ask the same thing. A
+ * wait names its call (`tool_use_id`) when the backend knows it, and only that call's item gives
+ * way; a wait that names none takes the last pending question, the one a blocked turn waits on.
+ * Older questions that never got a result keep their cards. A sub-agent's question is in its own
+ * transcript, not this one.
+ */
+export function askedAtTheEnd(session: SessionSummary, items: readonly Item[]): Set<string> {
+  const waits = waitsOf(session).filter(
+    (wait) => wait.agent_id === null && asksMidTurn(wait.request),
+  );
+  const ids = new Set<string>();
+  if (waits.length === 0) return ids;
+  const calls = new Set(
+    waits.map((wait) => wait.tool_use_id).filter((id): id is string => typeof id === 'string'),
+  );
+  const unnamed = waits.some((wait) => typeof wait.tool_use_id !== 'string');
+  let lastPending = true;
+  // From the end: the questions waited on are the newest.
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const item = items[at];
+    if (item?.kind !== 'question' || item.outcome.state !== 'pending') continue;
+    const named = calls.delete(item.tool_use_id);
+    if ((named || (unnamed && lastPending)) && askedInFull(item)) ids.add(item.id);
+    lastPending = false;
+    if (calls.size === 0 && !unnamed) break;
+  }
+  return ids;
+}
+
+/**
+ * What a card's buttons say while they cannot be used yet: answering from Nakama comes with
+ * replies (RPL-2b, RPL-5); until then the session's own app answers.
+ */
+export function answerInTheSessionText(launcher: string | null): string {
+  return `Answer in ${launcher ?? 'the session'} for now. Answering from here comes in a later version.`;
 }
 
 /** What a pending question in the transcript says while the card at the end asks it. */

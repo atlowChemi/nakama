@@ -744,6 +744,45 @@ describe('the Agents screen', () => {
       ).toEqual(['Short', 'Long']);
     });
 
+    it('keeps keyboard focus when the focused card goes', async () => {
+      const { view } = await render(PERM);
+      const permission = fixtureOf('a-perm').attentions[0]!;
+      const later: Attention = {
+        request: { type: 'permission', tool_name: 'Edit', summary: 'src/lib.rs' },
+        since: agoUs(5),
+        agent_id: 'agent-1',
+        mcp_server: null,
+      };
+      const send = async (attentions: Attention[]) => {
+        await events.sessionsChanged.emit({
+          sessions: [
+            {
+              ...fixtureOf('a-perm'),
+              status: attentions.length > 0 ? 'needs_you' : 'working',
+              attention: attentions[0] ?? null,
+              attentions,
+            },
+          ],
+        });
+        await flushPromises();
+      };
+      const firstButton = (index: number) =>
+        pending(view)[index]?.find<HTMLElement>('button').element;
+
+      await send([permission, later]);
+      firstButton(0)?.focus();
+      // The first wait is answered: focus moves to the card now in its place.
+      await send([later]);
+      expect(pending(view)).toHaveLength(1);
+      expect(document.activeElement).toBe(firstButton(0));
+
+      // The last one too: focus moves to the conversation.
+      await send([]);
+      const conversation = view.find('[data-test="conversation"]').element;
+      expect(document.activeElement).not.toBe(document.body);
+      expect(conversation.contains(document.activeElement)).toBe(true);
+    });
+
     it(
       'has no accessibility violations',
       async () => {

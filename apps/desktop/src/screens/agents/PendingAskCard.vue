@@ -5,13 +5,13 @@ import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
 
+import { mcpFormText, MULTI_SELECT_HINT, PERMISSION_ACTIONS } from '../home/needs';
 import {
-  answerElsewhereText,
-  mcpFormText,
-  MULTI_SELECT_HINT,
-  PERMISSION_ACTIONS,
-} from '../home/needs';
-import { HELD_MESSAGE_ASK, PENDING_KIND_LABEL, type PendingAsk } from './pending';
+  answerInTheSessionText,
+  HELD_MESSAGE_ASK,
+  PENDING_KIND_LABEL,
+  type PendingAsk,
+} from './pending';
 
 const props = withDefaults(
   defineProps<{
@@ -32,8 +32,11 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** Allow once (`true`) or Deny (`false`) was picked on a permission. */
   decide: [allow: boolean];
-  /** An option was picked on a question: its label. */
-  pick: [label: string];
+  /**
+   * Options were picked on a question: their labels. One for now; a question that takes several
+   * (`multiSelect`) sends every label picked once picking them comes (RPL-5).
+   */
+  pick: [labels: string[]];
 }>();
 
 /** The explanation under disabled buttons, which each of them points to. */
@@ -55,7 +58,7 @@ function decide(index: number): void {
 }
 
 function pick(label: string): void {
-  if (props.answerable) emit('pick', label);
+  if (props.answerable) emit('pick', [label]);
 }
 </script>
 
@@ -135,9 +138,10 @@ function pick(label: string): void {
       </template>
     </template>
 
-    <template v-if="hasActions && !answerable" #footer>
+    <!-- Until it can be answered here, where to answer: a held message says so itself. -->
+    <template v-if="!answerable && ask.kind !== 'held_message'" #footer>
       <p :id="noteId" class="pending-ask-note" data-test="pending-ask-note">
-        {{ answerElsewhereText(launcher) }}
+        {{ answerInTheSessionText(launcher) }}
       </p>
     </template>
   </AttentionCard>

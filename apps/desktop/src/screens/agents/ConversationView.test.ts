@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { h, ref } from 'vue';
 
 import {
+  type Attention,
   type ConversationChange,
   events,
   type Item,
@@ -101,6 +102,18 @@ async function render(session: SessionSummary = summary('s1')) {
   );
   await flushPromises();
   return { view: wrapper, current };
+}
+
+/** A transcript question still waiting for its answer, from the call `call-<id>`. */
+function pendingQuestion(id: string, text: string): Item {
+  return {
+    id,
+    kind: 'question',
+    tool_use_id: `call-${id}`,
+    questions: [{ question: text, multi_select: false, options: [] }],
+    outcome: { state: 'pending' },
+    response: RESPONSE,
+  };
 }
 
 const kinds = (view: VueWrapper) =>
@@ -391,6 +404,69 @@ describe('ConversationView', () => {
     expect(view.find('[data-test="pending-ask"]').exists()).toBe(false);
     expect(view.find('[data-test="question-asked-below"]').exists()).toBe(false);
     expect(view.text()).toContain('Which name?');
+  });
+
+  it('keeps the card of an older question that never got a result', async () => {
+    const asked = summary('s1', {
+      status: 'needs_you',
+      attention: {
+        request: { type: 'question', origin: 'ask_user_question', question: 'Now?' },
+        since: 1,
+        agent_id: null,
+        mcp_server: null,
+        tool_use_id: 'call-now',
+      },
+    });
+    const { view } = await render(asked);
+    await send(
+      opened(),
+      openedWith([pendingQuestion('old', 'Before?'), pendingQuestion('now', 'Now?')]),
+    );
+    expect(view.findAll('[data-test="question-asked-below"]')).toHaveLength(1);
+    expect(view.text()).toContain('Before?');
+  });
+
+  it('says where to answer a question that has no options', async () => {
+    const { view } = await render(
+      summary('s1', {
+        status: 'needs_you',
+        launcher: { kind: 'terminal', name: 'Ghostty' },
+        attention: {
+          request: { type: 'question', origin: 'end_of_turn', question: 'Anything else?' },
+          since: 1,
+          agent_id: null,
+          mcp_server: null,
+        },
+      }),
+    );
+    expect(view.find('[data-test="pending-ask-action"]').exists()).toBe(false);
+    expect(view.find('[data-test="pending-ask-note"]').text()).toMatch(/^Answer in Ghostty/);
+  });
+
+  it('says what was picked, on which wait, once its buttons answer', async () => {
+    const waitOn: Attention = {
+      request: {
+        type: 'question',
+        origin: 'end_of_turn',
+        question: 'Ship it?',
+        options: [{ label: 'Yes' }, { label: 'No' }],
+      },
+      since: 1,
+      agent_id: null,
+      mcp_server: null,
+    };
+    const session = summary('s1', { status: 'needs_you', attention: waitOn });
+    wrapper = mount(ConversationView, {
+      props: { session, answerable: true },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="pending-ask-action"]').trigger('click');
+    const picked = wrapper.emitted<[{ kind: string }, string[]]>('pick');
+    expect(picked).toHaveLength(1);
+    expect(picked?.[0]?.[0].kind).toBe('question');
+    expect(picked?.[0]?.[1]).toEqual(['Yes']);
+    expect(wrapper.find('[data-test="pending-ask-note"]').exists()).toBe(false);
   });
 
   it('shows a held message with no buttons (Q86)', async () => {

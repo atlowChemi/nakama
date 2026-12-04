@@ -1,20 +1,36 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
-import { computed, toRef } from 'vue';
+import { computed, toRef, useTemplateRef } from 'vue';
 
 import type { Item, SessionSummary } from '../../bindings';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
-import { askedAtTheEnd, askerText, isPendingQuestion, pendingAsks } from './pending';
+import { askedAtTheEnd, askerText, type PendingAsk } from './pending';
 import PendingAskCard from './PendingAskCard.vue';
 import SessionComposer from './SessionComposer.vue';
 import { useConversation } from './useConversation';
+import { usePendingAsks } from './usePendingAsks';
 
-const props = defineProps<{
-  /** The open session. Its conversation is read from its transcript while this shows. */
-  session: SessionSummary;
+const props = withDefaults(
+  defineProps<{
+    /** The open session. Its conversation is read from its transcript while this shows. */
+    session: SessionSummary;
+    /**
+     * Whether the waits' buttons answer (RPL-2b, RPL-5): then `decide` and `pick` say what was
+     * picked, on which wait. Until then they are shown, not usable.
+     */
+    answerable?: boolean;
+  }>(),
+  { answerable: false },
+);
+
+const emit = defineEmits<{
+  /** Allow once (`true`) or Deny (`false`) was picked on the permission `ask`. */
+  decide: [ask: PendingAsk, allow: boolean];
+  /** Options were picked on the question `ask`: their labels. */
+  pick: [ask: PendingAsk, labels: string[]];
 }>();
 
 const conversation = useConversation(toRef(props, 'session'));
@@ -48,10 +64,20 @@ const composerItems = computed(() => {
 /** The prompts waiting in the session's queue, for the composer's Waiting state. */
 const queued = computed(() => state.value.meta?.queued ?? []);
 
+const root = useTemplateRef<HTMLElement>('root');
+const pendingSection = useTemplateRef<HTMLElement>('pending');
 /** What the session waits on you for, oldest first: none unless it needs you (CNV-5). */
-const asks = computed(() => pendingAsks(props.session));
-/** The main agent waits on a question the transcript shows too: it is asked at the end only. */
-const askedBelow = computed(() => askedAtTheEnd(props.session));
+const asks = usePendingAsks(
+  toRef(props, 'session'),
+  pendingSection,
+  // A card that had focus went, and no other is left: the feed, else the conversation.
+  () =>
+    root.value?.querySelector<HTMLElement>('[data-test="conversation-feed"] [tabindex="0"]') ??
+    root.value ??
+    null,
+);
+/** The questions the transcript shows that a card at the end asks too: asked there only. */
+const askedBelow = computed(() => askedAtTheEnd(props.session, state.value.items));
 const launcher = computed(() => props.session.launcher?.name.trim() || null);
 
 /** Still reading, with nothing to show yet. */
@@ -65,7 +91,7 @@ const reading = computed(
   <!-- The open session's conversation (PRD 08 FR-5 to FR-8): its items as they are written, in a
        feed that follows the bottom until scrolled up. When the transcript cannot be read, a block
        says so, and what was read before stays. -->
-  <div class="conversation" data-test="conversation">
+  <div ref="root" class="conversation" tabindex="-1" data-test="conversation">
     <EmptyState
       v-if="block"
       class="conversation-block"
@@ -109,7 +135,7 @@ const reading = computed(
             v-if="state.items[index]"
             :item="state.items[index]"
             :expanded="expanded(state.items[index].id)"
-            :asked-below="askedBelow && isPendingQuestion(state.items[index])"
+            :asked-below="askedBelow.has(state.items[index].id)"
             @update:expanded="setExpanded(state.items[index].id, $event)"
             @open-link="openLink"
           />
@@ -120,6 +146,7 @@ const reading = computed(
          attention, and stays in sight while the feed is scrolled up. -->
     <section
       v-if="asks.length > 0"
+      ref="pending"
       class="conversation-pending"
       aria-label="Waiting for you"
       data-test="conversation-pending"
@@ -130,6 +157,9 @@ const reading = computed(
         :ask
         :asker="askerText(ask, session)"
         :launcher
+        :answerable
+        @decide="emit('decide', ask, $event)"
+        @pick="emit('pick', ask, $event)"
       />
     </section>
     <SessionComposer

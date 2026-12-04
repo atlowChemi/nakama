@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import type { Attention, Item, SessionSummary } from '../../bindings';
 import { agoUs, summary } from '../home/fixtures';
 import {
+  answerInTheSessionText,
   askedAtTheEnd,
   askerText,
   HELD_MESSAGE,
   isHeldMessage,
-  isPendingQuestion,
   pendingAsks,
 } from './pending';
 
@@ -86,41 +86,68 @@ describe('askerText', () => {
   });
 });
 
-describe('askedAtTheEnd', () => {
-  it('holds for a question the main agent asks mid-turn', () => {
-    expect(askedAtTheEnd(waiting(wait(QUESTION)))).toBe(true);
-  });
-
-  it('does not hold for a sub-agent, an end-of-turn question or a permission', () => {
-    expect(askedAtTheEnd(waiting(wait(QUESTION, 'agent-1')))).toBe(false);
-    expect(askedAtTheEnd(waiting(wait({ ...QUESTION, origin: 'end_of_turn' })))).toBe(false);
-    expect(askedAtTheEnd(waiting(wait(PERMISSION)))).toBe(false);
-    expect(askedAtTheEnd(summary('s1'))).toBe(false);
-  });
-});
-
 const asked = (question: string) => ({ question, multi_select: false, options: [] });
 
-const transcriptQuestion = (
-  state: 'pending' | 'skipped',
+function transcriptQuestion(
+  id: string,
+  state: 'pending' | 'skipped' = 'pending',
   questions = [asked('Which name?')],
-): Item => ({
-  id: 'q1',
-  kind: 'question',
-  tool_use_id: 't1',
-  questions,
-  outcome: { state },
-  response: { message_id: null, model: null },
+): Item {
+  return {
+    id,
+    kind: 'question',
+    tool_use_id: `call-${id}`,
+    questions,
+    outcome: { state },
+    response: { message_id: null, model: null },
+  };
+}
+
+const named = (id: string, agentId: string | null = null): Attention => ({
+  ...wait(QUESTION, agentId),
+  tool_use_id: `call-${id}`,
 });
 
-describe('isPendingQuestion', () => {
-  it('holds only while the transcript waits for the answer', () => {
-    expect(isPendingQuestion(transcriptQuestion('pending'))).toBe(true);
-    expect(isPendingQuestion(transcriptQuestion('skipped'))).toBe(false);
-    // Several questions: the card at the end shows only the first, so this one stays.
-    expect(isPendingQuestion(transcriptQuestion('pending', [asked('A?'), asked('B?')]))).toBe(
-      false,
-    );
-    expect(isPendingQuestion({ id: 'n', kind: 'notice', text: 'x' })).toBe(false);
+describe('askedAtTheEnd', () => {
+  // An older question that never got a result, the one waited on, then a notice.
+  const items: Item[] = [
+    transcriptQuestion('old'),
+    transcriptQuestion('now'),
+    { id: 'n', kind: 'notice', text: 'x' },
+  ];
+
+  it('gives way for the question the main agent waits on, by its call', () => {
+    expect([...askedAtTheEnd(waiting(named('old')), items)]).toEqual(['old']);
+    expect([...askedAtTheEnd(waiting(named('now')), items)]).toEqual(['now']);
+  });
+
+  it('takes the last pending question when the wait names no call', () => {
+    expect([...askedAtTheEnd(waiting(wait(QUESTION)), items)]).toEqual(['now']);
+  });
+
+  it('keeps every card for a sub-agent, an end-of-turn question or a permission', () => {
+    for (const session of [
+      waiting(named('now', 'agent-1')),
+      waiting(wait({ ...QUESTION, origin: 'end_of_turn' })),
+      waiting(wait(PERMISSION)),
+      summary('s1'),
+    ]) {
+      expect(askedAtTheEnd(session, items).size).toBe(0);
+    }
+  });
+
+  it('keeps the card of a question answered, or of a call that asks several', () => {
+    const answered = [transcriptQuestion('now', 'skipped')];
+    expect(askedAtTheEnd(waiting(named('now')), answered).size).toBe(0);
+    const several = [transcriptQuestion('now', 'pending', [asked('A?'), asked('B?')])];
+    expect(askedAtTheEnd(waiting(named('now')), several).size).toBe(0);
+    expect(askedAtTheEnd(waiting(wait(QUESTION)), several).size).toBe(0);
+  });
+});
+
+describe('answerInTheSessionText', () => {
+  it('names where to answer', () => {
+    expect(answerInTheSessionText('Ghostty')).toMatch(/^Answer in Ghostty for now/);
+    expect(answerInTheSessionText(null)).toMatch(/^Answer in the session for now/);
   });
 });
