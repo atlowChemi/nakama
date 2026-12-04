@@ -17,10 +17,14 @@ const props = withDefaults(
     duration?: string | null;
     /**
      * Who let it run or stopped it, in words ("Denied from Nakama"), when that is worth saying. It
-     * shows on the collapsed line after the state, and in its place on a denied call, which it
-     * already says.
+     * shows on the collapsed line after the state.
      */
     decision?: string | null;
+    /**
+     * The decision denied the call. On a denied call it then says so itself, and takes the place of
+     * "Denied"; a call denied after it was allowed still says "Denied".
+     */
+    decisionDenies?: boolean;
     /** What it returned. */
     output?: string | null;
     /** The output was cut short. */
@@ -28,7 +32,14 @@ const props = withDefaults(
     /** Whether the output shows. */
     expanded: boolean;
   }>(),
-  { detail: null, duration: null, decision: null, output: null, truncated: false },
+  {
+    detail: null,
+    duration: null,
+    decision: null,
+    decisionDenies: false,
+    output: null,
+    truncated: false,
+  },
 );
 
 const emit = defineEmits<{ 'update:expanded': [expanded: boolean] }>();
@@ -39,9 +50,11 @@ const STATE_LABEL: Record<ToolCallState, string | null> = {
   failed: 'Failed',
   denied: 'Denied',
 };
-/** The state in words. A denied call's decision says it was denied, and by whom, in its place. */
+/** The state in words. A decision that denied the call says so, and by whom, in its place. */
 const stateLabel = computed(() =>
-  props.state === 'denied' && props.decision ? null : STATE_LABEL[props.state],
+  props.state === 'denied' && props.decision && props.decisionDenies
+    ? null
+    : STATE_LABEL[props.state],
 );
 
 const detailLine = useTemplateRef<HTMLElement>('detailLine');

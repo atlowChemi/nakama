@@ -39,6 +39,7 @@ fn wait(since: u64) -> Attention {
         since: Timestamp::from_micros(since),
         agent_id: None,
         mcp_server: None,
+        tool_use_id: None,
     }
 }
 
@@ -557,6 +558,7 @@ fn the_ask_says_what_the_session_waits_on() {
             since: Timestamp::from_micros(1),
             agent_id: agent.map(str::to_owned),
             mcp_server: server.map(str::to_owned),
+            tool_use_id: None,
         })
     };
     assert_eq!(
@@ -646,6 +648,7 @@ fn long_text_is_clipped_on_one_line() {
         since: Timestamp::from_micros(1),
         agent_id: None,
         mcp_server: None,
+        tool_use_id: None,
     });
     assert!(body.chars().count() <= MAX_BODY);
     assert!(body.starts_with("Line one word"));

@@ -239,6 +239,11 @@ export type Attention = {
 	agent_id: string | null,
 	/**  The MCP server whose form waits, for a question from one (`mcp_elicitation`). */
 	mcp_server: string | null,
+	/**
+	 *  The tool call the wait belongs to, when known, as the transcript names it: the
+	 *  conversation matches the wait to that call. Left out when not known.
+	 */
+	tool_use_id?: string | null,
 };
 
 /**  One option offered with a question. */

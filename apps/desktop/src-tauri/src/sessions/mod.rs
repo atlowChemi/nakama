@@ -175,6 +175,10 @@ pub struct Attention {
     pub agent_id: Option<String>,
     /// The MCP server whose form waits, for a question from one (`mcp_elicitation`).
     pub mcp_server: Option<String>,
+    /// The tool call the wait belongs to, when known, as the transcript names it: the
+    /// conversation matches the wait to that call. Left out when not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
 }
 
 impl From<&nakama_core::reducer::Attention> for Attention {
@@ -184,6 +188,7 @@ impl From<&nakama_core::reducer::Attention> for Attention {
             since: attention.since(),
             agent_id: attention.agent_id.clone(),
             mcp_server: attention.mcp_server.clone(),
+            tool_use_id: attention.tool_use_id.clone(),
         }
     }
 }

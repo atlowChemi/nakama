@@ -1,9 +1,10 @@
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { h, ref } from 'vue';
 
 import {
+  type Attention,
   type ConversationChange,
   events,
   type Item,
@@ -21,6 +22,8 @@ let calls: { cmd: string; conversation?: number; id?: string; url?: string }[] =
 let openError: OpenConversationError | null = null;
 /** The messages sent from Nakama to the session, as `sent_messages` returns them. */
 let outbox: SentMessage[] = [];
+/** What the window says when asked whether it is shown; null when it cannot say. */
+let windowVisible: boolean | null = null;
 let wrapper: VueWrapper | null = null;
 
 const RESPONSE = { message_id: null, model: null };
@@ -33,6 +36,7 @@ beforeEach(() => {
   calls = [];
   openError = null;
   outbox = [];
+  windowVisible = null;
   mockIPC(
     (cmd, raw) => {
       const args = argsOf(raw);
@@ -48,6 +52,7 @@ beforeEach(() => {
         throw openError;
       }
       if (cmd === 'sent_messages') return outbox;
+      if (cmd === 'plugin:window|is_visible') return windowVisible;
       return null;
     },
     { shouldMockEvents: true },
@@ -101,6 +106,18 @@ async function render(session: SessionSummary = summary('s1')) {
   );
   await flushPromises();
   return { view: wrapper, current };
+}
+
+/** A transcript question still waiting for its answer, from the call `call-<id>`. */
+function pendingQuestion(id: string, text: string): Item {
+  return {
+    id,
+    kind: 'question',
+    tool_use_id: `call-${id}`,
+    questions: [{ question: text, multi_select: false, options: [] }],
+    outcome: { state: 'pending' },
+    response: RESPONSE,
+  };
 }
 
 const kinds = (view: VueWrapper) =>
@@ -309,6 +326,17 @@ describe('ConversationView', () => {
     expect(view.find('[data-test="conversation-feed"]').element).not.toBe(feed);
   });
 
+  it('reads nothing when it mounts in a hidden window, until the window shows', async () => {
+    mockWindows('main');
+    windowVisible = false;
+    await render();
+    // The window says it is hidden before the conversation is opened.
+    expect(calls.some((call) => call.cmd === 'open_conversation')).toBe(false);
+
+    await setShown(true);
+    expect(calls.at(-1)?.cmd).toBe('open_conversation');
+  });
+
   it('keeps reading while the page is only out of sight', async () => {
     await render();
     const number = opened();
@@ -355,6 +383,125 @@ describe('ConversationView', () => {
       },
     ]);
     expect(view.find('[data-test="composer-pending"]').exists()).toBe(false);
+  });
+
+  it('asks a pending question once: at the end, while the session waits on it (CNV-5)', async () => {
+    const asked = summary('s1', {
+      status: 'needs_you',
+      attention: {
+        request: {
+          type: 'question',
+          origin: 'ask_user_question',
+          question: 'Which name?',
+          options: [{ label: 'Short' }],
+        },
+        since: 1,
+        agent_id: null,
+        mcp_server: null,
+      },
+    });
+    const { view, current } = await render(asked);
+    const question: Item = {
+      id: 'q',
+      kind: 'question',
+      tool_use_id: 't',
+      questions: [{ question: 'Which name?', multi_select: false, options: ['Short'] }],
+      outcome: { state: 'pending' },
+      response: RESPONSE,
+    };
+    await send(opened(), openedWith([question]));
+    expect(view.find('[data-test="question-asked-below"]').exists()).toBe(true);
+    expect(view.find('[data-test="pending-ask"]').attributes('data-kind')).toBe('question');
+
+    // The wait resolves: the transcript's own card shows the question again.
+    current.value = summary('s1');
+    await flushPromises();
+    expect(view.find('[data-test="pending-ask"]').exists()).toBe(false);
+    expect(view.find('[data-test="question-asked-below"]').exists()).toBe(false);
+    expect(view.text()).toContain('Which name?');
+  });
+
+  it('keeps the card of an older question that never got a result', async () => {
+    const asked = summary('s1', {
+      status: 'needs_you',
+      attention: {
+        request: { type: 'question', origin: 'ask_user_question', question: 'Now?' },
+        since: 1,
+        agent_id: null,
+        mcp_server: null,
+        tool_use_id: 'call-now',
+      },
+    });
+    const { view } = await render(asked);
+    await send(
+      opened(),
+      openedWith([pendingQuestion('old', 'Before?'), pendingQuestion('now', 'Now?')]),
+    );
+    expect(view.findAll('[data-test="question-asked-below"]')).toHaveLength(1);
+    expect(view.text()).toContain('Before?');
+  });
+
+  it('says where to answer a question that has no options', async () => {
+    const { view } = await render(
+      summary('s1', {
+        status: 'needs_you',
+        launcher: { kind: 'terminal', name: 'Ghostty' },
+        attention: {
+          request: { type: 'question', origin: 'end_of_turn', question: 'Anything else?' },
+          since: 1,
+          agent_id: null,
+          mcp_server: null,
+        },
+      }),
+    );
+    expect(view.find('[data-test="pending-ask-action"]').exists()).toBe(false);
+    expect(view.find('[data-test="pending-ask-note"]').text()).toMatch(/^Answer in Ghostty/);
+  });
+
+  it('says what was picked, on which wait, once its buttons answer', async () => {
+    const waitOn: Attention = {
+      request: {
+        type: 'question',
+        origin: 'end_of_turn',
+        question: 'Ship it?',
+        options: [{ label: 'Yes' }, { label: 'No' }],
+      },
+      since: 1,
+      agent_id: null,
+      mcp_server: null,
+    };
+    const session = summary('s1', { status: 'needs_you', attention: waitOn });
+    wrapper = mount(ConversationView, {
+      props: { session, answerable: true },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="pending-ask-action"]').trigger('click');
+    const picked = wrapper.emitted<[{ kind: string }, string[]]>('pick');
+    expect(picked).toHaveLength(1);
+    expect(picked?.[0]?.[0].kind).toBe('question');
+    expect(picked?.[0]?.[1]).toEqual(['Yes']);
+    expect(wrapper.find('[data-test="pending-ask-note"]').exists()).toBe(false);
+  });
+
+  it('shows a held message with no buttons (Q86)', async () => {
+    const { view } = await render(
+      summary('s1', {
+        status: 'needs_you',
+        attention: {
+          request: { type: 'held_message' },
+          since: 1,
+          agent_id: null,
+          mcp_server: null,
+        },
+      }),
+    );
+    const card = view.find('[data-test="pending-ask"]');
+    expect(card.attributes('data-kind')).toBe('held_message');
+    expect(card.find('[data-test="pending-ask-held"]').text()).toBe(
+      'A message from another session needs your approval in the session',
+    );
+    expect(card.findAll('button')).toHaveLength(0);
   });
 
   it('says when nothing was said yet', async () => {

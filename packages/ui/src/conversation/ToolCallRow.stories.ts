@@ -90,6 +90,7 @@ export const Denied: Story = {
     state: 'denied',
     duration: null,
     decision: 'Denied from Nakama',
+    decisionDenies: true,
     output: 'Permission to use Write has been denied.',
     expanded: false,
   },
@@ -98,6 +99,21 @@ export const Denied: Story = {
     await expect(canvasElement.querySelector('.tool-call-decision')?.textContent).toBe(
       'Denied from Nakama',
     );
+  },
+};
+
+/** Allowed from Nakama, then denied elsewhere: "Denied" still shows, with who allowed it after it. */
+export const AllowedThenDenied: Story = {
+  args: {
+    state: 'denied',
+    decision: 'Allowed from Nakama',
+    output: 'Permission to use Bash has been denied.',
+  },
+  play: async ({ canvasElement }) => {
+    const line = toggle(canvasElement).textContent ?? '';
+    await expect(line).toContain('Denied');
+    await expect(line).toContain('Allowed from Nakama');
+    await expect(line.indexOf('Denied')).toBeLessThan(line.indexOf('Allowed from Nakama'));
   },
 };
 

@@ -87,6 +87,7 @@ fn session(id: &str, since: Option<u64>) -> SessionSummary {
             since: Timestamp::from_micros(since),
             agent_id: None,
             mcp_server: None,
+            tool_use_id: None,
         })
         .into_iter()
         .collect();

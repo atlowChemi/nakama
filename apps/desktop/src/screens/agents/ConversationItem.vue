@@ -25,12 +25,18 @@ import {
   toolDetail,
 } from './conversation';
 import { railPlan } from './details';
+import { ASKED_BELOW } from './pending';
 
 const props = defineProps<{
   /** The item: agent and user output, shown as text or sanitized markdown only. */
   item: Item;
   /** Whether its body shows, for the kinds that fold. */
   expanded: boolean;
+  /**
+   * For a pending question: the card after the conversation asks it (CNV-5), so this one only
+   * points there.
+   */
+  askedBelow?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -106,6 +112,7 @@ function openLink(href: string): void {
           : durationText(item.duration_ms)
       "
       :decision="decisionText(item.decision)"
+      :decision-denies="item.decision?.allowed === false"
       :output="item.output ?? null"
       :truncated="item.output_truncated ?? false"
       :expanded
@@ -122,6 +129,13 @@ function openLink(href: string): void {
       <p v-else-if="!item.summary" class="conversation-note">No result.</p>
     </Disclosure>
 
+    <p
+      v-else-if="item.kind === 'question' && askedBelow"
+      class="conversation-note"
+      data-test="question-asked-below"
+    >
+      {{ ASKED_BELOW }}
+    </p>
     <QuestionCard
       v-else-if="item.kind === 'question' && question"
       title="Claude asked"

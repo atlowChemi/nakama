@@ -192,6 +192,13 @@ export const RailUnder: Story = {
     const rail = part(canvasElement, 'details-rail').getBoundingClientRect();
     await expect(rail.left).toBeGreaterThanOrEqual(list.right - 1);
     await expect(rail.top).toBeGreaterThan(header.bottom);
+    // The feed keeps its room beside the waits and the composer.
+    await waitFor(() => expect(part(canvasElement, 'conversation-feed')).toBeTruthy(), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const feed = part(canvasElement, 'conversation-feed').getBoundingClientRect();
+    await expect(feed.height).toBeGreaterThanOrEqual(160);
+    await expect(feed.bottom).toBeLessThanOrEqual(rail.top);
   },
 };
 

@@ -3,9 +3,9 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
-import type { SessionSummary } from '../../bindings';
-import { fakeBackend } from '../../test-utils/backend';
-import { summary } from '../home/fixtures';
+import type { Attention, SessionSummary } from '../../bindings';
+import { fakeBackend, liveSessions } from '../../test-utils/backend';
+import { agoUs, NOW_MS, summary } from '../home/fixtures';
 import { conversationFixture, HOSTILE_REPLY, longConversation } from './conversationFixtures';
 import ConversationView from './ConversationView.vue';
 
@@ -206,6 +206,36 @@ export const NoSession: Story = {
         ).toContain('The session is gone'),
       { timeout: LOAD_MARGIN_MS },
     );
+  },
+};
+
+const WAIT: Attention = {
+  request: { type: 'permission', tool_name: 'Bash', summary: 'pnpm test:stories' },
+  since: agoUs(90),
+  agent_id: null,
+  mcp_server: null,
+};
+
+/** The session waits on a permission: its card follows the conversation (CNV-5). */
+export const Waiting: Story = {
+  args: {
+    session: liveSessions(
+      [{ ...SESSION, status: 'needs_you', attention: WAIT, attentions: [WAIT] }],
+      NOW_MS,
+    )[0]!,
+  },
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(kinds(canvasElement).length).toBeGreaterThan(0), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    const card = canvasElement.querySelector('[data-test="pending-ask"]');
+    await expect(card?.getAttribute('data-kind')).toBe('permission');
+    // After the feed, not in it.
+    const list = canvasElement.querySelector('[data-test="conversation-feed"]');
+    await expect(list?.contains(card ?? null)).toBe(false);
+    await expect(
+      card && list ? list.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING : 0,
+    ).toBeTruthy();
   },
 };
 
