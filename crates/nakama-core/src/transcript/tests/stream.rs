@@ -467,7 +467,6 @@ fn a_fragment_and_the_line_after_it_read_together() {
     assert_eq!(appended(&events), ["q1", "q2"]);
 }
 
-/// A writer that stopped mid-character, then a new line once it restarted.
 /// Finding the whole line after a fragment parses each start to the line's end; the bytes parsed
 /// in all are bounded, so a long corrupt line costs at most that budget, not a parse per start.
 #[test]
@@ -493,6 +492,7 @@ fn finding_the_line_after_a_fragment_is_bounded() {
     assert_eq!(text::trailing_line(line.as_bytes()), Some(start));
 }
 
+/// A writer that stopped mid-character, then a new line once it restarted.
 #[test]
 fn a_fragment_cut_mid_character_does_not_hide_the_next_line() {
     let dir = tempfile::tempdir().unwrap();

@@ -112,13 +112,35 @@ fn app_with(
     (app, changes)
 }
 
+/// A webview of `app` labelled `label`, the window it is in being made on first use.
+fn webview(app: &tauri::App<MockRuntime>, label: &str) -> Webview<MockRuntime> {
+    let window = app.get_webview_window(label).unwrap_or_else(|| {
+        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::default())
+            .build()
+            .unwrap()
+    });
+    AsRef::<Webview<MockRuntime>>::as_ref(&window).clone()
+}
+
 fn open(
     app: &tauri::App<MockRuntime>,
     conversation: ConversationNumber,
     id: &str,
     agent_id: Option<&str>,
 ) -> Result<(), OpenConversationError> {
+    open_from(app, window::MAIN, conversation, id, agent_id)
+}
+
+/// [`open`], called from the webview `label`.
+fn open_from(
+    app: &tauri::App<MockRuntime>,
+    label: &str,
+    conversation: ConversationNumber,
+    id: &str,
+    agent_id: Option<&str>,
+) -> Result<(), OpenConversationError> {
     async_runtime::block_on(open_conversation(
+        webview(app, label),
         app.state(),
         app.state(),
         conversation,
@@ -245,6 +267,107 @@ fn a_session_without_a_readable_transcript_path_is_refused() {
 }
 
 #[test]
+fn only_the_main_window_opens_or_closes_a_conversation() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(&transcript, &prompt_line("p1", "first"));
+    let (app, changes) = app_with(
+        dir.path(),
+        &[started("s1", Some(transcript.to_str().unwrap()))],
+    );
+
+    assert_eq!(
+        open_from(&app, "popover", 1, "s1", None),
+        Err(OpenConversationError::NotMainWindow)
+    );
+    assert!(changes.recv_timeout(Duration::from_millis(100)).is_err());
+
+    assert_eq!(open(&app, 1, "s1", None), Ok(()));
+    until(&changes, is_loaded);
+    close_conversation(webview(&app, "popover"), app.state(), 1);
+    append(&transcript, &prompt_line("p2", "still read"));
+    until(&changes, |changed| {
+        appended_ids(std::slice::from_ref(changed)).contains(&"p2".to_owned())
+    });
+}
+
+/// A close that arrives while an open is still looking its session up wins: the open opens
+/// nothing, and no thread goes on reading.
+#[test]
+fn a_close_during_an_open_leaves_nothing_running() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(&transcript, &prompt_line("p1", "first"));
+    let (conversations, changes) = conversations();
+    let source = || TranscriptSource::Session {
+        path: transcript.clone(),
+    };
+
+    let opening = conversations.begin(1);
+    conversations.close(1);
+    assert!(!conversations.open(&opening, source()));
+
+    // Of two opens of one number, the one begun last opens; the other, done later, does not.
+    let first = conversations.begin(2);
+    let second = conversations.begin(2);
+    assert!(conversations.open(&second, source()));
+    assert!(!conversations.open(&first, source()));
+    let seen = until(&changes, is_loaded);
+    assert!(seen.iter().all(|changed| changed.conversation == 2));
+    assert_eq!(
+        seen.iter()
+            .filter(|changed| changed.change == EventBody::Reset)
+            .count(),
+        1,
+        "{seen:?}"
+    );
+
+    // An open that failed leaves no ticket behind: the next open of the number opens.
+    let failed = conversations.begin(3);
+    conversations.abandon(&failed);
+    assert!(conversations.open(&conversations.begin(3), source()));
+    until(&changes, |changed| {
+        changed.conversation == 3 && is_loaded(changed)
+    });
+
+    conversations.close(2);
+    conversations.close(3);
+    while changes.recv_timeout(Duration::from_millis(50)).is_ok() {}
+    append(&transcript, &prompt_line("p2", "after the closes"));
+    assert!(changes.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+/// A reload closes every conversation, and cancels an open under way.
+#[test]
+fn closing_all_stops_every_conversation() {
+    let dir = TempDir::new().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(&transcript, &prompt_line("p1", "first"));
+    let (conversations, changes) = conversations();
+    let source = || TranscriptSource::Session {
+        path: transcript.clone(),
+    };
+    assert!(conversations.open(&conversations.begin(1), source()));
+    assert!(conversations.open(&conversations.begin(2), source()));
+    for conversation in [1, 2] {
+        until(&changes, |changed| {
+            changed.conversation == conversation && is_loaded(changed)
+        });
+    }
+    let opening = conversations.begin(3);
+
+    conversations.close_all();
+    assert!(!conversations.open(&opening, source()));
+    while changes.recv_timeout(Duration::from_millis(50)).is_ok() {}
+    append(&transcript, &prompt_line("p2", "after the reload"));
+    assert!(changes.recv_timeout(Duration::from_millis(200)).is_err());
+
+    // The new page opens its own.
+    assert!(conversations.open(&conversations.begin(1), source()));
+    until(&changes, is_loaded);
+}
+
+#[test]
 fn without_a_database_nothing_opens() {
     let app = mock_app();
     app.manage(SessionReader::unavailable());
@@ -294,7 +417,7 @@ fn nothing_is_read_after_a_close() {
     assert_eq!(open(&app, 1, "s1", None), Ok(()));
     until(&changes, is_loaded);
 
-    close_conversation(app.state(), 1);
+    close_conversation(webview(&app, window::MAIN), app.state(), 1);
     // What was queued before the close may still arrive; nothing read after it does.
     while changes.recv_timeout(Duration::from_millis(50)).is_ok() {}
     append(&transcript, &prompt_line("p2", "after the close"));
@@ -322,19 +445,20 @@ fn a_stalled_webview_holds_up_no_command_or_conversation() {
     );
 
     let begun = Instant::now();
-    conversations.open(
-        1,
-        TranscriptSource::Session {
-            path: first.clone(),
-        },
-    );
-    conversations.open(2, TranscriptSource::Session { path: second });
+    let read = |conversation, path: &Path| {
+        let source = TranscriptSource::Session {
+            path: path.to_path_buf(),
+        };
+        assert!(conversations.open(&conversations.begin(conversation), source));
+    };
+    read(1, &first);
+    read(2, &second);
     // Let both conversations read, and send, while nothing is emitted.
     std::thread::sleep(Duration::from_millis(100));
     append(&first, &prompt_line("a2", "more"));
     std::thread::sleep(Duration::from_millis(50));
     conversations.close(1);
-    conversations.open(1, TranscriptSource::Session { path: first });
+    read(1, &first);
     conversations.close(2);
     assert!(
         begun.elapsed() < Duration::from_secs(2),
@@ -417,7 +541,7 @@ fn opening_a_conversation_writes_no_transcript_text_to_the_database() {
         .unwrap();
     // The reader's own reads of the session, while it is open.
     async_runtime::block_on(app.state::<SessionReader>().get(key("s1"))).unwrap();
-    close_conversation(app.state(), 1);
+    close_conversation(webview(&app, window::MAIN), app.state(), 1);
     drop(store);
     drop(app);
 

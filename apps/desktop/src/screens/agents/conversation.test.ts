@@ -209,6 +209,7 @@ describe('texts', () => {
       'disk I/O error',
     );
     expect(openErrorText({ kind: 'no_session' }, false).title).toBe('The session is gone');
+    expect(openErrorText({ kind: 'not_main_window' }, false).hint).toContain('main window');
   });
 
   it('words commands, compaction and images', () => {

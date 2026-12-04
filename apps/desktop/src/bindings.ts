@@ -42,12 +42,17 @@ export const commands = {
 	 *  `reset`, until `close_conversation`. Opening a number already open reads the new source
 	 *  instead. A transcript that is missing or unreadable is reported by an `unavailable` event and
 	 *  read once it is back; rejects with an `OpenConversationError` only when there is no session or
-	 *  no transcript path to read.
+	 *  no transcript path to read, or when the call is not the main window's.
+	 * 
+	 *  A `close_conversation` of the number, or another open of it, that arrives before this one
+	 *  has looked the session up wins: this one then opens nothing, and still resolves.
 	 */
 	openConversation: (conversation: number, key: SessionKey, agentId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_conversation", { conversation, key, agentId }, options),
 	/**
-	 *  Stops reading `conversation`. Events of it already queued may still arrive: keep only those
-	 *  of the conversation you have open. Closing a number not open does nothing.
+	 *  Stops reading `conversation`, and cancels an open of it under way. Events of it already
+	 *  queued may still arrive: keep only those of the conversation you have open. Closing a number
+	 *  not open does nothing, and so does a call that is not the main window's. Run off the main
+	 *  thread, like `open_conversation`: a close waits for a call of the sink under way.
 	 */
 	closeConversation: (conversation: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("close_conversation", { conversation }, options),
 	/**
@@ -849,7 +854,9 @@ message: string } |
  *  The session's agent reported no transcript file, or not as an absolute `.jsonl` path with
  *  no `..`.
  */
-{ kind: "no_transcript" };
+{ kind: "no_transcript" } | 
+/**  The call came from a webview other than the main window, which alone reads conversations. */
+{ kind: "not_main_window" };
 
 /**  Why a link was not opened. */
 export type OpenLinkError = 

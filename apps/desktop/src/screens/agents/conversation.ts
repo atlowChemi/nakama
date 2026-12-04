@@ -158,13 +158,24 @@ export function openErrorText(
       return { title: 'The conversation cannot be read', hint: error.message };
     case 'no_session':
       return CONVERSATION_TEXT.noSession;
+    case 'not_main_window':
+      return {
+        title: 'The conversation cannot be read',
+        hint: 'Only Nakama’s main window reads conversations.',
+      };
     case 'no_transcript':
       break;
   }
   return reported ? CONVERSATION_TEXT.notATranscript : CONVERSATION_TEXT.noTranscript;
 }
 
-const OPEN_ERROR_KINDS = new Set<string>(['unavailable', 'storage', 'no_session', 'no_transcript']);
+const OPEN_ERROR_KINDS = new Set<string>([
+  'unavailable',
+  'storage',
+  'no_session',
+  'no_transcript',
+  'not_main_window',
+]);
 
 /** Whether `cause` is `open_conversation`'s error. */
 export function isOpenConversationError(cause: unknown): cause is OpenConversationError {
