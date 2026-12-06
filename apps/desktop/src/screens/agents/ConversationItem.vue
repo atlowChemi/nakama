@@ -74,8 +74,7 @@ const input = computed(() =>
 
 /** Image `index` asked for the larger view, from its thumbnail `opener`. */
 function open(index: number, opener: HTMLElement): void {
-  const tile = images.value[index];
-  if (tile && openImage) openImage(tile, opener);
+  openImage?.(() => images.value, index, opener);
 }
 
 const question = computed(() => (props.item.kind === 'question' ? questionView(props.item) : null));

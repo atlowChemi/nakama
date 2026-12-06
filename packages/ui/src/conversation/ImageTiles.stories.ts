@@ -3,6 +3,7 @@ import { expect, fn, userEvent } from 'storybook/test';
 import { h } from 'vue';
 
 import { picture, shown } from './imageFixtures';
+import { imageTileAt } from './images';
 import ImageTiles from './ImageTiles.vue';
 
 const meta = {
@@ -40,7 +41,10 @@ export const Shown: Story = {
   },
 };
 
-/** A click, Enter or Space asks for the larger view, naming the thumbnail to go back to. */
+/**
+ * A click, Enter or Space asks for the larger view, naming the thumbnail to go back to; the other
+ * thumbnails of the message are found from it.
+ */
 export const Opens: Story = {
   args: Shown.args,
   play: async ({ args, canvasElement }) => {
@@ -52,6 +56,9 @@ export const Opens: Story = {
     await expect(args.onOpen).toHaveBeenLastCalledWith(0, tiles[0]);
     await userEvent.keyboard(' ');
     await expect(args.onOpen).toHaveBeenCalledTimes(3);
+    // The larger view finds its way back to any thumbnail of the message from the one it opened.
+    await expect(imageTileAt(tiles[0]!, 1)).toBe(tiles[1]);
+    await expect(imageTileAt(tiles[1]!, 5)).toBeNull();
   },
 };
 

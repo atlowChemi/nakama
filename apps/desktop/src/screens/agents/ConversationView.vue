@@ -104,7 +104,8 @@ const asks = usePendingAsks(toRef(props, 'session'), pendingSection, feedFocus, 
 );
 /**
  * An image shown larger (CNV-8): one view, outside the feed, so a row the feed drops leaves it
- * open. Closed, focus goes back to its thumbnail, or to the feed when that is gone.
+ * open. It moves among the images of the message it was opened from. Closed, focus goes back to
+ * the thumbnail of the image shown, or to the feed when that is gone.
  */
 const viewer = provideImageViewer(toRef(props, 'session'), feedFocus);
 /** The questions the transcript shows that a card at the end asks too: asked there only. */
@@ -229,7 +230,12 @@ const reading = computed(
       :loaded="state.loaded"
       :unreadable="state.unavailable !== null"
     />
-    <ImageViewer :image="viewer.image.value" @close="viewer.closed" />
+    <ImageViewer
+      :images="viewer.images.value"
+      :index="viewer.index.value"
+      @update:index="viewer.show"
+      @close="viewer.closed"
+    />
   </div>
 </template>
 

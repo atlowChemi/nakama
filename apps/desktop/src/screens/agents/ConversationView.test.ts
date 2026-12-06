@@ -38,6 +38,8 @@ let decided: unknown[] = [];
 let decideAnswer: () => unknown = () => null;
 let answered: unknown[] = [];
 let answerAnswer: () => unknown = () => null;
+/** While set, `conversation_image` waits for it to be called before it answers. */
+let imageHeld: (() => Promise<void>) | null = null;
 let wrapper: VueWrapper | null = null;
 
 const RESPONSE = { message_id: null, model: null };
@@ -56,6 +58,7 @@ beforeEach(() => {
   decideAnswer = () => null;
   answered = [];
   answerAnswer = () => null;
+  imageHeld = null;
   mockIPC(
     (cmd, raw) => {
       const args = argsOf(raw);
@@ -71,7 +74,10 @@ beforeEach(() => {
         throw openError;
       }
       if (cmd === 'sent_messages') return outbox;
-      if (cmd === 'conversation_image') return { media_type: 'image/png', base64: PICTURE_PNG };
+      if (cmd === 'conversation_image') {
+        const image = { media_type: 'image/png', base64: PICTURE_PNG };
+        return imageHeld ? imageHeld().then(() => image) : image;
+      }
       if (cmd === 'plugin:window|is_visible') return windowVisible;
       if (cmd === 'list_pending_permissions') return { pending: held, decided: [] };
       if (cmd === 'decide_permission') {
@@ -1033,6 +1039,106 @@ describe('ConversationView', () => {
     viewer.close();
     await flushPromises();
     // Its thumbnail is gone: focus goes to the feed, else the conversation.
+    const root = view.find('[data-test="conversation"]').element;
+    const feed = root.querySelector('[data-test="conversation-feed"] [tabindex="0"]') ?? root;
+    expect(document.activeElement).toBe(feed);
+  });
+
+  it("moves among one message's images, and gives focus to the one shown (CNV-8)", async () => {
+    const { view } = await render();
+    await send(opened(), openedWith(imageConversation()));
+    // The prompt's six images: the first two show, the other four are not shown.
+    const tiles = view.findAll('[data-test="prompt-images"] [data-test="image-tile"]');
+    expect(tiles).toHaveLength(2);
+    const viewer = viewerOf(view);
+    const position = () => viewer.querySelector('[data-test="image-viewer-position"]')?.textContent;
+    const press = async (key: string) => {
+      viewer.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      await flushPromises();
+    };
+
+    await tiles[0]!.trigger('click');
+    await flushPromises();
+    expect(viewer.open).toBe(true);
+    // Only the images that show are counted.
+    expect(position()).toBe('1 of 2');
+    expect(viewer.getAttribute('aria-label')).toMatch(/^Image 1 of 6/);
+
+    await press('ArrowRight');
+    expect(position()).toBe('2 of 2');
+    expect(viewer.getAttribute('aria-label')).toMatch(/^Image 2 of 6/);
+    // The rest of the message's images are not shown: it stops here.
+    await press('ArrowRight');
+    expect(position()).toBe('2 of 2');
+    expect(
+      viewer.querySelector('[data-test="image-viewer-next"]')?.getAttribute('aria-disabled'),
+    ).toBe('true');
+
+    // Escape closes it, with focus on the thumbnail of the image shown.
+    await press('Escape');
+    expect(viewer.open).toBe(false);
+    expect(document.activeElement).toBe(tiles[1]!.element);
+
+    // Opened again on the second image, it moves back to the first.
+    await tiles[1]!.trigger('click');
+    await flushPromises();
+    await press('ArrowLeft');
+    expect(position()).toBe('1 of 2');
+    viewer.close();
+    await flushPromises();
+    expect(document.activeElement).toBe(tiles[0]!.element);
+  });
+
+  it('follows the message while open: an image that loads can be moved to (CNV-8)', async () => {
+    // The first image answers at once; the second waits until let go.
+    const second = Promise.withResolvers<void>();
+    let asked = 0;
+    imageHeld = () => (++asked === 1 ? Promise.resolve() : second.promise);
+    const { view } = await render();
+    await send(opened(), openedWith(imageConversation()));
+    const tiles = () => view.findAll('[data-test="prompt-images"] [data-test="image-tile"]');
+    expect(tiles()).toHaveLength(1);
+    const viewer = viewerOf(view);
+    const position = () => viewer.querySelector('[data-test="image-viewer-position"]');
+    const press = async (key: string) => {
+      viewer.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      await flushPromises();
+    };
+
+    await tiles()[0]!.trigger('click');
+    await flushPromises();
+    expect(viewer.open).toBe(true);
+    // One image shows so far: nothing to move to.
+    expect(position()).toBeNull();
+    await press('ArrowRight');
+    expect(viewer.getAttribute('aria-label')).toMatch(/^Image 1 of 6/);
+
+    second.resolve();
+    await flushPromises();
+    expect(tiles()).toHaveLength(2);
+    expect(position()?.textContent).toBe('1 of 2');
+    await press('ArrowRight');
+    expect(viewer.getAttribute('aria-label')).toMatch(/^Image 2 of 6/);
+    expect(position()?.textContent).toBe('2 of 2');
+  });
+
+  it('closes the larger view when the image shown goes from its message (CNV-8)', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith(imageConversation()));
+    // The tool call's screenshot shows once its row is expanded.
+    await view.find('[data-kind="tool_call"] button[aria-expanded]').trigger('click');
+    await flushPromises();
+    const tile = view.find('[data-test="tool-images"] [data-test="image-tile"]');
+    await tile.trigger('click');
+    await flushPromises();
+    const viewer = viewerOf(view);
+    expect(viewer.open).toBe(true);
+
+    // Folded again, the row no longer shows its images: the view closes, focus on the feed.
+    await view.find('[data-kind="tool_call"] button[aria-expanded]').trigger('click');
+    await flushPromises();
+    expect(view.find('[data-test="tool-images"]').exists()).toBe(false);
+    expect(viewer.open).toBe(false);
     const root = view.find('[data-test="conversation"]').element;
     const feed = root.querySelector('[data-test="conversation-feed"] [tabindex="0"]') ?? root;
     expect(document.activeElement).toBe(feed);
