@@ -29,8 +29,11 @@
 //   text element) or more than once outside the sidebar;
 // - exactly one message box (Chromium's "Find in page" field is not one), and it is the ProseMirror
 //   composer inside the probe session's web area; no dialog element (sheet, dialog, alert dialog),
-//   no button that reads like a permission answer and no Stop button outside the sidebar, shown or
+//   no button that reads like a permission answer, no question card's "Skip" or "Submit" button
+//   (added after the run, never seen to refuse) and no Stop button outside the sidebar, shown or
 //   not;
+// - before typing (send-ax, send-paste): the composer is empty, so a draft of the user's is never
+//   overwritten or sent along. An empty composer reads as a single newline;
 // - the probe's own hooks say the session is idle: its last hook was `Stop`, with no permission or
 //   question since (`rpl5probe.py idle`). This holds whatever Desktop's buttons are labelled.
 // It runs before the y/N question, again after it, and again right before every value set, press
@@ -41,8 +44,10 @@
 // private file.
 //
 // Delivery: send-ax and press report `hook-confirmed`, the probe session's own UserPromptSubmit with
-// exactly the sent text, because Desktop's tree goes stale while it is hidden or minimized. They take
-// leftover text out of the box only when the hook saw nothing and the window is shown.
+// exactly the sent text, because Desktop's tree goes stale while it is hidden or minimized. Nothing
+// ever takes text out of the composer: on a live tree a read-back can match the user's own draft. Text
+// typed but not sent is reported (`left-in-box`, "text left in the composer, not sent") and left
+// alone. send-ax without --unminimize on a minimized window can leave its text there unsent (H3).
 
 import AppKit
 import ApplicationServices
@@ -345,6 +350,15 @@ let permissionPattern = try! NSRegularExpression(
     options: [.caseInsensitive])
 let sendPattern = try! NSRegularExpression(pattern: "^(send|send message)\\b", options: [.caseInsensitive])
 let stopPattern = try! NSRegularExpression(pattern: "^(stop|stop response|stop generating|interrupt)\\b", options: [.caseInsensitive])
+/// An AskUserQuestion card's own buttons (B3-2). Its options are not AX buttons.
+let questionPattern = try! NSRegularExpression(pattern: "^(skip|submit)$", options: [.caseInsensitive])
+
+/// An empty ProseMirror composer reads back as a single newline.
+func composerEmpty(_ value: String) -> Bool { value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+/// The composer holds exactly the sent text (it was empty before), not text that merely contains it.
+func holdsExactly(_ value: String, _ text: String) -> Bool {
+    value.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
 
 func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -399,6 +413,7 @@ struct Screen {
     var sendButtons: [Node] { buttons.filter { matches(sendPattern, $0.label) && !$0.inDialog } }
     var stopButtons: [Node] { buttons.filter { matches(stopPattern, $0.label) } }
     var permissionButtons: [Node] { buttons.filter { matches(permissionPattern, $0.label) } }
+    var questionButtons: [Node] { buttons.filter { matches(questionPattern, $0.label) } }
     var dialogs: [Node] { outside.filter { $0.isDialog } }
     /// Only web areas (not links), and only those inside the window.
     var urls: [String] { tree.areas.filter { $0.shown }.map { tree.nodes[$0.index].url }.filter { !$0.isEmpty } }
@@ -451,6 +466,7 @@ struct Screen {
         if !inWantedArea(box) { return "the message box is not in the \(wantTitle) session's web area" }
         if !dialogs.isEmpty { return "a dialog is open (\(dialogs.map { $0.subrole.isEmpty ? $0.role : $0.subrole }.joined(separator: ", ")))" }
         if !permissionButtons.isEmpty { return "a permission prompt is open (\(permissionButtons.map { quote($0.label) }.joined(separator: ", ")))" }
+        if !questionButtons.isEmpty { return "a question card is open (\(questionButtons.map { quote($0.label) }.joined(separator: ", ")))" }
         if !stopButtons.isEmpty { return "the session is busy (a Stop button shows)" }
         return nil
     }
@@ -539,6 +555,8 @@ func requireClaude() -> (NSRunningApplication, AXUIElement) {
 
 /// A window `send-ax --unminimize` restored; refuse() minimizes it again before exiting.
 var restoreMinimized: AXUIElement?
+/// Text was put in the composer and not sent yet: a refusal leaves it there and says so.
+var typedNotSent = false
 
 func refuse(_ stage: String, _ problem: String) -> Never {
     if let w = restoreMinimized {
@@ -546,17 +564,26 @@ func refuse(_ stage: String, _ problem: String) -> Never {
         restoreMinimized = nil
     }
     out("refused at \(stage): \(problem)")
-    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160))")
+    if typedNotSent { out("text left in the composer, not sent: it is left alone") }
+    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160)) left-in-box=\(typedNotSent ? "possibly" : "no")")
     exit(4)
 }
 
+/// Why the composer does not count as empty, or nil. Never prints what it holds.
+func draftProblem(_ box: AXUIElement) -> String? {
+    let v = boxValue(box)
+    return composerEmpty(v) ? nil : "the composer is not empty (\(v.count) characters): it may hold a draft of the user's"
+}
+
 /// The whole gate: hooks first, then the screen (so the screen read is the latest thing before the
-/// action), and (after the first) the same message box. Exits on failure.
-func gate(_ app: AXUIElement, _ o: Options, stage: String, box: AXUIElement? = nil) -> Screen {
+/// action), and (after the first) the same message box. With `empty`, the composer must be empty
+/// (every gate before typing). Exits on failure.
+func gate(_ app: AXUIElement, _ o: Options, stage: String, box: AXUIElement? = nil, empty: Bool = false) -> Screen {
     if let p = hookIdle(o) { refuse(stage, p) }
     let s = screen(app, o)
     if let p = s.screenProblem { refuse(stage, p) }
     if let box, !CFEqual(box, s.messageBoxes[0].el) { refuse(stage, "the message box is not the same element as at the first gate") }
+    if empty, let p = draftProblem(s.messageBoxes[0].el) { refuse(stage, p) }
     return s
 }
 
@@ -654,7 +681,7 @@ func printLocate(_ s: Screen, _ o: Options) {
     for b in s.stopButtons { out("  \(buttonDetails(b))") }
     out("permission buttons: \(s.permissionButtons.count)")
     for b in s.permissionButtons { out("  \(buttonDetails(b))") }
-    let others = s.buttons.filter { !matches(sendPattern, $0.label) && !matches(stopPattern, $0.label) && !matches(permissionPattern, $0.label) }
+    let others = s.buttons.filter { !matches(sendPattern, $0.label) && !matches(stopPattern, $0.label) && !matches(permissionPattern, $0.label) && !matches(questionPattern, $0.label) }
     if s.sidebarFound && s.sessionProblem == nil {
         // Labels only when the sidebar is fenced off and the probe session is on screen.
         out("other buttons outside the sidebar: \(others.count)")
@@ -749,13 +776,13 @@ func cmdSendAX(_ o: Options) {
     let frontBefore = frontmost()
     var fronts = [frontBefore]
     // Hooks first, then the screen: the gate checks the hooks before it reads anything.
-    let first = gate(app, o, stage: "first-gate")
+    let first = gate(app, o, stage: "first-gate", empty: true)
     var box = first.messageBoxes[0].el
     let window = first.tree.window
     let minimizedBefore = window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false
     let hiddenBefore = claude.isHidden
     out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore)")
-    if minimizedBefore && !o.unminimize { out("note: Desktop is minimized; typed text did not land in that state (H3)") }
+    if minimizedBefore && !o.unminimize { out("note: Desktop is minimized; typed text did not land in that state (H3), and what lands may stay in the composer unsent") }
     let unminimizing = o.unminimize && minimizedBefore
     let question = unminimizing
         ? "Restore Desktop's minimized window (no activation), type \(quote(text)) into the session on screen (\(o.title)), press Send and minimize it again?"
@@ -763,7 +790,7 @@ func cmdSendAX(_ o: Options) {
     guard confirm(o, question) else { out("RESULT send-ax cancelled"); exit(1) }
     let start = Date()
     let since = start.timeIntervalSince1970
-    _ = gate(app, o, stage: "after-confirm", box: box)
+    _ = gate(app, o, stage: "after-confirm", box: box, empty: true)
     var restoredMs: Int?
     var readyMs: Int?
     var repinned = false
@@ -785,15 +812,18 @@ func cmdSendAX(_ o: Options) {
         // The tree read while minimized is stale: wait for the restored window's tree to settle, then
         // gate on a fresh read.
         var fresh: Screen?
+        var why = "no fresh read"
         usleep(300_000)
         while Date().timeIntervalSince(t) < 3.5 {
             fronts.append(frontmost())
             let idle = hookIdle(o)
             let s = screen(app, o)
-            if idle == nil, s.screenProblem == nil { fresh = s; break }
+            let problem = idle ?? s.screenProblem ?? draftProblem(s.messageBoxes[0].el)
+            if problem == nil { fresh = s; break }
+            why = problem!
             usleep(150_000)
         }
-        guard let fresh else { refuse("after-unminimize", "the restored window did not pass the gate within 3.5 s") }
+        guard let fresh else { refuse("after-unminimize", "the restored window did not pass the gate within 3.5 s (\(why))") }
         readyMs = ms(t)
         if !CFEqual(fresh.messageBoxes[0].el, box) {
             // The composer may be a new element after the restore. The gate just checked the new one
@@ -806,7 +836,7 @@ func cmdSendAX(_ o: Options) {
         out("window restored after \(restoredMs!) ms, gate passed after \(readyMs!) ms\(repinned ? " (message box re-pinned)" : "")")
     }
     fronts.append(frontmost())
-    _ = gate(app, o, stage: "before-set", box: box)
+    _ = gate(app, o, stage: "before-set", box: box, empty: true)
     var focusSet = "n/a"
     var rangeSet = "n/a"
     var focusedAfter = "n/a"
@@ -825,20 +855,21 @@ func cmdSendAX(_ o: Options) {
         focusedAfter = "\(flag(box, kAXFocusedAttribute).map { String($0) } ?? "?")"
         fronts.append(frontmost())
         out("focus: set=\(focusSet) caret-to-end=\(rangeSet) focused-after=\(focusedAfter)")
-        _ = gate(app, o, stage: "after-focus", box: box)
+        _ = gate(app, o, stage: "after-focus", box: box, empty: true)
     }
     let attribute = o.method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
     let setResult = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
+    typedNotSent = true
     out("set \(attribute): \(axError(setResult)) after \(ms(start)) ms")
     usleep(300_000)
     var readBack = boxValue(box)
     // Just after a restore the renderer may lag: give the read-back up to 1 s more.
     let lag = Date()
-    while unminimizing && !readBack.contains(text) && Date().timeIntervalSince(lag) < 1 {
+    while unminimizing && !holdsExactly(readBack, text) && Date().timeIntervalSince(lag) < 1 {
         usleep(150_000)
         readBack = boxValue(box)
     }
-    out("message box now holds the text (AX read-back, stale when the window is not shown): \(readBack.contains(text)) (length \(readBack.count))")
+    out("message box now holds exactly the text (AX read-back, stale when the window is not shown): \(holdsExactly(readBack, text)) (length \(readBack.count))")
     var beforePress = gate(app, o, stage: "before-press", box: box)
     // Likewise the Send button, which shows only once the box has text: up to 1 s more of fresh trees.
     while unminimizing && beforePress.sendButtons.isEmpty && Date().timeIntervalSince(lag) < 2 {
@@ -856,20 +887,15 @@ func cmdSendAX(_ o: Options) {
     }
     fronts.append(frontmost())
     let confirmed = hookSeen(o, text, since: since)
+    if confirmed { typedNotSent = false }
     fronts.append(frontmost())
     let end = screen(app, o)
     let left = boxValue(box)
-    var cleared = "n/a"
-    if !confirmed && left.contains(text) {
-        // Not delivered, and the box seems to hold our text. Take it out only from a tree that is
-        // fresh (window shown), in the same box of the probe session.
-        if !windowShown(claude, window) {
-            cleared = "skipped-window-not-shown"
-        } else if end.sessionProblem == nil, end.messageBoxes.count == 1, CFEqual(end.messageBoxes[0].el, box) {
-            cleared = axError(AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString))
-        } else {
-            cleared = "skipped-not-probe-session"
-        }
+    // Never take text out of the composer: report it and leave it alone.
+    var leftInBox = "no"
+    if !confirmed {
+        leftInBox = !windowShown(claude, window) ? "unknown-window-not-shown" : (composerEmpty(left) ? "no" : "yes")
+        if leftInBox != "no" { out("text left in the composer, not sent (\(leftInBox)): it is left alone") }
     }
     var reminimized = "n/a"
     if let w = restoreMinimized {
@@ -880,7 +906,7 @@ func cmdSendAX(_ o: Options) {
     fronts.append(frontmost())
     let minimizedAfter = window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-ax method=\(o.method) typed-via=\(attribute) unminimize=\(o.unminimize) focus=\(focusFirst) focus-set=\(focusSet) range-set=\(rangeSet) focused-after=\(focusedAfter) hook-confirmed=\(confirmed) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) cleared-leftover=\(cleared) minimized-before=\(minimizedBefore) minimized-after=\(minimizedAfter) reminimized=\(reminimized) hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden) window-restored-ms=\(restoredMs.map(String.init) ?? "-") gate-ready-ms=\(readyMs.map(String.init) ?? "-") box-repinned=\(repinned) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) front-samples=\(fronts.count) total-ms=\(ms(start))")
+    out("RESULT send-ax method=\(o.method) typed-via=\(attribute) unminimize=\(o.unminimize) focus=\(focusFirst) focus-set=\(focusSet) range-set=\(rangeSet) focused-after=\(focusedAfter) hook-confirmed=\(confirmed) set=\(axError(setResult)) text-in-box=\(holdsExactly(readBack, text)) press=\(pressResult) box-emptied=\(composerEmpty(left)) turn-started=\(!end.stopButtons.isEmpty) left-in-box=\(leftInBox) minimized-before=\(minimizedBefore) minimized-after=\(minimizedAfter) reminimized=\(reminimized) hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden) window-restored-ms=\(restoredMs.map(String.init) ?? "-") gate-ready-ms=\(readyMs.map(String.init) ?? "-") box-repinned=\(repinned) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) front-samples=\(fronts.count) total-ms=\(ms(start))")
 }
 
 func cmdPress(_ o: Options) {
@@ -961,11 +987,11 @@ func cmdSendPaste(_ o: Options) {
     requireTrusted()
     guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-paste TEXT") }
     let (claude, app) = requireClaude()
-    let first = gate(app, o, stage: "first-gate")
+    let first = gate(app, o, stage: "first-gate", empty: true)
     let box = first.messageBoxes[0].el
     out("gate: PASS (\(first.evidence))")
     guard confirm(o, "Bring Claude to the front, paste \(quote(text)) into the session on screen (\(o.title)), press Return and give the front back?") else { out("RESULT send-paste cancelled"); exit(1) }
-    _ = gate(app, o, stage: "after-confirm", box: box)
+    _ = gate(app, o, stage: "after-confirm", box: box, empty: true)
     // From here until the clipboard and the front are given back, Ctrl+C and the like are ignored:
     // an interrupted run would leave the clipboard replaced and Claude in front. It takes seconds.
     for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGPIPE] { signal(sig, SIG_IGN) }
@@ -973,6 +999,7 @@ func cmdSendPaste(_ o: Options) {
     let frontBefore = previous?.bundleIdentifier ?? "?"
     let saved = savePasteboard()
     var stage = "start"
+    var pasted = false
     var frontAt: Date?
     let start = Date()
     func finish(_ ok: Bool, _ note: String) -> Never {
@@ -982,10 +1009,11 @@ func cmdSendPaste(_ o: Options) {
         usleep(900_000)
         let left = boxValue(box)
         let busy = !screen(app, o).stopButtons.isEmpty
-        out("RESULT send-paste sent=\(ok) stage=\(stage) note=\(quote(note, 120)) box-emptied=\(!left.contains(text)) turn-started=\(busy) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-front-ms=\(frontMs) total-ms=\(ms(start)) clipboard-restored=true")
+        if !ok && pasted && !composerEmpty(left) { out("text left in the composer, not sent: it is left alone") }
+        out("RESULT send-paste sent=\(ok) stage=\(stage) note=\(quote(note, 120)) box-emptied=\(composerEmpty(left)) turn-started=\(busy) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-front-ms=\(frontMs) total-ms=\(ms(start)) clipboard-restored=true")
         exit(ok ? 0 : 4)
     }
-    func check(_ name: String, holding: Bool = false) {
+    func check(_ name: String) {
         stage = name
         if let p = hookIdle(o) { finish(false, "gate failed: \(p)") }
         let s = screen(app, o)
@@ -993,7 +1021,7 @@ func cmdSendPaste(_ o: Options) {
         if !CFEqual(s.messageBoxes[0].el, box) { finish(false, "gate failed: the message box is not the same element") }
         if frontmost() != claudeBundleID { finish(false, "Claude is no longer the front app") }
         if !focusedIs(app, box) { finish(false, "the message box lost focus") }
-        if holding && !boxValue(box).contains(text) { finish(false, "the pasted text is not in the message box") }
+        if let p = draftProblem(box) { finish(false, "gate failed: \(p)") }
     }
     let pb = NSPasteboard.general
     pb.clearContents()
@@ -1010,6 +1038,7 @@ func cmdSendPaste(_ o: Options) {
     guard focusedIs(app, box) else { finish(false, "the message box did not take focus (\(axError(focusResult)))") }
     check("before-paste")
     key(9, command: true) // Cmd+V
+    pasted = true
     usleep(250_000)
     stage = "before-return"
     let idle = hookIdle(o)
@@ -1017,14 +1046,9 @@ func cmdSendPaste(_ o: Options) {
     let problem = idle ?? s.screenProblem ?? (CFEqual(s.messageBoxes[0].el, box) ? nil : "the message box is not the same element")
         ?? (frontmost() == claudeBundleID ? nil : "Claude is no longer the front app")
         ?? (focusedIs(app, box) ? nil : "the message box lost focus")
-        ?? (boxValue(box).contains(text) ? nil : "the pasted text is not in the message box")
-    if let problem {
-        // Take the pasted text back out, only if this is still the probe session's box.
-        if s.sessionProblem == nil, s.messageBoxes.count == 1, CFEqual(s.messageBoxes[0].el, box), boxValue(box).contains(text) {
-            _ = AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString)
-        }
-        finish(false, "gate failed before Return: \(problem)")
-    }
+        ?? (holdsExactly(boxValue(box), text) ? nil : "the message box does not hold exactly the pasted text")
+    // Never take text back out: finish() reports what is left.
+    if let problem { finish(false, "gate failed before Return: \(problem)") }
     key(36) // Return
     usleep(300_000)
     stage = "done"
@@ -1053,6 +1077,11 @@ func cmdSelftest() {
     expect("an unreadable window counts every area as shown", areaShown(CGRect(x: -5000, y: 0, width: 9, height: 9), window: nil))
     expect("permission pattern still catches Allow", matches(permissionPattern, "Allow once"))
     expect("send pattern does not catch Submit", !matches(sendPattern, "Submit"))
+    expect("question pattern catches Skip and Submit", matches(questionPattern, " Skip ") && matches(questionPattern, "Submit"))
+    expect("question pattern leaves Send and Yes alone", !matches(questionPattern, "Send") && !matches(questionPattern, "Yes"))
+    expect("an empty composer (a newline) counts as empty", composerEmpty("\n") && composerEmpty(""))
+    expect("a draft does not count as empty", !composerEmpty("my draft"))
+    expect("a draft plus the text is not exactly the text", !holdsExactly("my draft yes", "yes") && holdsExactly("yes\n", "yes"))
     out("RESULT selftest failed=\(failed)")
     exit(failed == 0 ? 0 : 1)
 }

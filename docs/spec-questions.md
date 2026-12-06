@@ -612,12 +612,17 @@ All answered.
 - **Proposal:** option 2, with these rules from RPL-P5:
   - Act only when the session's hooks say it is idle (last hook `Stop`, no open
     `PermissionRequest` or `AskUserQuestion`) **and** the screen shows the target session: its id
-    in the shown web area's URL, one ProseMirror composer, no permission buttons, no question card
-    ("Skip", "Submit"), no Stop button. Each gate caught a case the other missed.
+    in the shown web area's URL, one ProseMirror composer, no permission buttons, no Stop button.
+    The screen caught a background task the hooks reported idle; question cards were caught by
+    the hooks only. The helper must also recognize a question card on screen (its "Skip" and
+    "Submit" buttons): a requirement, not something RPL-P5 tested.
+  - Type only into an empty composer: `AXValue` would replace a draft of the user's, and
+    `AXSelectedText` adds to it, so Send would submit the draft too.
   - Press the button, or type and press Send: `AXValue` with the window shown, `AXSelectedText`
     with the app hidden. No key events, no clipboard.
   - Confirm delivery by the session's `UserPromptSubmit` with the sent text, never by reading the
-    screen back, and never clear text from the composer.
+    screen back, and never clear text from the composer: report text that was typed but not sent,
+    and leave it.
   - The owner decides: with Desktop minimized, restore its window through Accessibility to type
     (shown for about 4 s, focus unchanged, minimized again) or say "Open Claude Desktop to reply";
     for a session Desktop does not show, open it there first (visible) or offer only "Open

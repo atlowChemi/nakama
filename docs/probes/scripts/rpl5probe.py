@@ -988,6 +988,7 @@ def cmd_collect(_args):
     p = Paths(default_root())
     require_setup(p)
     os.makedirs(p.transcripts, mode=0o700, exist_ok=True)
+    red = Redactor(p)
     n = 0
     for s in sessions(p):
         path = s.get("transcript_path")
@@ -1004,8 +1005,8 @@ def cmd_collect(_args):
             os.replace(dest + ".new", dest)
             n += 1
         except OSError as err:
-            print("could not copy %s: %s" % (s["session_id"][:8], err))
-    print("copied %d terminal transcripts to %s" % (n, p.transcripts))
+            print(red("could not copy %s: %s" % (red.session(s["session_id"]), err)))
+    print(red("copied %d terminal transcripts to %s" % (n, p.transcripts)))
 
 
 def captured_tokens(p):
@@ -1050,8 +1051,9 @@ class Redactor:
         text = str(text)
         for secret in self.secrets:
             text = text.replace(secret, "<token>")
+        # Any socket path, whatever folder it is in, before the probe root and home are shortened.
+        text = re.sub(r"/[^\s\"']*\.sock\b", "<socket>", text)
         text = text.replace(self.root, "<probe>").replace(HOME, "~")
-        text = re.sub(r"/[\w./-]*cc-socks/\d+\.sock", "<socket>", text)
         text = re.sub(r"local_[0-9a-fA-F-]{8,}", "local_<id>", text)
         text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
         text = re.sub(r"\b(pid|Pid|PID)( |=|\":)(\d+)", r"\1\2<pid>", text)
@@ -1076,7 +1078,7 @@ def transcript_rows(path, red):
     try:
         f = open(path, encoding="utf-8", errors="replace")
     except OSError as err:
-        return [(0, "transcript unreadable: %s" % err)]
+        return [(0, red("transcript unreadable: %s" % err))]
     with f:
         for raw in f:
             try:

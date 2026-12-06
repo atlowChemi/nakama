@@ -85,15 +85,25 @@ Everything lives in one throwaway folder, `~/nakama-rpl5-probe/`:
     name and its text are one) or more than once outside the sidebar;
   - exactly one message box (no split view; Chromium's "Find in page" field doesn't count), and it
     is the ProseMirror composer inside the probe session's web area; no dialog element (sheet,
-    dialog, alert dialog), no button that reads like a permission answer, and no Stop button,
-    shown or not. `send-ax` presses Send and `press` presses a button only inside the probe
-    session's web area.
+    dialog, alert dialog), no button that reads like a permission answer, no question card's
+    "Skip" or "Submit" button, and no Stop button, shown or not. `send-ax` presses Send and `press`
+    presses a button only inside the probe session's web area. The question-card check was added
+    after the run and never refused anything in it (see B3-2);
+  - before typing (`send-ax`, `send-paste`), the composer is empty, so a draft of yours is never
+    overwritten (`AXValue`) or sent along with the reply (`AXSelectedText` adds to it). An empty
+    composer reads back as a single newline. Added after the run: the run's composer was always
+    empty.
 
   The gate runs before the `y/N` question, again after it, and again right before every value set,
   press and key event, and the message box (and the button, for `press`) must still be the same
   element as at the first gate. `send-paste` also checks the front app and the focused element
   before each key event, ignores Ctrl+C while it holds the front and your clipboard, then restores
   the clipboard and gives the front back.
+
+  Nothing takes text back out of the composer: on a live tree, a read-back can match a draft of
+  yours. Text typed but not sent (a refusal right before Send, no Send button, or `send-ax` on a
+  minimized window without `--unminimize`) is reported as "text left in the composer, not sent"
+  (`left-in-box` in the `RESULT` line) and left there.
 
 - **After changing the kit**, rerun `rpl5 setup`: it rebuilds the helper in `bin/` and keeps the
   capture and the targets. `rpl5 ax` refuses while the helper in `bin/` is older than
@@ -265,8 +275,8 @@ gives the read-back and the Send button up to a second more each; `--method valu
 (H5a and H5v, see [Results](#part-b-claude-desktop-through-accessibility)). Every send now reports
 `hook-confirmed`: the probe session's
 `UserPromptSubmit` with exactly the sent text, since the read-back is stale while Desktop is hidden
-or minimized. Leftover text is taken out of the box only when the hook saw nothing and the window is
-shown.
+or minimized. The run's kit still took leftover text out of the box when the hook saw nothing and
+the window was shown; that is gone now, and text left behind is only reported.
 
 This runs after a cleanup: `rpl5 setup` reopens the capture and puts the hooks back. A Desktop
 session reads its hooks when it starts, so H5 uses a new `nakama-probe` session; the old two are
@@ -337,7 +347,7 @@ hidden, it was unhidden; minimized, it was restored. The window title stays "Cla
 names the session.
 
 **B2, telling sessions apart.** The Code tab is one web area whose URL ends in the session's
-`local_…` id (`https://claude.ai/epitaxy/<id>`), with the title as a heading. The composer is a
+`local_…` id (Desktop's internal session URL), with the title as a heading. The composer is a
 ProseMirror `AXTextArea` ("Type / for commands"), the Send button an `AXButton` "Send". With the
 probe session shown, the gate passed; with the other one shown, it refused on its id and title.
 The first runs needed three fixes, now in the kit: a sidebar row exposes its title twice (the row
@@ -354,8 +364,11 @@ kept a web area of a previously opened session.
 | B3-3b | a long foreground turn                           | a turn is running (last hook `UserPromptSubmit`) |                                                                                                                                              | refused, by the hooks              |
 | B3-4  | the other session on screen                      |                                                  | the other session's id and title                                                                                                             | `send-ax` and `send-paste` refused |
 
-Neither gate is enough alone: the screen missed the question card, and the hooks missed the
-background task.
+The hooks run first, so in B3-2 they refused before the screen was asked; the screen also showed a
+Stop button then and would have refused on it, but not because of the card, which it did not
+recognize. So question cards were detected by the hooks only. A card shown without a Stop button
+was not tested on screen; the kit now also refuses on its "Skip" and "Submit" buttons, untested.
+The one recorded case where the screen caught what the hooks missed is B3-3, the background task.
 
 **B4 and H, sending.** Each case asked a next-step question with the buttons Yes and Not now
 first. "Sent" is read from the `UserPromptSubmit` hook and the file, not from the helper's
@@ -406,7 +419,8 @@ plain text. Nothing tells them apart, for the model or for anyone reading the tr
   and minimizing it again, which shows the window for about 4 s. Pasting with key events does not
   work from a background process (macOS 26 does not let it bring Desktop forward), so that route is
   out. Driving Desktop through a debugging pipe or the Chrome DevTools protocol is ruled out too:
-  the app has the hardened runtime and refuses to start with debugging switches (RPL-P6).
+  the app has the hardened runtime and refuses to start with debugging switches: see RPL-P6
+  (`docs/probes/RPL-P6-desktop-pipe-and-tty.md`, from #272).
 
 ## Recommendation
 
@@ -418,12 +432,17 @@ plain text. Nothing tells them apart, for the model or for anyone reading the tr
    hidden or minimized, so after that the screen shows the state from before. Before acting: the
    session's hooks say idle (last hook `Stop`, no open `PermissionRequest` or `AskUserQuestion`),
    **and** the screen shows the target session's id in the shown web area's URL, exactly one
-   ProseMirror composer in it, no permission buttons, no question card (its "Skip" and "Submit"
-   buttons) and no Stop button. Both gates stay: each missed a case the other caught (B3-2, B3-3).
+   ProseMirror composer in it, no permission buttons and no Stop button. Before typing, the
+   composer must be empty: `AXValue` would replace a draft of the user's, and `AXSelectedText`
+   adds to it, so Send would submit the draft too. Both gates stay: the screen caught a background
+   task while the hooks said idle (B3-3). Question cards were caught by the hooks only (B3-2); the
+   real helper must also recognize one on screen, by its "Skip" and "Submit" buttons. The kit
+   added that check and the empty-composer check after the run, so neither was exercised.
 3. **Delivery comes from the hook, never from Accessibility.** A send is confirmed only by the
    session's `UserPromptSubmit` with the sent text after the press. Never read the box back to
    decide, and never clear "leftover" text from what Accessibility reads: H1 cleared a box that was
-   already empty, and on a live tree the same logic could delete what the user was typing.
+   already empty, and on a live tree the same logic could delete what the user was typing. Text
+   typed but not sent is reported ("not sent, left in the composer") and left alone.
 4. **Minimized Desktop:** buttons work as they are. Typed text needs the window restored through
    AX (`AXMinimized` false, no activation), the full gate again on the fresh tree, focus on the
    composer, `AXValue`, Send, and the window minimized again (H5v): the window shows for about 4 s,
@@ -439,7 +458,7 @@ plain text. Nothing tells them apart, for the model or for anyone reading the tr
 7. **The socket route stays as it is,** for free-text messages that are meant to read as from
    another session. The token is never sent (FR-9 stands); RPL-P5 adds that it would not help.
    Pasting with key events and driving Desktop through a debugging pipe are not options either
-   (B4-4, RPL-P6).
+   (B4-4, and RPL-P6: `docs/probes/RPL-P6-desktop-pipe-and-tty.md`, from #272).
 
 ## Spec changes
 
