@@ -1,6 +1,7 @@
 import { planHeading, planProgress } from '@nakama/ui/plan/plan';
 import { describe, expect, it } from 'vitest';
 
+import type { Plan } from '../../bindings';
 import { agoUs, HOME, NOW_MS, summary } from '../home/fixtures';
 import {
   headerMode,
@@ -11,6 +12,7 @@ import {
   railItems,
   railPlan,
   revealErrorText,
+  shownPlan,
   startedText,
   UNKNOWN,
 } from './details';
@@ -117,5 +119,32 @@ describe('revealing the transcript', () => {
     expect(revealErrorText({ kind: 'failed', message: 'busy' })).toBe(
       'Finder could not show the transcript: busy',
     );
+  });
+});
+
+/** A plan of one pending step. */
+function onePlan(content: string): Plan {
+  return { steps: [{ content, status: 'pending' }] };
+}
+
+describe('shownPlan', () => {
+  const hooks = onePlan('From the hooks');
+  const transcript = onePlan('From the transcript');
+
+  it('takes the newer of the hooks’ plan and the transcript’s', () => {
+    expect(shownPlan(hooks, 2_000_000, { plan: transcript, atMs: 1_000 })).toBe(hooks);
+    expect(shownPlan(hooks, 1_000_000, { plan: transcript, atMs: 2_000 })).toBe(transcript);
+    expect(shownPlan(hooks, null, { plan: transcript, atMs: 2_000 })).toBe(transcript);
+    expect(shownPlan(null, null, { plan: transcript, atMs: null })).toBe(transcript);
+  });
+
+  it('keeps the hooks’ plan without a transcript plan, or against one with no time', () => {
+    expect(shownPlan(hooks, 1_000_000, null)).toBe(hooks);
+    expect(shownPlan(hooks, 1_000_000, { plan: transcript, atMs: null })).toBe(hooks);
+  });
+
+  it('shows no plan when the newer transcript plan was cleared', () => {
+    const cleared = { steps: [] };
+    expect(railPlan(shownPlan(hooks, 1_000_000, { plan: cleared, atMs: 2_000 }))).toBeNull();
   });
 });

@@ -450,8 +450,11 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
     // Sessions written in an older format (here: unreadable, and one missing), and a database
     // that recorded no format at all, are both rebuilt from the events.
     for stale in [
-        "UPDATE meta SET value = value - 1 WHERE key = 'state_format'",
-        "DELETE FROM meta WHERE key = 'state_format'",
+        format!(
+            "UPDATE meta SET value = {} WHERE key = 'state_format'",
+            seen::SEEN_SINCE_FORMAT - 1
+        ),
+        "DELETE FROM meta WHERE key = 'state_format'".to_owned(),
     ] {
         let conn = Connection::open(&path).expect("open");
         conn.execute_batch(&format!(
@@ -468,6 +471,60 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
         assert!(all_seen(&store), "after: {stale}");
         assert_eq!(stored_state_format(&store.conn), Some(STATE_FORMAT));
     }
+}
+
+/// A database `STATE_FORMAT` 11 left: an exit end that named no process, then events of a new
+/// process whose `session.started` never arrived, stored as Ended. Opening it rebuilds the session
+/// from its events, which revives it; the same rows in the current format are kept as they are.
+#[test]
+fn a_session_format_11_left_ended_after_a_missed_resume_is_revived_at_open() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    let exited = |mut end: SessionEvent| {
+        end.pid = None;
+        end
+    };
+    store
+        .append_all(&[
+            event(
+                "e1",
+                1_000,
+                EventBody::SessionStarted(nakama_schema::SessionStarted::default()),
+            ),
+            exited(event(
+                "e2",
+                2_000,
+                EventBody::SessionEnded(nakama_schema::SessionEnded {
+                    reason: Some(crate::liveness::PROCESS_EXITED_REASON.to_owned()),
+                }),
+            )),
+            SessionEvent {
+                pid: Some(5151),
+                ..prompt("e3", 3_000)
+            },
+        ])
+        .expect("append_all");
+    assert_eq!(stored_state(&store, "s1").status(), Status::Working);
+    drop(store);
+
+    let left_ended = |format: i64| {
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch(&format!(
+            "UPDATE meta SET value = {format} WHERE key = 'state_format';
+             UPDATE sessions SET status = 'ended',
+                 state = json_set(json_remove(state, '$.marks.processes'), '$.status', 'ended');"
+        ))
+        .expect("leave it ended");
+    };
+    left_ended(STATE_FORMAT);
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(stored_state(&store, "s1").status(), Status::Ended);
+    drop(store);
+
+    left_ended(11);
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(stored_state(&store, "s1").status(), Status::Working);
+    assert_eq!(stored_state(&store, "s1").facts().pid.get(), Some(&5151));
 }
 
 /// A database from before the project folder was tracked (`STATE_FORMAT` 2): its sessions have no
@@ -1858,7 +1915,7 @@ fn sessions_from_before_unread_count_as_seen_at_upgrade() {
 /// not Unread, a trimmed one included, while a message after it is.
 #[test]
 fn a_format_10_database_counts_every_session_as_seen() {
-    const _: () = assert!(seen::SEEN_SINCE_FORMAT == 11 && STATE_FORMAT == 11);
+    const _: () = assert!(seen::SEEN_SINCE_FORMAT == 11 && STATE_FORMAT == 12);
     for format in [9, 10] {
         let (_dir, path) = temp_db();
         let mut store = Store::open(&path).expect("open");

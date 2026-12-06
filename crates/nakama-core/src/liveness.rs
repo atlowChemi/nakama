@@ -29,8 +29,11 @@
 //! ignore list never drops it, and a rebuild reproduces it.
 //!
 //! The end is hard, like a hook's (PRD 03 FR-8): only `stale` and `ignored` ends are soft, since
-//! they end sessions nobody could watch. A newer `session.started` still revives it, which is how
-//! a resume on a new PID comes back. Later events of the dead process change nothing.
+//! they end sessions nobody could watch. It names the process that exited (the event's `pid`), so
+//! a newer `session.started`, or any newer event of another process, revives it: that is how a
+//! resume on a new PID comes back, even when its `session.started` never reached Nakama (it was
+//! not running, or the hook was lost). The revived session is then watched on its new process.
+//! Later events of the dead process change nothing.
 //!
 //! **Its date** is just after the session's newest event, not when the exit was seen: the exit
 //! only says the process is gone by now, and the session did nothing after its newest event. So
@@ -151,11 +154,19 @@ impl std::error::Error for LivenessError {}
 #[must_use]
 pub fn watchable(state: &SessionState) -> bool {
     state.status() != Status::Ended
-        && matches!(
-            state.facts().tool.get(),
-            Some(ReportingTool::ClaudeCode | ReportingTool::ClaudeCodeBackgroundJob)
-        )
-        && state.facts().pid.get().is_some_and(|&pid| pid > 1)
+        && watchable_process(state.facts().tool.get(), state.facts().pid.get().copied()).is_some()
+}
+
+/// `pid`, when it is a process liveness can watch: a Claude Code agent or background job's, and
+/// not launchd's. Other agents report their hook's shell, new on every hook, and the helper
+/// reports launchd, PID 1, when the agent exited before it looked.
+#[must_use]
+pub(crate) fn watchable_process(tool: Option<&ReportingTool>, pid: Option<u32>) -> Option<u32> {
+    let agent = matches!(
+        tool,
+        Some(ReportingTool::ClaudeCode | ReportingTool::ClaudeCodeBackgroundJob)
+    );
+    pid.filter(|&pid| agent && pid > 1)
 }
 
 /// The [`watchable`] sessions liveness could not watch (past the cap, or the watch failed), which
@@ -299,12 +310,18 @@ impl Tracker {
         on
     }
 
-    /// The synthetic ends of `states`, each dated just after its newest event (module docs).
+    /// The synthetic ends of `states`, each dated just after its newest event and naming the
+    /// process that exited, the session's PID (module docs).
     pub(crate) fn ends(states: &[SessionState]) -> Vec<SessionEvent> {
         states
             .iter()
-            // `synthetic_end` never dates an end before the session's newest event.
-            .map(|state| synthetic_end(state, PROCESS_EXITED_REASON, Timestamp::from_micros(0)))
+            .map(|state| {
+                // `synthetic_end` never dates an end before the session's newest event.
+                let mut end =
+                    synthetic_end(state, PROCESS_EXITED_REASON, Timestamp::from_micros(0));
+                end.pid = state.facts().pid.get().copied();
+                end
+            })
             .collect()
     }
 

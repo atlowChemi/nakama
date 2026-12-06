@@ -27,6 +27,7 @@ fn inbox(source: Source, liveness: Option<ProcessLiveness>, pid: Option<u32>) ->
             attention: None,
             attentions: Vec::new(),
             plan: None,
+            plan_at: None,
             permission_mode: None,
             effort: None,
             process: liveness.map(|liveness| SessionProcess {

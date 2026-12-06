@@ -109,7 +109,9 @@ pub const DATABASE_FILE: &str = "nakama.db";
 /// - 11: when the agent last posted a message, the newest event that answered one, and when the
 ///   user last saw the session (ING-8, PRD 03 FR-18b). A rebuild from an older format counts every
 ///   session as seen then.
-pub const STATE_FORMAT: i64 = 11;
+/// - 12: each process's newest event and the process an end ended, so another process's newer
+///   event revives a session whose resume Nakama missed. Rebuilding revives such sessions.
+pub const STATE_FORMAT: i64 = 12;
 
 /// How long a statement waits for a lock held by another connection before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
