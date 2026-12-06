@@ -155,7 +155,10 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
           return null;
         case 'decide_permission': {
           const id = typeof args === 'object' && args !== null && 'id' in args ? args.id : null;
-          const request = held.find((each) => each.id === id);
+          const wait =
+            typeof args === 'object' && args !== null && 'wait' in args ? args.wait : null;
+          // Held for another wait: the core refuses it.
+          const request = held.find((each) => each.id === id && each.wait === wait);
           if (!request) {
             // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
             throw { kind: 'not_pending' };

@@ -59,7 +59,8 @@ const pendingSection = useTemplateRef<HTMLElement>('pending');
 const asks = usePendingAsks(
   toRef(props, 'session'),
   pendingSection,
-  // A card that had focus went, and no other is left: the feed, else the conversation.
+  // Focus in the waits was dropped, and no card or section is left: the feed, else the
+  // conversation.
   () =>
     root.value?.querySelector<HTMLElement>('[data-test="conversation-feed"] [tabindex="0"]') ??
     root.value ??

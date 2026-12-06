@@ -148,24 +148,27 @@ export const commands = {
 	/**  Lists the pending permissions and the recent decisions, the oldest first. */
 	listPendingPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionRequests>("list_pending_permissions", undefined, options),
 	/**
-	 *  Answers the pending permission `id`: the session's hook gets the decision at once. Rejects
-	 *  with a `DecideError` when it is no longer pending.
+	 *  Answers the pending permission `id`, held for the wait that began at `wait`: the session's
+	 *  hook gets the decision at once. Rejects with a `DecideError` when it is no longer pending, or
+	 *  is held for another wait.
 	 */
-	decidePermission: (id: string, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, choice }, options),
+	decidePermission: (id: string, wait: Timestamp, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, wait, choice }, options),
 	/**
-	 *  Answers the held question `id` (an `AskUserQuestion`, spec question Q84) with the option
+	 *  Answers the held question `id` (an `AskUserQuestion`, spec question Q84), held for the wait
+	 *  that began at `wait`, with the option
 	 *  labelled `option`: the session's hook allows the call with that answer, if its question offers
 	 *  it, else falls back to the session's own prompt. Rejects with a `DecideError` when it is no
-	 *  longer pending or is not a question.
+	 *  longer pending, is held for another wait, or is not a question.
 	 */
-	answerHeldQuestion: (id: string, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question", { id, option }, options),
+	answerHeldQuestion: (id: string, wait: Timestamp, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question", { id, wait, option }, options),
 	/**
-	 *  Answers the held question `id` in the user's own words ("Other", as Claude Code's own picker
-	 *  offers): the session's hook allows the call with `text` as the answer, as typed. Rejects with a
-	 *  `DecideError` when it is no longer pending or is not a question, or when `text` is blank or
-	 *  longer than 20,000 characters.
+	 *  Answers the held question `id`, held for the wait that began at `wait`, in the user's own
+	 *  words ("Other", as Claude Code's own picker offers): the session's hook allows the call with
+	 *  `text` as the answer, as typed. Rejects with a `DecideError` when it is no longer pending, is
+	 *  held for another wait or is not a question, or when `text` is blank or longer than 20,000
+	 *  characters.
 	 */
-	answerHeldQuestionInWords: (id: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question_in_words", { id, text }, options),
+	answerHeldQuestionInWords: (id: string, wait: Timestamp, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question_in_words", { id, wait, text }, options),
 	/**
 	 *  Whether session `key` can be messaged now: resolves when the composer can be offered, and
 	 *  rejects with the `MessagingError` that makes messaging unavailable. Posts nothing.
@@ -182,12 +185,14 @@ export const commands = {
 	 */
 	sentMessages: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage[]>("sent_messages", { key }, options),
 	/**
-	 *  Answers session `key`'s end-of-turn question with the option labelled `option`, by posting
+	 *  Answers session `key`'s end-of-turn question, the wait that began at `since`, with the option
+	 *  labelled `option`, by posting
 	 *  that label to the session as a message (module docs). Resolves once the session's inbox took
-	 *  the message, within two seconds; rejects with an `AnswerError` when nothing was sent, or when
-	 *  the question was already answered from Nakama.
+	 *  the message, within two seconds; rejects with an `AnswerError` when nothing was sent, when
+	 *  the session no longer waits on that question (it asked another since), or when the question
+	 *  was already answered from Nakama.
 	 */
-	answerQuestion: (key: SessionKey, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_question", { key, option }, options),
+	answerQuestion: (key: SessionKey, since: Timestamp, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_question", { key, since, option }, options),
 	/**  Lists the questions answered from Nakama, oldest first. */
 	listAnsweredQuestions: (options?: InvokeOptions) => __TAURI_INVOKE<AnsweredQuestion[]>("list_answered_questions", undefined, options),
 };
@@ -989,8 +994,15 @@ export type PendingPermission = {
 	agent_id: string | null,
 	/**  The tool the permission is for. */
 	tool_name: string | null,
-	/**  When the session asked, in microseconds since 1970: the attention's `since`. */
+	/**  When the session asked, in microseconds since 1970. */
 	asked: Timestamp,
+	/**
+	 *  When the wait this request answers began, in microseconds since 1970: the `since` of the
+	 *  session's open attention it belongs to. A card matches a request to its wait by it, and
+	 *  every command that answers the request takes it back, so a stale card never answers the
+	 *  agent's next request.
+	 */
+	wait: Timestamp,
 };
 
 /**  The pending permissions or the recent decisions changed: replace both lists. */

@@ -206,6 +206,7 @@ function holding(wait: Attention): PendingPermission {
     agent_id: wait.agent_id,
     tool_name: 'Bash',
     asked: wait.since,
+    wait: wait.since,
   };
 }
 
@@ -710,7 +711,9 @@ describe('the Agents screen', () => {
       );
       await actions[0]!.trigger('click');
       await flushPromises();
-      expect(decided).toEqual([{ id: 'request-main', choice: 'allow' }]);
+      expect(decided).toEqual([
+        { id: 'request-main', wait: fixtureOf('a-perm').attentions[0]!.since, choice: 'allow' },
+      ]);
       expect(card?.find('[data-test="pending-ask-decided"]').text()).toBe('Allowed');
     });
 
@@ -809,17 +812,17 @@ describe('the Agents screen', () => {
         });
         await flushPromises();
       };
-      const firstButton = (index: number) =>
-        pending(view)[index]?.find<HTMLElement>('button').element;
-      held = [holding(permission), holding(later)];
+      // Nakama holds only the first request, so the card after it has no control.
+      held = [holding(permission)];
       await events.pendingPermissionsChanged.emit({ pending: held, decided: [] });
 
       await send([permission, later]);
-      firstButton(0)?.focus();
-      // The first wait is answered: focus moves to the card now in its place.
+      pending(view)[0]?.find<HTMLElement>('button').element.focus();
+      // The first wait is answered: focus moves to the card now in its place, itself.
       await send([later]);
       expect(pending(view)).toHaveLength(1);
-      expect(document.activeElement).toBe(firstButton(0));
+      expect(pending(view)[0]?.find('button').exists()).toBe(false);
+      expect(document.activeElement).toBe(pending(view)[0]?.element);
 
       // The last one too: focus moves to the conversation.
       await send([]);

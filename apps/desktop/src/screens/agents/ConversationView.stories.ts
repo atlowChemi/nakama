@@ -304,6 +304,7 @@ export const AnswerInPlace: Story = {
           agent_id: wait!.agent_id,
           tool_name: 'Edit',
           asked: wait!.since,
+          wait: wait!.since,
         },
       ],
     });

@@ -17,6 +17,7 @@ import {
 } from '../../replies/permissions';
 import {
   OTHER,
+  OTHER_EMPTY,
   OTHER_FIELD,
   OTHER_SEND,
   OTHER_TOO_LONG,
@@ -107,6 +108,8 @@ const {
   otherText,
   otherId,
   otherLimitId,
+  otherEmptyId,
+  otherBlank,
   offersOther,
   otherTooLong,
   wordsInert,
@@ -279,11 +282,14 @@ function describedBy(tooltip: string | undefined): string {
             type="submit"
             class="btn btn-primary"
             :aria-disabled="wordsInert || undefined"
-            :aria-describedby="noteId"
+            :aria-describedby="otherBlank ? `${otherEmptyId} ${noteId}` : noteId"
             data-test="need-words-send"
           >
             {{ OTHER_SEND }}
           </button>
+          <span v-if="otherBlank" :id="otherEmptyId" class="visually-hidden">{{
+            OTHER_EMPTY
+          }}</span>
           <p
             v-if="otherTooLong"
             :id="otherLimitId"

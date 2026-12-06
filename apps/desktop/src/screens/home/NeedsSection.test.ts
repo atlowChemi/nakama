@@ -63,6 +63,7 @@ function heldPermission(): PendingPermission {
     agent_id: null,
     tool_name: 'Bash',
     asked: session.attentions[0]?.since ?? session.attention!.since,
+    wait: session.attentions[0]?.since ?? session.attention!.since,
   };
 }
 
@@ -74,6 +75,7 @@ function heldQuestion(session: SessionSummary): PendingPermission {
     agent_id: null,
     tool_name: 'AskUserQuestion',
     asked: session.attentions[0]!.since,
+    wait: session.attentions[0]!.since,
   };
 }
 
@@ -267,7 +269,9 @@ describe('NeedsSection (HOM-3)', () => {
     allow.focus();
     await buttons[0]!.trigger('click');
     await flushPromises();
-    expect(decided).toEqual([{ id: 'attention-perm', choice: 'allow' }]);
+    expect(decided).toEqual([
+      { id: 'attention-perm', wait: heldPermission().wait, choice: 'allow' },
+    ]);
     // What was chosen, beside the buttons, which stay but do nothing, so focus stays put.
     expect(perm.find('[data-test="need-decided"]').text()).toBe('Allowed');
     const after = perm.findAll('[data-test="need-action"]');
@@ -291,7 +295,9 @@ describe('NeedsSection (HOM-3)', () => {
     const perm = view.findAll('[data-test="need"]')[1]!;
     await perm.findAll('[data-test="need-action"]')[1]!.trigger('click');
     await flushPromises();
-    expect(decided).toEqual([{ id: 'attention-perm', choice: 'deny' }]);
+    expect(decided).toEqual([
+      { id: 'attention-perm', wait: heldPermission().wait, choice: 'deny' },
+    ]);
     expect(perm.find('[data-test="need-note"]').text()).toBe('Already answered in the session.');
     const buttons = perm.findAll('[data-test="need-action"]');
     expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual(['true', 'true']);
@@ -451,7 +457,13 @@ describe('NeedsSection (HOM-3)', () => {
     // A second pick while the first is on its way sends nothing.
     await buttons[1]!.trigger('click');
     await flushPromises();
-    expect(answered).toEqual([{ key: { source: 'claude-code', id: 'wrap' }, option: 'Commit' }]);
+    expect(answered).toEqual([
+      {
+        key: { source: 'claude-code', id: 'wrap' },
+        since: listed[0]!.attentions[0]!.since,
+        option: 'Commit',
+      },
+    ]);
     expect(card.get('[data-test="need-decided"]').text()).toBe('Sent “Commit”');
     expect(card.get('[data-test="need-note"]').text()).toBe('Sent “Commit”. Sent to the session.');
     // The options stay, inert, so focus is not lost.
@@ -525,6 +537,7 @@ describe('NeedsSection (HOM-3)', () => {
         agent_id: null,
         tool_name: 'AskUserQuestion',
         asked: session.attentions[0]!.since,
+        wait: session.attentions[0]!.since,
       },
     ];
     mockBackend();
@@ -539,7 +552,9 @@ describe('NeedsSection (HOM-3)', () => {
     ]);
     await buttons[1]!.trigger('click');
     await flushPromises();
-    expect(answered).toEqual([{ held: { id: 'attention-q', option: 'Not yet' } }]);
+    expect(answered).toEqual([
+      { held: { id: 'attention-q', wait: session.attentions[0]!.since, option: 'Not yet' } },
+    ]);
     expect(card.get('[data-test="need-decided"]').text()).toBe('Sent “Not yet”');
   });
 
@@ -566,8 +581,13 @@ describe('NeedsSection (HOM-3)', () => {
       expect(field.attributes('aria-label')).toBe('Your answer');
       const send = card.get('[data-test="need-words-send"]');
 
-      // Blank words send nothing.
+      // Blank words send nothing, and Send says what it needs.
       expect(send.attributes('aria-disabled')).toBe('true');
+      const described = send.attributes('aria-describedby')!.split(' ');
+      expect(described).toHaveLength(2);
+      expect(document.getElementById(described[0]!)?.textContent).toBe(
+        'Type an answer to send it.',
+      );
       await field.setValue('  \n ');
       await form.trigger('submit');
       await flushPromises();
@@ -586,9 +606,18 @@ describe('NeedsSection (HOM-3)', () => {
       await field.setValue(' Amend the last commit ');
       expect(card.find('[data-test="need-words-limit"]').exists()).toBe(false);
       expect(send.attributes('aria-disabled')).toBeUndefined();
+      expect(send.attributes('aria-describedby')!.split(' ')).toEqual([described[1]]);
       await field.trigger('keydown', { key: 'Enter' });
       await flushPromises();
-      expect(answered).toEqual([{ words: { id: 'attention-q', text: ' Amend the last commit ' } }]);
+      expect(answered).toEqual([
+        {
+          words: {
+            id: 'attention-q',
+            wait: session.attentions[0]!.since,
+            text: ' Amend the last commit ',
+          },
+        },
+      ]);
       expect(card.get('[data-test="need-decided"]').text()).toBe('Sent “ Amend the last commit ”');
 
       // Once sent, everything stays, inert, and nothing more is sent.
@@ -823,6 +852,34 @@ describe('NeedsSection (HOM-3)', () => {
       vi.advanceTimersByTime(HOLD_MAX_MS + 1000);
       await flushPromises();
       expect(titles(view)).toEqual(['Hook helper']);
+    });
+
+    it('keeps focus in a card whose wait changes kind under it', async () => {
+      // The main agent's question is answered in the session, and it asks for a permission: the
+      // same card (its session and agent), whose options are gone.
+      const session = endOfTurn('end_of_turn');
+      listed = [session];
+      pending = [];
+      mockBackend();
+      const view = await render();
+      const option = view.find<HTMLElement>('[data-test="need-action"]').element;
+      option.focus();
+      await view.find('[data-test="needs"]').trigger('focusin');
+      const permissionWait: Attention = {
+        request: { type: 'permission', tool_name: 'Bash', summary: 'cargo add serde' },
+        since: agoUs(5),
+        agent_id: null,
+        mcp_server: null,
+      };
+      await events.sessionsChanged.emit({
+        sessions: [{ ...session, attention: permissionWait, attentions: [permissionWait] }],
+      });
+      await flushPromises();
+      const card = view.get('[data-test="need"]');
+      expect(card.attributes('data-kind')).toBe('permission');
+      expect(option.isConnected).toBe(false);
+      expect(document.activeElement).not.toBe(document.body);
+      expect(card.element.contains(document.activeElement)).toBe(true);
     });
 
     it('moves focus to the next card when the focused card leaves, then to the heading', async () => {

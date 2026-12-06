@@ -85,7 +85,7 @@ export function usePermissions(): Permissions {
     const request = pending.value.find((held) => held.id === id);
     let failure: ReturnType<typeof failureOf> | undefined;
     try {
-      await commands.decidePermission(id, choice);
+      await commands.decidePermission(id, wait.sinceUs, choice);
       if (request) local.value = [...local.value, { request, choice }].slice(-MAX_LOCAL);
     } catch (cause: unknown) {
       failure = failureOf(cause);

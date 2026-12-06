@@ -24,10 +24,13 @@ fn question(origin: QuestionOrigin, labels: &[&str]) -> AttentionRequest {
     }
 }
 
+/// When the question's wait began, as its card sends it.
+const SINCE: Timestamp = Timestamp::from_micros(10);
+
 fn wait(request: AttentionRequest, agent_id: Option<&str>) -> Attention {
     Attention {
         request,
-        since: Timestamp::from_micros(10),
+        since: SINCE,
         agent_id: agent_id.map(str::to_owned),
         mcp_server: None,
         tool_use_id: None,
@@ -89,33 +92,55 @@ fn asking(origin: QuestionOrigin) -> Inbox {
 #[test]
 fn a_live_session_asking_an_end_of_turn_question_takes_one_of_its_options() {
     assert_eq!(
-        target(&asking(QuestionOrigin::EndOfTurn), "Not yet"),
-        Ok((4242, Timestamp::from_micros(10)))
+        target(&asking(QuestionOrigin::EndOfTurn), SINCE, "Not yet"),
+        Ok(4242)
     );
 }
 
 #[test]
 fn only_an_offered_option_of_an_end_of_turn_question_is_sent() {
     let session = asking(QuestionOrigin::EndOfTurn);
-    assert_eq!(target(&session, "Push"), Err(AnswerError::NotAsking));
-    assert_eq!(target(&session, "not yet"), Err(AnswerError::NotAsking));
+    assert_eq!(target(&session, SINCE, "Push"), Err(AnswerError::NotAsking));
+    assert_eq!(
+        target(&session, SINCE, "not yet"),
+        Err(AnswerError::NotAsking)
+    );
     // A message answers neither Claude Code's own question nor an MCP form (FR-15).
     for origin in [
         QuestionOrigin::AskUserQuestion,
         QuestionOrigin::McpElicitation,
     ] {
         assert_eq!(
-            target(&asking(origin), "Commit"),
+            target(&asking(origin), SINCE, "Commit"),
             Err(AnswerError::NotAsking)
         );
     }
+}
+
+/// The session asked again since the card showed its question: the option picked on the older
+/// one's card answers neither, even one the newer question offers too.
+#[test]
+fn an_option_for_an_older_question_does_not_answer_the_next_one() {
+    let mut session = asking(QuestionOrigin::EndOfTurn);
+    session.summary.attentions[0].since = Timestamp::from_micros(20);
+    assert_eq!(
+        target(&session, SINCE, "Commit"),
+        Err(AnswerError::NotAsking)
+    );
+    assert_eq!(
+        target(&session, Timestamp::from_micros(20), "Commit"),
+        Ok(4242)
+    );
 }
 
 #[test]
 fn a_session_that_moved_on_or_whose_sub_agent_asks_is_not_answered() {
     let mut answered = asking(QuestionOrigin::EndOfTurn);
     answered.summary.status = SessionStatus::Working;
-    assert_eq!(target(&answered, "Commit"), Err(AnswerError::NotAsking));
+    assert_eq!(
+        target(&answered, SINCE, "Commit"),
+        Err(AnswerError::NotAsking)
+    );
 
     let sub_agent = inbox(
         SessionStatus::NeedsYou,
@@ -125,7 +150,10 @@ fn a_session_that_moved_on_or_whose_sub_agent_asks_is_not_answered() {
         )],
         ProcessLiveness::Running,
     );
-    assert_eq!(target(&sub_agent, "Commit"), Err(AnswerError::NotAsking));
+    assert_eq!(
+        target(&sub_agent, SINCE, "Commit"),
+        Err(AnswerError::NotAsking)
+    );
 }
 
 #[test]
@@ -136,12 +164,12 @@ fn a_session_whose_process_is_not_known_to_run_is_not_answered() {
             pid: 4242,
             liveness,
         });
-        assert_eq!(target(&session, "Commit"), Err(AnswerError::NotLive));
+        assert_eq!(target(&session, SINCE, "Commit"), Err(AnswerError::NotLive));
     }
     let mut unnamed = asking(QuestionOrigin::EndOfTurn);
     unnamed.summary.process = None;
     unnamed.pid = None;
-    assert_eq!(target(&unnamed, "Commit"), Err(AnswerError::NotLive));
+    assert_eq!(target(&unnamed, SINCE, "Commit"), Err(AnswerError::NotLive));
 }
 
 #[test]
@@ -172,9 +200,12 @@ fn the_error_reaches_the_webview_tagged_by_kind() {
 fn a_session_that_skips_permission_prompts_is_answered_in_the_session() {
     let mut session = asking(QuestionOrigin::EndOfTurn);
     session.summary.permission_mode = Some("bypassPermissions".to_owned());
-    assert_eq!(target(&session, "Commit"), Err(AnswerError::SkipsPrompts));
+    assert_eq!(
+        target(&session, SINCE, "Commit"),
+        Err(AnswerError::SkipsPrompts)
+    );
     session.summary.permission_mode = Some("default".to_owned());
-    assert!(target(&session, "Commit").is_ok());
+    assert!(target(&session, SINCE, "Commit").is_ok());
 }
 
 fn key(id: &str) -> SessionKey {
@@ -274,7 +305,14 @@ fn a_quick_reply_is_recorded_as_nakamas_before_it_is_posted() {
         stream.read_to_string(&mut line).expect("the line");
         (recorded, line)
     });
-    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), "Commit"));
+    let (sent, kept) = block_on(send_answer(
+        &outbox,
+        &answers,
+        &inbox,
+        &key("s1"),
+        SINCE,
+        "Commit",
+    ));
     assert_eq!(sent, Ok(()));
     assert!(kept);
     let (recorded, line) = reader.join().expect("the reader");
@@ -301,12 +339,26 @@ fn a_quick_reply_that_failed_before_writing_is_forgotten() {
     let path = inbox.socket.clone().expect("a socket");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
         .expect("take the socket's permissions away");
-    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), "Commit"));
+    let (sent, kept) = block_on(send_answer(
+        &outbox,
+        &answers,
+        &inbox,
+        &key("s1"),
+        SINCE,
+        "Commit",
+    ));
     assert!(matches!(sent, Err(AnswerError::Failed { .. })), "{sent:?}");
     assert!(!kept);
     drop(listener);
     std::fs::remove_file(&path).expect("remove the socket");
-    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), "Commit"));
+    let (sent, kept) = block_on(send_answer(
+        &outbox,
+        &answers,
+        &inbox,
+        &key("s1"),
+        SINCE,
+        "Commit",
+    ));
     assert!(matches!(sent, Err(AnswerError::Failed { .. })), "{sent:?}");
     assert!(!kept);
     assert!(outbox.sent().is_empty());
@@ -325,7 +377,14 @@ fn a_quick_reply_that_may_have_arrived_stays_answered() {
     let long = "x".repeat(nakama_core::replies::message::MAX_CHARS);
     let mut inbox = inbox;
     inbox.summary.attentions = vec![wait(question(QuestionOrigin::EndOfTurn, &[&long]), None)];
-    let (sent, kept) = block_on(send_answer(&outbox, &answers, &inbox, &key("s1"), &long));
+    let (sent, kept) = block_on(send_answer(
+        &outbox,
+        &answers,
+        &inbox,
+        &key("s1"),
+        SINCE,
+        &long,
+    ));
     drop(listener);
     assert!(matches!(sent, Err(AnswerError::Failed { .. })), "{sent:?}");
     assert!(kept);

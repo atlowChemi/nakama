@@ -112,7 +112,7 @@ function newestFor<T>(
       (request.tool_name === ASK_USER_QUESTION) === question &&
       sameKey(request.session, wait.key) &&
       (request.agent_id ?? null) === wait.agentId &&
-      request.asked >= wait.sinceUs &&
+      request.wait === wait.sinceUs &&
       (found === null || request.asked > requestOf(found).asked)
     ) {
       found = item;
@@ -122,9 +122,10 @@ function newestFor<T>(
 }
 
 /**
- * The held request of `wait`: of its session and agent, the newest asked no earlier than the
- * wait began (an agent asks for one thing at a time). Null when none is held. A permission's
- * wait takes only permissions; a `question`'s, only held `AskUserQuestion` calls (Q84).
+ * The held request of `wait`: of its session and agent, the one held for this very wait (its
+ * `wait` is when this wait began), so a card left over from an older wait never offers, or
+ * answers, the agent's next request. Null when none is held. A permission's wait takes only
+ * permissions; a `question`'s, only held `AskUserQuestion` calls (Q84).
  */
 export function heldFor(
   wait: WaitOf,

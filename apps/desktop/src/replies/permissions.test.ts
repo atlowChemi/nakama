@@ -20,14 +20,20 @@ const session = { source: 'claude-code', id: 's1' } as const;
 
 const wait: PermissionWait = { id: 'claude-code:s1#', key: session, agentId: null, sinceUs: 100 };
 
-function request(id: string, asked: number, agent: string | null = null): PendingPermission {
-  return { id, session, agent_id: agent, tool_name: 'Bash', asked };
+/** A request held for the wait that began at `waitUs`: by default, `wait`'s. */
+function request(
+  id: string,
+  asked: number,
+  agent: string | null = null,
+  waitUs = wait.sinceUs,
+): PendingPermission {
+  return { id, session, agent_id: agent, tool_name: 'Bash', asked, wait: waitUs };
 }
 
 describe('heldFor', () => {
-  it('finds the newest request of the same session and agent asked since the wait began', () => {
+  it('finds the newest request of the same session and agent held for the wait', () => {
     const pending = [
-      request('old', 50),
+      request('old', 50, null, 50),
       request('a', 100),
       request('b', 150),
       request('sub', 200, 'agent-1'),
@@ -36,6 +42,17 @@ describe('heldFor', () => {
     expect(heldFor(wait, pending)?.id).toBe('b');
     expect(heldFor({ ...wait, agentId: 'agent-1' }, pending)?.id).toBe('sub');
     expect(heldFor({ ...wait, sinceUs: 400 }, pending)).toBeNull();
+    expect(heldFor({ ...wait, sinceUs: 50 }, pending)?.id).toBe('old');
+  });
+
+  it('never gives a card the agent’s next request, held for a newer wait', () => {
+    // The card still shows the wait that began at 100; the agent has since asked again.
+    const next = [request('next', 300, null, 300)];
+    expect(heldFor(wait, next)).toBeNull();
+    expect(replyOf(wait, next, [])).toEqual({ state: 'session' });
+    expect(decidableId(replyOf(wait, next, []))).toBeNull();
+    // Nor what was decided on it.
+    expect(decidedFor(wait, [{ request: next[0]!, choice: 'allow' }])).toBeNull();
   });
 });
 
@@ -67,7 +84,7 @@ describe('replyOf', () => {
     expect(keepsDecisions(reply)).toBe(true);
     expect(decidableId(reply)).toBeNull();
     // A newer wait of the same card is another.
-    expect(replyOf({ ...wait, sinceUs: 200 }, [request('n', 250)], decided)).toEqual({
+    expect(replyOf({ ...wait, sinceUs: 200 }, [request('n', 250, null, 200)], decided)).toEqual({
       state: 'held',
       id: 'n',
     });

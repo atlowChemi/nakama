@@ -673,7 +673,9 @@ fn the_app_allows_and_denies() {
         let app = App::start(&dir);
         let _guard = one_helper_at_a_time();
         let (child, pending, started) = hold(&app, &dir);
-        app.decisions.decide(&pending.id, choice).unwrap();
+        app.decisions
+            .decide(&pending.id, pending.wait, choice)
+            .unwrap();
         let output = finish(child, started);
         assert_printed(&output, expected);
         app.wait_for(0);
@@ -693,7 +695,11 @@ fn sigterm_takes_the_decision_off_offer() {
     let output = finish(child, started);
     assert!(output.stdout.is_empty(), "{output:?}");
     app.wait_for(0);
-    assert!(app.decisions.decide(&pending.id, Choice::Allow).is_err());
+    assert!(
+        app.decisions
+            .decide(&pending.id, pending.wait, Choice::Allow)
+            .is_err()
+    );
 }
 
 /// Answered elsewhere, and the helper still waiting (Claude Code did not end it): the session's

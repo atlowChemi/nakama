@@ -179,6 +179,16 @@ fn after(more: impl IntoIterator<Item = SessionEvent>) -> SessionState {
     state(&events)
 }
 
+/// Decides `id` as a card for its own wait does: with the wait it was held for, or none.
+fn decide(decisions: &Decisions, id: &str, choice: Choice) -> Result<(), DecideError> {
+    let wait = decisions
+        .pending()
+        .into_iter()
+        .find(|decision| decision.id == id)
+        .map_or(Timestamp::from_micros(0), |decision| decision.wait);
+    decisions.decide(id, wait, choice)
+}
+
 /// Records every pending set the listener sees.
 fn recording(decisions: &Decisions) -> std::sync::Arc<Mutex<Vec<Vec<String>>>> {
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -205,10 +215,11 @@ fn a_held_request_is_pending_until_the_user_allows_it() {
             agent_id: None,
             tool_name: Some("Bash".to_owned()),
             asked: Timestamp::from_micros(40),
+            wait: Timestamp::from_micros(40),
             options: Vec::new(),
         }]
     );
-    decisions.decide("attention-1", Choice::Allow).unwrap();
+    decide(&decisions, "attention-1", Choice::Allow).unwrap();
     assert_eq!(poll(&mut answer), Some(decided(Decision::Allow)));
     assert!(decisions.pending().is_empty());
     drop(answer);
@@ -222,7 +233,7 @@ fn a_held_request_is_pending_until_the_user_allows_it() {
 fn deny_reaches_the_helper() {
     let decisions = Decisions::new();
     let mut answer = ask(&decisions, &attention());
-    decisions.decide("attention-1", Choice::Deny).unwrap();
+    decide(&decisions, "attention-1", Choice::Deny).unwrap();
     assert_eq!(poll(&mut answer), Some(decided(Decision::Deny)));
 }
 
@@ -230,13 +241,13 @@ fn deny_reaches_the_helper() {
 fn a_request_decided_once_cannot_be_decided_again() {
     let decisions = Decisions::new();
     let _answer = ask(&decisions, &attention());
-    decisions.decide("attention-1", Choice::Deny).unwrap();
+    decide(&decisions, "attention-1", Choice::Deny).unwrap();
     assert_eq!(
-        decisions.decide("attention-1", Choice::Allow),
+        decide(&decisions, "attention-1", Choice::Allow),
         Err(DecideError::NotPending)
     );
     assert_eq!(
-        decisions.decide("never-held", Choice::Allow),
+        decide(&decisions, "never-held", Choice::Allow),
         Err(DecideError::NotPending)
     );
 }
@@ -251,7 +262,7 @@ fn a_dropped_answer_takes_the_request_off_offer() {
     drop(answer);
     assert!(decisions.pending().is_empty());
     assert_eq!(
-        decisions.decide("attention-1", Choice::Allow),
+        decide(&decisions, "attention-1", Choice::Allow),
         Err(DecideError::NotPending)
     );
     assert_eq!(
@@ -374,15 +385,13 @@ fn a_held_question_takes_an_option_and_a_permission_does_not() {
         Choice::Answer("Green".to_owned()),
     ] {
         assert_eq!(
-            decisions.decide("q", choice.clone()),
+            decide(&decisions, "q", choice.clone()),
             Err(DecideError::Mismatch),
             "{choice:?}"
         );
     }
     assert_eq!(poll(&mut answer), None);
-    decisions
-        .decide("q", Choice::Answer("Blue".to_owned()))
-        .unwrap();
+    decide(&decisions, "q", Choice::Answer("Blue".to_owned())).unwrap();
     assert_eq!(
         poll(&mut answer),
         Some(decided(Decision::Answer {
@@ -393,7 +402,7 @@ fn a_held_question_takes_an_option_and_a_permission_does_not() {
     let decisions = Decisions::new();
     let mut answer = ask(&decisions, &attention());
     assert_eq!(
-        decisions.decide("attention-1", Choice::Answer("Blue".to_owned())),
+        decide(&decisions, "attention-1", Choice::Answer("Blue".to_owned())),
         Err(DecideError::Mismatch)
     );
     assert_eq!(poll(&mut answer), None);
@@ -422,7 +431,7 @@ fn a_held_question_takes_other_words_as_typed() {
         ),
     ] {
         assert_eq!(
-            decisions.decide("q", choice.clone()),
+            decide(&decisions, "q", choice.clone()),
             Err(error),
             "{choice:?}"
         );
@@ -430,9 +439,12 @@ fn a_held_question_takes_other_words_as_typed() {
     assert_eq!(poll(&mut answer), None);
     assert_eq!(decisions.pending().len(), 1);
 
-    decisions
-        .decide("q", Choice::Other(" Teal, please \n".to_owned()))
-        .unwrap();
+    decide(
+        &decisions,
+        "q",
+        Choice::Other(" Teal, please \n".to_owned()),
+    )
+    .unwrap();
     assert_eq!(
         poll(&mut answer),
         Some(decided(Decision::Other {
@@ -445,9 +457,7 @@ fn a_held_question_takes_other_words_as_typed() {
     // At the cap is fine.
     let decisions = Decisions::new();
     let mut answer = ask(&decisions, &at(40, "q", ask_user_question()));
-    decisions
-        .decide("q", Choice::Other("x".repeat(MAX_CHARS)))
-        .unwrap();
+    decide(&decisions, "q", Choice::Other("x".repeat(MAX_CHARS))).unwrap();
     assert!(matches!(
         poll(&mut answer),
         Some(ResponseBody::PermissionDecision(PermissionDecision {
@@ -459,7 +469,7 @@ fn a_held_question_takes_other_words_as_typed() {
     let decisions = Decisions::new();
     let mut answer = ask(&decisions, &attention());
     assert_eq!(
-        decisions.decide("attention-1", Choice::Other("yes".to_owned())),
+        decide(&decisions, "attention-1", Choice::Other("yes".to_owned())),
         Err(DecideError::Mismatch)
     );
     assert_eq!(poll(&mut answer), None);
@@ -546,7 +556,7 @@ fn a_question_answered_in_the_terminal_is_no_longer_held() {
         );
         assert!(decisions.pending().is_empty(), "{case}");
         assert_eq!(
-            decisions.decide("q", Choice::Answer("Blue".to_owned())),
+            decide(&decisions, "q", Choice::Answer("Blue".to_owned())),
             Err(DecideError::NotPending),
             "{case}: a late answer"
         );
@@ -587,7 +597,7 @@ fn the_same_attention_twice_keeps_only_the_newer_wait() {
     assert_eq!(poll(&mut older), Some(decided(Decision::Undecided)));
     drop(older);
     assert_eq!(decisions.pending().len(), 1);
-    decisions.decide("attention-1", Choice::Allow).unwrap();
+    decide(&decisions, "attention-1", Choice::Allow).unwrap();
     assert_eq!(poll(&mut newer), Some(decided(Decision::Allow)));
 }
 
@@ -634,6 +644,39 @@ fn only_the_current_wait_is_held() {
     let mut older = respond(&decisions, &at(35, "attention-0", permission_request()));
     assert_eq!(poll(&mut older), Some(decided(Decision::Undecided)));
     assert_eq!(decisions.pending().len(), 1);
+}
+
+/// A card for an older wait goes stale when the agent asks again: its decision names its own
+/// wait, so it never answers the newer request, which only its own wait's decision does.
+#[test]
+fn a_decision_for_an_older_wait_does_not_answer_the_next_request() {
+    let decisions = Decisions::new();
+    let _first = ask(&decisions, &attention());
+    // Answered in the terminal, and the agent asks for another command: a wait of its own.
+    let mut next = at(60, "attention-2", permission_request());
+    if let EventBody::AttentionRequested(body) = &mut next.body {
+        body.input_digest = Some("fedcba9876543210fedcba9876543210".to_owned());
+    }
+    decisions.sessions_changed(&[after([next.clone()])]);
+    let mut answer = respond(&decisions, &next);
+    let pending = decisions.pending();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|d| (d.id.as_str(), d.wait))
+            .collect::<Vec<_>>(),
+        vec![("attention-2", Timestamp::from_micros(60))]
+    );
+    assert_eq!(
+        decisions.decide("attention-2", Timestamp::from_micros(40), Choice::Allow),
+        Err(DecideError::NotPending)
+    );
+    assert_eq!(poll(&mut answer), None);
+    assert_eq!(decisions.pending().len(), 1);
+    decisions
+        .decide("attention-2", Timestamp::from_micros(60), Choice::Deny)
+        .unwrap();
+    assert_eq!(poll(&mut answer), Some(decided(Decision::Deny)));
 }
 
 /// Quitting answers every held request at once.
@@ -685,7 +728,7 @@ fn the_last_report_is_the_current_set() {
                         let answer = respond(&decisions, &event);
                         // Every other thread ends its request again.
                         if session.key().id.ends_with(['0', '2', '4', '6']) {
-                            decisions.decide(&event.id, Choice::Deny).unwrap();
+                            decide(&decisions, &event.id, Choice::Deny).unwrap();
                         }
                         answer
                     })
@@ -744,7 +787,7 @@ fn a_decision_or_a_hang_up_resolves_the_wait_of_the_call() {
         let written = writing(&decisions);
         let _answer = ask(&decisions, &attention());
         assert!(resolved(&written).is_empty());
-        decisions.decide("attention-1", choice.clone()).unwrap();
+        decide(&decisions, "attention-1", choice.clone()).unwrap();
         assert_eq!(resolved(&written), want, "{choice:?}");
     }
 
@@ -779,7 +822,7 @@ fn only_an_answered_wait_of_a_known_call_is_resolved() {
     assert!(resolved(&written).is_empty(), "the session moved on");
 
     let answer = ask(&decisions, &attention());
-    decisions.decide("attention-1", Choice::Allow).unwrap();
+    decide(&decisions, "attention-1", Choice::Allow).unwrap();
     drop_for(&decisions, answer, &attention(), Unanswered::HungUp);
     assert_eq!(resolved(&written).len(), 1, "decided once, dropped after");
 
@@ -791,7 +834,7 @@ fn only_an_answered_wait_of_a_known_call_is_resolved() {
     events.push(attention());
     decisions.sessions_changed(&[state(&events)]);
     let _answer = respond(&decisions, &attention());
-    decisions.decide("attention-1", Choice::Allow).unwrap();
+    decide(&decisions, "attention-1", Choice::Allow).unwrap();
     assert!(resolved(&written).is_empty(), "no call");
 }
 
@@ -840,7 +883,7 @@ fn decisions_are_remembered_and_reported() {
         );
     });
     let _answer = ask(&decisions, &attention());
-    decisions.decide("attention-1", Choice::Deny).unwrap();
+    decide(&decisions, "attention-1", Choice::Deny).unwrap();
     let want = vec![("attention-1".to_owned(), Choice::Deny)];
     assert_eq!(seen.lock().unwrap().last(), Some(&want));
     assert_eq!(
@@ -865,7 +908,7 @@ fn only_the_last_decisions_are_kept() {
         let mut event = attention();
         event.id = format!("attention-{index}");
         let _answer = ask(&decisions, &event);
-        decisions.decide(&event.id, Choice::Allow).unwrap();
+        decide(&decisions, &event.id, Choice::Allow).unwrap();
     }
     let decided = decisions.decided();
     assert_eq!(decided.len(), DECIDED_KEPT);

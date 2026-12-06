@@ -6,10 +6,16 @@ import { decidableId, type PermissionReply } from '../../replies/permissions';
 import type { QuestionReply } from '../../replies/questions';
 import { useAnswers } from '../../replies/useAnswers';
 import { usePermissions } from '../../replies/usePermissions';
+import { cardFocus, restoreCardFocus } from '../cardFocus';
 import { type Need, type NeedItem, needsOf, holdNeeds } from './needs';
 import { type Hold, useHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
 import { useHomeDir } from './useProjects';
+
+/** The cards' ids, in order. */
+function ids(list: readonly NeedItem[]): string[] {
+  return list.map((item) => item.need.id);
+}
 
 export interface Needs {
   /** The cards shown, oldest first, with those answered while the hold was on kept in place. */
@@ -28,11 +34,6 @@ export interface Needs {
   readonly answerInWords: (need: Need, text: string) => void;
 }
 
-/** The first control in `element`, to give focus to. */
-function firstControl(element: Element | undefined): HTMLElement | null {
-  return element?.querySelector<HTMLElement>('a[href], button') ?? null;
-}
-
 /**
  * The Needs you cards, kept live from `sessions_changed` through the sessions Home shares
  * ({@link useHomeSessions}): a card appears when a session starts waiting and leaves when the
@@ -40,9 +41,9 @@ function firstControl(element: Element | undefined): HTMLElement | null {
  *
  * So cards do not move under the user (PRD 07 FR-8), while the pointer or focus is in `section`
  * ({@link useHold}) an answered card stays in its place, marked answered, and new cards join at
- * the end; once the hold ends, the cards are put in order. When a card with keyboard focus leaves,
- * focus moves to the card now in its place, else to the one before, else to the section's
- * `heading`. Call it in a component's setup.
+ * the end; once the hold ends, the cards are put in order. When a change drops keyboard focus
+ * ({@link restoreCardFocus}), it moves to the same card if it stayed (its wait changed kind), else
+ * to the card now in its place, else to the one before, else to the section's `heading`. Call it in a component's setup.
  */
 export function useNeeds(
   section: Readonly<Ref<HTMLElement | null>> = ref(null),
@@ -55,25 +56,17 @@ export function useNeeds(
   const live = computed<readonly Need[]>(() => needsOf(sessions.value, { home: home.value }));
   const items = shallowRef<readonly NeedItem[]>(holdNeeds([], live.value, false));
 
-  /** The index of the card that has focus, if one does. */
-  function focusedIndex(): number {
-    const focused = document.activeElement;
-    const cards = section.value?.querySelectorAll('[data-test="need"]') ?? [];
-    return [...cards].findIndex((card) => focused !== null && card.contains(focused));
+  function cards(): Element[] {
+    return [...(section.value?.querySelectorAll('[data-test="need"]') ?? [])];
   }
 
   async function update(): Promise<void> {
-    const before = items.value;
-    const focused = focusedIndex();
-    const focusedId = focused === -1 ? null : before[focused]?.need.id;
-    items.value = holdNeeds(before, live.value, held.value);
-    if (focusedId === null || focusedId === undefined) return;
-    if (items.value.some((item) => item.need.id === focusedId)) return;
-    // The focused card left: removing it dropped focus to the page.
+    const before = cardFocus(section.value, cards(), ids(items.value));
+    items.value = holdNeeds(items.value, live.value, held.value);
+    if (!before.inside) return;
+    // A card that left, or whose kind changed under focus, dropped focus to the page.
     await nextTick();
-    const cards = section.value?.querySelectorAll('[data-test="need"]') ?? [];
-    const next = cards[Math.min(focused, cards.length - 1)];
-    (firstControl(next) ?? heading.value)?.focus();
+    restoreCardFocus(before, cards(), ids(items.value), () => heading.value);
   }
 
   watch([live, held], () => void update());

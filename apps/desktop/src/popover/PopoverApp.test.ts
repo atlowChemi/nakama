@@ -32,21 +32,35 @@ let calls: { cmd: string; args: unknown }[] = [];
 let pending: PendingPermission[] = [];
 /** How the next `answer_question` answers. */
 let answerQuestion: () => unknown = () => null;
+/** The sessions as the page lists them, moved to the real now. */
+let listed: SessionSummary[] = [];
+/** When session `id`'s first wait began, as the page lists it. */
+const listedSince = (id: string) =>
+  listed.find((session) => session.key.id === id)!.attentions[0]!.since;
 
 function mockBackend(
   sessions: SessionSummary[],
   state: ConnectionStatus['state'] = 'connected',
 ): void {
+  // Moved to the real now once, so the held requests' waits move with them.
+  listed = liveSessions(sessions, NOW_MS);
+  /** `request` held for its wait as the page lists it. */
+  const live = (request: PendingPermission): PendingPermission => {
+    const at = sessions.findIndex((session) => session.key.id === request.session.id);
+    const index = sessions[at]?.attentions.findIndex((each) => each.since === request.wait) ?? -1;
+    const since = listed[at]?.attentions[index]?.since;
+    return since === undefined ? request : { ...request, wait: since };
+  };
   mockIPC(
     (cmd, args) => {
       calls.push({ cmd, args });
       switch (cmd) {
         case 'list_sessions':
-          return liveSessions(sessions, NOW_MS);
+          return listed;
         case 'installer_status':
           return status(state);
         case 'list_pending_permissions':
-          return { pending, decided: [] };
+          return { pending: pending.map(live), decided: [] };
         case 'answer_question':
           return answerQuestion();
         default:
@@ -98,7 +112,8 @@ beforeEach(() => {
 
 /**
  * Nakama holds the permission of `session`'s wait: asked once the wait began. (The page moves the
- * sessions to the real now as it lists them, so this is a minute ahead of it.)
+ * sessions to the real now as it lists them, so this is a minute ahead of it, and the mock moves
+ * the wait with them.)
  */
 function hold(session: SessionSummary, id: string): PendingPermission {
   return {
@@ -107,6 +122,7 @@ function hold(session: SessionSummary, id: string): PendingPermission {
     agent_id: null,
     tool_name: 'Bash',
     asked: (Date.now() + 60_000) * 1000,
+    wait: session.attentions[0]!.since,
   };
 }
 
@@ -182,7 +198,11 @@ describe('the menu bar popover', () => {
     await buttons[1]!.trigger('click');
     await flushPromises();
     expect(sent('answer_question')).toEqual([
-      { key: { source: 'claude-code', id: 'wrap' }, option: 'Not yet' },
+      {
+        key: { source: 'claude-code', id: 'wrap' },
+        since: listedSince('wrap'),
+        option: 'Not yet',
+      },
     ]);
     expect(view.get('[data-test="popover-row-sent"]').text()).toBe('Sent “Not yet”');
     expect(view.get('[data-test="popover-row-answer-note"]').text()).toBe(
@@ -210,7 +230,11 @@ describe('the menu bar popover', () => {
     await flushPromises();
     // The backend takes only a label the question offers, exactly.
     expect(sent('answer_question')).toEqual([
-      { key: { source: 'claude-code', id: 'wrap' }, option: 'Commit ' },
+      {
+        key: { source: 'claude-code', id: 'wrap' },
+        since: listedSince('wrap'),
+        option: 'Commit ',
+      },
     ]);
   });
 
@@ -247,7 +271,9 @@ describe('the menu bar popover', () => {
 
     decisions[1]!.click();
     await flushPromises();
-    expect(sent('decide_permission')).toEqual([{ id: 'attention-login', choice: 'deny' }]);
+    expect(sent('decide_permission')).toEqual([
+      { id: 'attention-login', wait: listedSince(login!.key.id), choice: 'deny' },
+    ]);
     expect(sent('popover_open')).toEqual([]);
     expect(first!.querySelector('[data-test="popover-row-decided"]')!.textContent).toBe('Denied');
     // The buttons stay, inert, so focus is not lost.
@@ -272,7 +298,9 @@ describe('the menu bar popover', () => {
     await buttons[0]!.trigger('click');
     await flushPromises();
     // Untrimmed: the backend takes only a label the question offered.
-    expect(sent('answer_held_question')).toEqual([{ id: 'attention-q', option: ' Ship it ' }]);
+    expect(sent('answer_held_question')).toEqual([
+      { id: 'attention-q', wait: listedSince('q'), option: ' Ship it ' },
+    ]);
     expect(sent('answer_question')).toEqual([]);
   });
 

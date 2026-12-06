@@ -11,6 +11,7 @@ import {
 
 import { waitKey } from './permissions';
 import {
+  isBlank,
   type QuestionReply,
   type QuestionWait,
   sendsWords,
@@ -39,6 +40,10 @@ export interface OtherAnswer {
   readonly otherId: string;
   /** The too-long note under the field. */
   readonly otherLimitId: string;
+  /** The hint that Send needs words, while the field is blank. */
+  readonly otherEmptyId: string;
+  /** Whether the field is blank, so Send says what it needs. */
+  readonly otherBlank: ComputedRef<boolean>;
   /** Whether the card shows "Other". */
   readonly offersOther: ComputedRef<boolean>;
   readonly otherTooLong: ComputedRef<boolean>;
@@ -61,6 +66,7 @@ export function useOtherAnswer(card: OtherCard): OtherAnswer {
   const otherText = ref('');
   const otherId = useId();
   const otherLimitId = useId();
+  const otherEmptyId = useId();
   const wordsField = useTemplateRef<HTMLTextAreaElement>('wordsField');
   const otherButton = useTemplateRef<HTMLButtonElement>('otherButton');
   const offersOther = computed(() => {
@@ -70,6 +76,7 @@ export function useOtherAnswer(card: OtherCard): OtherAnswer {
     return otherOpen.value || takesWords(question, reply) || reply.state === 'sent';
   });
   const otherTooLong = computed(() => tooLong(otherText.value));
+  const otherBlank = computed(() => isBlank(otherText.value));
   const wordsInert = computed(() => card.inert() || !sendsWords(otherText.value));
 
   // The card stays when the same agent asks again (its id is the session's and agent's), so the
@@ -111,6 +118,8 @@ export function useOtherAnswer(card: OtherCard): OtherAnswer {
     otherText,
     otherId,
     otherLimitId,
+    otherEmptyId,
+    otherBlank,
     offersOther,
     otherTooLong,
     wordsInert,
