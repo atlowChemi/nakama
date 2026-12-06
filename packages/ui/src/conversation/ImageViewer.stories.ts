@@ -16,6 +16,19 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** A plain button in the design tokens, as the viewer's own Close button is, in either theme. */
+const TOKEN_BUTTON = {
+  minWidth: '44px',
+  minHeight: '44px',
+  padding: '0 16px',
+  border: '1px solid var(--color-border)',
+  borderRadius: 'var(--radius-sm)',
+  background: 'var(--color-btn-bg)',
+  color: 'var(--color-text)',
+  font: 'inherit',
+  fontSize: 'var(--text-sm)',
+};
+
 function viewerIn(canvasElement: HTMLElement): HTMLDialogElement {
   const viewer = canvasElement.querySelector<HTMLDialogElement>('[data-test="image-viewer"]');
   if (!viewer) throw new Error('no viewer');
@@ -77,7 +90,7 @@ export const TakenAway: Story = {
             'button',
             {
               type: 'button',
-              style: { minWidth: '44px', minHeight: '44px' },
+              style: TOKEN_BUTTON,
               'data-test': 'take-away',
               onClick: () => (image.value = null),
             },

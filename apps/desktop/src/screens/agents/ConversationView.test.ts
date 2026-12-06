@@ -584,7 +584,7 @@ describe('ConversationView', () => {
     expect(document.activeElement).toBe(feed);
   });
 
-  it('closes the larger view when another session opens', async () => {
+  it('closes the larger view when another session opens, with focus on the feed', async () => {
     const { view, current } = await render();
     await send(opened(), openedWith(imageConversation()));
     await view.find('[data-test="prompt-images"] [data-test="image-tile"]').trigger('click');
@@ -594,5 +594,9 @@ describe('ConversationView', () => {
     current.value = summary('s2');
     await flushPromises();
     expect(viewer.open).toBe(false);
+    // Not left on the page's body: on the new session's feed, else its conversation.
+    const root = view.find('[data-test="conversation"]').element;
+    const feed = root.querySelector('[data-test="conversation-feed"] [tabindex="0"]') ?? root;
+    expect(document.activeElement).toBe(feed);
   });
 });

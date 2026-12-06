@@ -206,12 +206,16 @@ export function provideImageViewer(
     image.value = tile;
   });
 
+  // Another session opened: its thumbnails are gone, so focus goes to its feed.
   watch(
     () => (session.value ? sessionId(session.value.key) : null),
     () => {
+      if (!image.value) return;
       image.value = null;
       opener = null;
+      fallback()?.focus();
     },
+    { flush: 'post' },
   );
 
   function closed(): void {
