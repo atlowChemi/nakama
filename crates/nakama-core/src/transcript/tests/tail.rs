@@ -13,7 +13,7 @@ fn read(tail: &mut Tail) -> Result<Vec<String>, Unavailable> {
     let progress = tail.read(|chunk| {
         out.push(match chunk {
             Chunk::Reset => "<reset>".to_owned(),
-            Chunk::Line(line) | Chunk::Rejoined { line, .. } => {
+            Chunk::Line { line, .. } | Chunk::Rejoined { line, .. } => {
                 String::from_utf8(line.to_vec()).unwrap()
             }
             Chunk::Oversized => "<oversized>".to_owned(),
@@ -190,8 +190,10 @@ fn a_line_finished_by_a_later_read_says_where_the_new_bytes_start() {
     let mut chunks = Vec::new();
     tail.read(|chunk| {
         chunks.push(match chunk {
-            Chunk::Rejoined { line, resumed_at } => (line.to_vec(), Some(resumed_at)),
-            Chunk::Line(line) => (line.to_vec(), None),
+            Chunk::Rejoined {
+                line, resumed_at, ..
+            } => (line.to_vec(), Some(resumed_at)),
+            Chunk::Line { line, .. } => (line.to_vec(), None),
             other => panic!("{other:?}"),
         });
     })
@@ -218,7 +220,7 @@ fn a_long_file_is_read_over_several_calls() {
     loop {
         let progress = tail
             .read(|chunk| {
-                assert!(matches!(chunk, Chunk::Line(l) | Chunk::Rejoined { line: l, .. } if l.len() == line.len()));
+                assert!(matches!(chunk, Chunk::Line { line: l, .. } | Chunk::Rejoined { line: l, .. } if l.len() == line.len()));
                 lines += 1;
             })
             .unwrap();
@@ -229,4 +231,58 @@ fn a_long_file_is_read_over_several_calls() {
     }
     assert_eq!(lines, count);
     assert_eq!(calls, [Progress::More, Progress::Done]);
+}
+
+/// Each line handed out says where it starts in the file (CNV-8): across reads, a line finished
+/// by a later read, a line that spans the reader's own chunks, and after a reset.
+#[test]
+fn each_line_says_where_it_starts() {
+    fn places(tail: &mut Tail) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        loop {
+            let progress = tail
+                .read(|chunk| match chunk {
+                    Chunk::Line { line, at } | Chunk::Rejoined { line, at, .. } => {
+                        let text = String::from_utf8_lossy(&line[..line.len().min(8)]);
+                        out.push((text.into_owned(), at));
+                    }
+                    Chunk::Reset => out.push(("<reset>".to_owned(), 0)),
+                    Chunk::Oversized => out.push(("<oversized>".to_owned(), 0)),
+                })
+                .unwrap();
+            if progress == Progress::Done {
+                return out;
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    append(&path, "one\ntwo\nthr");
+    let mut tail = Tail::new(&path);
+    assert_eq!(
+        places(&mut tail),
+        [("one".to_owned(), 0), ("two".to_owned(), 4)]
+    );
+    append(&path, "ee\n");
+    assert_eq!(places(&mut tail), [("three".to_owned(), 8)]);
+    // A line longer than the reader's chunk, after a short one.
+    let long = "L".repeat(600 * 1024);
+    append(&path, &format!("x\n{long}\nend\n"));
+    assert_eq!(
+        places(&mut tail),
+        [
+            ("x".to_owned(), 14),
+            ("LLLLLLLL".to_owned(), 16),
+            ("end".to_owned(), 16 + long.len() as u64 + 1)
+        ]
+    );
+    fs::write(&path, "new\nfile\n").unwrap();
+    assert_eq!(
+        places(&mut tail),
+        [
+            ("<reset>".to_owned(), 0),
+            ("new".to_owned(), 0),
+            ("file".to_owned(), 4)
+        ]
+    );
 }

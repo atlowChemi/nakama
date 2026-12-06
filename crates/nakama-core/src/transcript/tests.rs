@@ -3,6 +3,7 @@
 //! samples (`docs/probes/fixtures/cnv-p1/`). Files are written in temporary directories only.
 
 mod fixtures;
+mod images;
 mod perf;
 mod store;
 mod stream;

@@ -19,6 +19,7 @@ import {
   isOpenConversationError,
   openErrorText,
 } from './conversation';
+import { provideConversationImages } from './useConversationImages';
 import { useWindowShown } from './useWindowShown';
 
 export interface Conversation {
@@ -62,12 +63,15 @@ let lastNumber = 0;
  * conversation closes, and opens again, read from the start, once the window shows. What was read
  * before stays in view meanwhile, and the new reading replaces it once it is all read: in place
  * when it only adds to it, so the reader keeps their place. A page that goes (a reload) closes it
- * too. Call it in a component's setup.
+ * too. The items below the caller can read their images (`provideConversationImages`), read
+ * again after a reset. Call it in a component's setup.
  */
 export function useConversation(
   session: Readonly<Ref<SessionSummary | null>>,
   visible: Readonly<Ref<boolean>> = useWindowShown(),
 ): Conversation {
+  // The items read their images through the view (CNV-8). A rewritten transcript forgets them.
+  const images = provideConversationImages(session);
   const number = ref<number | null>(null);
   const feed = ref(0);
   /**
@@ -97,6 +101,8 @@ export function useConversation(
         return;
       }
       // A reset keeps which items are open: an item read again under its id shows as it did.
+      // Its images are read again: another image may now be where one was.
+      if (payload.change.event === 'reset') images.forget();
       applyChange(state.value, payload.change);
       triggerRef(state);
     })
@@ -116,8 +122,10 @@ export function useConversation(
     const before = state.value.keys;
     const grows =
       next.keys.length >= before.length && before.every((key, at) => next.keys[at] === key);
-    if (!grows) feed.value += 1;
-    else if (next.keys.length === before.length) next.keys = before;
+    if (!grows) {
+      feed.value += 1;
+      images.forget();
+    } else if (next.keys.length === before.length) next.keys = before;
     state.value = next;
   }
 
