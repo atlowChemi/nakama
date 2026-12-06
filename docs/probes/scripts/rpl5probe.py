@@ -37,10 +37,14 @@ Commands (run from a terminal app, not inside a Claude session):
     desktop                     list the Desktop sessions the hooks have seen
     target {probe,other} PREFIX name which Desktop session is nakama-probe / nakama-probe-other
     ax COMMAND [ARGS]           run the Accessibility helper on Claude Desktop (see rpl5-ax.swift)
+    idle SESSION_ID             (for the helper) "idle" if the session's last hook was Stop with no
+                                permission or question since; else why not, exit 1
     collect                     copy the terminal sessions' transcripts into capture/transcripts
     report {cli,desktop}        print a redacted timeline: sent messages, transcript lines, hook
                                 prompts, Claude's reply, files created
-    cleanup                     sign the isolated config out, delete secret/, remove the hooks
+    cleanup                     scrub the tokens from transcripts, delete secret/ and the key
+                                files, remove the hooks, sign the isolated login out (only when its
+                                keychain item is provably not your normal one)
     purge                       delete the whole folder (after the analysis)
     hook EVENT                  (the hook command itself; reads the payload on stdin)
 """
@@ -413,6 +417,70 @@ def desktop_version():
         return None
 
 
+# ----------------------------------------------------------------------------------------------
+# The keychain: the isolated login must never land in, or be signed out of, your normal item
+
+KEYCHAIN_SERVICE = "Claude Code-credentials"
+# The M3 kit's runs (INS-P1, RPL-P1 to P4) kept a CLAUDE_CONFIG_DIR login in its own keychain
+# item from this version on. Older versions are refused before sign-in.
+MIN_ISOLATED_LOGIN = (2, 1, 332)
+
+
+def keychain_items():
+    """Names of Claude Code's keychain items, and the default item's modification date. Read with
+    `security dump-keychain` without -d: attributes only, never a secret. Everything else in the
+    keychain is discarded unread."""
+    try:
+        out = subprocess.run(["/usr/bin/security", "dump-keychain"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    items = {}
+    for block in out.stdout.split("keychain: ")[1:]:
+        svce = re.search(r'"svce"<blob>="([^"]*)"', block)
+        if not svce or not svce.group(1).startswith(KEYCHAIN_SERVICE):
+            continue
+        mdat = re.search(r'"mdat"<timedate>=[^"]*"([0-9]+Z)', block)
+        items[svce.group(1)] = mdat.group(1) if mdat else None
+    return items
+
+
+def keychain_snapshot(p):
+    """Before the first sign-in: which Claude Code items exist. Kept in capture/keychain.json."""
+    path = os.path.join(p.capture, "keychain.json")
+    if os.path.exists(path):
+        return
+    items = keychain_items()
+    if items is None:
+        die("could not read the keychain's item names (security dump-keychain); not starting a sign-in")
+    write_json_atomic(path, {"t": now(), "items": items})
+
+
+def keychain_status(p):
+    """(probe item name or None, text). The probe's login is safe to sign out only when exactly one
+    new suffixed item appeared after the snapshot: then this version keeps CLAUDE_CONFIG_DIR logins
+    apart, and `auth logout` with the same CLAUDE_CONFIG_DIR removes that item, not the default."""
+    snap = read_json(os.path.join(p.capture, "keychain.json"))
+    if not snap:
+        return None, "no keychain snapshot (no `rpl5 cli` run yet)"
+    now_items = keychain_items()
+    if now_items is None:
+        return None, "could not read the keychain's item names"
+    before = snap.get("items", {})
+    new = sorted(n for n in now_items if n not in before and n != KEYCHAIN_SERVICE)
+    default_note = ""
+    if KEYCHAIN_SERVICE in before and before.get(KEYCHAIN_SERVICE) != now_items.get(KEYCHAIN_SERVICE):
+        default_note = "; your default item was modified since (a normal token refresh does that too)"
+    if len(new) == 1:
+        return new[0], "probe login in its own item (%s…)%s" % (new[0][: len(KEYCHAIN_SERVICE) + 3], default_note)
+    if not new:
+        return None, "NO new Claude Code item since the first `rpl5 cli`: either not signed in yet, or the login went into your default item%s" % default_note
+    return None, "%d new Claude Code items since the first `rpl5 cli`: cannot tell which is the probe's" % len(new)
+
+
+def version_tuple(text):
+    return tuple(int(x) for x in re.findall(r"\d+", text or "")[:3]) or None
+
+
 def compile_ax(p):
     here = os.path.dirname(os.path.realpath(__file__))
     source = os.path.join(here, "rpl5-ax.swift")
@@ -474,6 +542,11 @@ def cmd_cli(args):
     claude = shutil.which("claude")
     if not claude:
         die("claude is not on PATH")
+    version = version_tuple(claude_version())
+    if not version or version < MIN_ISOLATED_LOGIN:
+        die("Claude Code %s is older than %s, the first version known to keep a CLAUDE_CONFIG_DIR login in its own keychain item: not starting a sign-in that could replace your normal login" % (
+            ".".join(map(str, version or ())) or "?", ".".join(map(str, MIN_ISOLATED_LOGIN))))
+    keychain_snapshot(p)
     env = {k: v for k, v in os.environ.items() if not (k.startswith("CLAUDE") or k == "CLAUDECODE")}
     env["CLAUDE_CONFIG_DIR"] = p.config
     env["DISABLE_AUTOUPDATER"] = "1"
@@ -609,7 +682,7 @@ def sessions(p):
             s["ended"] = True
     own = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET")
     for s in by_id.values():
-        s["problem"] = socket_problem(s.get("socket"), s.get("claude_pid"))
+        s["problem"] = "the session ended" if s.get("ended") else socket_problem(s.get("socket"), s.get("claude_pid"))
         if not str(s.get("cwd", "")).startswith(p.root + os.sep):
             s["problem"] = "not a session in the probe folder"
         elif own and s.get("socket") == own:
@@ -653,6 +726,8 @@ def cmd_sessions(_args):
     rows = sessions(p)
     if not rows:
         print("no sessions seen yet")
+    if any(s.get("launcher") == "cli" for s in rows):
+        print("keychain: %s" % keychain_status(p)[1])
     for s in rows:
         token = ""
         if s.get("launcher") == "cli" and s.get("probe_config"):
@@ -731,6 +806,47 @@ def cmd_disarm(_args):
         print("nothing armed")
 
 
+def idle_problem(p, sid):
+    """None when the session's last hook was Stop (or SessionStart) with no permission or question
+    reminder since; else why not. Used by the AX helper's gate, whatever Desktop's buttons say."""
+    last = None
+    notice = None
+    for r in load_records(p):
+        payload = r["_payload"]
+        if payload.get("session_id") != sid or payload.get("agent_id"):
+            continue
+        if r["hook"] == "Notification":
+            if payload.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
+                notice = payload.get("notification_type")
+            continue
+        last = r
+        notice = None
+    if last is None:
+        return "no hooks seen for the session"
+    hook, payload = last["hook"], last["_payload"]
+    if hook == "SessionEnd":
+        return "the session ended"
+    if hook == "PermissionRequest":
+        return "a permission request is open (%s)" % payload.get("tool_name")
+    if hook == "PreToolUse" and payload.get("tool_name") == "AskUserQuestion":
+        return "a question (AskUserQuestion) is open"
+    if hook not in ("Stop", "SessionStart"):
+        return "a turn is running (last hook %s)" % hook
+    if notice:
+        return "a %s reminder came after the last Stop" % notice
+    return None
+
+
+def cmd_idle(args):
+    p = Paths(default_root())
+    require_setup(p)
+    if len(args) != 1:
+        die("usage: idle SESSION_ID")
+    problem = idle_problem(p, args[0])
+    print(problem or "idle")
+    sys.exit(1 if problem else 0)
+
+
 # ----------------------------------------------------------------------------------------------
 # Desktop sessions and the AX helper
 
@@ -785,7 +901,7 @@ def cmd_ax(args):
     targets = read_json(p.targets, {})
     argv = ax_argv(p) + list(args) + ["--title", PROBE_TITLE, "--other-title", OTHER_TITLE, "--out-dir", p.ax]
     if targets.get("probe"):
-        argv += ["--probe-id", targets["probe"]]
+        argv += ["--probe-id", targets["probe"], "--idle-script", p.script, "--probe-session", targets.get("probe_session_id", "")]
     if targets.get("other"):
         argv += ["--other-id", targets["other"]]
     if args[0] not in ("check", "ax-off", "dump") and not targets.get("probe"):
@@ -823,13 +939,29 @@ def cmd_collect(_args):
             continue
         dest = os.path.join(p.transcripts, "cli-%s.jsonl" % safe_name(s["session_id"]))
         try:
-            shutil.copyfile(path, dest + ".new")
-            os.chmod(dest + ".new", 0o600)
+            with open(path, "rb") as f:
+                data = f.read()
+            # In case a token was ever echoed into a transcript: never keep it in a copy.
+            for token in captured_tokens(p):
+                data = data.replace(token.encode(), b"<token>")
+            write_private(dest + ".new", data)
             os.replace(dest + ".new", dest)
             n += 1
         except OSError as err:
             print("could not copy %s: %s" % (s["session_id"][:8], err))
     print("copied %d terminal transcripts to %s" % (n, p.transcripts))
+
+
+def captured_tokens(p):
+    tokens = []
+    try:
+        for name in os.listdir(p.secret):
+            value = read_json(os.path.join(p.secret, name), {})
+            if isinstance(value, dict) and isinstance(value.get("token"), str) and len(value["token"]) >= 8:
+                tokens.append(value["token"])
+    except OSError:
+        pass
+    return tokens
 
 
 def parse_time(value):
@@ -848,15 +980,15 @@ def parse_time(value):
 
 class Redactor:
     def __init__(self, p):
-        self.secrets = []
-        try:
-            for name in os.listdir(p.secret):
-                value = read_json(os.path.join(p.secret, name), {})
-                if isinstance(value, dict) and isinstance(value.get("token"), str) and len(value["token"]) >= 8:
-                    self.secrets.append(value["token"])
-        except OSError:
-            pass
+        self.secrets = captured_tokens(p)
         self.root = p.root
+        self.labels = {}
+
+    def session(self, sid):
+        """A stable short label (cli#1, desktop#1) instead of the session id."""
+        if sid not in self.labels:
+            self.labels[sid] = "session#%d" % (len(self.labels) + 1)
+        return self.labels[sid]
 
     def __call__(self, text):
         text = str(text)
@@ -952,7 +1084,7 @@ def cmd_report(args):
         for name in sorted(os.listdir(p.transcripts)) if os.path.isdir(p.transcripts) else []:
             if name.startswith("cli-") and name.endswith(".jsonl"):
                 sid = name[4:-6]
-                rows.append((0.0, "== transcript of cli session %s" % sid[:8]))
+                rows.append((0.0, "== transcript of cli %s" % red.session(sid)))
                 rows += transcript_rows(os.path.join(p.transcripts, name), red)
         play = p.play_cli
     else:
@@ -972,16 +1104,17 @@ def cmd_report(args):
         payload = r["_payload"]
         if payload.get("session_id") not in wanted or payload.get("agent_id"):
             continue
+        who = red.session(payload["session_id"])
         if r["hook"] == "UserPromptSubmit":
-            rows.append((r["start"], red("HOOK UserPromptSubmit mode=%s prompt=%s" % (payload.get("permission_mode"), json.dumps(short(payload.get("prompt", ""), 600), ensure_ascii=False)))))
-        elif r["hook"] in ("Notification", "PermissionRequest", "SessionStart"):
-            rows.append((r["start"], red("HOOK %s %s" % (r["hook"], hook_summary(r["hook"], payload)))))
+            rows.append((r["start"], red("HOOK %s UserPromptSubmit mode=%s prompt=%s" % (who, payload.get("permission_mode"), json.dumps(short(payload.get("prompt", ""), 600), ensure_ascii=False)))))
+        elif r["hook"] in ("Notification", "PermissionRequest", "SessionStart", "Stop"):
+            rows.append((r["start"], red("HOOK %s %s %s" % (who, r["hook"], hook_summary(r["hook"], payload)))))
     try:
         with open(p.sent, encoding="utf-8") as f:
             for raw in f:
                 e = json.loads(raw)
                 if e.get("session_id") in wanted:
-                    rows.append((e.get("written") or e["t"], red("SENT %s route=%s mode=%s text=%s %s" % (e.get("case"), e.get("route"), e.get("mode"), json.dumps(e.get("text")), e.get("error") or ""))))
+                    rows.append((e.get("written") or e["t"], red("SENT %s to %s route=%s mode=%s text=%s %s" % (e.get("case"), red.session(e["session_id"]), e.get("route"), e.get("mode"), json.dumps(e.get("text")), e.get("error") or ""))))
     except (OSError, ValueError):
         pass
     try:
@@ -1012,23 +1145,62 @@ def cmd_report(args):
 def cmd_cleanup(_args):
     p = Paths(default_root())
     check_root(p.root)
+    require_setup(p)
+    # 1. Tokens: collect redacted copies, scrub the originals, then delete secret/ and the key files.
+    cmd_collect([])
+    tokens = captured_tokens(p)
+    scrubbed = 0
+    for folder, _dirs, files in os.walk(p.config):
+        for name in files:
+            if not name.endswith(".jsonl"):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+                clean = data
+                for token in tokens:
+                    clean = clean.replace(token.encode(), b"<token>")
+                if clean != data:
+                    write_private(path, clean)
+                    scrubbed += 1
+            except OSError:
+                pass
+    print("transcripts with a token in them, scrubbed: %d" % scrubbed)
     if os.path.isdir(p.secret):
         shutil.rmtree(p.secret)
         print("deleted %s (the captured tokens)" % p.secret)
+    keys = os.path.join(p.config, "sessions")
+    if os.path.isdir(keys):
+        for name in os.listdir(keys):
+            if name.endswith(".key"):
+                os.remove(os.path.join(keys, name))
+        print("deleted the session key files in %s" % keys)
+    # 2. Hooks.
     for path in (os.path.join(p.config, "settings.json"), p.desktop_settings):
         if os.path.exists(path):
             os.remove(path)
             print("removed hooks: %s" % path)
+    # 3. The isolated login, only from its own keychain item.
     claude = shutil.which("claude")
-    if claude and os.path.isdir(p.config):
+    item, status = keychain_status(p)
+    print("keychain: %s" % status)
+    if claude and os.path.isdir(p.config) and item:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         env["CLAUDE_CONFIG_DIR"] = p.config
-        subprocess.run([claude, "auth", "logout"], env=env, timeout=60)
-        print("signed the isolated config out")
+        # Its output is not printed: it may name the account.
+        out = subprocess.run([claude, "auth", "logout"], env=env, capture_output=True, text=True, timeout=60)
+        after = keychain_items() or {}
+        gone = item not in after
+        print("signed the isolated login out: %s" % ("yes, its item is gone" if out.returncode == 0 and gone else "check by hand (exit %d, item still there: %s)" % (out.returncode, not gone)))
+    elif claude and os.path.isdir(p.config):
+        print("NOT signing out: the probe's keychain item cannot be told apart from your normal one. Remove it by hand: "
+              "Keychain Access > login > search \"Claude Code-credentials-\" > the item created during the probe > Delete. "
+              "Never delete the item named exactly \"Claude Code-credentials\": that is your normal login.")
+    # 4. Accessibility.
     if os.path.exists(p.ax_binary) or os.path.exists(p.ax_source):
         subprocess.run(ax_argv(p) + ["ax-off"])
-    if os.path.isdir(p.capture):
-        write_private(p.closed, b"")
+    write_private(p.closed, b"")
     print("kept %s for the write-up. Archive the two nakama-probe sessions in Desktop; `purge` deletes the folder." % p.capture)
 
 
@@ -1055,6 +1227,7 @@ COMMANDS = {
     "arm-child": cmd_arm_child,
     "disarm": cmd_disarm,
     "note": cmd_note,
+    "idle": cmd_idle,
     "desktop": cmd_desktop,
     "target": cmd_target,
     "ax": cmd_ax,

@@ -517,6 +517,51 @@ def claude_version():
         return None
 
 
+# The keychain: the isolated login must never be signed out of your normal item (RPL-P5 review).
+KEYCHAIN_SERVICE = "Claude Code-credentials"
+
+
+def keychain_items():
+    """Names of Claude Code's keychain items, from `security dump-keychain` without -d: attributes
+    only, never a secret. Everything else in the keychain is discarded unread."""
+    try:
+        out = subprocess.run(["/usr/bin/security", "dump-keychain"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = set()
+    for block in out.stdout.split("keychain: ")[1:]:
+        svce = re.search(r'"svce"<blob>="([^"]*)"', block)
+        if svce and svce.group(1).startswith(KEYCHAIN_SERVICE):
+            names.add(svce.group(1))
+    return names
+
+
+def keychain_snapshot(p):
+    """Before the first sign-in: which Claude Code items exist."""
+    path = os.path.join(p.capture, "keychain.json")
+    if os.path.exists(path):
+        return
+    names = keychain_items()
+    if names is None:
+        die("could not read the keychain's item names (security dump-keychain); not starting a sign-in")
+    write_json_atomic(path, {"t": now(), "items": sorted(names)})
+
+
+def probe_keychain_item(p):
+    """The probe login's own item: exactly one suffixed item that appeared after the snapshot.
+    Otherwise None, and the login is not signed out (it could be your normal item)."""
+    try:
+        with open(os.path.join(p.capture, "keychain.json"), encoding="utf-8") as f:
+            before = set(json.load(f).get("items", []))
+    except (OSError, ValueError):
+        return None
+    names = keychain_items()
+    if names is None:
+        return None
+    new = [n for n in names if n not in before and n != KEYCHAIN_SERVICE]
+    return new[0] if len(new) == 1 else None
+
+
 def display_self():
     return "docs/probes/scripts/m3probe.py"
 
@@ -544,6 +589,7 @@ def cmd_cli(args):
     argv = [claude]
     if "--bypass" in args:
         argv += ["--permission-mode", "bypassPermissions"]
+    keychain_snapshot(p)
     os.chdir(p.play_cli)
     print("starting Claude Code in %s with CLAUDE_CONFIG_DIR=%s%s" % (p.play_cli, p.config, " (bypass permissions)" if "--bypass" in args else ""))
     os.execve(claude, argv, env)
@@ -1019,7 +1065,12 @@ def cmd_cleanup(_args):
         # Account details stay off the screen and out of the capture: neither `auth status` nor
         # the logout's own output is printed.
         print("the probe's separate login lives in CLAUDE_CONFIG_DIR=%s" % p.config)
-        if ask("Sign that separate login out (claude auth logout with CLAUDE_CONFIG_DIR set; your normal login is not touched)?"):
+        if not probe_keychain_item(p):
+            print("  NOT signing out: no keychain item can be shown to be the probe's own (no snapshot from before the "
+                  "sign-in, or not exactly one new item since). Remove it by hand: Keychain Access > login > search "
+                  "\"Claude Code-credentials-\" > the item created during the probe > Delete. Never delete the item named "
+                  "exactly \"Claude Code-credentials\": that is your normal login.")
+        elif ask("Sign that separate login out (claude auth logout with CLAUDE_CONFIG_DIR set; your normal login is not touched)?"):
             out = subprocess.run([claude, "auth", "logout"], env=env, capture_output=True, text=True)
             print("  signed out" if out.returncode == 0 else "  claude auth logout failed (exit %d)" % out.returncode)
     # 4. The probe's own folders, except capture/ and bin/: a session still open with the hooks

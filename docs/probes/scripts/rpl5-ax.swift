@@ -1,14 +1,14 @@
 // RPL-P5 part B: Claude Desktop's Code tab through macOS Accessibility. A throwaway probe helper.
 //
 // Steps: docs/probes/RPL-P5-reply-as-user.md. Run it through `rpl5probe.py ax …`, which passes the
-// probe session's title and `local_…` id; on its own: `swift rpl5-ax.swift COMMAND [ARGS] --title
-// nakama-probe --probe-id local_… [--other-title …] [--other-id …] [--out-dir DIR]`.
+// probe session's title and `local_…` id and the hook idle check; the commands that type or press
+// refuse to run without that check.
 // Only what macOS ships: Accessibility (AXUIElement), AppKit, CoreGraphics key events, /usr/bin/open.
 //
 //   check                  Accessibility granted? Claude running? (asks macOS for the grant once)
 //   link [probe|other]     open -g claude://code/continue?session=<id>; does Desktop show exactly
 //                          that session, and does it come to the front?
-//   dump                   the whole AX tree of Claude's windows to a private file in --out-dir
+//   dump                   the whole AX tree of Claude's main window to a private file in --out-dir
 //   locate                 what the gate sees, redacted: session evidence, message box, buttons
 //   send-ax TEXT [--method value|selectedtext]
 //                          set the message box's text through AX and press Send, without focusing
@@ -16,13 +16,21 @@
 //   send-paste TEXT        focus Desktop, paste, Return, then give the front back
 //   ax-off                 turn Electron's manual accessibility back off
 //
-// Safety. Every command that types or presses runs the gate first and refuses unless all hold:
-// the window on screen shows the probe session (its window title is the probe title, or a web
-// area's URL holds the probe id; title text alone only with --allow-title-gate), nothing points to
-// another session, there is exactly one message box, no permission prompt is open and the session
-// is idle. It then asks for a y on stdin (--yes skips that), and send-paste checks the front app
-// and the focused element again right before each key event. Text from other sessions (sidebar
-// rows, window titles) is never printed by `locate`; `dump` writes everything, to a private file.
+// The gate. Every command that types or presses refuses unless all of these hold:
+// - a web area's URL holds the probe session's `local_…` id (E1). The window title or title text
+//   on screen are reported, never enough;
+// - nothing points to another session: the other session's title or id, any other `local_…` id in
+//   a URL, or the probe title on more than one sidebar row or more than once outside the sidebar;
+// - exactly one message box, no dialog element (sheet, dialog, alert dialog) and no button that
+//   reads like a permission answer outside the sidebar, and no Stop button;
+// - the probe's own hooks say the session is idle: its last hook was `Stop`, with no permission or
+//   question since (`rpl5probe.py idle`). This holds whatever Desktop's buttons are labelled.
+// It runs before the y/N question, again after it, and again right before every value set, press
+// and key event, and the message box (and the button, for press) must be the same element as at the
+// first gate. send-paste also checks the front app and the focused element before each key event,
+// ignores Ctrl+C while it holds the front and the clipboard, restores the clipboard and gives the
+// front back. `locate` never prints text from other sessions; `dump` writes everything, to a
+// private file.
 
 import AppKit
 import ApplicationServices
@@ -42,8 +50,9 @@ struct Options {
     var outDir: String?
     var method = "value"
     var yes = false
-    var allowTitleGate = false
     var maxDepth = 120
+    var idleScript: String?
+    var probeSession: String?
 }
 
 func parseOptions() -> Options {
@@ -66,15 +75,16 @@ func parseOptions() -> Options {
         case "--out-dir": o.outDir = value()
         case "--method": o.method = value()
         case "--max-depth": o.maxDepth = Int(value()) ?? 120
+        case "--idle-script": o.idleScript = value()
+        case "--probe-session": o.probeSession = value()
         case "--yes": o.yes = true
-        case "--allow-title-gate": o.allowTitleGate = true
         default: o.positional.append(args[i])
         }
         i += 1
     }
     guard o.title.hasPrefix("nakama-probe") else { fail("refusing: --title must be a nakama-probe… title") }
-    for id in [o.probeID, o.otherID].compactMap({ $0 }) where !id.hasPrefix("local_") {
-        fail("refusing: session ids must be local_… ids")
+    for id in [o.probeID, o.otherID].compactMap({ $0 }) where !id.hasPrefix("local_") || id.count < 12 {
+        fail("refusing: session ids must be full local_… ids")
     }
     return o
 }
@@ -120,7 +130,9 @@ func settable(_ e: AXUIElement, _ name: String) -> Bool {
     return AXUIElementIsAttributeSettable(e, name as CFString, &b) == .success && b.boolValue
 }
 
-func axError(_ err: AXError) -> String { err == .success ? "ok" : "AXError \(err.rawValue)" }
+func axError(_ err: AXError) -> String { err == .success ? "ok" : "AXError_\(err.rawValue)" }
+
+let dialogSubroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog", "AXFloatingWindow"]
 
 final class Node {
     let el: AXUIElement
@@ -135,9 +147,11 @@ final class Node {
     let url: String
     let depth: Int
     let inSidebar: Bool
+    let isDialog: Bool
+    let inDialog: Bool
     var label = ""
 
-    init(_ el: AXUIElement, depth: Int, parentInSidebar: Bool) {
+    init(_ el: AXUIElement, depth: Int, parentInSidebar: Bool, parentInDialog: Bool) {
         self.el = el
         role = str(el, kAXRoleAttribute) ?? "?"
         subrole = str(el, kAXSubroleAttribute) ?? ""
@@ -151,11 +165,14 @@ final class Node {
         self.depth = depth
         let marker = (classes.joined(separator: " ") + " " + domID).lowercased()
         inSidebar = parentInSidebar || subrole == "AXLandmarkNavigation" || marker.contains("sidebar")
+        isDialog = depth > 0 && (role == "AXSheet" || dialogSubroles.contains(subrole))
+        inDialog = parentInDialog || isDialog
         label = [title, desc].first(where: { !$0.isEmpty }) ?? (role == "AXStaticText" ? value : "")
     }
 
     var isButton: Bool { role == "AXButton" || role == "AXMenuButton" || role == "AXPopUpButton" }
     var isText: Bool { role == "AXStaticText" || role == "AXHeading" }
+    var trimmed: String { label.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isMessageBox: Bool {
         if inSidebar { return false }
         if role == "AXTextArea" { return true }
@@ -199,13 +216,13 @@ func walk(_ app: AXUIElement, maxDepth: Int, maxNodes: Int = 40000) -> Tree {
     var tree = Tree(window: window, windowTitle: window.flatMap { str($0, kAXTitleAttribute) } ?? "", windowCount: count,
                     minimized: window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false)
     guard let window else { return tree }
-    var stack: [(AXUIElement, Int, Bool)] = [(window, 0, false)]
-    while let (el, depth, inSidebar) = stack.popLast() {
+    var stack: [(AXUIElement, Int, Bool, Bool)] = [(window, 0, false, false)]
+    while let (el, depth, inSidebar, inDialog) = stack.popLast() {
         if tree.nodes.count >= maxNodes { tree.truncated = true; break }
-        let node = Node(el, depth: depth, parentInSidebar: inSidebar)
+        let node = Node(el, depth: depth, parentInSidebar: inSidebar, parentInDialog: inDialog)
         tree.nodes.append(node)
         if depth < maxDepth {
-            for child in children(el).reversed() { stack.append((child, depth + 1, node.inSidebar)) }
+            for child in children(el).reversed() { stack.append((child, depth + 1, node.inSidebar, node.inDialog)) }
         }
     }
     // Buttons with no name of their own take their text children's.
@@ -237,7 +254,7 @@ func loadTree(_ app: AXUIElement, maxDepth: Int) -> Tree {
 let permissionPattern = try! NSRegularExpression(
     pattern: "^(allow|deny|always allow|allow once|allow for|don.t allow|reject|approve|yes, allow|no, deny)\\b",
     options: [.caseInsensitive])
-let sendPattern = try! NSRegularExpression(pattern: "^(send|send message|submit)\\b", options: [.caseInsensitive])
+let sendPattern = try! NSRegularExpression(pattern: "^(send|send message)\\b", options: [.caseInsensitive])
 let stopPattern = try! NSRegularExpression(pattern: "^(stop|stop response|stop generating|interrupt)\\b", options: [.caseInsensitive])
 
 func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
@@ -253,6 +270,27 @@ func titleParts(_ s: String) -> [String] {
     return parts.map { $0.trimmingCharacters(in: .whitespaces) }
 }
 
+func idsIn(_ s: String) -> [String] {
+    let re = try! NSRegularExpression(pattern: "local_[0-9A-Za-z-]+")
+    return re.matches(in: s, range: NSRange(s.startIndex..., in: s)).compactMap { Range($0.range, in: s).map { String(s[$0]) } }
+}
+
+/// The probe's own hooks: is the probe session idle (last hook Stop, nothing open since)?
+func hookIdle(_ o: Options) -> String? {
+    guard let script = o.idleScript, let session = o.probeSession else { return "no hook idle check (run through rpl5probe.py ax)" }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    p.arguments = ["-I", script, "idle", session]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do { try p.run() } catch { return "hook idle check failed to run: \(error)" }
+    p.waitUntilExit()
+    let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return p.terminationStatus == 0 && text == "idle" ? nil : "hooks: \(text.isEmpty ? "no answer" : text)"
+}
+
 struct Screen {
     let tree: Tree
     let o: Options
@@ -265,58 +303,56 @@ struct Screen {
     var sidebarFound: Bool { tree.nodes.contains { $0.inSidebar } }
     var messageBoxes: [Node] { tree.nodes.filter { $0.isMessageBox } }
     var buttons: [Node] { outside.filter { $0.isButton } }
-    var sendButtons: [Node] { buttons.filter { matches(sendPattern, $0.label) } }
+    var sendButtons: [Node] { buttons.filter { matches(sendPattern, $0.label) && !$0.inDialog } }
     var stopButtons: [Node] { buttons.filter { matches(stopPattern, $0.label) } }
     var permissionButtons: [Node] { buttons.filter { matches(permissionPattern, $0.label) } }
+    var dialogs: [Node] { outside.filter { $0.isDialog } }
     var urls: [String] { tree.nodes.filter { !$0.url.isEmpty }.map { $0.url } }
 
-    // Evidence that the session on screen is the wanted one, and against it.
+    var titleInSidebar: Int { tree.nodes.filter { $0.inSidebar && $0.trimmed == wantTitle }.count }
+    var titleOutside: Int { outside.filter { $0.isText && $0.trimmed == wantTitle }.count }
+
     var e0: Bool { titleParts(tree.windowTitle).contains(wantTitle) }
     var e1: Bool { wantID.map { id in urls.contains { $0.contains(id) } } ?? false }
-    var e2: Bool { outside.contains { $0.isText && $0.label.trimmingCharacters(in: .whitespaces) == wantTitle } }
+    var e2: Bool { titleOutside > 0 }
+
     var against: [String] {
         var reasons: [String] = []
         if titleParts(tree.windowTitle).contains(avoidTitle) { reasons.append("the window title is the other session's") }
         if let avoidID, urls.contains(where: { $0.contains(avoidID) }) { reasons.append("a URL holds the other session's id") }
-        let foreign = urls.flatMap { idsIn($0) }.filter { $0 != wantID }
-        if !foreign.isEmpty { reasons.append("a URL holds another session's id") }
-        if outside.contains(where: { $0.isText && $0.label.trimmingCharacters(in: .whitespaces) == avoidTitle }) {
-            reasons.append("the other session's title shows outside the sidebar")
-        }
+        if urls.flatMap({ idsIn($0) }).contains(where: { $0 != wantID }) { reasons.append("a URL holds another session's id") }
+        if outside.contains(where: { $0.isText && $0.trimmed == avoidTitle }) { reasons.append("the other session's title shows outside the sidebar") }
+        if titleInSidebar > 1 { reasons.append("\(titleInSidebar) sidebar rows are titled \(wantTitle)") }
+        if titleOutside > 1 { reasons.append("\(wantTitle) shows \(titleOutside) times outside the sidebar") }
         return reasons
     }
 
     var evidence: String {
         var parts: [String] = []
-        if e0 { parts.append("E0 window title") }
         if e1 { parts.append("E1 URL holds the id") }
-        if e2 { parts.append("E2 title text outside the sidebar") }
+        if e0 { parts.append("E0 window title (not enough alone)") }
+        if e2 { parts.append("E2 title text (not enough alone)") }
         return parts.isEmpty ? "none" : parts.joined(separator: ", ")
     }
 
-    /// nil when the wanted session is on screen, else why not.
+    /// nil when the wanted session is on screen, else why not. Only the id in a URL counts.
     var sessionProblem: String? {
         if tree.window == nil { return "Claude has no window" }
         if !against.isEmpty { return against.joined(separator: "; ") }
-        if e0 || e1 { return nil }
-        if o.allowTitleGate && e2 && sidebarFound { return nil }
-        if e2 { return "only title text matches (E2); pass --allow-title-gate to accept that" }
-        return "nothing shows the \(wantTitle) session is on screen"
+        if wantID == nil { return "no session id given" }
+        if e1 { return nil }
+        return "no URL on screen holds the \(wantTitle) session's id"
     }
 
-    /// nil when it is safe to type into or press in the session on screen, else why not.
-    func sendProblem(allowBusy: Bool = false) -> String? {
+    /// What Desktop's screen says against typing or pressing; the hooks are asked separately.
+    var screenProblem: String? {
         if let p = sessionProblem { return "not the probe session: \(p)" }
         if messageBoxes.count != 1 { return "\(messageBoxes.count) message boxes outside the sidebar (want exactly 1)" }
+        if !dialogs.isEmpty { return "a dialog is open (\(dialogs.map { $0.subrole.isEmpty ? $0.role : $0.subrole }.joined(separator: ", ")))" }
         if !permissionButtons.isEmpty { return "a permission prompt is open (\(permissionButtons.map { quote($0.label) }.joined(separator: ", ")))" }
-        if !allowBusy && !stopButtons.isEmpty { return "the session is busy (a Stop button shows)" }
+        if !stopButtons.isEmpty { return "the session is busy (a Stop button shows)" }
         return nil
     }
-}
-
-func idsIn(_ s: String) -> [String] {
-    let re = try! NSRegularExpression(pattern: "local_[0-9A-Za-z-]+")
-    return re.matches(in: s, range: NSRange(s.startIndex..., in: s)).compactMap { Range($0.range, in: s).map { String(s[$0]) } }
 }
 
 func screen(_ app: AXUIElement, _ o: Options, target: String = "probe") -> Screen {
@@ -339,18 +375,15 @@ func redactURL(_ u: String, _ o: Options) -> String {
     if let id = o.probeID { s = s.replacingOccurrences(of: id, with: "<probe-id>") }
     if let id = o.otherID { s = s.replacingOccurrences(of: id, with: "<other-id>") }
     s = s.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-    for pattern in ["local_[0-9A-Za-z-]+", "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"] {
-        s = s.replacingOccurrences(of: pattern, with: pattern.hasPrefix("local") ? "<another-session-id>" : "<uuid>", options: .regularExpression)
-    }
+    s = s.replacingOccurrences(of: "local_[0-9A-Za-z-]+", with: "<another-session-id>", options: .regularExpression)
+    s = s.replacingOccurrences(of: "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", with: "<uuid>", options: .regularExpression)
     return s
 }
 
 func redactTitle(_ t: String, _ o: Options) -> String {
     if t.isEmpty { return "(empty)" }
     let parts = titleParts(t)
-    if parts.contains(o.title) || parts.contains(o.otherTitle) || ["Claude", "Code"].contains(t) {
-        return quote(t, 80)
-    }
+    if parts.contains(o.title) || parts.contains(o.otherTitle) || ["Claude", "Code"].contains(t) { return quote(t, 80) }
     return "«\(t.count) chars, not a probe title»"
 }
 
@@ -359,6 +392,7 @@ func describe(_ n: Node) -> String {
     if !n.subrole.isEmpty { bits.append("subrole=\(n.subrole)") }
     if !n.domID.isEmpty { bits.append("dom-id=\(quote(n.domID, 40))") }
     if !n.classes.isEmpty { bits.append("classes=\(quote(n.classes.prefix(4).joined(separator: " "), 60))") }
+    if n.inDialog { bits.append("in-dialog") }
     return bits.joined(separator: " ")
 }
 
@@ -381,7 +415,7 @@ func buttonDetails(_ n: Node) -> String {
 
 func frontmost() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?" }
 
-// MARK: - Commands
+// MARK: - The gate
 
 func requireTrusted() {
     if !AXIsProcessTrusted() {
@@ -397,6 +431,21 @@ func requireClaude() -> (NSRunningApplication, AXUIElement) {
     return (app, el)
 }
 
+func refuse(_ stage: String, _ problem: String) -> Never {
+    out("refused at \(stage): \(problem)")
+    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160))")
+    exit(4)
+}
+
+/// The whole gate: screen, hooks, and (after the first) the same message box. Exits on failure.
+func gate(_ app: AXUIElement, _ o: Options, stage: String, box: AXUIElement? = nil) -> Screen {
+    let s = screen(app, o)
+    if let p = s.screenProblem { refuse(stage, p) }
+    if let box, !CFEqual(box, s.messageBoxes[0].el) { refuse(stage, "the message box is not the same element as at the first gate") }
+    if let p = hookIdle(o) { refuse(stage, p) }
+    return s
+}
+
 func confirm(_ o: Options, _ question: String) -> Bool {
     if o.yes { return true }
     // On stderr: the driver captures stdout line by line, and a prompt has no newline.
@@ -404,6 +453,8 @@ func confirm(_ o: Options, _ question: String) -> Bool {
     guard let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() else { return false }
     return answer == "y" || answer == "yes"
 }
+
+// MARK: - Commands
 
 func cmdCheck(_ o: Options) {
     let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -437,6 +488,7 @@ func cmdDump(_ o: Options) {
         if !n.placeholder.isEmpty { bits.append("placeholder=\(quote(n.placeholder, 80))") }
         if !n.url.isEmpty { bits.append("url=\(n.url)") }
         if n.inSidebar { bits.append("(sidebar)") }
+        if n.isDialog { bits.append("(DIALOG)") }
         if n.isButton || n.isMessageBox || n.role == "AXLink" {
             bits.append("label=\(quote(n.label, 80))")
             bits.append("enabled=\(flag(n.el, kAXEnabledAttribute).map { String($0) } ?? "?")")
@@ -465,13 +517,15 @@ func printLocate(_ s: Screen, _ o: Options) {
     let urls = Array(Set(s.urls.map { redactURL($0, o) })).sorted()
     out("URLs (web areas, documents): \(urls.isEmpty ? "none" : urls.joined(separator: " | "))")
     for title in [o.title, o.otherTitle] {
-        let hits = t.nodes.filter { $0.label.trimmingCharacters(in: .whitespaces) == title }
+        let hits = t.nodes.filter { $0.trimmed == title }
         let inSide = hits.filter { $0.inSidebar }.count
         let outRoles = hits.filter { !$0.inSidebar }.map { describe($0) }
         out("title \(quote(title)): \(inSide) in the sidebar, \(hits.count - inSide) outside\(outRoles.isEmpty ? "" : ": " + outRoles.joined(separator: " ; "))")
     }
     out("message boxes outside the sidebar: \(s.messageBoxes.count)")
     for b in s.messageBoxes { out("  box: \(boxDetails(b))") }
+    out("dialogs outside the sidebar: \(s.dialogs.count)")
+    for d in s.dialogs { out("  dialog: \(describe(d)) buttons inside: \(s.buttons.filter { $0.inDialog }.count)") }
     out("send buttons: \(s.sendButtons.count)")
     for b in s.sendButtons { out("  \(buttonDetails(b))") }
     out("stop buttons (busy): \(s.stopButtons.count)")
@@ -479,10 +533,16 @@ func printLocate(_ s: Screen, _ o: Options) {
     out("permission buttons: \(s.permissionButtons.count)")
     for b in s.permissionButtons { out("  \(buttonDetails(b))") }
     let others = s.buttons.filter { !matches(sendPattern, $0.label) && !matches(stopPattern, $0.label) && !matches(permissionPattern, $0.label) }
-    out("other buttons outside the sidebar: \(others.count)")
-    for b in others.prefix(60) { out("  \(buttonDetails(b))") }
+    if s.sidebarFound && s.sessionProblem == nil {
+        // Labels only when the sidebar is fenced off and the probe session is on screen.
+        out("other buttons outside the sidebar: \(others.count)")
+        for b in others.prefix(60) { out("  \(buttonDetails(b))") }
+    } else {
+        out("other buttons: \(others.count) (labels not printed: the sidebar was not found or the probe session is not on screen)")
+    }
     out("evidence for \(s.wantTitle): \(s.evidence); against: \(s.against.isEmpty ? "none" : s.against.joined(separator: "; "))")
-    out("RESULT locate session=\(s.sessionProblem == nil ? "probe-on-screen" : "NOT: " + s.sessionProblem!) send-gate=\(s.sendProblem() ?? "PASS") permission-prompt=\(!s.permissionButtons.isEmpty) busy=\(!s.stopButtons.isEmpty) evidence=\(s.evidence.replacingOccurrences(of: " ", with: "_"))")
+    let hooks = s.wantTitle == o.title ? (hookIdle(o) ?? "idle") : "n/a"
+    out("RESULT locate session=\(s.sessionProblem == nil ? "probe-on-screen" : "NOT: " + s.sessionProblem!) screen-gate=\(s.screenProblem.map { quote($0, 120) } ?? "PASS") hooks=\(quote(hooks, 100)) dialogs=\(s.dialogs.count) permission-buttons=\(s.permissionButtons.count) busy=\(!s.stopButtons.isEmpty) evidence=\(s.evidence.replacingOccurrences(of: " ", with: "_"))")
 }
 
 func cmdLocate(_ o: Options) {
@@ -500,7 +560,7 @@ func cmdLink(_ o: Options) {
     let before = screen(app, o, target: target)
     let frontBefore = frontmost()
     let hiddenBefore = claude.isHidden
-    out("before: frontmost=\(frontBefore) desktop-hidden=\(hiddenBefore) minimized=\(before.tree.minimized) \(target)-on-screen=\(before.sessionProblem == nil)")
+    out("before: frontmost=\(frontBefore) desktop-hidden=\(hiddenBefore) minimized=\(before.tree.minimized) \(target)-shown=\(before.sessionProblem == nil) window-title=\(redactTitle(before.tree.windowTitle, o))")
     let url = "claude://code/continue?session=\(id)"
     let start = Date()
     let p = Process()
@@ -509,64 +569,64 @@ func cmdLink(_ o: Options) {
     do { try p.run() } catch { fail("open failed: \(error)") }
     p.waitUntilExit()
     out("open -g claude://code/continue?session=<\(target)-id> exit \(p.terminationStatus) after \(ms(start)) ms")
-    var switchedAt: Int?
-    var last = before
+    var shownAt: Int?
+    var titleAt: Int?
     var frontChanged: Int?
+    var last = before
     while Date().timeIntervalSince(start) < 6 {
         if frontChanged == nil && frontmost() != frontBefore { frontChanged = ms(start) }
         last = screen(app, o, target: target)
-        if last.sessionProblem == nil { switchedAt = ms(start); break }
+        if titleAt == nil && last.e0 && last.against.isEmpty { titleAt = ms(start) }
+        if last.sessionProblem == nil { shownAt = ms(start); break }
         usleep(150_000)
     }
     usleep(500_000)
     if frontChanged == nil && frontmost() != frontBefore { frontChanged = ms(start) }
     out("after: frontmost=\(frontmost()) desktop-hidden=\(claude.isHidden) minimized=\(last.tree.minimized) window-title=\(redactTitle(last.tree.windowTitle, o))")
-    out("RESULT link target=\(target) shown=\(switchedAt != nil ? "yes" : "no") after-ms=\(switchedAt.map(String.init) ?? "-") evidence=\(last.evidence.replacingOccurrences(of: " ", with: "_")) problem=\(last.sessionProblem.map { quote($0, 80) } ?? "none") frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-ms=\(frontChanged.map(String.init) ?? "-") hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden)")
+    out("RESULT link target=\(target) shown-by-id=\(shownAt != nil ? "yes" : "no") after-ms=\(shownAt.map(String.init) ?? "-") window-title-matched-ms=\(titleAt.map(String.init) ?? "-") evidence=\(last.evidence.replacingOccurrences(of: " ", with: "_")) problem=\(last.sessionProblem.map { quote($0, 80) } ?? "none") frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-ms=\(frontChanged.map(String.init) ?? "-") hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden)")
 }
 
-func gateOrExit(_ s: Screen, allowBusy: Bool = false) {
-    if let problem = s.sendProblem(allowBusy: allowBusy) {
-        out("refused: \(problem)")
-        out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused=\(quote(problem, 120))")
-        exit(4)
-    }
-    out("gate: PASS (\(s.evidence))")
-}
+func boxValue(_ box: AXUIElement) -> String { str(box, kAXValueAttribute) ?? "" }
 
 func cmdSendAX(_ o: Options) {
     requireTrusted()
     guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-ax TEXT [--method value|selectedtext]") }
     guard o.method == "value" || o.method == "selectedtext" else { fail("--method is value or selectedtext") }
     let (claude, app) = requireClaude()
-    let s = screen(app, o)
-    gateOrExit(s)
+    let first = gate(app, o, stage: "first-gate")
+    let box = first.messageBoxes[0].el
+    out("gate: PASS (\(first.evidence))")
     guard confirm(o, "Type \(quote(text)) into the session on screen (\(o.title)) through AX and press Send?") else { out("RESULT send-ax cancelled"); exit(1) }
     let frontBefore = frontmost()
     let start = Date()
-    let box = s.messageBoxes[0]
+    _ = gate(app, o, stage: "after-confirm", box: box)
+    _ = gate(app, o, stage: "before-set", box: box)
     let attribute = o.method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
-    let setResult = AXUIElementSetAttributeValue(box.el, attribute as CFString, text as CFString)
+    let setResult = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
     out("set \(attribute): \(axError(setResult)) after \(ms(start)) ms")
     usleep(300_000)
-    let after = screen(app, o)
-    let readBack = after.messageBoxes.first.map { str($0.el, kAXValueAttribute) ?? "" } ?? ""
+    let readBack = boxValue(box)
     out("message box now holds the text: \(readBack.contains(text)) (length \(readBack.count))")
-    var pressResult = "no send button"
-    if let send = after.sendButtons.first {
+    let beforePress = gate(app, o, stage: "before-press", box: box)
+    var pressResult = "no-send-button"
+    if let send = beforePress.sendButtons.first {
         out("send button: \(buttonDetails(send))")
         pressResult = axError(AXUIElementPerformAction(send.el, kAXPressAction as CFString))
         out("AXPress send: \(pressResult) after \(ms(start)) ms")
     }
     usleep(1_200_000)
     let end = screen(app, o)
-    let left = end.messageBoxes.first.map { str($0.el, kAXValueAttribute) ?? "" } ?? ""
-    let started = !end.stopButtons.isEmpty
+    let left = boxValue(box)
     var cleared = "n/a"
     if left.contains(text) {
-        // Not sent: take the text back out, so nothing is sent by accident later.
-        if let b = end.messageBoxes.first { cleared = axError(AXUIElementSetAttributeValue(b.el, kAXValueAttribute as CFString, "" as CFString)) }
+        // Not sent: take the text back out, only from the same box in the probe session.
+        if end.sessionProblem == nil, end.messageBoxes.count == 1, CFEqual(end.messageBoxes[0].el, box) {
+            cleared = axError(AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString))
+        } else {
+            cleared = "skipped-not-probe-session"
+        }
     }
-    out("RESULT send-ax method=\(o.method) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult.replacingOccurrences(of: " ", with: "_")) box-emptied=\(!left.contains(text)) turn-started=\(started) cleared-leftover=\(cleared) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
+    out("RESULT send-ax method=\(o.method) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) cleared-leftover=\(cleared) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
 }
 
 func cmdPress(_ o: Options) {
@@ -574,24 +634,27 @@ func cmdPress(_ o: Options) {
     guard let label = o.positional.first, !label.isEmpty else { fail("usage: press LABEL") }
     if matches(permissionPattern, label) { fail("refusing: \(quote(label)) looks like a permission answer; this probe never presses those") }
     let (claude, app) = requireClaude()
-    let s = screen(app, o)
-    gateOrExit(s)
     let want = label.trimmingCharacters(in: .whitespaces).lowercased()
-    let found = s.buttons.filter { $0.label.trimmingCharacters(in: .whitespaces).lowercased() == want }
-    guard found.count == 1 else {
-        let msg = "\(found.count) buttons labelled \(quote(label)) outside the sidebar (want exactly 1)"
-        out("refused: \(msg)")
-        out("RESULT press refused=\(quote(msg, 120))")
-        exit(4)
+    func find(_ s: Screen, _ stage: String) -> Node {
+        let found = s.buttons.filter { $0.trimmed.lowercased() == want }
+        guard found.count == 1 else { refuse(stage, "\(found.count) buttons labelled \(quote(label)) outside the sidebar (want exactly 1)") }
+        if found[0].inDialog { refuse(stage, "the button is inside a dialog") }
+        return found[0]
     }
-    out("button: \(buttonDetails(found[0]))")
+    let first = gate(app, o, stage: "first-gate")
+    let box = first.messageBoxes[0].el
+    let button = find(first, "first-gate").el
+    out("gate: PASS (\(first.evidence)); button: \(buttonDetails(find(first, "first-gate")))")
     guard confirm(o, "Press \(quote(label)) in the session on screen (\(o.title))?") else { out("RESULT press cancelled"); exit(1) }
     let frontBefore = frontmost()
     let start = Date()
-    let r = AXUIElementPerformAction(found[0].el, kAXPressAction as CFString)
+    _ = gate(app, o, stage: "after-confirm", box: box)
+    let again = gate(app, o, stage: "before-press", box: box)
+    guard CFEqual(find(again, "before-press").el, button) else { refuse("before-press", "the button is not the same element as at the first gate") }
+    let r = AXUIElementPerformAction(button, kAXPressAction as CFString)
     usleep(1_200_000)
     let end = screen(app, o)
-    out("RESULT press label=\(quote(label)) press=\(axError(r).replacingOccurrences(of: " ", with: "_")) turn-started=\(!end.stopButtons.isEmpty) button-still-there=\(end.buttons.contains { $0.label.trimmingCharacters(in: .whitespaces).lowercased() == want }) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
+    out("RESULT press label=\(quote(label)) press=\(axError(r)) turn-started=\(!end.stopButtons.isEmpty) button-still-there=\(end.buttons.contains { $0.trimmed.lowercased() == want }) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
 }
 
 typealias SavedItem = [(NSPasteboard.PasteboardType, Data)]
@@ -640,25 +703,39 @@ func cmdSendPaste(_ o: Options) {
     requireTrusted()
     guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-paste TEXT") }
     let (claude, app) = requireClaude()
-    let s = screen(app, o)
-    gateOrExit(s)
+    let first = gate(app, o, stage: "first-gate")
+    let box = first.messageBoxes[0].el
+    out("gate: PASS (\(first.evidence))")
     guard confirm(o, "Bring Claude to the front, paste \(quote(text)) into the session on screen (\(o.title)), press Return and give the front back?") else { out("RESULT send-paste cancelled"); exit(1) }
+    _ = gate(app, o, stage: "after-confirm", box: box)
+    // From here until the clipboard and the front are given back, Ctrl+C and the like are ignored:
+    // an interrupted run would leave the clipboard replaced and Claude in front. It takes seconds.
+    for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP] { signal(sig, SIG_IGN) }
     let previous = NSWorkspace.shared.frontmostApplication
     let frontBefore = previous?.bundleIdentifier ?? "?"
     let saved = savePasteboard()
     var stage = "start"
     var frontAt: Date?
-    var frontMs = 0
     let start = Date()
     func finish(_ ok: Bool, _ note: String) -> Never {
         restorePasteboard(saved)
         if let previous, previous.bundleIdentifier != claudeBundleID { previous.activate() }
-        if let frontAt { frontMs = ms(frontAt) }
+        let frontMs = frontAt.map { ms($0) } ?? 0
         usleep(900_000)
-        let end = screen(app, o)
-        let left = end.messageBoxes.first.map { str($0.el, kAXValueAttribute) ?? "" } ?? ""
-        out("RESULT send-paste sent=\(ok) stage=\(stage) note=\(quote(note, 100)) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-front-ms=\(frontMs) total-ms=\(ms(start)) clipboard-restored=true")
+        let left = boxValue(box)
+        let busy = !screen(app, o).stopButtons.isEmpty
+        out("RESULT send-paste sent=\(ok) stage=\(stage) note=\(quote(note, 120)) box-emptied=\(!left.contains(text)) turn-started=\(busy) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-front-ms=\(frontMs) total-ms=\(ms(start)) clipboard-restored=true")
         exit(ok ? 0 : 4)
+    }
+    func check(_ name: String, holding: Bool = false) {
+        stage = name
+        let s = screen(app, o)
+        if let p = s.screenProblem { finish(false, "gate failed: \(p)") }
+        if !CFEqual(s.messageBoxes[0].el, box) { finish(false, "gate failed: the message box is not the same element") }
+        if let p = hookIdle(o) { finish(false, "gate failed: \(p)") }
+        if frontmost() != claudeBundleID { finish(false, "Claude is no longer the front app") }
+        if !focusedIs(app, box) { finish(false, "the message box lost focus") }
+        if holding && !boxValue(box).contains(text) { finish(false, "the pasted text is not in the message box") }
     }
     let pb = NSPasteboard.general
     pb.clearContents()
@@ -669,24 +746,25 @@ func cmdSendPaste(_ o: Options) {
     guard frontmost() == claudeBundleID else { finish(false, "Claude did not come to the front") }
     frontAt = Date()
     out("Claude frontmost after \(ms(start)) ms")
-    stage = "regate"
-    let s2 = screen(app, o)
-    if let problem = s2.sendProblem() { finish(false, "gate failed after activating: \(problem)") }
-    let box = s2.messageBoxes[0]
     stage = "focus"
-    let focusResult = AXUIElementSetAttributeValue(box.el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    let focusResult = AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     usleep(150_000)
-    guard focusedIs(app, box.el) else { finish(false, "the message box did not take focus (\(axError(focusResult)))") }
-    stage = "paste"
-    guard frontmost() == claudeBundleID, focusedIs(app, box.el) else { finish(false, "front app or focus changed before paste") }
+    guard focusedIs(app, box) else { finish(false, "the message box did not take focus (\(axError(focusResult)))") }
+    check("before-paste")
     key(9, command: true) // Cmd+V
     usleep(250_000)
-    let held = str(box.el, kAXValueAttribute) ?? ""
-    guard held.contains(text) else { finish(false, "the pasted text is not in the message box (length \(held.count))") }
-    stage = "return"
-    guard frontmost() == claudeBundleID, focusedIs(app, box.el) else {
-        _ = AXUIElementSetAttributeValue(box.el, kAXValueAttribute as CFString, "" as CFString)
-        finish(false, "front app or focus changed before Return; text taken back out")
+    stage = "before-return"
+    let s = screen(app, o)
+    let problem = s.screenProblem ?? (CFEqual(s.messageBoxes[0].el, box) ? nil : "the message box is not the same element")
+        ?? hookIdle(o) ?? (frontmost() == claudeBundleID ? nil : "Claude is no longer the front app")
+        ?? (focusedIs(app, box) ? nil : "the message box lost focus")
+        ?? (boxValue(box).contains(text) ? nil : "the pasted text is not in the message box")
+    if let problem {
+        // Take the pasted text back out, only if this is still the probe session's box.
+        if s.sessionProblem == nil, s.messageBoxes.count == 1, CFEqual(s.messageBoxes[0].el, box), boxValue(box).contains(text) {
+            _ = AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString)
+        }
+        finish(false, "gate failed before Return: \(problem)")
     }
     key(36) // Return
     usleep(300_000)
