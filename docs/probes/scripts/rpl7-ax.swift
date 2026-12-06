@@ -32,7 +32,7 @@
 //                          with --path try to pick rpl7-NAME.png in it (Cmd+Shift+G posted to
 //                          Desktop's process, the path set through AX, Return, Open). The panel
 //                          is always cancelled unless it opened the file
-//   pb-info | pb-save-set PNG | pb-restore | pb-check SHA COUNT
+//   pb-info | pb-save-set PNG | pb-restore [--force|--discard] | pb-check SHA COUNT
 //                          the pasteboard: its types (never its contents); save every item and type
 //                          and put a PNG on it; put the saved items back; does it still hold the
 //                          PNG put there
@@ -47,12 +47,16 @@
 //   file after a crash.
 // - The pasteboard is saved, every item and type, to a private file before the image is put on
 //   it, and put back on every exit path, unless something else was copied in the meantime (then
-//   the newer copy is left alone). Nothing prints what the pasteboard holds, only type names.
+//   the newer copy is left alone). The saved copy is deleted only after a restore that reads back
+//   right, or when the user asks (`pb-restore --discard`); otherwise it is kept and its path printed.
+//   Nothing prints what the pasteboard holds, only type names.
 // - A file panel this helper opened is cancelled on every exit path unless it opened the file.
 // - Keys posted to Desktop's process (Cmd+V, Cmd+Shift+G, Return, Escape) go only after a check that
-//   the element that will get them is the probe composer or the file panel.
+//   the element that will get them is the probe composer or the file panel. Edit > Paste, which
+//   pastes into the focused element too, gets the same check.
 // - Sends are confirmed by the probe session's own hook (UserPromptSubmit with the text, image
-//   tags ignored), and an image by the probe session's own transcript.
+//   tags ignored for image cases only), and an image by the probe session's own transcript, which
+//   must hold the case's own test image.
 
 import AppKit
 import ApplicationServices
@@ -75,6 +79,8 @@ struct P7 {
     var scopeUp: Int?
     var path: String?
     var baseline = false
+    var pbForce = false
+    var pbDiscard = false
 }
 
 let partOVariants: Set<String> = ["plain", "before", "after", "hidden"]
@@ -115,6 +121,8 @@ func parseP7(_ argv: [String]) -> P7 {
         case "--scope-up": p.scopeUp = Int(value())
         case "--path": p.path = value()
         case "--baseline": p.baseline = true
+        case "--force": p.pbForce = true
+        case "--discard": p.pbDiscard = true
         default: p.o.positional.append(args[i])
         }
         i += 1
@@ -468,23 +476,32 @@ func pbSaveSet(_ png: String) -> (PBMeta?, String?) {
     return (meta, nil)
 }
 
-/// Puts the saved items back and deletes the saved copy. Leaves the pasteboard alone when something
-/// else was copied after the image was put there.
-func pbRestore() -> String {
+/// Puts the saved items back. The saved copy is deleted only after a restore that reads back
+/// right, or when the user asks (`--discard`). It is kept, with its path in the message, when the
+/// pasteboard changed after the image was put there (a newer copy is never overwritten unless the
+/// user asks with `--force`), when it is unreadable, or when the read-back differs.
+func pbRestore(force: Bool = false, discard: Bool = false) -> String {
     pbPendingG = false
     guard let sp = statePath("pasteboard.plist"), let mp = statePath("pasteboard.json") else { return "no --state-dir" }
     guard fileExists(sp) else { return "nothing saved" }
-    defer { removeFile(sp); removeFile(mp) }
-    let pb = NSPasteboard.general
-    if let m = FileManager.default.contents(atPath: mp), let meta = try? JSONDecoder().decode(PBMeta.self, from: m), pb.changeCount != meta.changeAfterSet {
-        return "the pasteboard changed after the image was put there (something else was copied): not restoring over it; the saved copy is deleted"
+    let keep = "your saved pasteboard is kept at \(sp): `rpl7 pb-restore --force` puts it back over what is there now, `rpl7 pb-restore --discard` deletes it"
+    if discard {
+        removeFile(sp); removeFile(mp)
+        return "discarded: the saved pasteboard is deleted, as asked; the pasteboard is left as it is"
     }
-    guard let d = FileManager.default.contents(atPath: sp), let saved = pbDecode(d) else { return "the saved pasteboard is unreadable: NOT restored; the saved copy is deleted" }
+    let pb = NSPasteboard.general
+    if !force, let m = FileManager.default.contents(atPath: mp), let meta = try? JSONDecoder().decode(PBMeta.self, from: m), pb.changeCount != meta.changeAfterSet {
+        return "NOT restored: the pasteboard changed after the image was put there (something else was copied), so it is left alone; \(keep)"
+    }
+    guard let d = FileManager.default.contents(atPath: sp), let saved = pbDecode(d) else { return "NOT restored: the saved pasteboard is unreadable; \(keep)" }
     restorePasteboard(saved)
     let types = saved.reduce(0) { $0 + $1.count }
     let back = savePasteboard()
-    let same = back.count == saved.count && back.reduce(0) { $0 + $1.count } >= types
-    return "restored: \(saved.count) items, \(types) types\(same ? "" : " (read back differs: check by pasting)")"
+    guard back.count == saved.count && back.reduce(0) { $0 + $1.count } >= types else {
+        return "restored, but the read-back differs (\(back.count) items back of \(saved.count)): check by pasting; \(keep)"
+    }
+    removeFile(sp); removeFile(mp)
+    return "restored: \(saved.count) items, \(types) types\(force ? " (forced over a newer copy)" : "")"
 }
 
 func pbCheck(_ sha: String, _ count: Int) -> String {
@@ -609,19 +626,25 @@ func runScript(_ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
 }
 
-/// The probe session's UserPromptSubmit with this text after `since`; image tags like "[Image #1]"
-/// are ignored, since an image may add one.
-func hookSeenLoose(_ text: String, since: Double, seconds: Double) -> Bool {
+/// The probe session's UserPromptSubmit with this text after `since`. With `loose` (image cases
+/// only), image tags like "[Image #1]" are taken out and whitespace collapsed before comparing,
+/// since an attached image may add one; text-only sends (Part O) must match exactly.
+func hookSeen(_ text: String, since: Double, seconds: Double, loose: Bool) -> Bool {
     guard let session = cfg.o.probeSession else { return false }
-    return waitUntil(seconds, step: 300_000) { runScript(["hook-seen", session, text, String(since), "--loose-image"]).0 == 0 }
+    let args = ["hook-seen", session, text, String(since)] + (loose ? ["--loose-image"] : [])
+    return waitUntil(seconds, step: 300_000) { runScript(args).0 == 0 }
 }
 
-/// The probe session's own transcript: a user line after `since` with an image block, summarized.
+/// The image the current case sends (its colour), for the transcript check.
+var expectedImageG: String?
+
+/// The probe session's own transcript: a user line after `since` with an image block that is the
+/// expected test image, summarized. Another image is reported as a mismatch.
 func imageSeen(since: Double, seconds: Double) -> String {
     guard let session = cfg.o.probeSession else { return "no session" }
     var last = "no image block"
     _ = waitUntil(seconds, step: 400_000) {
-        let (code, text) = runScript(["image-seen", session, String(since)])
+        let (code, text) = runScript(["image-seen", session, String(since)] + (expectedImageG.map { [$0] } ?? []))
         last = text.isEmpty ? last : text
         return code == 0
     }
@@ -679,7 +702,7 @@ func focusComposer(_ box: AXUIElement) -> (set: String, range: String, focused: 
 
 /// Text (optional) and Send, then the hook and the transcript. Returns RESULT fields.
 func typeAndSend(_ app: AXUIElement, _ claude: NSRunningApplication, box: AXUIElement, text: String, method: String,
-                 since: Double, start: Date, waitSend: Bool) -> [String] {
+                 since: Double, start: Date, waitSend: Bool, image: Bool) -> [String] {
     var f: [String] = []
     if !text.isEmpty {
         _ = gate(app, cfg.o, stage: "before-text", box: box, empty: true)
@@ -710,15 +733,15 @@ func typeAndSend(_ app: AXUIElement, _ claude: NSRunningApplication, box: AXUIEl
         press = axError(AXUIElementPerformAction(send.el, kAXPressAction as CFString))
         out("AXPress send: \(press) after \(ms(start)) ms")
     }
-    let confirmed = press == "ok" ? hookSeenLoose(text, since: since, seconds: 15) : hookSeenLoose(text, since: since, seconds: 3)
+    let confirmed = hookSeen(text, since: since, seconds: press == "ok" ? 15 : 3, loose: image)
     if confirmed { typedNotSent = false }
-    let image = confirmed ? imageSeen(since: since, seconds: 15) : "not checked (no hook)"
+    let seen = !image ? "not an image case" : confirmed ? imageSeen(since: since, seconds: 15) : "not checked (no hook)"
     var left = "no"
     if !confirmed {
         left = windowShown(claude, screen(app, cfg.o).tree.window) ? "possibly" : "unknown-window-not-shown"
         out("text or image left in the composer, not sent (\(left)): it is left alone; remove it in Desktop yourself")
     }
-    f += ["press=\(press)", "hook-confirmed=\(confirmed)", "image-in-transcript=\(quote(image, 160))", "left-in-box=\(left)"]
+    f += ["press=\(press)", "hook-confirmed=\(confirmed)", "image-in-transcript=\(quote(seen, 200))", "left-in-box=\(left)"]
     return f
 }
 
@@ -880,7 +903,7 @@ func cmdRestoreSend() {
                 _ = gate(app, cfg.o, stage: "after-focus", box: b, empty: true)
             }
             fronts.append(frontmost())
-            result += typeAndSend(app, claude, box: b, text: text, method: method, since: since, start: start, waitSend: true)
+            result += typeAndSend(app, claude, box: b, text: text, method: method, since: since, start: start, waitSend: true, image: false)
         }
     } else {
         usleep(800_000)
@@ -926,6 +949,7 @@ func cmdSendImage() {
     requireTrusted()
     guard let name = cfg.o.positional.first else { fail("usage: send-image NAME [TEXT] --via menu|postpid [--restore VARIANT]") }
     let png = imagePath(name)
+    expectedImageG = name
     let text = cfg.o.positional.count > 1 ? cfg.o.positional[1] : ""
     if fileExists(statePath("pasteboard.plist")) { fail("a saved pasteboard is waiting: run `rpl7 pb-restore` first") }
     if fileExists(statePath("window.json")) { fail("a run left a saved window state: run `rpl7 ax recover` first") }
@@ -969,17 +993,21 @@ func cmdSendImage() {
         out("restored (\(cfg.restore!)) and gated after \(ms(t)) ms")
     }
     fronts.append(frontmost())
+    // Both routes paste into whatever has Desktop's keyboard focus (Edit > Paste acts on the focused
+    // element too), so the focus must be the probe composer, before the pasteboard is touched and
+    // again right before the paste.
+    let fc = focusComposer(box)
+    let focusedApp = focusedIs(app, box)
+    out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp)")
+    if !focusedApp { refuse("focus", "Desktop's keyboard focus is not in the probe composer: a paste would go elsewhere") }
+    let s1 = gate(app, cfg.o, stage: "before-paste", box: box, empty: true)
+    let pre2 = newInComposer(s1, baseline)
+    if !pre2.isEmpty { refuse("before-paste", "something new showed in the composer before the paste (\(pre2.prefix(3).joined(separator: ", ")))") }
     // The pasteboard: saved to a private file, then the image. Put back on every exit path.
     let (meta, pbProblem) = pbSaveSet(png)
     guard let meta else { refuse("pasteboard", pbProblem ?? "?") }
     out("pasteboard saved (\(meta.items) items, \(meta.types) types) and the image put on it")
-    let fc = focusComposer(box)
-    let focusedApp = focusedIs(app, box)
-    out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp)")
-    if cfg.via == "postpid" && !focusedApp { refuse("focus", "Desktop's keyboard focus is not in the composer: Cmd+V would go elsewhere") }
-    let s1 = gate(app, cfg.o, stage: "before-paste", box: box, empty: true)
-    let pre2 = newInComposer(s1, baseline)
-    if !pre2.isEmpty { refuse("before-paste", "something new showed in the composer before the paste (\(pre2.prefix(3).joined(separator: ", ")))") }
+    if !focusedIs(app, box) { refuse("focus", "Desktop's keyboard focus left the probe composer before the paste") }
     var pasteResult = "?"
     var menuDetails = "-"
     if cfg.via == "menu" {
@@ -1014,7 +1042,7 @@ func cmdSendImage() {
     }
     if attachedMs == nil { out("no attachment visible, but the window is not shown and its tree may be stale: going on; the hook and transcript decide") }
     fronts.append(frontmost())
-    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring)
+    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring, image: true)
     var closed = "n/a"
     var ex = Exposure()
     if let d = dance {
@@ -1023,7 +1051,7 @@ func cmdSendImage() {
     }
     fronts.append(frontmost())
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") pasteboard=\(quote(pbBack, 60)) \(sent.joined(separator: " ")) \(danceNotes) visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes) visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
 }
 
 func cmdAttachPanel() {
@@ -1031,6 +1059,7 @@ func cmdAttachPanel() {
     guard let wanted = cfg.o.positional.first, !wanted.isEmpty else { fail("usage: attach-panel LABEL [TEXT] [--path NAME]") }
     let text = cfg.o.positional.count > 1 ? cfg.o.positional[1] : ""
     let file = cfg.path.map(imagePath)
+    expectedImageG = cfg.path
     for re in [permissionPattern, questionPattern, sendPattern, stopPattern] where matches(re, wanted) {
         fail("refusing: \(quote(wanted)) is not an attach button")
     }
@@ -1135,7 +1164,7 @@ func cmdAttachPanel() {
         _ = waitUntil(5, step: 150_000) { attached = !newInComposer(screen(app, cfg.o), baseline).isEmpty; return attached }
         out("composer after the panel: attachment \(attached ? "shown" : "not seen in the AX tree")")
         let method = cfg.methodSet ? cfg.o.method : "value"
-        sent = ["attached-in-ax=\(attached)"] + typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: true)
+        sent = ["attached-in-ax=\(attached)"] + typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: true, image: true)
     }
     out("RESULT attach-panel label=\(quote(wanted)) panel=\(role)/\(sub.isEmpty ? "-" : sub) panel-focused=\(panelFocused(panel, app) || opened) buttons=\(buttons.count) fields=\(fields.count) path=\(file != nil) \(steps.joined(separator: " ")) panel-end=\(closing) \(sent.joined(separator: " ")) front-before=\(frontBefore) front-after-press=\(frontAfterPress) front-after=\(frontmost()) total-ms=\(ms(start))")
 }
@@ -1149,13 +1178,17 @@ func cmdPB() {
         out("RESULT pb-info items=\(items.count) types=\(types.count) change-count=\(pb.changeCount) holds-png=\(types.contains("public.png")) saved-waiting=\(fileExists(statePath("pasteboard.plist")))")
         out("types: \(types.joined(separator: ", "))")
     case "pb-save-set":
+        holdSignals()
         guard let png = cfg.o.positional.first else { fail("usage: pb-save-set PNG") }
         let (meta, problem) = pbSaveSet(png)
         guard let meta else { fail("refused: \(problem ?? "?")", code: 1) }
         pbPendingG = false // the caller restores it (pb-restore), after the push
         out("RESULT pb-save-set change-count=\(meta.changeAfterSet) sha=\(meta.imageSHA) saved-items=\(meta.items) saved-types=\(meta.types)")
     case "pb-restore":
-        out("RESULT pb-restore \(pbRestore())")
+        holdSignals()
+        let r = pbRestore(force: cfg.pbForce, discard: cfg.pbDiscard)
+        out("RESULT pb-restore \(r)")
+        exit(r.hasPrefix("restored:") || r.hasPrefix("discarded:") || r == "nothing saved" ? 0 : 1)
     case "pb-check":
         guard cfg.o.positional.count == 2, let n = Int(cfg.o.positional[1]) else { fail("usage: pb-check SHA COUNT") }
         let r = pbCheck(cfg.o.positional[0], n)
@@ -1166,6 +1199,7 @@ func cmdPB() {
 }
 
 func cmdRecover() {
+    holdSignals()
     var did = false
     if fileExists(statePath("pasteboard.plist")) { out("pasteboard: \(pbRestore())"); did = true }
     if let p = statePath("window.json"), let d = FileManager.default.contents(atPath: p), let saved = try? JSONDecoder().decode(SavedWindow.self, from: d) {

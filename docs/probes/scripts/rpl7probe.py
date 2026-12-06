@@ -89,6 +89,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -1115,8 +1116,16 @@ def transcript_images(path, since, known):
     return out
 
 
-def images_seen(p, sid, since):
-    """(exit code, text) for image-seen."""
+def image_matches(summary, expected):
+    """A summary names the expected test image (exactly, or re-encoded with its colour)."""
+    if expected is None:
+        return "test-image=exact " in summary or "test-image=re-encoded, looks " in summary
+    return summary.endswith("test-image=exact %s" % expected) or summary.endswith("test-image=re-encoded, looks %s" % expected)
+
+
+def images_seen(p, sid, since, expected=None):
+    """(exit code, text) for image-seen: 0 only when a user line after `since` carries the expected
+    test image (any test image when none is named). Another image is reported as a mismatch."""
     s = next((x for x in sessions(p) if x["session_id"] == sid), None)
     problem = transcript_problem(p, s, read_json(p.targets, {}))
     if problem:
@@ -1125,19 +1134,23 @@ def images_seen(p, sid, since):
     if not found:
         return 1, "no image block after the send"
     text = "; ".join("%s %s" % (where, summary) for _, where, summary in found)
-    return (0 if any(where == "user" for _, where, _ in found) else 1), text
+    if any(where == "user" and image_matches(summary, expected) for _, where, summary in found):
+        return 0, text
+    if any(where == "user" for _, where, _ in found):
+        return 1, "MISMATCH: an image arrived, but not the test image%s: %s" % (" %s" % expected if expected else "", text)
+    return 1, text
 
 
 def cmd_image_seen(args):
     p = Paths(default_root())
     require_setup(p)
-    if len(args) != 2:
-        die("usage: image-seen SESSION_ID SINCE")
+    if len(args) not in (2, 3) or (len(args) == 3 and image_name_problem(args[2])):
+        die("usage: image-seen SESSION_ID SINCE [COLOUR]")
     try:
         since = float(args[1])
     except ValueError:
         die("SINCE is epoch seconds")
-    code, text = images_seen(p, args[0], since)
+    code, text = images_seen(p, args[0], since, args[2] if len(args) == 3 else None)
     print(text)
     sys.exit(code)
 
@@ -1160,10 +1173,11 @@ def cmd_desktop(_args):
     if not rows:
         print("no Desktop sessions seen in %s yet: start one there and type Say hi" % p.play_desktop)
     for s in rows:
-        role = [k for k, v in targets.items() if v == s.get("host_id")]
+        role = [k for k, v in targets.items() if k in ("probe", "other") and v == s.get("host_id") and targets.get(k + "_session_id") == s["session_id"]]
+        state = "ended" if s.get("ended") else ("superseded" if desktop_superseded(s, rows) else "live")
         print("%s  %-24s %-18s first %s  name %-20s %s%s" % (
             s["session_id"][:8], s.get("host_id", "no host id"), s.get("permission_mode", "?"), clock(s["first"]),
-            json.dumps(s.get("name")), "ended" if s.get("ended") else "live", ("  <- " + role[0]) if role else ""))
+            json.dumps(s.get("name")), state, ("  <- " + role[0]) if role else ""))
 
 
 def cmd_target(args):
@@ -1171,9 +1185,11 @@ def cmd_target(args):
     require_setup(p)
     if len(args) != 2 or args[0] not in ("probe", "other"):
         die("usage: target {probe,other} SESSION_ID_PREFIX (from `rpl7 desktop`)")
-    match = [s for s in desktop_sessions(p) if s["session_id"].startswith(args[1]) or str(s.get("host_id", "")).startswith(args[1])]
+    rows = desktop_sessions(p)
+    match = [s for s in rows if (s["session_id"].startswith(args[1]) or str(s.get("host_id", "")).startswith(args[1]))
+             and not s.get("ended") and not desktop_superseded(s, rows)]
     if len(match) != 1 or not match[0].get("host_id", "").startswith("local_"):
-        die("need exactly one Desktop probe session with a local_… host id matching %s" % args[1])
+        die("need exactly one live Desktop probe session with a local_… host id matching %s (ended and superseded ones are never targets)" % args[1])
     targets = read_json(p.targets, {})
     if any(v == match[0]["host_id"] for k, v in targets.items() if k != args[0]):
         die("that session is already the %s session" % ("other" if args[0] == "probe" else "probe"))
@@ -1184,6 +1200,33 @@ def cmd_target(args):
 
 
 AX_NEEDS_PROBE = ("locate", "restore-send", "attachments", "send-image", "attach-panel")
+
+
+def desktop_superseded(s, rows):
+    """Why a Desktop session is no longer the live one, or None: a newer session started under the
+    same Desktop session (same local_ id, as after /clear) or on the same process (RPL-P6's rule).
+    Its hooks would then say idle forever, whatever the live session does."""
+    start = s.get("started", s["first"])
+    for o in rows:
+        if o is s or o.get("started", o["first"]) <= start:
+            continue
+        if s.get("host_id") and o.get("host_id") == s.get("host_id"):
+            return "a newer session started under the same Desktop session (%s): run `rpl7 desktop` and `rpl7 target` again" % o["session_id"][:8]
+        if s.get("claude_pid") and str(o.get("claude_pid")) == str(s.get("claude_pid")):
+            return "a newer session started on the same process (%s): run `rpl7 desktop` and `rpl7 target` again" % o["session_id"][:8]
+    return None
+
+
+def desktop_target_problem(p, targets, rows=None):
+    """None when the recorded probe session is still the live session of its Desktop session."""
+    rows = desktop_sessions(p) if rows is None else rows
+    sid = targets.get("probe_session_id")
+    s = next((x for x in rows if x["session_id"] == sid), None)
+    if s is None:
+        return "the probe session is no longer in the hooks"
+    if s.get("ended"):
+        return "the probe session ended"
+    return desktop_superseded(s, rows)
 
 
 def ax_stale(p):
@@ -1215,24 +1258,56 @@ def helper_argv(p, args):
     return argv
 
 
+class Terminated(Exception):
+    pass
+
+
+def raise_terminated(_signum, _frame):
+    raise Terminated()
+
+
 def run_helper(p, args, label=None, stream=True):
-    """Runs the helper, streams and keeps its output, logs its RESULT line. Returns (code, text)."""
+    """Runs the helper, streams and keeps its output, logs its RESULT line. Returns (code, text).
+    Ctrl+C or SIGTERM: the helper ignores both while it holds the window, the pasteboard or a panel,
+    and puts them back itself; this waits for it to finish instead of leaving it behind."""
     stale = ax_stale(p)
     if stale:
         die("%s: run `rpl7 setup` again to rebuild it (it keeps the capture)" % stale)
     t = now()
     label = label or args[0]
     log_event(p, t, "ax", "AX %s" % " ".join(shlex.quote(a) for a in args))
+    old_term = signal.signal(signal.SIGTERM, raise_terminated)
     # stdin and stderr stay the terminal's, for the helper's y/N.
     proc = subprocess.Popen(helper_argv(p, args), stdout=subprocess.PIPE, text=True)
     lines = []
-    for line in proc.stdout:
-        if stream:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-        lines.append(line)
+    interrupted = None
+
+    def pump():
+        for line in proc.stdout:
+            if stream:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            lines.append(line)
+
+    try:
+        pump()
+    except (KeyboardInterrupt, Terminated) as err:
+        interrupted = "Ctrl+C" if isinstance(err, KeyboardInterrupt) else "SIGTERM"
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("\n%s: waiting for the helper to put the window, the pasteboard and any panel back…" % interrupted, flush=True)
+        pump()
     code = proc.wait()
+    signal.signal(signal.SIGTERM, old_term)
     text = "".join(lines)
+    if interrupted:
+        note = "RESULT %s interrupted=%s helper-exit=%d saved-pasteboard-waiting=%s saved-window-waiting=%s" % (
+            label, interrupted, code, pasteboard_waiting(p), os.path.exists(os.path.join(p.state, "window.json")))
+        print(note)
+        if pasteboard_waiting(p) or os.path.exists(os.path.join(p.state, "window.json")):
+            print("something is still saved: run `rpl7 ax recover`")
+        print("text or an image may sit in Desktop's composer: check it in Desktop and remove it by hand")
+        text += note + "\n"
     path = os.path.join(p.ax, "%s-%s.txt" % (datetime.datetime.fromtimestamp(t).strftime("%Y%m%d-%H%M%S"), safe_name(label)))
     write_private(path, text.encode("utf-8"))
     last = [ln for ln in text.splitlines() if ln.startswith("RESULT")][-1:] or ["(no RESULT line: see the message above)"]
@@ -1255,8 +1330,13 @@ def cmd_ax(args):
         if stale:
             die("%s: run `rpl7 setup` again" % stale)
         sys.exit(subprocess.run([p.ax_binary, args[0]]).returncode)
-    if args[0] in AX_NEEDS_PROBE and not read_json(p.targets, {}).get("probe"):
-        die("name the probe session first: `rpl7 desktop`, then `rpl7 target probe PREFIX`")
+    targets = read_json(p.targets, {})
+    if args[0] in AX_NEEDS_PROBE:
+        if not targets.get("probe"):
+            die("name the probe session first: `rpl7 desktop`, then `rpl7 target probe PREFIX`")
+        problem = desktop_target_problem(p, targets)
+        if problem:
+            die("refused: %s" % problem, 1)
     code, _ = run_helper(p, args)
     sys.exit(code)
 
@@ -1271,10 +1351,12 @@ def cmd_pb_info(_args):
     sys.exit(run_helper(p, ["pb-info"])[0])
 
 
-def cmd_pb_restore(_args):
+def cmd_pb_restore(args):
     p = Paths(default_root())
     require_setup(p)
-    sys.exit(run_helper(p, ["pb-restore"])[0])
+    if any(a not in ("--force", "--discard") for a in args) or len(args) > 1:
+        die("usage: pb-restore [--force | --discard]: --force puts the saved pasteboard back over a newer copy, --discard deletes it")
+    sys.exit(run_helper(p, ["pb-restore"] + list(args))[0])
 
 
 def cmd_pb_image(args):
@@ -1700,7 +1782,12 @@ def cmd_tty_plan(args):
         "kind": kind, "display": display, "image": name if kind in ("image", "path") else None,
         "with_path": with_path, "template": template if with_path else None, "pb": pb,
     }
-    write_json_atomic(os.path.join(p.plans, plan_id + ".json"), plan)
+    try:
+        write_json_atomic(os.path.join(p.plans, plan_id + ".json"), plan)
+    except (KeyboardInterrupt, OSError) as err:
+        if pb:
+            print("your pasteboard: %s" % helper_pb(p, "pb-restore")[1])
+        die("refused: the plan was not written (%s)" % (err if isinstance(err, OSError) else "Ctrl+C"), 1)
     shown = json.dumps(display, ensure_ascii=False) + (" with image %s" % name if name else "")
     log_event(p, now(), "cli %s" % s["session_id"][:8], "PLAN %s %s %s on %s in %s (valid %d s)" % (
         case, kind, shown, info["tty"], plan["terminal"], PLAN_TTL))
@@ -1946,37 +2033,84 @@ def sudo_line(plan_id):
     return "sudo %s -I %s tty-push %s" % (python, ROOT_COPY, plan_id), None
 
 
+PB_HINT = "if this was an --image plan, your pasteboard may still hold the test image: run `rpl7 pb-restore` (as yourself, without sudo)"
+
+
+def push_refused(state, why, code=1):
+    """Every refusal of tty-push before the plan is claimed: drop root, then put back a pasteboard
+    an --image plan left (as the user, only from the user's own checked folder), or say how to."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    p, uid = state.get("p"), state.get("uid")
+    if uid is not None:
+        drop_root(uid, state["gid"])
+    if p is None or not state.get("trusted") or os.getuid() == 0 or os.geteuid() == 0:
+        print(PB_HINT)  # never run anything from a folder that failed its checks, never as root
+    else:
+        plan = state.get("plan")
+        if pasteboard_waiting(p):
+            if (not isinstance(plan, dict) or plan.get("kind") == "image") and os.access(p.ax_binary, os.X_OK):
+                print("your pasteboard: %s" % helper_pb(p, "pb-restore")[1])
+            else:
+                print("a saved pasteboard is waiting: run `rpl7 pb-restore` when you are done with it")
+        try:
+            label = state.get("label", "?")
+            log_event(p, now(), "cli -", "PLAN %s refused at push: %s" % (label, why))
+        except OSError:
+            pass
+    die("refused: " + why, code)
+
+
 def cmd_tty_push(args):
+    state = {}
+    signal.signal(signal.SIGTERM, raise_terminated)
+    try:
+        tty_push(args, state)
+    except (KeyboardInterrupt, Terminated) as err:
+        push_refused(state, "interrupted (%s) before anything was pushed" % ("Ctrl+C" if isinstance(err, KeyboardInterrupt) else "SIGTERM"))
+
+
+def tty_push(args, state):
     args = list(args)
     unprivileged = flag(args, "--unprivileged")
     if len(args) != 1:
         die("usage: sudo PYTHON -I %s tty-push PLAN, as tty-plan prints it (or tty-push PLAN --unprivileged, without sudo)" % ROOT_COPY)
+    state["label"] = args[0] if re.match(r"^[a-z0-9-]{1,40}$", args[0]) else "?"
     if unprivileged:
         if os.geteuid() == 0 or os.getuid() == 0:
             die("--unprivileged is for running without sudo")
         uid, gid = os.getuid(), os.getgid()
         p = Paths(default_root())
+        state.update(p=p, trusted=root_problem(p.root) is None)
     else:
         if os.geteuid() != 0 or not os.environ.get("SUDO_UID"):
             die("tty-push needs root: run the sudo command tty-plan printed (or add --unprivileged to see it refused)")
         problem = root_code_problem()
         if problem:
-            die("refusing to run as root: %s. Root runs only the root-owned copy %s with a root-owned Python, "
-                "as tty-plan prints it; `rpl7 setup` shows how to install it" % (problem, ROOT_COPY))
+            push_refused(state, "refusing to run as root: %s. Root runs only the root-owned copy %s with a root-owned Python, "
+                         "as tty-plan prints it; `rpl7 setup` shows how to install it" % (problem, ROOT_COPY), 2)
         uid, gid = int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", "20"))
         if uid == 0:
-            die("run sudo from your own account, not from root")
+            push_refused(state, "run sudo from your own account, not from root", 2)
         user_home = os.path.realpath(pwd.getpwuid(uid).pw_dir)
         become_user(uid, gid)  # from here on root only for the TIOCSTI ioctl itself
         p = Paths(os.path.join(user_home, "nakama-rpl7-probe"))
+        state.update(uid=uid, gid=gid, p=p)
         if root_problem(p.root, user_home):
-            die("refusing: %s" % root_problem(p.root, user_home))
-        for path in (p.root, p.capture, p.plans, p.records):
-            st = os.lstat(path)
+            push_refused(state, root_problem(p.root, user_home), 2)
+        for path in (p.root, p.capture, p.plans, p.records, p.state):
+            try:
+                st = os.lstat(path)
+            except OSError:
+                push_refused(state, "%s is missing: run `rpl7 setup`" % path, 2)
             if st.st_uid != uid or not stat.S_ISDIR(st.st_mode):
-                die("refusing: %s is not your own folder" % path)
-    require_setup(p)
+                push_refused(state, "%s is not your own folder" % path, 2)
+        state["trusted"] = True
+    state.update(uid=uid, gid=gid)
+    if not os.path.isdir(p.records) or os.path.exists(p.closed):
+        push_refused(state, "not set up, or cleanup already ran: run `rpl7 setup`", 2)
     plan, problem = plan_problem(p, args[0], uid)
+    state["plan"] = plan
     payload = None
     if not problem:
         try:
@@ -1986,12 +2120,7 @@ def cmd_tty_push(args):
     if not problem and not claim_plan(p, plan["id"]):
         problem = "plan already used"
     if problem:
-        drop_root(uid, gid)
-        label = args[0] if re.match(r"^[a-z0-9-]{1,40}$", args[0]) else "?"
-        log_event(p, now(), "cli -", "PLAN %s refused at push: %s" % (label, problem))
-        if isinstance(plan, dict) and plan.get("kind") == "image" and pasteboard_waiting(p):
-            print("the plan's image is still on the pasteboard: %s" % helper_pb(p, "pb-restore")[1])
-        die("refused: " + problem, 1)
+        push_refused(state, problem)
     body, after, enter, expect = payload["body"], payload["after"], payload["enter"], payload["expect"]
     expected_prompt = payload["expected"]
     total = len(body) + len(after) + len(enter)
@@ -1999,6 +2128,7 @@ def cmd_tty_push(args):
     records = load_records(p)
     s = next((x for x in sessions(p, records) if x["session_id"] == plan.get("session_id")), None)
     extra = {}
+    stage = {"pushed": 0, "done": False}
 
     def put_back():
         """The user's pasteboard, after an image push or a refusal (as the user, root dropped)."""
@@ -2006,6 +2136,8 @@ def cmd_tty_push(args):
             extra["pb_restore"] = helper_pb(p, "pb-restore")[1]
 
     def fail(why, pushed=0):
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         drop_root(uid, gid)
         put_back()
         if pushed:
@@ -2019,71 +2151,79 @@ def cmd_tty_push(args):
               "".join(" %s=%s" % (k.replace("_", "-"), json.dumps(v)) for k, v in extra.items())))
         sys.exit(1)
 
-    if s is None:
-        fail("the plan's session is no longer in the hooks")
-    if str(s.get("claude_pid")) != str(plan.get("claude_pid")):
-        fail("the session's process changed since the plan")
-    problem = gate(p, s, expect, uid, records)
-    if problem:
-        fail(problem)
-    info = proc_info(s["claude_pid"])
-    if not info or info["tty"] != plan.get("tty"):
-        fail("the session's terminal changed since the plan")
-    if info["tty"] == own_tty():
-        fail("the target is the terminal this command runs in: run Control in another app")
-    if plan["kind"] == "image":
-        # The pasteboard must still hold the plan's image and nothing copied since: Ctrl+V would
-        # paste whatever is there. A helper that cannot read it (no GUI session under sudo) is
-        # noted and the push goes on: Claude Code's own read is then the check.
-        code, verdict = helper_pb(p, "pb-check", plan["pb"]["sha"], str(plan["pb"]["count"]))
-        extra["pb_check"] = verdict if code in (0, 1) else "unavailable (%s)" % verdict
-        if code == 1:
-            fail("the pasteboard changed since the plan (something else was copied): not pasting it")
-    device = tty_device(info["tty"])
     try:
-        fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NOFOLLOW)  # as the user: the device is theirs
-    except OSError as err:
-        fail("cannot open %s: %s" % (device, os.strerror(err.errno)))
-    st = os.fstat(fd)
-    if not stat.S_ISCHR(st.st_mode) or st.st_uid != uid:
+        if s is None:
+            fail("the plan's session is no longer in the hooks")
+        if str(s.get("claude_pid")) != str(plan.get("claude_pid")):
+            fail("the session's process changed since the plan")
+        problem = gate(p, s, expect, uid, records)
+        if problem:
+            fail(problem)
+        info = proc_info(s["claude_pid"])
+        if not info or info["tty"] != plan.get("tty"):
+            fail("the session's terminal changed since the plan")
+        if info["tty"] == own_tty():
+            fail("the target is the terminal this command runs in: run Control in another app")
+        if plan["kind"] == "image":
+            # The pasteboard must still hold the plan's image and nothing copied since: Ctrl+V would
+            # paste whatever is there. A helper that cannot read it (no GUI session under sudo) is
+            # noted and the push goes on: Claude Code's own read is then the check.
+            code, verdict = helper_pb(p, "pb-check", plan["pb"]["sha"], str(plan["pb"]["count"]))
+            extra["pb_check"] = verdict if code in (0, 1) else "unavailable (%s)" % verdict
+            if code == 1:
+                fail("the pasteboard changed since the plan (something else was copied): not pasting it")
+            if code != 0:
+                fail("the pasteboard could not be checked (%s): not pasting what might be on it" % verdict)
+        device = tty_device(info["tty"])
+        try:
+            fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NOFOLLOW)  # as the user: the device is theirs
+        except OSError as err:
+            fail("cannot open %s: %s" % (device, os.strerror(err.errno)))
+        st = os.fstat(fd)
+        if not stat.S_ISCHR(st.st_mode) or st.st_uid != uid:
+            os.close(fd)
+            fail("%s is not a terminal of yours" % device)
+        expected_answer = question_label(records, s["session_id"], plan["display"]) if plan["kind"] == "keys" else None
+        front_before = frontmost()
+
+        def recheck():
+            return gate(p, s, expect, uid)
+
+        def inject(fd_, data):
+            with as_root():
+                tiocsti(fd_, data)
+            stage["pushed"] += len(data)
+
+        t0 = now()
+        pushed, why = push_bytes(fd, body, recheck, inject)
+        if not why and payload["wait"]:
+            # Ctrl+V or the pasted path: give Claude Code time to read the image before the text.
+            why = wait_drained(fd, 5)
+            end = now() + payload["wait"]
+            while not why and now() < end:
+                time.sleep(0.25)
+            extra["image_files_written"] = new_image_files(p.config, t0 - 1) if not why else None
+        if not why and after:
+            why = recheck() or wait_drained(fd, 5)
+            if not why:
+                n, why = push_bytes(fd, after, recheck, inject)
+                pushed += n
+        if not why and enter:
+            why = wait_drained(fd, 5)
+            if not why:
+                time.sleep(0.15)
+                why = process_problem(p, s, uid)
+            if not why:
+                n, why = push_bytes(fd, enter, lambda: None, inject)
+                pushed += n
         os.close(fd)
-        fail("%s is not a terminal of yours" % device)
-    expected_answer = question_label(records, s["session_id"], plan["display"]) if plan["kind"] == "keys" else None
-    front_before = frontmost()
-
-    def recheck():
-        return gate(p, s, expect, uid)
-
-    def inject(fd_, data):
-        with as_root():
-            tiocsti(fd_, data)
-
-    t0 = now()
-    pushed, why = push_bytes(fd, body, recheck, inject)
-    if not why and payload["wait"]:
-        # Ctrl+V or the pasted path: give Claude Code time to read the image before the text.
-        why = wait_drained(fd, 5)
-        end = now() + payload["wait"]
-        while not why and now() < end:
-            time.sleep(0.25)
-        extra["image_files_written"] = new_image_files(p.config, t0 - 1) if not why else None
-    if not why and after:
-        why = recheck() or wait_drained(fd, 5)
-        if not why:
-            n, why = push_bytes(fd, after, recheck, inject)
-            pushed += n
-    if not why and enter:
-        why = wait_drained(fd, 5)
-        if not why:
-            time.sleep(0.15)
-            why = process_problem(p, s, uid)
-        if not why:
-            n, why = push_bytes(fd, enter, lambda: None, inject)
-            pushed += n
-    os.close(fd)
-    t1 = now()
-    if why:
-        fail(why, pushed)
+        t1 = now()
+        if why:
+            fail(why, pushed)
+        stage["done"] = True
+    except (KeyboardInterrupt, Terminated) as err:
+        which = "Ctrl+C" if isinstance(err, KeyboardInterrupt) else "SIGTERM"
+        fail("interrupted (%s) during the push" % which, stage["pushed"])
     drop_root(uid, gid)
     front_after = frontmost()
     entry = {"t": t0, "case": plan.get("case"), "plan": plan["id"], "session_id": plan["session_id"], "kind": plan["kind"],
@@ -2094,15 +2234,20 @@ def cmd_tty_push(args):
     log_event(p, t0, who, "PUSH %s %s %s into %s (%s), %d bytes in %d ms; front %s -> %s" % (
         plan.get("case"), plan["kind"], shown, plan["tty"], plan.get("terminal"), pushed, entry["push_ms"], front_before, front_after))
     print("pushed %d bytes into %s in %d ms; waiting up to %d s for the session's hook" % (pushed, plan["tty"], entry["push_ms"], CONFIRM_WAIT))
-    entry["hook"] = confirm(p, plan, t0 - 0.5, expected_prompt, expected_answer, payload["path"])
-    if payload["image"] or plan.get("with_path"):
+    try:
+        entry["hook"] = confirm(p, plan, t0 - 0.5, expected_prompt, expected_answer, payload["path"])
+    except (KeyboardInterrupt, Terminated):
+        entry["hook"] = "interrupted while waiting for the hook (the push itself completed)"
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if (payload["image"] or plan.get("with_path")) and not entry["hook"].startswith("interrupted"):
         # The session's own transcript: an image block on the prompt (pasted or attached), or one a
         # tool such as Read returned (the path left as text and read).
         code, text = 1, "not checked (no hook)"
         if entry["hook"].startswith("prompt-"):
             deadline = now() + 20
             while True:
-                code, text = images_seen(p, plan["session_id"], t0 - 0.5)
+                code, text = images_seen(p, plan["session_id"], t0 - 0.5, payload["image"] or plan.get("with_path"))
                 if code == 0 or now() > deadline:
                     break
                 time.sleep(0.5)
@@ -2733,6 +2878,31 @@ def cmd_selftest(args):
     check("images: every colour in images/ and play-cli", all(os.path.exists(p.image(n)) and os.path.exists(p.cli_image(n)) for n in COLOURS), True)
     check("images: names are colours only", (image_name_problem("green"), image_name_problem("../x") is not None, image_name_problem("black") is not None),
           (None, True, True))
+
+    check("image match: the expected colour, exact", image_matches("image image/png png 160x120 9 bytes test-image=exact red", "red"), True)
+    check("image match: re-encoded with the colour", image_matches("… test-image=re-encoded, looks teal", "teal"), True)
+    check("image match: another test image is a mismatch", image_matches("… test-image=exact blue", "red"), False)
+    check("image match: an unknown image never matches", (image_matches("… test-image=unknown", None), image_matches("… test-image=unknown", "red")), (False, False))
+    d1 = {"session_id": "d1", "first": 1, "started": 1, "host_id": "local_aaaaaaaaaaaa", "claude_pid": "10"}
+    d2 = {"session_id": "d2", "first": 5, "started": 5, "host_id": "local_aaaaaaaaaaaa", "claude_pid": "11"}
+    d3 = {"session_id": "d3", "first": 7, "started": 7, "host_id": "local_bbbbbbbbbbbb", "claude_pid": "10"}
+    check("desktop: a newer session under the same local_ id supersedes", "same Desktop session" in str(desktop_superseded(d1, [d1, d2])), True)
+    check("desktop: a newer session on the same process supersedes", "same process" in str(desktop_superseded(d1, [d1, d3])), True)
+    check("desktop: the newest is live", (desktop_superseded(d2, [d1, d2, d3]), desktop_superseded(d3, [d1, d2, d3])), (None, None))
+    check("desktop target: a superseded probe session refused", desktop_target_problem(p, {"probe_session_id": "d1"}, [d1, d2]) is not None, True)
+    check("desktop target: the live one passes", desktop_target_problem(p, {"probe_session_id": "d2"}, [d1, d2]), None)
+    check("desktop target: an ended one refused", desktop_target_problem(p, {"probe_session_id": "d2"}, [d1, dict(d2, ended=True)]), "the probe session ended")
+    check("desktop target: a missing one refused", desktop_target_problem(p, {"probe_session_id": "zz"}, [d1]), "the probe session is no longer in the hooks")
+    # A refused push (here: no such plan) says a saved pasteboard is waiting; with no helper built
+    # in this folder it only says so, and touches nothing.
+    write_private(os.path.join(p.state, "pasteboard.plist"), b"x")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    env["RPL7_PROBE_ROOT"] = p.root
+    out = subprocess.run([sys.executable, "-I", os.path.realpath(__file__), "tty-push", "nosuch-plan", "--unprivileged"],
+                         env=env, capture_output=True, text=True, timeout=60)
+    check("push refusal: a missing plan with a saved pasteboard says so", (out.returncode, "a saved pasteboard is waiting" in out.stdout,
+          "refused: no such plan" in out.stderr), (1, True, True))
+    os.remove(os.path.join(p.state, "pasteboard.plist"))
 
     here = os.path.dirname(os.path.realpath(__file__))
     try:
