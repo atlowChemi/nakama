@@ -1,40 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { expect, userEvent, waitFor } from 'storybook/test';
+import { expect, fn, userEvent } from 'storybook/test';
 import { h } from 'vue';
 
-import type { ImageTile } from './images';
+import { picture, shown } from './imageFixtures';
 import ImageTiles from './ImageTiles.vue';
-
-/**
- * A made-up picture, drawn here: a window with a title bar and a few rows, `width` × `height`.
- * Returned as a PNG `data:` URL, as the app hands images over.
- */
-function picture(width: number, height: number, hue: number): string {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d');
-  if (!context) return '';
-  context.fillStyle = `hsl(${hue} 30% 92%)`;
-  context.fillRect(0, 0, width, height);
-  context.fillStyle = `hsl(${hue} 45% 45%)`;
-  context.fillRect(0, 0, width, Math.round(height * 0.12));
-  context.fillStyle = `hsl(${hue} 20% 70%)`;
-  for (let row = 0; row < 5; row++) {
-    const top = Math.round(height * (0.22 + row * 0.14));
-    context.fillRect(Math.round(width * 0.08), top, Math.round(width * (0.84 - row * 0.1)), 8);
-  }
-  return canvas.toDataURL('image/png');
-}
-
-function shown(key: string, label: string, src: string): ImageTile {
-  return { key, label, src, state: 'shown', note: null };
-}
 
 const meta = {
   title: 'Components/Conversation/ImageTiles',
   component: ImageTiles,
-  args: { images: [] },
+  args: { images: [], onOpen: fn() },
   render: (args) => ({
     setup: () => () => h('div', { style: { maxWidth: '560px' } }, [h(ImageTiles, args)]),
   }),
@@ -66,46 +40,18 @@ export const Shown: Story = {
   },
 };
 
-/** Opened by keyboard, then closed with Escape: focus goes back to the thumbnail. */
-export const OpenedByKeyboard: Story = {
+/** A click, Enter or Space asks for the larger view, naming the thumbnail to go back to. */
+export const Opens: Story = {
   args: Shown.args,
-  play: async ({ canvasElement }) => {
-    const tile = canvasElement.querySelector<HTMLButtonElement>('[data-test="image-tile"]');
-    const viewer = canvasElement.querySelector<HTMLDialogElement>('[data-test="image-viewer"]');
-    if (!tile || !viewer) throw new Error('no tile or viewer');
-    tile.focus();
+  play: async ({ args, canvasElement }) => {
+    const tiles = canvasElement.querySelectorAll<HTMLButtonElement>('[data-test="image-tile"]');
+    await userEvent.click(tiles[1]!);
+    await expect(args.onOpen).toHaveBeenLastCalledWith(1, tiles[1]);
+    tiles[0]!.focus();
     await userEvent.keyboard('{Enter}');
-    await waitFor(() => expect(viewer.open).toBe(true));
-    await expect(viewer).toHaveAccessibleName('Image 1 of 2, PNG, 48 KB');
-    await expect(viewer.querySelector('img')).toHaveAttribute('alt', 'Image 1 of 2, PNG, 48 KB');
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(viewer.open).toBe(false));
-    await expect(document.activeElement).toBe(tile);
-
-    // Its Close button closes it too.
-    await userEvent.click(tile);
-    await waitFor(() => expect(viewer.open).toBe(true));
-    const close = canvasElement.querySelector<HTMLButtonElement>(
-      '[data-test="image-viewer-close"]',
-    );
-    if (!close) throw new Error('no close button');
-    await userEvent.click(close);
-    await waitFor(() => expect(viewer.open).toBe(false));
-    await expect(document.activeElement).toBe(tile);
-  },
-};
-
-/** The larger view, open. */
-export const Viewer: Story = {
-  // The open view is modal: the thumbnail under it cannot be hit, as it should not. Its Close
-  // button is still checked.
-  parameters: { hitAreas: { exempt: ['[data-test="image-tile"]'] } },
-  args: { images: [shown('a', 'Image 1 of 1, PNG, 48 KB', picture(960, 540, 210))] },
-  play: async ({ canvasElement }) => {
-    const tile = canvasElement.querySelector<HTMLButtonElement>('[data-test="image-tile"]');
-    tile?.click();
-    const viewer = canvasElement.querySelector<HTMLDialogElement>('[data-test="image-viewer"]');
-    await waitFor(() => expect(viewer?.open).toBe(true));
+    await expect(args.onOpen).toHaveBeenLastCalledWith(0, tiles[0]);
+    await userEvent.keyboard(' ');
+    await expect(args.onOpen).toHaveBeenCalledTimes(3);
   },
 };
 

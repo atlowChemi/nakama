@@ -50,6 +50,7 @@ use specta::Type;
 use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{AppHandle, Manager, Runtime, State, Webview, async_runtime};
 use tauri_specta::Event as _;
+use tokio::sync::Semaphore;
 
 use crate::sessions::{SessionReader, SessionsError};
 use crate::window;
@@ -402,11 +403,18 @@ impl From<ImageError> for ConversationImageError {
     }
 }
 
+/// How many images are read at once. A feed that scrolls past many images asks for each; the
+/// rest wait their turn, so a burst of reads holds at most this many lines of up to
+/// `MAX_LINE_BYTES` in memory, and leaves the blocking pool to other work.
+const IMAGE_READS: usize = 2;
+
+static READS: Semaphore = Semaphore::const_new(IMAGE_READS);
+
 /// The data of the image at `at` in the conversation of session `key`, or of its sub-agent
 /// `agent_id`: an item's `Image::at`. Only a PNG, JPEG, GIF or WebP of at most `MAX_IMAGE_BYTES`
 /// comes back, as base64 for a `data:` URL; anything else at that place is refused. The
 /// transcript is found as `open_conversation` finds it, and read only for this call: the image is
-/// kept nowhere.
+/// kept nowhere. At most [`IMAGE_READS`] are read at once; the others wait.
 #[tauri::command]
 #[specta::specta]
 pub async fn conversation_image<R: Runtime>(
@@ -420,6 +428,20 @@ pub async fn conversation_image<R: Runtime>(
         return Err(ConversationImageError::NotMainWindow);
     }
     let source = source_of(&reader, key, agent_id).await?;
+    read_limited(&READS, source, at).await
+}
+
+/// The image at `at` in `source`, read on the blocking pool once `reads` has a permit.
+async fn read_limited(
+    reads: &Semaphore,
+    source: TranscriptSource,
+    at: ImageAt,
+) -> Result<ImageData, ConversationImageError> {
+    // The semaphore is never closed.
+    let _permit = reads
+        .acquire()
+        .await
+        .map_err(|_| ConversationImageError::Unavailable)?;
     async_runtime::spawn_blocking(move || read_image(&source, at))
         .await
         .map_err(|_| ConversationImageError::Unreadable)?

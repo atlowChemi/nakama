@@ -13,7 +13,13 @@ import {
   type SessionSummary,
 } from '../../bindings';
 import { summary } from '../home/fixtures';
-import { CLEAN_STATS, HOSTILE_REPLY, openedWith } from './conversationFixtures';
+import {
+  CLEAN_STATS,
+  HOSTILE_REPLY,
+  imageConversation,
+  openedWith,
+  PICTURE_PNG,
+} from './conversationFixtures';
 import ConversationView from './ConversationView.vue';
 
 /** Each command the view sent, with the conversation number or URL it named. */
@@ -52,6 +58,7 @@ beforeEach(() => {
         throw openError;
       }
       if (cmd === 'sent_messages') return outbox;
+      if (cmd === 'conversation_image') return { media_type: 'image/png', base64: PICTURE_PNG };
       if (cmd === 'plugin:window|is_visible') return windowVisible;
       return null;
     },
@@ -86,6 +93,18 @@ function opened(): number {
   const open = calls.findLast((call) => call.cmd === 'open_conversation');
   if (open?.conversation === undefined) throw new Error('nothing was opened');
   return open.conversation;
+}
+
+/** How many images the view has read. */
+function imageReads(): number {
+  return calls.filter((call) => call.cmd === 'conversation_image').length;
+}
+
+/** The conversation's larger view of an image. */
+function viewerOf(view: VueWrapper): HTMLDialogElement {
+  const viewer = view.find('[data-test="image-viewer"]').element;
+  if (!(viewer instanceof HTMLDialogElement)) throw new Error('no image viewer');
+  return viewer;
 }
 
 async function send(conversation: number, changes: readonly ConversationChange[]): Promise<void> {
@@ -508,5 +527,72 @@ describe('ConversationView', () => {
     const { view } = await render();
     await send(opened(), openedWith([]));
     expect(view.find('[data-test="conversation-block"]').text()).toContain('Nothing said yet');
+  });
+  it('reads its images again after the transcript is reset (CNV-8)', async () => {
+    await render();
+    await send(opened(), openedWith(imageConversation()));
+    // The prompt's two images with a place; the tool's shows once it is expanded.
+    expect(imageReads()).toBe(2);
+    // Read again under the same ids: another image may now be at the same place.
+    await send(opened(), openedWith(imageConversation()));
+    expect(imageReads()).toBe(4);
+  });
+
+  it('keeps its images when the same conversation opens again, not when it was rewritten', async () => {
+    await render();
+    await send(opened(), openedWith(imageConversation()));
+    await setShown(false);
+    await setShown(true);
+    await send(opened(), openedWith(imageConversation()));
+    expect(imageReads()).toBe(2);
+
+    await setShown(false);
+    await setShown(true);
+    const [prompt] = imageConversation();
+    await send(opened(), openedWith([{ id: 'x', kind: 'notice', text: 'rewritten' }, prompt!]));
+    expect(imageReads()).toBe(4);
+  });
+
+  it('shows an image larger outside the feed, and gives focus back (CNV-8)', async () => {
+    const { view } = await render();
+    await send(opened(), openedWith(imageConversation()));
+    const tile = view.find('[data-test="prompt-images"] [data-test="image-tile"]');
+    const viewer = viewerOf(view);
+    expect(viewer.closest('[data-test="conversation-feed"]')).toBeNull();
+
+    await tile.trigger('click');
+    await flushPromises();
+    expect(viewer.open).toBe(true);
+    expect(viewer.querySelector('img')?.getAttribute('src')).toBe(
+      `data:image/png;base64,${PICTURE_PNG}`,
+    );
+    viewer.close();
+    await flushPromises();
+    expect(document.activeElement).toBe(tile.element);
+
+    // Open while the feed reads the transcript again: the row goes, the view stays.
+    await tile.trigger('click');
+    await flushPromises();
+    await send(opened(), [{ event: 'reset' }]);
+    expect(view.find('[data-test="prompt-images"]').exists()).toBe(false);
+    expect(viewer.open).toBe(true);
+    viewer.close();
+    await flushPromises();
+    // Its thumbnail is gone: focus goes to the feed, else the conversation.
+    const root = view.find('[data-test="conversation"]').element;
+    const feed = root.querySelector('[data-test="conversation-feed"] [tabindex="0"]') ?? root;
+    expect(document.activeElement).toBe(feed);
+  });
+
+  it('closes the larger view when another session opens', async () => {
+    const { view, current } = await render();
+    await send(opened(), openedWith(imageConversation()));
+    await view.find('[data-test="prompt-images"] [data-test="image-tile"]').trigger('click');
+    await flushPromises();
+    const viewer = viewerOf(view);
+    expect(viewer.open).toBe(true);
+    current.value = summary('s2');
+    await flushPromises();
+    expect(viewer.open).toBe(false);
   });
 });

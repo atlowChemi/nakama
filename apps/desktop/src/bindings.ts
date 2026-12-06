@@ -60,7 +60,7 @@ export const commands = {
 	 *  `agent_id`: an item's `Image::at`. Only a PNG, JPEG, GIF or WebP of at most `MAX_IMAGE_BYTES`
 	 *  comes back, as base64 for a `data:` URL; anything else at that place is refused. The
 	 *  transcript is found as `open_conversation` finds it, and read only for this call: the image is
-	 *  kept nowhere.
+	 *  kept nowhere. At most [`IMAGE_READS`] are read at once; the others wait.
 	 */
 	conversationImage: (key: SessionKey, agentId: string | null, at: ImageAt, options?: InvokeOptions) => __TAURI_INVOKE<ImageData>("conversation_image", { key, agentId, at }, options),
 	/**
@@ -633,10 +633,15 @@ export type Image = {
 	media_type?: ImageType | null,
 	/**  Its size in bytes, decoded. */
 	bytes: number,
+	/**  Its width in pixels, as its header says, when it could be read. */
+	width?: number | null,
+	/**  Its height in pixels, as its header says, when it could be read. */
+	height?: number | null,
+	/**  Why it is not shown, when it is not. */
+	refused?: ImageRefused | null,
 	/**
-	 *  Where it is, to ask for its data. `None` when it is not shown: a type the view does not
-	 *  show, larger than [`MAX_IMAGE_BYTES`], not base64 data, or read from a line whose place in
-	 *  the file is not known.
+	 *  Where it is, to ask for its data. `None` when it is not shown ([`Self::refused`]), or when
+	 *  it was read from a line whose place in the file is not known.
 	 */
 	at?: ImageAt | null,
 };
@@ -644,7 +649,7 @@ export type Image = {
 /**
  *  Where an [`Image`] is in its transcript: the line, and the content block in it.
  * 
- *  Reading it again checks the block is still an image the view shows, of the same size, so a
+ *  Reading it again checks the block is still an image the view shows, of [`Self::bytes`], so a
  *  transcript rewritten since cannot make it read something else.
  */
 export type ImageAt = {
@@ -656,6 +661,8 @@ export type ImageAt = {
 	block: number,
 	/**  For an image in a tool result, which block of the result's content. */
 	part?: number | null,
+	/**  The image's size in bytes, decoded: what is there now must be as large. */
+	bytes: number,
 };
 
 /**  One image's data, as the view shows it. */
@@ -668,6 +675,22 @@ export type ImageData = {
 	 */
 	base64: string,
 };
+
+/**
+ *  Why an [`Image`] is not shown. Checked in this order, so the first that applies is the one
+ *  given.
+ */
+export type ImageRefused = 
+/**  Its type is not PNG, JPEG, GIF or WebP. */
+"type" | 
+/**  Its data is not given as standard base64 in the transcript (a URL, say). */
+"encoding" | 
+/**  Larger than [`MAX_IMAGE_BYTES`]. */
+"size" | 
+/**  Its bytes do not start as its type's do, so another decoder would read them. */
+"contents" | 
+/**  Wider or taller than [`MAX_IMAGE_SIDE`], or more than [`MAX_IMAGE_PIXELS`] in all. */
+"dimensions";
 
 /**  The image types the view shows. Any other type, SVG among them, is not shown. */
 export type ImageType = 

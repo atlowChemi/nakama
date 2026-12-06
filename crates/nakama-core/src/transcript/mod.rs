@@ -51,6 +51,7 @@ mod image;
 mod item;
 mod line;
 mod parse;
+mod sniff;
 mod stream;
 mod subagent;
 mod tail;
@@ -59,11 +60,12 @@ mod text;
 pub use image::{ImageError, read_image};
 pub use item::{
     Answer, AskedQuestion, AssistantText, Command, Compaction, ConversationId, ConversationMeta,
-    DecidedBy, Decision, Event, EventBody, Image, ImageAt, ImageData, ImageType, InboxPrompt, Item,
-    ItemBody, MAX_IMAGE_BYTES, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage,
-    PlanEdit, PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome, QueuedPrompt, Recap,
-    Response, ResponseUsage, ShellCommand, SlashCommand, SubagentLaunch, TaskKind, TaskResult,
-    TaskUsage, ToolCall, ToolStatus, TranscriptSource, Unavailable, Usage,
+    DecidedBy, Decision, Event, EventBody, Image, ImageAt, ImageData, ImageRefused, ImageType,
+    InboxPrompt, Item, ItemBody, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE,
+    MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage, PlanEdit, PlanUpdate,
+    Prompt, PromptAuthor, Question, QuestionOutcome, QueuedPrompt, Recap, Response, ResponseUsage,
+    ShellCommand, SlashCommand, SubagentLaunch, TaskKind, TaskResult, TaskUsage, ToolCall,
+    ToolStatus, TranscriptSource, Unavailable, Usage,
 };
 pub use parse::{
     ASK_USER_QUESTION, Changes, InboxMessage, Parser, SentMessages, TranscriptKind, UPDATE_PLAN,

@@ -12,6 +12,8 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, de::value::MapAccessDeserializer};
 use serde_json::Value;
 
+use super::sniff::{Base64, Probe, probe};
+
 /// One transcript line.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -87,12 +89,16 @@ pub(super) struct ImageSource {
     #[serde(rename = "type")]
     pub kind: Text,
     pub media_type: Text,
-    pub data: DataSize,
+    pub data: DataFacts,
 }
 
-/// The decoded size of a string of base64 data; `None` when it is not one (`text::base64_size`).
+/// What a string of base64 data is: its decoded size and what its header says (`sniff`). Both
+/// `None` when it is not base64.
 #[derive(Debug, Default, Clone, Copy)]
-pub(super) struct DataSize(pub Option<u64>);
+pub(super) struct DataFacts {
+    pub bytes: Option<u64>,
+    pub probe: Option<Probe>,
+}
 
 /// A line's `type` alone: what a long line is read as first, so a kind the view skips is never
 /// read in full.
@@ -310,31 +316,35 @@ impl<'de> Deserialize<'de> for Text {
     }
 }
 
-impl<'de> Deserialize<'de> for DataSize {
+impl<'de> Deserialize<'de> for DataFacts {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = DataSize;
+            type Value = DataFacts;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("any value")
             }
             // serde_json hands a string over borrowed, from the line or its scratch buffer: its
-            // size is read and nothing is copied.
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<DataSize, E> {
-                Ok(DataSize(super::text::base64_size(value)))
+            // size and header are read and nothing is copied.
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<DataFacts, E> {
+                let data = Base64::new(value);
+                Ok(DataFacts {
+                    bytes: data.map(|data| data.len()),
+                    probe: data.as_ref().and_then(probe),
+                })
             }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<DataSize, E> {
-                Ok(DataSize(None))
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<DataFacts, E> {
+                Ok(DataFacts::default())
             }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<DataSize, E> {
-                Ok(DataSize(None))
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<DataFacts, E> {
+                Ok(DataFacts::default())
             }
             ignore_rest!();
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<DataSize, A::Error> {
-                drain_seq(seq).map(|()| DataSize(None))
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<DataFacts, A::Error> {
+                drain_seq(seq).map(|()| DataFacts::default())
             }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataSize, A::Error> {
-                drain_map(map).map(|()| DataSize(None))
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataFacts, A::Error> {
+                drain_map(map).map(|()| DataFacts::default())
             }
         }
         deserializer.deserialize_any(V)

@@ -26,7 +26,7 @@ import {
 } from './conversation';
 import { railPlan } from './details';
 import { ASKED_BELOW } from './pending';
-import { useImageTiles } from './useConversationImages';
+import { useImageTiles, useOpenImage } from './useConversationImages';
 
 const props = defineProps<{
   /** The item: agent and user output, shown as text or sanitized markdown only. */
@@ -63,6 +63,14 @@ const images = useImageTiles(() => {
   return [];
 });
 
+const openImage = useOpenImage();
+
+/** Image `index` asked for the larger view, from its thumbnail `opener`. */
+function open(index: number, opener: HTMLElement): void {
+  const tile = images.value[index];
+  if (tile && openImage) openImage(tile, opener);
+}
+
 const question = computed(() => (props.item.kind === 'question' ? questionView(props.item) : null));
 
 function toggle(expanded: boolean): void {
@@ -86,7 +94,7 @@ function openLink(href: string): void {
       :datetime="when.datetime"
     >
       <p v-if="item.text" class="conversation-text">{{ item.text }}</p>
-      <ImageTiles v-if="images.length > 0" :images data-test="prompt-images" />
+      <ImageTiles v-if="images.length > 0" :images data-test="prompt-images" @open="open" />
     </MessageCard>
 
     <MessageCard
@@ -132,6 +140,7 @@ function openLink(href: string): void {
         class="conversation-tool-images"
         :images
         data-test="tool-images"
+        @open="open"
       />
     </template>
 

@@ -217,26 +217,67 @@ export function openedWith(items: readonly Item[]): ConversationChange[] {
 export const PICTURE_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAAA60lEQVR42u3ZwQmAMBBFwfRlT3bl3bMFWE0OHlJAihCWzWbgVZABYb/tOC8VrnkCwAIswAIswAIswIAFWIAFWID1C7h/Q4UDDFiABViABViABRiw9gK+n1cJAwwYMGDAgAVYmYHlDhZgARZgARZgwPI3SbGTBWDAgAEDBizAWgtY7mABFmABFmABBix/kxQ7WQAGDBgwYMACDNiZJMACLMCAvQJgARZgGTpMFoABAwYMGDBgwICdSQIswAIswIAFWIBl6DBZAAYMGDBgwIABA3YmCbAAC7AACzBgAZahw2QBGLBPtAALMGAVbQI8qBMWbRmmjAAAAABJRU5ErkJggg==';
 
-/** Where the fixtures' images are: line `line`, block `block` (and `part` of a tool result). */
-function place(line: number, block: number, part?: number): ImageAt {
-  return { line_at: line * 1000, line_bytes: 900, block, ...(part === undefined ? {} : { part }) };
+/**
+ * Where the fixtures' images are: line `line`, block `block` (and `part` of a tool result), of
+ * `bytes` bytes.
+ */
+function place(line: number, block: number, bytes: number, part?: number): ImageAt {
+  return {
+    line_at: line * 1000,
+    line_bytes: 900,
+    block,
+    ...(part === undefined ? {} : { part }),
+    bytes,
+  };
 }
 
 /** A pasted screenshot, shown. */
-export const PASTED: Image = { media_type: 'image/png', bytes: 292, at: place(1, 1) };
+export const PASTED: Image = {
+  media_type: 'image/png',
+  bytes: 292,
+  width: 160,
+  height: 100,
+  at: place(1, 1, 292),
+};
 /** A second pasted image that is no longer in the transcript when it is read. */
-export const PASTED_GONE: Image = { media_type: 'image/jpeg', bytes: 48_000, at: place(1, 2) };
+export const PASTED_GONE: Image = {
+  media_type: 'image/jpeg',
+  bytes: 48_000,
+  width: 1200,
+  height: 800,
+  at: place(1, 2, 48_000),
+};
 /** An image of a type the view does not show (an SVG): no type, no place. */
-export const HOSTILE_TYPE: Image = { bytes: 1_200 };
+export const HOSTILE_TYPE: Image = { bytes: 1_200, refused: 'type' };
 /** An image over the size limit: no place. */
-export const OVERSIZED: Image = { media_type: 'image/png', bytes: 14 * 1024 * 1024 };
+export const OVERSIZED: Image = {
+  media_type: 'image/png',
+  bytes: 14 * 1024 * 1024,
+  refused: 'size',
+};
+/** An SVG labelled as a PNG: its bytes are not a PNG's, so no place. */
+export const DISGUISED: Image = { media_type: 'image/png', bytes: 900, refused: 'contents' };
+/** A small file that decodes to 30,000 × 30,000 pixels: no place. */
+export const HUGE: Image = {
+  media_type: 'image/png',
+  bytes: 4_000,
+  width: 30_000,
+  height: 30_000,
+  refused: 'dimensions',
+};
 /** A screenshot a tool returned, shown once the call is expanded. */
-export const SCREENSHOT: Image = { media_type: 'image/png', bytes: 292, at: place(3, 0, 1) };
+export const SCREENSHOT: Image = {
+  media_type: 'image/png',
+  bytes: 292,
+  width: 160,
+  height: 100,
+  at: place(3, 0, 292, 1),
+};
 
 /** The data `conversation_image` returns for the fixtures' images, by `imageKey`. */
 export function imageData(): Record<string, ImageData> {
   const data: ImageData = { media_type: 'image/png', base64: PICTURE_PNG };
-  return { '1000:900:1:-': data, '3000:900:0:1': data };
+  return { '1000:900:1:-:292': data, '3000:900:0:1:292': data };
 }
 
 /** A prompt with every kind of image, then a tool call that returned a screenshot. */
@@ -248,7 +289,7 @@ export function imageConversation(): Item[] {
       kind: 'prompt',
       text: 'Why does the sidebar overlap the list in these?',
       author: { type: 'human' },
-      images: [PASTED, PASTED_GONE, HOSTILE_TYPE, OVERSIZED],
+      images: [PASTED, PASTED_GONE, HOSTILE_TYPE, OVERSIZED, DISGUISED, HUGE],
     },
     {
       id: 'img-t1',

@@ -5,10 +5,20 @@
  */
 import type { ImageTile } from '@nakama/ui/conversation/images';
 
-import type { ConversationImageError, Image, ImageAt, ImageType } from '../../bindings';
+import type {
+  ConversationImageError,
+  Image,
+  ImageAt,
+  ImageRefused,
+  ImageType,
+} from '../../bindings';
 
 /** The largest image shown, in bytes: the backend's `MAX_IMAGE_BYTES`, which refuses larger. */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** The widest or tallest image shown, in pixels: the backend's `MAX_IMAGE_SIDE`. */
+export const MAX_IMAGE_SIDE = 8_000;
+/** The most pixels an image shown has: the backend's `MAX_IMAGE_PIXELS`. */
+export const MAX_IMAGE_PIXELS = 40_000_000;
 
 /** The image types the view shows, by name. Any other is never shown, nor named. */
 const TYPE_NAMES: Readonly<Record<ImageType, string>> = {
@@ -21,8 +31,15 @@ const TYPE_NAMES: Readonly<Record<ImageType, string>> = {
 /** Why an image is not shown, by what is wrong with it. */
 export const IMAGE_NOTES = {
   type: 'Not shown: not a PNG, JPEG, GIF or WebP',
+  encoding: 'Not shown: not given as image data',
   size: (bytes: number) =>
     `Not shown: ${sizeText(bytes)}, over the ${sizeText(MAX_IMAGE_BYTES)} limit`,
+  contents: (type: ImageType | null | undefined) =>
+    `Not shown: its data is not ${type ? `a ${TYPE_NAMES[type]}` : 'an image'}`,
+  dimensions: (width: number | null | undefined, height: number | null | undefined) =>
+    width != null && height != null
+      ? `Not shown: ${pixels(width)} × ${pixels(height)} px, over the size limit`
+      : 'Not shown: over the size limit',
   other: 'Not shown',
   gone: 'No longer in the transcript',
   unreadable: 'The transcript cannot be read',
@@ -37,9 +54,14 @@ export function sizeText(bytes: number): string {
   return `${Number.isInteger(megabytes) ? megabytes : megabytes.toFixed(1)} MB`;
 }
 
+/** A count of pixels, grouped: "30,000". */
+function pixels(count: number): string {
+  return count.toLocaleString('en-US');
+}
+
 /** A stable key for the image at `at`, within one conversation. */
 export function imageKey(at: ImageAt): string {
-  return `${at.line_at}:${at.line_bytes}:${at.block}:${at.part ?? '-'}`;
+  return `${at.line_at}:${at.line_bytes}:${at.block}:${at.part ?? '-'}:${at.bytes}`;
 }
 
 /** What image `index` of `total` is, in words: "Image 1 of 2, PNG, 48 KB". */
@@ -52,8 +74,14 @@ export function imageLabel(image: Image, index: number, total: number): string {
 
 /** Why `image` is not shown, when it has no place to read it from. */
 export function notShownNote(image: Image): string {
-  if (!image.media_type) return IMAGE_NOTES.type;
-  if (image.bytes > MAX_IMAGE_BYTES) return IMAGE_NOTES.size(image.bytes);
+  const refused: ImageRefused | null | undefined = image.refused;
+  if (refused === 'type' || (!refused && !image.media_type)) return IMAGE_NOTES.type;
+  if (refused === 'encoding') return IMAGE_NOTES.encoding;
+  if (refused === 'size' || (!refused && image.bytes > MAX_IMAGE_BYTES)) {
+    return IMAGE_NOTES.size(image.bytes);
+  }
+  if (refused === 'contents') return IMAGE_NOTES.contents(image.media_type);
+  if (refused === 'dimensions') return IMAGE_NOTES.dimensions(image.width, image.height);
   return IMAGE_NOTES.other;
 }
 
@@ -71,7 +99,7 @@ export function isImageError(cause: unknown): cause is ConversationImageError {
 /** Why an image could not be read, by the command's error. */
 const ERROR_NOTES: Readonly<Record<ConversationImageError['kind'], string>> = {
   gone: IMAGE_NOTES.gone,
-  not_shown: `${IMAGE_NOTES.type}, or over the ${sizeText(MAX_IMAGE_BYTES)} limit`,
+  not_shown: IMAGE_NOTES.other,
   unreadable: IMAGE_NOTES.unreadable,
   no_transcript: IMAGE_NOTES.unreadable,
   unavailable: IMAGE_NOTES.failed,

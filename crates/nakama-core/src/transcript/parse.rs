@@ -9,12 +9,13 @@ use serde_json::Value;
 
 use super::item::{
     Answer, AskedQuestion, AssistantText, Compaction, ConversationMeta, DecidedBy, Decision, Image,
-    ImageAt, ImageType, InboxPrompt, Item, ItemBody, MAX_IMAGE_BYTES, MAX_INPUT_CHARS,
-    MAX_OUTPUT_CHARS, Notice, ParseStats, PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor,
-    Question, QuestionOutcome, QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand,
-    SlashCommand, SubagentLaunch, TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
+    ImageAt, ImageType, InboxPrompt, Item, ItemBody, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, Notice,
+    ParseStats, PeerMessage, PlanEdit, PlanUpdate, Prompt, PromptAuthor, Question, QuestionOutcome,
+    QueuedPrompt, Recap, Response, ResponseUsage, ShellCommand, SlashCommand, SubagentLaunch,
+    TaskKind, TaskResult, TaskUsage, ToolCall, ToolStatus, Usage,
 };
 use super::line::{Block, Content, ImageSource, KindOnly, Line, Origin, RawUsage, ResultContent};
+use super::sniff::{self, Facts};
 use super::text::{self, INTERRUPT_PREFIX, NO_PREFERENCE};
 
 /// Desktop's plan tool.
@@ -760,17 +761,22 @@ impl Parser {
     }
 
     /// An image block of the line being read: block `block` of its message, or block `part` of
-    /// that block's tool result. Where it is goes with it only when the view may show it.
+    /// that block's tool result. Where it is goes with it only when the view may show it
+    /// ([`sniff::decide`]).
     fn image(&self, source: Option<&ImageSource>, block: usize, part: Option<usize>) -> Image {
-        let media_type = source
-            .and_then(|source| source.media_type.as_deref())
-            .and_then(ImageType::parse);
-        let bytes = source
-            .filter(|source| source.kind.is("base64"))
-            .and_then(|source| source.data.0);
-        let at = || -> Option<ImageAt> {
-            media_type?;
-            bytes.filter(|&bytes| bytes <= MAX_IMAGE_BYTES)?;
+        let facts = Facts {
+            declared: source
+                .and_then(|source| source.media_type.as_deref())
+                .and_then(ImageType::parse),
+            base64: source.is_some_and(|source| source.kind.is("base64")),
+            bytes: source.and_then(|source| source.data.bytes),
+            probe: source.and_then(|source| source.data.probe),
+        };
+        let decided = sniff::decide(&facts);
+        let size = facts
+            .probe
+            .filter(|probe| Some(probe.kind) == facts.declared);
+        let at = |bytes: u64| -> Option<ImageAt> {
             let (line_at, line_bytes) = self.place?;
             Some(ImageAt {
                 line_at,
@@ -780,12 +786,16 @@ impl Parser {
                     Some(part) => Some(u32::try_from(part).ok()?),
                     None => None,
                 },
+                bytes,
             })
         };
         Image {
-            media_type,
-            bytes: bytes.unwrap_or(0),
-            at: at(),
+            media_type: facts.declared,
+            bytes: facts.bytes.unwrap_or(0),
+            width: size.map(|size| size.width),
+            height: size.map(|size| size.height),
+            refused: decided.err(),
+            at: decided.ok().and_then(|shown| at(shown.bytes)),
         }
     }
 

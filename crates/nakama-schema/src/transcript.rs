@@ -335,6 +335,12 @@ pub const MAX_INPUT_CHARS: usize = 4_096;
 /// for one image, so any image the agent was sent fits.
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
+/// The widest or tallest image the view shows, in pixels.
+pub const MAX_IMAGE_SIDE: u32 = 8_000;
+
+/// The most pixels an image the view shows may have: about 160 MB once decoded to RGBA.
+pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+
 /// An image in a prompt or a tool's result.
 ///
 /// An item carries where the image is and what it is, never its data, so a feed update stays
@@ -350,11 +356,37 @@ pub struct Image {
     /// Its size in bytes, decoded.
     #[cfg_attr(feature = "specta", specta(type = u32))]
     pub bytes: u64,
-    /// Where it is, to ask for its data. `None` when it is not shown: a type the view does not
-    /// show, larger than [`MAX_IMAGE_BYTES`], not base64 data, or read from a line whose place in
-    /// the file is not known.
+    /// Its width in pixels, as its header says, when it could be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Its height in pixels, as its header says, when it could be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Why it is not shown, when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<ImageRefused>,
+    /// Where it is, to ask for its data. `None` when it is not shown ([`Self::refused`]), or when
+    /// it was read from a line whose place in the file is not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<ImageAt>,
+}
+
+/// Why an [`Image`] is not shown. Checked in this order, so the first that applies is the one
+/// given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum ImageRefused {
+    /// Its type is not PNG, JPEG, GIF or WebP.
+    Type,
+    /// Its data is not given as standard base64 in the transcript (a URL, say).
+    Encoding,
+    /// Larger than [`MAX_IMAGE_BYTES`].
+    Size,
+    /// Its bytes do not start as its type's do, so another decoder would read them.
+    Contents,
+    /// Wider or taller than [`MAX_IMAGE_SIDE`], or more than [`MAX_IMAGE_PIXELS`] in all.
+    Dimensions,
 }
 
 /// The image types the view shows. Any other type, SVG among them, is not shown.
@@ -398,7 +430,7 @@ impl ImageType {
 
 /// Where an [`Image`] is in its transcript: the line, and the content block in it.
 ///
-/// Reading it again checks the block is still an image the view shows, of the same size, so a
+/// Reading it again checks the block is still an image the view shows, of [`Self::bytes`], so a
 /// transcript rewritten since cannot make it read something else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -413,6 +445,9 @@ pub struct ImageAt {
     /// For an image in a tool result, which block of the result's content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<u32>,
+    /// The image's size in bytes, decoded: what is there now must be as large.
+    #[cfg_attr(feature = "specta", specta(type = u32))]
+    pub bytes: u64,
 }
 
 /// One image's data, as the view shows it.

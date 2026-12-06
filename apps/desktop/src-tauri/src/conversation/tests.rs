@@ -652,3 +652,36 @@ fn an_image_is_read_by_its_place_only_for_the_main_window() {
         Err(ConversationImageError::Gone)
     );
 }
+
+#[test]
+fn images_are_read_a_few_at_a_time() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("s1.jsonl");
+    let line = image_line("p1", "image/png");
+    append(&path, &line);
+    let source = TranscriptSource::Session { path };
+    let at = ImageAt {
+        line_at: 0,
+        line_bytes: u32::try_from(line.len()).unwrap(),
+        block: 0,
+        part: None,
+        bytes: 68,
+    };
+    let reads = Semaphore::new(1);
+    async_runtime::block_on(async {
+        let held = reads.acquire().await.unwrap();
+        // While every permit is taken, a read waits.
+        let waiting = tokio::time::timeout(
+            Duration::from_millis(100),
+            read_limited(&reads, source.clone(), at),
+        )
+        .await;
+        assert!(waiting.is_err(), "a read went past the limit");
+        drop(held);
+        let image = read_limited(&reads, source, at).await.unwrap();
+        assert_eq!(image.base64, PNG);
+        // Its permit is given back.
+        assert_eq!(reads.available_permits(), 1);
+    });
+    assert_eq!(READS.available_permits(), IMAGE_READS);
+}

@@ -261,9 +261,10 @@ export const Empty: Story = {
 
 /**
  * Pasted images and a tool's screenshot (CNV-8): a thumbnail for each image that can be shown,
- * read when it shows; a note for one gone from the transcript, one of a type never shown and one
- * over the size limit. The screenshot shows once its call is expanded. A thumbnail opens a larger
- * view, which Escape closes.
+ * read when it shows; a note for one gone from the transcript, one of a type never shown, one
+ * over the size limit, one whose bytes are not its type's and one with too many pixels. The
+ * screenshot shows once its call is expanded. A thumbnail opens the conversation's one larger
+ * view, outside the feed, which Escape closes.
  */
 export const Images: Story = {
   beforeEach: () =>
@@ -286,6 +287,10 @@ export const Images: Story = {
     await waitFor(() => expect(prompt.textContent).toContain('No longer in the transcript'));
     await expect(prompt.textContent).toContain('Not shown: not a PNG, JPEG, GIF or WebP');
     await expect(prompt.textContent).toContain('Not shown: 14 MB, over the 10 MB limit');
+    await expect(prompt.textContent).toContain('Not shown: its data is not a PNG');
+    await expect(prompt.textContent).toContain(
+      'Not shown: 30,000 × 30,000 px, over the size limit',
+    );
     const tile = prompt.querySelector<HTMLButtonElement>('[data-test="image-tile"]');
     await expect(tile?.querySelector('img')?.getAttribute('src')).toMatch(
       /^data:image\/png;base64,/,
@@ -294,13 +299,12 @@ export const Images: Story = {
     // Opened from the keyboard, closed with Escape.
     tile?.focus();
     await userEvent.keyboard('{Enter}');
-    const viewer = prompt.parentElement?.querySelector<HTMLDialogElement>(
-      '[data-test="image-viewer"]',
-    );
+    const viewer = canvasElement.querySelector<HTMLDialogElement>('[data-test="image-viewer"]');
+    await expect(viewer?.closest('[data-test="conversation-feed"]')).toBeNull();
     await waitFor(() => expect(viewer?.open).toBe(true));
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(viewer?.open).toBe(false));
-    await expect(document.activeElement).toBe(tile);
+    await waitFor(() => expect(document.activeElement).toBe(tile));
 
     // The tool's screenshot shows once its call is expanded.
     await expect(canvasElement.querySelector('[data-test="tool-images"]')).toBeNull();
