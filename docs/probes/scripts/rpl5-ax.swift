@@ -13,7 +13,9 @@
 //   send-ax TEXT [--method value|selectedtext] [--unminimize]
 //                          set the message box's text through AX and press Send, without focusing.
 //                          --unminimize: restore a minimized window first (AXMinimized, no
-//                          activation), gate again on the fresh tree, and minimize it again after
+//                          activation), gate again on the fresh tree, and minimize it again after.
+//                          --focus (default with --unminimize; --no-focus turns it off): focus the
+//                          composer inside Desktop and put the caret at the end before typing
 //   press LABEL            AXPress the button with exactly this label (an end-of-turn next step)
 //   send-paste TEXT        focus Desktop, paste, Return, then give the front back
 //   ax-off                 turn Electron's manual accessibility back off
@@ -64,6 +66,7 @@ struct Options {
     var idleScript: String?
     var probeSession: String?
     var unminimize = false
+    var focus: Bool?
 }
 
 func parseOptions() -> Options {
@@ -90,6 +93,8 @@ func parseOptions() -> Options {
         case "--probe-session": o.probeSession = value()
         case "--yes": o.yes = true
         case "--unminimize": o.unminimize = true
+        case "--focus": o.focus = true
+        case "--no-focus": o.focus = false
         default: o.positional.append(args[i])
         }
         i += 1
@@ -735,9 +740,11 @@ func windowShown(_ claude: NSRunningApplication, _ window: AXUIElement?) -> Bool
 
 func cmdSendAX(_ o: Options) {
     requireTrusted()
-    guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-ax TEXT [--method value|selectedtext] [--unminimize]") }
+    guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-ax TEXT [--method value|selectedtext] [--unminimize] [--focus|--no-focus]") }
     guard o.method == "value" || o.method == "selectedtext" else { fail("--method is value or selectedtext") }
-    if o.unminimize && o.method != "selectedtext" { fail("--unminimize goes with --method selectedtext") }
+    // After a restore the composer may have no caret for AXSelectedText to insert at (H5): focus it
+    // and put the caret at the end first. On by default with --unminimize.
+    let focusFirst = o.focus ?? o.unminimize
     let (claude, app) = requireClaude()
     let frontBefore = frontmost()
     var fronts = [frontBefore]
@@ -800,13 +807,44 @@ func cmdSendAX(_ o: Options) {
     }
     fronts.append(frontmost())
     _ = gate(app, o, stage: "before-set", box: box)
+    var focusSet = "n/a"
+    var rangeSet = "n/a"
+    var focusedAfter = "n/a"
+    if focusFirst {
+        // Focus inside Desktop only: no activation, the front app stays as it is.
+        focusSet = axError(AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue))
+        if settable(box, kAXSelectedTextRangeAttribute) {
+            var range = CFRange(location: (boxValue(box) as NSString).length, length: 0)
+            if let v = AXValueCreate(.cfRange, &range) {
+                rangeSet = axError(AXUIElementSetAttributeValue(box, kAXSelectedTextRangeAttribute as CFString, v))
+            }
+        } else {
+            rangeSet = "not-settable"
+        }
+        usleep(150_000)
+        focusedAfter = "\(flag(box, kAXFocusedAttribute).map { String($0) } ?? "?")"
+        fronts.append(frontmost())
+        out("focus: set=\(focusSet) caret-to-end=\(rangeSet) focused-after=\(focusedAfter)")
+        _ = gate(app, o, stage: "after-focus", box: box)
+    }
     let attribute = o.method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
     let setResult = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
     out("set \(attribute): \(axError(setResult)) after \(ms(start)) ms")
     usleep(300_000)
-    let readBack = boxValue(box)
+    var readBack = boxValue(box)
+    // Just after a restore the renderer may lag: give the read-back up to 1 s more.
+    let lag = Date()
+    while unminimizing && !readBack.contains(text) && Date().timeIntervalSince(lag) < 1 {
+        usleep(150_000)
+        readBack = boxValue(box)
+    }
     out("message box now holds the text (AX read-back, stale when the window is not shown): \(readBack.contains(text)) (length \(readBack.count))")
-    let beforePress = gate(app, o, stage: "before-press", box: box)
+    var beforePress = gate(app, o, stage: "before-press", box: box)
+    // Likewise the Send button, which shows only once the box has text: up to 1 s more of fresh trees.
+    while unminimizing && beforePress.sendButtons.isEmpty && Date().timeIntervalSince(lag) < 2 {
+        usleep(150_000)
+        beforePress = gate(app, o, stage: "before-press", box: box)
+    }
     var pressResult = "no-send-button"
     let sends = beforePress.sendButtons
     if sends.count > 1 || (sends.count == 1 && !beforePress.inWantedArea(sends[0])) {
@@ -842,7 +880,7 @@ func cmdSendAX(_ o: Options) {
     fronts.append(frontmost())
     let minimizedAfter = window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-ax method=\(o.method) unminimize=\(o.unminimize) hook-confirmed=\(confirmed) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) cleared-leftover=\(cleared) minimized-before=\(minimizedBefore) minimized-after=\(minimizedAfter) reminimized=\(reminimized) hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden) window-restored-ms=\(restoredMs.map(String.init) ?? "-") gate-ready-ms=\(readyMs.map(String.init) ?? "-") box-repinned=\(repinned) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) front-samples=\(fronts.count) total-ms=\(ms(start))")
+    out("RESULT send-ax method=\(o.method) typed-via=\(attribute) unminimize=\(o.unminimize) focus=\(focusFirst) focus-set=\(focusSet) range-set=\(rangeSet) focused-after=\(focusedAfter) hook-confirmed=\(confirmed) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) cleared-leftover=\(cleared) minimized-before=\(minimizedBefore) minimized-after=\(minimizedAfter) reminimized=\(reminimized) hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden) window-restored-ms=\(restoredMs.map(String.init) ?? "-") gate-ready-ms=\(readyMs.map(String.init) ?? "-") box-repinned=\(repinned) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) front-samples=\(fronts.count) total-ms=\(ms(start))")
 }
 
 func cmdPress(_ o: Options) {
