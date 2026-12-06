@@ -76,13 +76,5 @@ export function askedAtTheEnd(session: SessionSummary, items: readonly Item[]): 
   return ids;
 }
 
-/**
- * What a card's buttons say while they cannot be used yet: answering from Nakama comes with
- * replies (RPL-2b, RPL-5); until then the session's own app answers.
- */
-export function answerInTheSessionText(launcher: string | null): string {
-  return `Answer in ${launcher ?? 'the session'} for now. Answering from here comes in a later version.`;
-}
-
 /** What a pending question in the transcript says while the card at the end asks it. */
 export const ASKED_BELOW = 'Waiting for your answer: Claude is asking below.';

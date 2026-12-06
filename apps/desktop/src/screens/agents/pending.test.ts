@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { Attention, Item, SessionSummary } from '../../bindings';
 import { agoUs, summary } from '../home/fixtures';
-import { answerInTheSessionText, askedAtTheEnd, askerText, pendingAsks } from './pending';
+import { askedAtTheEnd, askerText, pendingAsks } from './pending';
 
 function wait(request: Attention['request'], agentId: string | null = null, ago = 60): Attention {
   return { request, since: agoUs(ago), agent_id: agentId, mcp_server: null };
@@ -122,12 +122,5 @@ describe('askedAtTheEnd', () => {
     const several = [transcriptQuestion('now', 'pending', [asked('A?'), asked('B?')])];
     expect(askedAtTheEnd(waiting(named('now')), several).size).toBe(0);
     expect(askedAtTheEnd(waiting(wait(QUESTION)), several).size).toBe(0);
-  });
-});
-
-describe('answerInTheSessionText', () => {
-  it('names where to answer', () => {
-    expect(answerInTheSessionText('Ghostty')).toMatch(/^Answer in Ghostty for now/);
-    expect(answerInTheSessionText(null)).toMatch(/^Answer in the session for now/);
   });
 });

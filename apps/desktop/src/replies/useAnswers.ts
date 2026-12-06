@@ -111,8 +111,8 @@ export function useAnswers(
     }
     await send(wait, option, held, () =>
       held === null
-        ? commands.answerQuestion(wait.key, option)
-        : commands.answerHeldQuestion(held, option),
+        ? commands.answerQuestion(wait.key, wait.sinceUs, option)
+        : commands.answerHeldQuestion(held, wait.sinceUs, option),
     );
   }
 
@@ -120,7 +120,9 @@ export function useAnswers(
     if (!open(wait)) return;
     const held = heldOf(wait);
     if (held === null || !answerable(wait, held) || !sendsWords(text)) return;
-    await send(wait, text, held, () => commands.answerHeldQuestionInWords(held, text));
+    await send(wait, text, held, () =>
+      commands.answerHeldQuestionInWords(held, wait.sinceUs, text),
+    );
   }
 
   return {

@@ -133,10 +133,12 @@ pub struct QuestionsAnswered {
     pub answered: Vec<AnsweredQuestion>,
 }
 
-/// Answers session `key`'s end-of-turn question with the option labelled `option`, by posting
+/// Answers session `key`'s end-of-turn question, the wait that began at `since`, with the option
+/// labelled `option`, by posting
 /// that label to the session as a message (module docs). Resolves once the session's inbox took
-/// the message, within two seconds; rejects with an `AnswerError` when nothing was sent, or when
-/// the question was already answered from Nakama.
+/// the message, within two seconds; rejects with an `AnswerError` when nothing was sent, when
+/// the session no longer waits on that question (it asked another since), or when the question
+/// was already answered from Nakama.
 #[tauri::command]
 #[specta::specta]
 pub async fn answer_question<R: Runtime>(
@@ -145,6 +147,7 @@ pub async fn answer_question<R: Runtime>(
     answers: State<'_, Answers>,
     messages: State<'_, Messages>,
     key: SessionKey,
+    since: Timestamp,
     option: String,
 ) -> Result<(), AnswerError> {
     let inbox = reader
@@ -152,7 +155,7 @@ pub async fn answer_question<R: Runtime>(
         .await
         .map_err(|_| AnswerError::Unavailable)?
         .ok_or(AnswerError::NotAsking)?;
-    let (sent, kept) = send_answer(messages.outbox(), &answers, &inbox, &key, &option).await;
+    let (sent, kept) = send_answer(messages.outbox(), &answers, &inbox, &key, since, &option).await;
     if kept {
         let changed = QuestionsAnswered {
             answered: answers.list(),
@@ -164,17 +167,18 @@ pub async fn answer_question<R: Runtime>(
     sent
 }
 
-/// Sends `option` to `inbox`'s session as session `key`'s answer, through `outbox`, at most once
-/// per wait (module docs). Returns the result, and whether the wait is now answered from Nakama
+/// Sends `option` to `inbox`'s session as the answer to session `key`'s wait that began at
+/// `since`, through `outbox`, at most once per wait (module docs). Returns the result, and whether the wait is now answered from Nakama
 /// (sent, or it may have arrived), so every window should hear of it.
 async fn send_answer(
     outbox: &Outbox,
     answers: &Answers,
     inbox: &Inbox,
     key: &SessionKey,
+    since: Timestamp,
     option: &str,
 ) -> (Result<(), AnswerError>, bool) {
-    let (pid, since) = match target(inbox, option) {
+    let pid = match target(inbox, since, option) {
         Ok(target) => target,
         Err(error) => return (Err(error), false),
     };
@@ -208,26 +212,27 @@ pub fn list_answered_questions(answers: State<'_, Answers>) -> Vec<AnsweredQuest
     answers.list()
 }
 
-/// The agent PID to post `option` to, and when the wait began, when `inbox`'s session still
-/// asks a question it answers.
-fn target(inbox: &Inbox, option: &str) -> Result<(u32, Timestamp), AnswerError> {
+/// The agent PID to post `option` to, when `inbox`'s session still waits on the end-of-turn
+/// question that began at `since` and it offers `option`. A newer question is another wait: an
+/// option picked on the older one's card does not answer it.
+fn target(inbox: &Inbox, since: Timestamp, option: &str) -> Result<u32, AnswerError> {
     let summary = &inbox.summary;
-    let asking = (summary.status == SessionStatus::NeedsYou)
-        .then(|| {
-            summary.attentions.iter().find(|wait| {
-                wait.agent_id.is_none()
-                    && matches!(
-                        &wait.request,
-                        AttentionRequest::Question {
-                            origin: QuestionOrigin::EndOfTurn,
-                            options,
-                            ..
-                        } if options.iter().any(|offered| offered.label == option)
-                    )
-            })
-        })
-        .flatten()
-        .ok_or(AnswerError::NotAsking)?;
+    let asking = summary.status == SessionStatus::NeedsYou
+        && summary.attentions.iter().any(|wait| {
+            wait.agent_id.is_none()
+                && wait.since == since
+                && matches!(
+                    &wait.request,
+                    AttentionRequest::Question {
+                        origin: QuestionOrigin::EndOfTurn,
+                        options,
+                        ..
+                    } if options.iter().any(|offered| offered.label == option)
+                )
+        });
+    if !asking {
+        return Err(AnswerError::NotAsking);
+    }
     if summary.permission_mode.as_deref() == Some(BYPASS_PERMISSIONS) {
         return Err(AnswerError::SkipsPrompts);
     }
@@ -235,7 +240,7 @@ fn target(inbox: &Inbox, option: &str) -> Result<(u32, Timestamp), AnswerError> 
         .process
         .is_some_and(|process| process.liveness == ProcessLiveness::Running);
     match inbox.pid {
-        Some(pid) if running => Ok((pid, asking.since)),
+        Some(pid) if running => Ok(pid),
         _ => Err(AnswerError::NotLive),
     }
 }

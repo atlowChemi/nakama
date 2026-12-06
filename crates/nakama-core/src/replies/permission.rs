@@ -101,6 +101,10 @@ pub struct PendingDecision {
     pub tool_name: Option<String>,
     /// When the helper saw the request: the attention's `since`.
     pub asked: Timestamp,
+    /// When the wait this request answers began: the `since` of its session's open attention,
+    /// as every surface keys that wait. A decision names it ([`Decisions::decide`]), so one made
+    /// on a card for an older wait never answers a newer request of the same agent.
+    pub wait: Timestamp,
     /// The labels a held question offers, as the agent wrote them, untrimmed: the only answers
     /// [`Decisions::decide`] takes for it. Empty for a permission.
     pub options: Vec<String>,
@@ -232,11 +236,12 @@ struct Book {
 }
 
 impl Book {
-    /// Whether `decision`'s session still waits on it: an open permission wait of the same agent,
-    /// asked no later than the request. An agent waits on one thing at a time, so a newer wait
-    /// of it closes this one.
+    /// Whether `decision`'s session still waits on it: the wait it was held for
+    /// ([`PendingDecision::wait`]) is still the agent's open wait it belongs to. An agent waits
+    /// on one thing at a time, so a newer wait of it closes this one.
     fn waits_on(&self, decision: &PendingDecision) -> bool {
-        self.wait_of(decision).is_some()
+        self.wait_of(decision)
+            .is_some_and(|wait| wait.since == decision.wait)
     }
 
     /// The open wait `decision` belongs to: the newest of its agent asked no later than it.
@@ -388,14 +393,23 @@ impl Decisions {
 
     /// Answers the held request `id` with the user's `choice`.
     ///
+    /// `wait` is when the wait the user answered began ([`PendingDecision::wait`]): a request
+    /// held for another wait, such as the agent's next one after the user's card went stale, is
+    /// not answered.
+    ///
     /// # Errors
     ///
-    /// [`DecideError::NotPending`] when no held request has that id; [`DecideError::Mismatch`],
-    /// [`DecideError::Empty`] or [`DecideError::TooLong`] when `choice` cannot answer it.
-    pub fn decide(&self, id: &str, choice: Choice) -> Result<(), DecideError> {
+    /// [`DecideError::NotPending`] when no held request has that id, or it answers another wait;
+    /// [`DecideError::Mismatch`], [`DecideError::Empty`] or [`DecideError::TooLong`] when
+    /// `choice` cannot answer it.
+    pub fn decide(&self, id: &str, wait: Timestamp, choice: Choice) -> Result<(), DecideError> {
         let (entry, resolution) = {
             let mut book = lock(&self.shared.book);
-            let held = book.pending.get(id).ok_or(DecideError::NotPending)?;
+            let held = book
+                .pending
+                .get(id)
+                .filter(|held| held.decision.wait == wait)
+                .ok_or(DecideError::NotPending)?;
             if held.decision.is_question() != choice.answers() {
                 return Err(DecideError::Mismatch);
             }
@@ -530,6 +544,8 @@ impl Decisions {
             agent_id: body.agent_id.clone(),
             tool_name: Some(tool_name.to_owned()),
             asked: event.timestamp,
+            // Set from the open wait it belongs to once it is held.
+            wait: event.timestamp,
             options,
         };
         self.hold(decision)
@@ -539,15 +555,16 @@ impl Decisions {
     /// is dropped unanswered. A request its session no longer waits on is answered `undecided`
     /// at once: another batch closed the wait after this one's, or the session was never
     /// reported (the ignore list hides it).
-    fn hold(&self, decision: PendingDecision) -> ResponseFuture {
+    fn hold(&self, mut decision: PendingDecision) -> ResponseFuture {
         let (sender, receiver) = oneshot::channel();
         let serial = self.shared.serial.fetch_add(1, Ordering::Relaxed);
         let id = decision.id.clone();
         let replaced = {
             let mut book = lock(&self.shared.book);
-            if !book.waits_on(&decision) {
+            let Some(wait) = book.wait_of(&decision).map(|wait| wait.since) else {
                 return ready(answer(Decision::Undecided));
-            }
+            };
+            decision.wait = wait;
             book.pending.insert(
                 id.clone(),
                 Entry {

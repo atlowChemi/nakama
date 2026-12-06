@@ -11,6 +11,7 @@ import {
   type Attention,
   type ConversationChange,
   events,
+  type PendingPermission,
   type RevealError,
   type SessionSummary,
 } from '../../bindings';
@@ -34,6 +35,9 @@ let revealed: string[] = [];
 let revealError: RevealError | null = null;
 /** `reveal_transcript` answers once this settles, while set. */
 let revealGate: Promise<void> | null = null;
+/** The permission requests Nakama holds (RPL-2b), and each `decide_permission` call. */
+let held: PendingPermission[] = [];
+let decided: unknown[] = [];
 /** The conversation number the last `open_conversation` named. */
 let openedConversation: number | null = null;
 
@@ -65,6 +69,11 @@ function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; mess
       if (cmd === 'reveal_transcript') {
         revealed.push(keyId(args));
         return answerReveal();
+      }
+      if (cmd === 'list_pending_permissions') return { pending: held, decided: [] };
+      if (cmd === 'decide_permission') {
+        decided.push(args);
+        return null;
       }
       if (cmd === 'mark_session_read') {
         const { id, through } = markArgs(args);
@@ -237,6 +246,8 @@ afterEach(() => {
   revealed = [];
   revealError = null;
   revealGate = null;
+  held = [];
+  decided = [];
   openedConversation = null;
   // Back to jsdom's own answer.
   Reflect.deleteProperty(document, 'visibilityState');
@@ -246,6 +257,18 @@ afterEach(() => {
   resetTooltips();
   clearMocks();
 });
+
+/** The request Nakama holds for `wait` of the fixture's `a-perm` session (RPL-2b). */
+function holding(wait: Attention): PendingPermission {
+  return {
+    id: `request-${wait.agent_id ?? 'main'}`,
+    session: fixtureOf('a-perm').key,
+    agent_id: wait.agent_id,
+    tool_name: 'Bash',
+    asked: wait.since,
+    wait: wait.since,
+  };
+}
 
 describe('the Agents screen', () => {
   it('shows as many rows as each chip counts (PRD 08 AC-5)', async () => {
@@ -730,7 +753,8 @@ describe('the Agents screen', () => {
   describe('what the open session waits on (PRD 08 FR-5, CNV-5)', () => {
     const PERM = sessionPath('claude-code', 'a-perm');
 
-    it('shows the wait after the conversation, with its buttons not yet usable', async () => {
+    it('shows the wait after the conversation, and allows it once from there (RPL-2b)', async () => {
+      held = [holding(fixtureOf('a-perm').attentions[0]!)];
       const { view } = await render(PERM);
       const [card] = pending(view);
       expect(card?.attributes('data-kind')).toBe('permission');
@@ -739,9 +763,26 @@ describe('the Agents screen', () => {
       expect(card?.find('[data-test="pending-ask-summary"]').text()).toContain('cargo add serde');
       const actions = card?.findAll('[data-test="pending-ask-action"]') ?? [];
       expect(actions.map((action) => action.text())).toEqual(['Allow once', 'Deny']);
-      expect(actions.every((action) => action.attributes('aria-disabled') === 'true')).toBe(true);
-      expect(card?.find('[data-test="pending-ask-note"]').text()).toContain(
-        'Answer in Claude Desktop for now',
+      expect(actions.every((action) => action.attributes('aria-disabled') === undefined)).toBe(
+        true,
+      );
+      expect(card?.find('[data-test="pending-ask-note"]').text()).toBe(
+        'Also asking in the session',
+      );
+      await actions[0]!.trigger('click');
+      await flushPromises();
+      expect(decided).toEqual([
+        { id: 'request-main', wait: fixtureOf('a-perm').attentions[0]!.since, choice: 'allow' },
+      ]);
+      expect(card?.find('[data-test="pending-ask-decided"]').text()).toBe('Allowed');
+    });
+
+    it('says where to answer a permission Nakama does not hold', async () => {
+      const { view } = await render(PERM);
+      const [card] = pending(view);
+      expect(card?.findAll('[data-test="pending-ask-action"]')).toHaveLength(0);
+      expect(card?.find('[data-test="pending-ask-note"]').text()).toBe(
+        'Answer in Claude Desktop. Nakama is not holding this request.',
       );
     });
 
@@ -831,15 +872,17 @@ describe('the Agents screen', () => {
         });
         await flushPromises();
       };
-      const firstButton = (index: number) =>
-        pending(view)[index]?.find<HTMLElement>('button').element;
+      // Nakama holds only the first request, so the card after it has no control.
+      held = [holding(permission)];
+      await events.pendingPermissionsChanged.emit({ pending: held, decided: [] });
 
       await send([permission, later]);
-      firstButton(0)?.focus();
-      // The first wait is answered: focus moves to the card now in its place.
+      pending(view)[0]?.find<HTMLElement>('button').element.focus();
+      // The first wait is answered: focus moves to the card now in its place, itself.
       await send([later]);
       expect(pending(view)).toHaveLength(1);
-      expect(document.activeElement).toBe(firstButton(0));
+      expect(pending(view)[0]?.find('button').exists()).toBe(false);
+      expect(document.activeElement).toBe(pending(view)[0]?.element);
 
       // The last one too: focus moves to the conversation.
       await send([]);

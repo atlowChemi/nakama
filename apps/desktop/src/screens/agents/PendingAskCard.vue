@@ -5,69 +5,127 @@ import RelativeTime from '@nakama/ui/time/RelativeTime.vue';
 import Tooltip from '@nakama/ui/tooltip/Tooltip.vue';
 import { computed, useId } from 'vue';
 
+import type { PermissionChoice } from '../../bindings';
 import {
-  HELD_MESSAGE_ASK,
-  KIND_LABEL,
-  mcpFormText,
-  MULTI_SELECT_HINT,
-  PERMISSION_ACTIONS,
-} from '../home/needs';
-import { answerInTheSessionText, type PendingAsk } from './pending';
+  decidableId,
+  DECIDED_LABEL,
+  DECISIONS,
+  keepsDecisions,
+  type PermissionReply,
+  replyNote,
+} from '../../replies/permissions';
+import {
+  OTHER,
+  OTHER_EMPTY,
+  OTHER_FIELD,
+  OTHER_SEND,
+  OTHER_TOO_LONG,
+  picksOptions,
+  questionNote,
+  type QuestionReply,
+  sentLabel,
+} from '../../replies/questions';
+import { useOtherAnswer } from '../../replies/useOtherAnswer';
+import { HELD_MESSAGE_ASK, KIND_LABEL, mcpFormText, MULTI_SELECT_HINT } from '../home/needs';
+import type { PendingAsk } from './pending';
 
 const props = withDefaults(
   defineProps<{
     ask: PendingAsk;
     /** Who asks, as the card's heading: "Claude is asking". */
     asker: string;
-    /** The app the session runs in, where it is answered until Nakama can; null if not known. */
+    /** The app the session runs in, named where the card says to answer there; null if unknown. */
     launcher: string | null;
-    /**
-     * Whether its buttons answer (RPL-2b, RPL-5). Until then they are shown, aria-disabled, and
-     * say where to answer instead.
-     */
-    answerable?: boolean;
+    /** How a permission can be answered from here (RPL-2b); without one, only in the session. */
+    reply?: PermissionReply;
+    /** How a question can be answered from here (RPL-5); without one, only in the session. */
+    answer?: QuestionReply;
   }>(),
-  { answerable: false },
+  { reply: () => ({ state: 'session' }), answer: () => ({ state: 'session' }) },
 );
 
 const emit = defineEmits<{
-  /** Allow once (`true`) or Deny (`false`) was picked on a permission. */
-  decide: [allow: boolean];
-  /**
-   * Options were picked on a question: their labels. One for now; a question that takes several
-   * (`multiSelect`) sends every label picked once picking them comes (RPL-5).
-   */
-  pick: [labels: string[]];
+  /** Allow once or Deny was chosen on a permission Nakama holds. */
+  decide: [choice: PermissionChoice];
+  /** A question's option was picked, to send to the session. */
+  answer: [option: string];
+  /** "Other": the user's own words, to answer Claude Code's own question Nakama holds (Q84). */
+  answerInWords: [text: string];
 }>();
 
-/** The explanation under disabled buttons, which each of them points to. */
+/** The explanation under the buttons, which every button points to. */
 const noteId = useId();
+const note = computed(() => {
+  if (props.ask.kind === 'permission') return replyNote(props.reply, props.launcher);
+  if (props.ask.kind === 'question') return questionNote(props.answer, props.launcher);
+  return null;
+});
+/** What was chosen or sent here, beside the buttons. */
+const decidedLabel = computed(() => {
+  if (props.ask.kind === 'permission' && props.reply.state === 'decided')
+    return DECIDED_LABEL[props.reply.choice];
+  if (props.ask.kind === 'question' && props.answer.state === 'sent')
+    return sentLabel(props.answer.option);
+  return null;
+});
+/**
+ * Allow once and Deny while Nakama holds the request. Once a choice was made here or came too
+ * late, they stay, inert, so focus on one is not lost; the note says what happened. Never on a
+ * question (HKH-3) or a held message (Q86).
+ */
+const decisions = computed(() => props.ask.kind === 'permission' && keepsDecisions(props.reply));
+/** The decisions do nothing: a choice is on its way or made, or the request is no longer held. */
+const inert = computed(() => decidableId(props.reply) === null);
+/** A question's options send the picked one (RPL-5); otherwise they only show (FR-15). */
+const picks = computed(() => props.ask.kind === 'question' && picksOptions(props.answer));
+/** The options do nothing: answered in the session only, or one is on its way or was sent. */
+const optionsInert = computed(() => !picks.value || props.answer.state === 'sending');
 const hasActions = computed(
-  () =>
-    props.ask.kind === 'permission' ||
-    (props.ask.kind === 'question' && props.ask.options.length > 0),
+  () => decisions.value || (props.ask.kind === 'question' && props.ask.options.length > 0),
 );
 
-/** A button's description: its option's tooltip, if any, then why it cannot be used yet. */
-function describedBy(tooltip: string | undefined): string | undefined {
-  if (props.answerable) return tooltip;
+function onDecide(choice: PermissionChoice): void {
+  if (!inert.value) emit('decide', choice);
+}
+
+function onAnswer(option: string): void {
+  if (!optionsInert.value) emit('answer', option);
+}
+
+/** "Other" (Q84): a held `AskUserQuestion` also takes the user's own words, as on Home. */
+const {
+  otherOpen,
+  otherText,
+  otherId,
+  otherLimitId,
+  otherEmptyId,
+  otherBlank,
+  offersOther,
+  otherTooLong,
+  wordsInert,
+  onOther,
+  onSendWords,
+  onWordsKeydown,
+} = useOtherAnswer({
+  wait: () => props.ask,
+  question: () => (props.ask.kind === 'question' ? props.ask : null),
+  reply: () => props.answer,
+  inert: () => optionsInert.value,
+  send: (text) => emit('answerInWords', text),
+});
+
+/** A button's description: its option's tooltip, if any, then the note. */
+function describedBy(tooltip: string | undefined): string {
   return tooltip ? `${tooltip} ${noteId}` : noteId;
-}
-
-function decide(index: number): void {
-  if (props.answerable) emit('decide', index === 0);
-}
-
-function pick(label: string): void {
-  if (props.answerable) emit('pick', [label]);
 }
 </script>
 
 <template>
   <!-- PRD 08 FR-5: what the session waits on, after its conversation, as Home's card for the wait
-       says it. Answering comes with RPL-2b and RPL-5 (`answerable`, `decide`, `pick`): until then
-       the buttons are aria-disabled (focusable, so their explanation is read) and do nothing. A
-       held message is approved in the session: it has no buttons. -->
+       says it, answered in place with PRD 09: Allow once and Deny on a permission Nakama holds
+       (RPL-2b), and an end-of-turn question's options (RPL-5). Buttons that cannot be used are
+       aria-disabled (focusable, so their explanation is read) and do nothing. A held message is
+       approved in the session: it has no buttons (Q86). -->
   <AttentionCard
     :kind="KIND_LABEL[ask.kind]"
     class="pending-ask"
@@ -106,19 +164,23 @@ function pick(label: string): void {
     <p v-else class="pending-ask-ask" data-test="pending-ask-held">{{ HELD_MESSAGE_ASK }}</p>
 
     <template v-if="hasActions" #actions>
-      <template v-if="ask.kind === 'permission'">
+      <template v-if="decisions">
+        <!-- RPL-2b: Nakama holds the request, so these answer it. While one is on its way, and
+             once one was chosen, both are aria-disabled, so a second click sends nothing, and
+             focus stays where it was. -->
         <button
-          v-for="(label, index) in PERMISSION_ACTIONS"
-          :key="label"
+          v-for="(decision, index) in DECISIONS"
+          :key="decision.choice"
           type="button"
           class="btn"
           :class="{ 'btn-primary': index === 0 }"
-          :aria-disabled="answerable ? undefined : 'true'"
-          :aria-describedby="describedBy(undefined)"
+          :aria-disabled="inert || undefined"
+          :aria-describedby="noteId"
           data-test="pending-ask-action"
-          @click="decide(index)"
+          :data-choice="decision.choice"
+          @click="onDecide(decision.choice)"
         >
-          {{ label }}
+          {{ decision.label }}
         </button>
       </template>
       <template v-else-if="ask.kind === 'question'">
@@ -133,21 +195,82 @@ function pick(label: string): void {
             :ref="tip.trigger"
             type="button"
             class="btn"
-            :aria-disabled="answerable ? undefined : 'true'"
+            :class="{ 'btn-primary': picks && index === 0 }"
+            :aria-disabled="optionsInert || undefined"
             :aria-describedby="describedBy(tip.attrs['aria-describedby'])"
             data-test="pending-ask-action"
-            @click="pick(option.label)"
+            :data-option="option.label"
+            @click="onAnswer(option.label)"
           >
             {{ option.label }}
           </button>
         </Tooltip>
+        <!-- Q84: "Other" opens a field for the user's own words, sent as typed. -->
+        <button
+          v-if="offersOther"
+          ref="otherButton"
+          type="button"
+          class="btn"
+          :aria-expanded="otherOpen"
+          :aria-controls="otherOpen ? otherId : undefined"
+          :aria-disabled="optionsInert || undefined"
+          :aria-describedby="noteId"
+          data-test="pending-ask-other"
+          @click="onOther"
+        >
+          {{ OTHER }}
+        </button>
       </template>
+      <!-- Once chosen or sent, beside the buttons, which stay, inert, so focus is not lost. -->
+      <span v-if="decidedLabel" class="pending-ask-decided" data-test="pending-ask-decided">
+        {{ decidedLabel }}
+      </span>
+      <form
+        v-if="offersOther && otherOpen"
+        :id="otherId"
+        class="pending-ask-words"
+        data-test="pending-ask-words"
+        @submit.prevent="onSendWords"
+      >
+        <textarea
+          ref="wordsField"
+          v-model="otherText"
+          class="pending-ask-words-field"
+          rows="2"
+          :aria-label="OTHER_FIELD"
+          :placeholder="OTHER_FIELD"
+          :readonly="optionsInert"
+          :aria-invalid="otherTooLong || undefined"
+          :aria-describedby="otherTooLong ? `${otherLimitId} ${noteId}` : noteId"
+          data-test="pending-ask-words-field"
+          @keydown="onWordsKeydown"
+        />
+        <button
+          type="submit"
+          class="btn btn-primary"
+          :aria-disabled="wordsInert || undefined"
+          :aria-describedby="otherBlank ? `${otherEmptyId} ${noteId}` : noteId"
+          data-test="pending-ask-words-send"
+        >
+          {{ OTHER_SEND }}
+        </button>
+        <span v-if="otherBlank" :id="otherEmptyId" class="visually-hidden">{{ OTHER_EMPTY }}</span>
+        <p
+          v-if="otherTooLong"
+          :id="otherLimitId"
+          class="pending-ask-words-limit"
+          data-test="pending-ask-words-limit"
+        >
+          {{ OTHER_TOO_LONG }}
+        </p>
+      </form>
     </template>
 
-    <!-- Until it can be answered here, where to answer: a held message says so itself. -->
-    <template v-if="!answerable && ask.kind !== 'held_message'" #footer>
-      <p :id="noteId" class="pending-ask-note" data-test="pending-ask-note">
-        {{ answerInTheSessionText(launcher) }}
+    <!-- A live region from the start, so what happened to a choice is read out where focus
+         already is. A held message says where it is approved itself. -->
+    <template v-if="note !== null" #footer>
+      <p :id="noteId" class="pending-ask-note" role="status" data-test="pending-ask-note">
+        <span v-if="decidedLabel" class="visually-hidden">{{ decidedLabel }}. </span>{{ note }}
       </p>
     </template>
   </AttentionCard>
@@ -182,6 +305,45 @@ function pick(label: string): void {
 .pending-ask-hint {
   color: var(--color-muted);
   font-size: var(--text-xs);
+}
+
+/* "Other": the field takes its own line under the options. */
+.pending-ask-words {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pending-ask-words-field {
+  flex: 1 1 12rem;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  line-height: var(--leading-body);
+  resize: vertical;
+}
+
+.pending-ask-words-field::placeholder {
+  color: var(--color-subtle);
+}
+
+.pending-ask-words-limit {
+  flex-basis: 100%;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+/* What was chosen here, beside the buttons. */
+.pending-ask-decided {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font-weight: var(--weight-medium);
 }
 
 .pending-ask-note {

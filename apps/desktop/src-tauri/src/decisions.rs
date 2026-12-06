@@ -34,8 +34,13 @@ pub struct PendingPermission {
     pub agent_id: Option<String>,
     /// The tool the permission is for.
     pub tool_name: Option<String>,
-    /// When the session asked, in microseconds since 1970: the attention's `since`.
+    /// When the session asked, in microseconds since 1970.
     pub asked: Timestamp,
+    /// When the wait this request answers began, in microseconds since 1970: the `since` of the
+    /// session's open attention it belongs to. A card matches a request to its wait by it, and
+    /// every command that answers the request takes it back, so a stale card never answers the
+    /// agent's next request.
+    pub wait: Timestamp,
 }
 
 impl From<PendingDecision> for PendingPermission {
@@ -46,6 +51,7 @@ impl From<PendingDecision> for PendingPermission {
             agent_id: decision.agent_id,
             tool_name: decision.tool_name,
             asked: decision.asked,
+            wait: decision.wait,
         }
     }
 }
@@ -178,8 +184,9 @@ pub fn list_pending_permissions(decisions: State<'_, Decisions>) -> PermissionRe
     }
 }
 
-/// Answers the pending permission `id`: the session's hook gets the decision at once. Rejects
-/// with a `DecideError` when it is no longer pending.
+/// Answers the pending permission `id`, held for the wait that began at `wait`: the session's
+/// hook gets the decision at once. Rejects with a `DecideError` when it is no longer pending, or
+/// is held for another wait.
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -189,10 +196,11 @@ pub fn list_pending_permissions(decisions: State<'_, Decisions>) -> PermissionRe
 pub fn decide_permission(
     decisions: State<'_, Decisions>,
     id: String,
+    wait: Timestamp,
     choice: PermissionChoice,
 ) -> Result<(), DecideError> {
     decisions
-        .decide(&id, choice.into())
+        .decide(&id, wait, choice.into())
         .map_err(DecideError::from)
 }
 
@@ -215,7 +223,12 @@ mod tests {
             }
         );
         assert_eq!(
-            decide_permission(decisions, "nothing".to_owned(), PermissionChoice::Allow),
+            decide_permission(
+                decisions,
+                "nothing".to_owned(),
+                Timestamp::from_micros(0),
+                PermissionChoice::Allow
+            ),
             Err(DecideError::NotPending)
         );
     }
@@ -237,10 +250,11 @@ mod tests {
     }
 }
 
-/// Answers the held question `id` (an `AskUserQuestion`, spec question Q84) with the option
+/// Answers the held question `id` (an `AskUserQuestion`, spec question Q84), held for the wait
+/// that began at `wait`, with the option
 /// labelled `option`: the session's hook allows the call with that answer, if its question offers
 /// it, else falls back to the session's own prompt. Rejects with a `DecideError` when it is no
-/// longer pending or is not a question.
+/// longer pending, is held for another wait, or is not a question.
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -250,17 +264,19 @@ mod tests {
 pub fn answer_held_question(
     decisions: State<'_, Decisions>,
     id: String,
+    wait: Timestamp,
     option: String,
 ) -> Result<(), DecideError> {
     decisions
-        .decide(&id, Choice::Answer(option))
+        .decide(&id, wait, Choice::Answer(option))
         .map_err(DecideError::from)
 }
 
-/// Answers the held question `id` in the user's own words ("Other", as Claude Code's own picker
-/// offers): the session's hook allows the call with `text` as the answer, as typed. Rejects with a
-/// `DecideError` when it is no longer pending or is not a question, or when `text` is blank or
-/// longer than 20,000 characters.
+/// Answers the held question `id`, held for the wait that began at `wait`, in the user's own
+/// words ("Other", as Claude Code's own picker offers): the session's hook allows the call with
+/// `text` as the answer, as typed. Rejects with a `DecideError` when it is no longer pending, is
+/// held for another wait or is not a question, or when `text` is blank or longer than 20,000
+/// characters.
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -270,9 +286,10 @@ pub fn answer_held_question(
 pub fn answer_held_question_in_words(
     decisions: State<'_, Decisions>,
     id: String,
+    wait: Timestamp,
     text: String,
 ) -> Result<(), DecideError> {
     decisions
-        .decide(&id, Choice::Other(text))
+        .decide(&id, wait, Choice::Other(text))
         .map_err(DecideError::from)
 }
