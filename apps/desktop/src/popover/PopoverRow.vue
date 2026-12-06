@@ -16,6 +16,7 @@ import {
   type PermissionReply,
   replyNote,
 } from '../replies/permissions';
+import { picksOptions, questionNote, type QuestionReply, sentLabel } from '../replies/questions';
 import { answerInText, HELD_MESSAGE_ASK, KIND_LABEL, type PopoverRow } from './rows';
 
 const props = withDefaults(
@@ -25,8 +26,10 @@ const props = withDefaults(
     noteId: string;
     /** How a permission can be answered from here (RPL-2); without one, only in the session. */
     reply?: PermissionReply;
+    /** How a question can be answered from here (RPL-5); without one, only in the session. */
+    answer?: QuestionReply;
   }>(),
-  { reply: () => ({ state: 'session' }) },
+  { reply: () => ({ state: 'session' }), answer: () => ({ state: 'session' }) },
 );
 
 const emit = defineEmits<{
@@ -34,9 +37,11 @@ const emit = defineEmits<{
   open: [];
   /** Allow once or Deny was chosen on a permission Nakama holds. */
   decide: [choice: PermissionChoice];
+  /** A question's option was picked, to send to the session. */
+  answer: [option: string];
 }>();
 
-/** A question's disabled buttons: its own options. */
+/** A question's buttons: its own options. */
 const inline = computed<readonly string[]>(() =>
   props.row.kind === 'question' && props.row.answers.mode === 'inline'
     ? props.row.answers.options
@@ -57,6 +62,27 @@ function onDecide(choice: PermissionChoice): void {
   if (!inert.value) emit('decide', choice);
 }
 
+/** An end-of-turn question's options send the picked one (RPL-5); others only show (FR-15). */
+const picks = computed(() => props.row.kind === 'question' && picksOptions(props.answer));
+const answerSending = computed(() => props.answer.state === 'sending');
+const sentOption = computed(() =>
+  props.row.kind === 'question' && props.answer.state === 'sent'
+    ? sentLabel(props.answer.option)
+    : null,
+);
+
+function onAnswer(option: string): void {
+  if (picks.value && !answerSending.value) emit('answer', option);
+}
+
+/** Whether the options answer from here, or did: they point to the line beside them. */
+const answersHere = computed(() => picks.value || props.answer.state !== 'session');
+
+/** An option's description: what a pick does or did, or why it cannot be used and where to answer. */
+function optionDescribedBy(tooltip: string | undefined): string {
+  return answersHere.value ? replyNoteId : describedBy(tooltip);
+}
+
 /** A question's options fit beside Open on one line (SHL-D1); else one "Choose in Nakama". */
 const measure = useTemplateRef<HTMLElement>('measure');
 const box = useTemplateRef<HTMLElement>('box');
@@ -69,7 +95,20 @@ const choose = computed<string | null>(() => {
   if (row.answers.mode === 'inline' && !fits.value) return row.answers.fallback;
   return null;
 });
+/** Once one was sent the options stay, inert, so focus on one is not lost. */
 const showInline = computed(() => props.row.kind === 'question' && choose.value === null);
+
+/**
+ * A question's line beside its options, once it can be answered here: what a pick does, or what
+ * happened. Not beside "Choose in Nakama", which answers in the window.
+ */
+const answerNote = computed(() =>
+  props.row.kind === 'question' &&
+  (showInline.value || sentOption.value !== null) &&
+  answersHere.value
+    ? questionNote(props.answer, props.row.launcher)
+    : null,
+);
 
 const tip = computed(() => answerInText(props.row.launcher));
 
@@ -166,25 +205,39 @@ function onOpen(event: MouseEvent): void {
             >{{ permissionNote }}</span
           >
         </template>
+        <!-- RPL-5: an end-of-turn question's options send the picked one, and point to the line
+             beside them; once one was sent they stay, aria-disabled, with what was sent beside
+             them. Other questions' options only show, aria-disabled, with a tooltip and the note
+             at the top saying where to answer (FR-15). -->
         <template v-else-if="showInline">
           <Tooltip
             v-for="(label, index) in inline"
             :key="`${index}:${label}`"
             v-slot="button"
             :text="tip"
+            :disabled="answersHere"
           >
             <button
               :ref="button.trigger"
               type="button"
               class="btn btn-sm"
-              aria-disabled="true"
-              :aria-describedby="describedBy(button.attrs['aria-describedby'])"
+              :class="{ 'btn-primary': picks && index === 0 }"
+              :aria-disabled="!picks || answerSending || undefined"
+              :aria-describedby="optionDescribedBy(button.attrs['aria-describedby'])"
               data-test="popover-row-answer"
+              :data-option="label"
+              @click="onAnswer(label)"
             >
               {{ label }}
             </button>
           </Tooltip>
+          <span v-if="sentOption" class="row-decided" data-test="popover-row-sent">{{
+            sentOption
+          }}</span>
         </template>
+        <span v-else-if="sentOption" class="row-decided" data-test="popover-row-sent">{{
+          sentOption
+        }}</span>
         <button
           v-else-if="choose"
           type="button"
@@ -194,6 +247,15 @@ function onOpen(event: MouseEvent): void {
         >
           {{ choose }}
         </button>
+        <span
+          v-if="answerNote"
+          :id="replyNoteId"
+          class="row-reply-note"
+          role="status"
+          data-test="popover-row-answer-note"
+          ><span v-if="sentOption" class="visually-hidden">{{ sentOption }}. </span
+          >{{ answerNote }}</span
+        >
         <!-- The options on one line, out of sight, to tell whether they fit (useFitsOneLine). -->
         <div
           v-if="row.kind === 'question' && row.answers.mode === 'inline'"

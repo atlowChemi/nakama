@@ -1,6 +1,7 @@
 //! The Nakama desktop app: the Tauri shell, the typed commands the webview calls, and the ingest
 //! server that receives agent events.
 
+mod answers;
 mod commands;
 mod conversation;
 mod decisions;
@@ -62,9 +63,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             popover::popover_resize::<tauri::Wry>,
             decisions::list_pending_permissions,
             decisions::decide_permission,
+            decisions::answer_held_question,
+            decisions::answer_held_question_in_words,
             messages::messaging_status,
             messages::send_message,
             messages::sent_messages,
+            answers::answer_question::<tauri::Wry>,
+            answers::list_answered_questions,
         ])
         .events(collect_events![
             sessions::SessionsChanged,
@@ -76,6 +81,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             decisions::PendingPermissionsChanged,
             conversation::ConversationChanged,
             window::MainWindowShown,
+            answers::QuestionsAnswered,
         ])
 }
 
@@ -153,6 +159,7 @@ pub fn run() {
             let decisions = nakama_core::replies::permission::Decisions::new();
             decisions::emit_changes(app.handle(), &decisions);
             app.manage(decisions.clone());
+            app.manage(answers::Answers::default());
             if let (Some(server), Some(database_path)) = (server, database_path) {
                 start_sessions(app, server, &database_path, ignore, &decisions);
             } else {

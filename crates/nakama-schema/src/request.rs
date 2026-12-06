@@ -101,7 +101,7 @@ pub enum ResponseBody {
 }
 
 /// Body of a `permission_decision` response.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct PermissionDecision {
     /// What the user decided.
@@ -110,7 +110,11 @@ pub struct PermissionDecision {
 
 /// The user's decision on a permission request (PRD 09 FR-2). Allowing is always for this one
 /// call (PRD 09 FR-3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// A unit decision is a string (`"allow"`); [`Decision::Answer`] and [`Decision::Other`] are
+/// objects (`{"answer":{"option":"…"}}`, `{"other":{"text":"…"}}`). A helper that does not know
+/// one cannot read the response, and prints its neutral answer, as for no decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -120,6 +124,29 @@ pub enum Decision {
     Deny,
     /// No decision from Nakama: the session asks in its own prompt, as if Nakama were not there.
     Undecided,
+    /// Answers a held `AskUserQuestion` (spec question Q84) with the option labelled `option`. The
+    /// helper allows the call with the answer in its input, and only when `option` is one its
+    /// question offers; any other decision on a question is no decision.
+    Answer {
+        /// The picked option's label, exactly as the question offers it.
+        option: String,
+    },
+    /// Answers a held `AskUserQuestion` with the user's own words instead of an option ("Other",
+    /// as Claude Code's own picker offers it). The helper allows the call with `text` as the
+    /// answer, as typed; Claude reads it word for word.
+    Other {
+        /// What the user typed: never blank ([`is_blank`]), at most 20,000 characters.
+        text: String,
+    },
+}
+
+/// Whether `text` is blank: nothing but white space, as JavaScript's `\s` with U+0085 added
+/// (Unicode white space and the byte order mark). The webview, the app and the helper all refuse
+/// blank words for "Other" ([`Decision::Other`]) by this one rule, so none of them sends what
+/// another refuses.
+#[must_use]
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
 }
 
 /// Body of a `rejected` response: why the app will not answer a request.

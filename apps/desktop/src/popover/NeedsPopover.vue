@@ -7,11 +7,12 @@ import { useId, useTemplateRef } from 'vue';
 
 import type { PermissionChoice, SessionsError } from '../bindings';
 import type { PermissionReply } from '../replies/permissions';
+import type { QuestionReply } from '../replies/questions';
 import type { ConnectionState } from '../screens/home/projects';
 import { sessionsErrorText } from '../screens/home/projects';
 import PopoverMark from './PopoverMark.vue';
 import PopoverRow from './PopoverRow.vue';
-import type { PopoverRow as Row } from './rows';
+import type { QuestionRow, PopoverRow as Row } from './rows';
 import {
   countLabel,
   NOT_CONNECTED,
@@ -38,19 +39,26 @@ const props = withDefaults(
     loading?: boolean;
     /** How a permission row can be answered (RPL-2); without it, only in the session. */
     replyOf?: ((row: Row) => PermissionReply) | null;
+    /** How a question row can be answered (RPL-5); without it, only in the session. */
+    answerOf?: ((row: Row) => QuestionReply) | null;
   }>(),
-  { error: null, loading: false, replyOf: null },
+  { error: null, loading: false, replyOf: null, answerOf: null },
 );
 
 const emit = defineEmits<{
   open: [row: Row];
   decide: [row: Row, choice: PermissionChoice];
+  answer: [row: Row, option: string];
   openApp: [];
   connect: [];
   quit: [];
 }>();
 
 const noteId = useId();
+
+function questionReply(row: QuestionRow): QuestionReply {
+  return props.answerOf ? props.answerOf(row) : { state: 'session' };
+}
 const list = useTemplateRef<HTMLElement>('list');
 const panel = useTemplateRef<HTMLElement>('panel');
 const { onKeydown, onFocusin, onFocusout, focusStart } = usePopoverFocus(list, panel, {
@@ -78,7 +86,7 @@ defineExpose({
         ><span data-test="popover-oldest"
           >{{ OLDEST }} <RelativeTime :since-us="rows[0]!.sinceUs" /></span
       ></template>
-      <template v-if="showsReplyNote(rows)" #notice>
+      <template v-if="showsReplyNote(rows, questionReply)" #notice>
         <p :id="noteId" class="popover-note" data-test="popover-note">
           <svg
             width="14"
@@ -115,7 +123,9 @@ defineExpose({
                 :note-id="noteId"
                 :reply="row.kind === 'permission' && replyOf ? replyOf(row) : undefined"
                 @open="emit('open', row)"
+                :answer="row.kind === 'question' ? questionReply(row) : undefined"
                 @decide="(choice) => emit('decide', row, choice)"
+                @answer="(option) => emit('answer', row, option)"
               />
             </li>
           </CollapseList>

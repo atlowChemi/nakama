@@ -13,7 +13,16 @@ import {
 import { status } from '../screens/connect/fixtures';
 import { summary } from '../screens/home/fixtures';
 import { liveSessions } from '../test-utils/backend';
-import { boardSessions, NOW_MS, permission, question, wait, waiting } from './fixtures';
+import {
+  boardSessions,
+  endOfTurn,
+  NOW_MS,
+  permission,
+  question,
+  RUNNING,
+  wait,
+  waiting,
+} from './fixtures';
 import PopoverApp from './PopoverApp.vue';
 
 let wrapper: VueWrapper | null = null;
@@ -21,6 +30,8 @@ let wrapper: VueWrapper | null = null;
 let calls: { cmd: string; args: unknown }[] = [];
 /** The permission requests Nakama holds (RPL-2). */
 let pending: PendingPermission[] = [];
+/** How the next `answer_question` answers. */
+let answerQuestion: () => unknown = () => null;
 
 function mockBackend(
   sessions: SessionSummary[],
@@ -36,6 +47,8 @@ function mockBackend(
           return status(state);
         case 'list_pending_permissions':
           return { pending, decided: [] };
+        case 'answer_question':
+          return answerQuestion();
         default:
           return null;
       }
@@ -79,6 +92,7 @@ function key(init: KeyboardEventInit): void {
 
 beforeEach(() => {
   calls = [];
+  answerQuestion = () => null;
   pending = [];
 });
 
@@ -127,7 +141,7 @@ describe('the menu bar popover', () => {
   it('shows a question’s options disabled, each pointing to the note and naming the app', async () => {
     const view = await render(boardSessions());
     const note = view.get('[data-test="popover-note"]').element;
-    expect(note.textContent).toContain('Answer questions in each session’s own app for now.');
+    expect(note.textContent).toContain('Some questions can only be answered in their session.');
     const buttons = view.findAll<HTMLButtonElement>('[data-test="popover-row-answer"]');
     expect(buttons.map((button) => button.text())).toEqual(['Keep behind a flag', 'Remove it']);
     for (const button of buttons) {
@@ -135,11 +149,79 @@ describe('the menu bar popover', () => {
       expect(button.attributes('aria-describedby')).toContain(note.id);
     }
     expect(computeAccessibleDescription(buttons[0]!.element)).toContain(
-      'Answer in Claude Desktop for now.',
+      'Answer in the session, in Claude Desktop.',
     );
     // Pressing one does nothing.
     await buttons[0]!.trigger('click');
     expect(sent('popover_open')).toEqual([]);
+  });
+
+  it('sends an end-of-turn question’s option to its live session from its row (RPL-5)', async () => {
+    const sessions = [
+      waiting(
+        'wrap',
+        'web-app',
+        [wait(endOfTurn('Commit these changes?', ['Commit', 'Not yet']), 60)],
+        {
+          ...RUNNING,
+          launcher: { kind: 'claude_desktop', name: 'Claude Desktop' },
+        },
+      ),
+    ];
+    const view = await render(sessions);
+    // Nothing waits on the note at the top: these options answer from here.
+    expect(view.find('[data-test="popover-note"]').exists()).toBe(false);
+    const buttons = view.findAll<HTMLButtonElement>('[data-test="popover-row-answer"]');
+    expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    const note = view.get('[data-test="popover-row-answer-note"]');
+    expect(note.text()).toBe('Sends your choice to the session as a message.');
+    expect(buttons[1]!.attributes('aria-describedby')).toBe(note.attributes('id'));
+    await buttons[1]!.trigger('click');
+    await flushPromises();
+    expect(sent('answer_question')).toEqual([
+      { key: { source: 'claude-code', id: 'wrap' }, option: 'Not yet' },
+    ]);
+    expect(view.get('[data-test="popover-row-sent"]').text()).toBe('Sent “Not yet”');
+    expect(view.get('[data-test="popover-row-answer-note"]').text()).toBe(
+      'Sent “Not yet”. Sent to the session.',
+    );
+    // The options stay, inert, so focus is not lost.
+    expect(
+      view
+        .findAll('[data-test="popover-row-answer"]')
+        .map((button) => button.attributes('aria-disabled')),
+    ).toEqual(['true', 'true']);
+  });
+
+  it('sends an option as the agent wrote it, spaces included (RPL-5)', async () => {
+    const view = await render([
+      waiting(
+        'wrap',
+        'web-app',
+        [wait(endOfTurn('Commit these changes?', ['Commit ', 'Not yet']), 60)],
+        RUNNING,
+      ),
+    ]);
+    const [button] = view.findAll('[data-test="popover-row-answer"]');
+    await button!.trigger('click');
+    await flushPromises();
+    // The backend takes only a label the question offers, exactly.
+    expect(sent('answer_question')).toEqual([
+      { key: { source: 'claude-code', id: 'wrap' }, option: 'Commit ' },
+    ]);
+  });
+
+  it('answers an end-of-turn question only in a session Nakama knows runs (RPL-5)', async () => {
+    const view = await render([
+      waiting('wrap', 'web-app', [wait(endOfTurn('Commit these changes?', ['Commit']), 60)]),
+    ]);
+    const [button] = view.findAll('[data-test="popover-row-answer"]');
+    expect(button!.attributes('aria-disabled')).toBe('true');
+    await button!.trigger('click');
+    expect(sent('answer_question')).toEqual([]);
   });
 
   it('answers a permission Nakama holds from its row (RPL-2)', async () => {
@@ -174,6 +256,24 @@ describe('the menu bar popover', () => {
         button.getAttribute('aria-disabled'),
       ),
     ).toEqual(['true', 'true']);
+  });
+
+  it('answers Claude Code’s own question Nakama holds with the label as the agent wrote it (Q84)', async () => {
+    const sessions = [
+      waiting('q', 'acme-api', [wait(question('Ship?', [' Ship it ', 'Hold']), 60)], RUNNING),
+    ];
+    pending = [{ ...hold(sessions[0]!, 'attention-q'), tool_name: 'AskUserQuestion' }];
+    const view = await render(sessions);
+    const buttons = view.findAll<HTMLButtonElement>('[data-test="popover-row-answer"]');
+    expect(buttons.map((button) => button.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    await buttons[0]!.trigger('click');
+    await flushPromises();
+    // Untrimmed: the backend takes only a label the question offered.
+    expect(sent('answer_held_question')).toEqual([{ id: 'attention-q', option: ' Ship it ' }]);
+    expect(sent('answer_question')).toEqual([]);
   });
 
   it('opens a row’s session in the window from its title, Open, the row itself, or Return', async () => {

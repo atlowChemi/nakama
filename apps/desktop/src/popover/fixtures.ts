@@ -35,6 +35,22 @@ export function question(
   };
 }
 
+/** A question that ends the turn (Claude Desktop's `wrap_up`), answered by a message (RPL-5). */
+export function endOfTurn(text: string, options: readonly string[]): AttentionRequest {
+  return {
+    type: 'question',
+    origin: 'end_of_turn',
+    question: text,
+    options: options.map((label) => ({ label })),
+    multi_select: false,
+  };
+}
+
+/** A session whose process runs, as far as Nakama follows it: a message can reach it. */
+export const RUNNING: Pick<SessionSummary, 'process'> = {
+  process: { pid: 4242, liveness: 'running' },
+};
+
 /** A message from another session held for approval in the session (Q86). */
 export function heldMessage(): AttentionRequest {
   return { type: 'held_message', message: 'A message from another session needs your approval' };

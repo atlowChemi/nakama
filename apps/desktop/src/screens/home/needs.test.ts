@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import type { Attention, AttentionRequest, SessionSummary } from '../../bindings';
 import { agoUs, fixture, folder, HOME, summary } from './fixtures';
 import {
-  answerElsewhereText,
   HELD_MESSAGE_ASK,
   holdNeeds,
   KIND_LABEL,
@@ -210,15 +209,6 @@ describe('the tool on a Needs you card (HOM-5)', () => {
 });
 
 describe('copy', () => {
-  it('says where to answer until replies land', () => {
-    expect(answerElsewhereText('Claude Desktop')).toBe(
-      'Answer in Claude Desktop for now. Answering from Nakama comes in a later version.',
-    );
-    expect(answerElsewhereText(null)).toBe(
-      'Answer in the app the session runs in for now. Answering from Nakama comes in a later version.',
-    );
-  });
-
   it('asks to run the tool, or for permission when the tool is unknown', () => {
     expect(permissionAsk('Bash')).toBe('Wants to run Bash');
     expect(permissionAsk('')).toBe('Wants permission');

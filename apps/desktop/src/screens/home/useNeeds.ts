@@ -3,6 +3,8 @@ import { computed, nextTick, type Ref, ref, shallowRef, watch } from 'vue';
 
 import type { PermissionChoice } from '../../bindings';
 import { decidableId, type PermissionReply } from '../../replies/permissions';
+import type { QuestionReply } from '../../replies/questions';
+import { useAnswers } from '../../replies/useAnswers';
 import { usePermissions } from '../../replies/usePermissions';
 import { type Need, type NeedItem, needsOf, holdNeeds } from './needs';
 import { type Hold, useHold } from './useExpiryHold';
@@ -18,6 +20,12 @@ export interface Needs {
   readonly replyOf: (need: Need) => PermissionReply;
   /** Answers a permission card Nakama holds with Allow once or Deny. */
   readonly decide: (need: Need, choice: PermissionChoice) => void;
+  /** How a question card can be answered (RPL-5); reactive. */
+  readonly answerOf: (need: Need) => QuestionReply;
+  /** Sends a question card's option to its session. */
+  readonly answer: (need: Need, option: string) => void;
+  /** Answers a held `AskUserQuestion` card in the user's own words ("Other"). */
+  readonly answerInWords: (need: Need, text: string) => void;
 }
 
 /** The first control in `element`, to give focus to. */
@@ -75,5 +83,23 @@ export function useNeeds(
     const id = need.kind === 'permission' ? decidableId(permissions.replyOf(need)) : null;
     if (id !== null) void permissions.decide(need, id, choice);
   }
-  return { items, hold: { onPointer, onFocus }, replyOf: permissions.replyOf, decide };
+  const answers = useAnswers(permissions.pending);
+  function answerOf(need: Need): QuestionReply {
+    return need.kind === 'question' ? answers.replyOf(need) : { state: 'session' };
+  }
+  function answer(need: Need, option: string): void {
+    if (need.kind === 'question') void answers.answer(need, option);
+  }
+  function answerInWords(need: Need, text: string): void {
+    if (need.kind === 'question') void answers.answerInWords(need, text);
+  }
+  return {
+    items,
+    hold: { onPointer, onFocus },
+    replyOf: permissions.replyOf,
+    decide,
+    answerOf,
+    answer,
+    answerInWords,
+  };
 }

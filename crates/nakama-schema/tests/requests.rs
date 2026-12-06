@@ -41,15 +41,25 @@ fn request_of(batch: &Batch) -> &Request {
 
 /// Every response body the app can write.
 fn responses(request: &Request) -> Vec<Response> {
-    let mut responses: Vec<Response> = [Decision::Allow, Decision::Deny, Decision::Undecided]
-        .into_iter()
-        .map(|decision| {
-            Response::to(
-                request,
-                ResponseBody::PermissionDecision(PermissionDecision { decision }),
-            )
-        })
-        .collect();
+    let mut responses: Vec<Response> = [
+        Decision::Allow,
+        Decision::Deny,
+        Decision::Undecided,
+        Decision::Answer {
+            option: "Blue".to_owned(),
+        },
+        Decision::Other {
+            text: "Teal, please".to_owned(),
+        },
+    ]
+    .into_iter()
+    .map(|decision| {
+        Response::to(
+            request,
+            ResponseBody::PermissionDecision(PermissionDecision { decision }),
+        )
+    })
+    .collect();
     for reason in [
         RejectReason::Invalid,
         RejectReason::Unsupported,
@@ -98,11 +108,19 @@ fn a_request_and_its_response_have_the_documented_shape() {
     assert_eq!(shapes[1]["body"]["decision"], "deny");
     assert_eq!(shapes[2]["body"]["decision"], "undecided");
     assert_eq!(
-        shapes[3]["body"],
+        shapes[3]["body"]["decision"],
+        json!({ "answer": { "option": "Blue" } })
+    );
+    assert_eq!(
+        shapes[4]["body"]["decision"],
+        json!({ "other": { "text": "Teal, please" } })
+    );
+    assert_eq!(
+        shapes[5]["body"],
         json!({ "kind": "rejected", "reason": "invalid", "message": "why" })
     );
-    assert_eq!(shapes[4]["body"]["reason"], "unsupported");
-    assert_eq!(shapes[5]["body"]["reason"], "unavailable");
+    assert_eq!(shapes[6]["body"]["reason"], "unsupported");
+    assert_eq!(shapes[7]["body"]["reason"], "unavailable");
 }
 
 #[test]
@@ -496,4 +514,23 @@ fn an_answer_before_the_timeout_returns_at_once() {
     );
     assert!(begun.elapsed() < Duration::from_secs(30));
     app.join().expect("app thread");
+}
+
+/// "Other": one rule for blank words, the same as the webview's (`\s` with U+0085).
+#[test]
+fn blank_words_are_white_space_as_javascript_and_rust_both_see_it() {
+    for blank in [
+        "",
+        " ",
+        "\t\n\r",
+        "\u{85}",
+        "\u{feff}",
+        "\u{a0}\u{2028}\u{3000}",
+        "\u{b}\u{c}",
+    ] {
+        assert!(nakama_schema::request::is_blank(blank), "{blank:?}");
+    }
+    for words in ["a", " a ", "\u{200b}", "\u{85}x"] {
+        assert!(!nakama_schema::request::is_blank(words), "{words:?}");
+    }
 }

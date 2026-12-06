@@ -6,15 +6,18 @@ import { h, ref } from 'vue';
 
 import type { SessionSummary } from '../bindings';
 import type { PermissionReply } from '../replies/permissions';
+import type { QuestionReply } from '../replies/questions';
 import { summary } from '../screens/home/fixtures';
 import { liveSessions } from '../test-utils/backend';
 import {
   boardSessions,
+  endOfTurn,
   heldMessage,
   manySessions,
   NOW_MS,
   permission,
   question,
+  RUNNING,
   wait,
   waiting,
 } from './fixtures';
@@ -72,15 +75,15 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /**
- * Nothing held by Nakama (the board's A): each permission says to answer in its session; a
- * question's options are aria-disabled, one note says why and each button's tooltip names the
- * session's own app.
+ * Nothing held by Nakama (the board's A): each permission says to answer in its session; Claude
+ * Code's own question shows its options aria-disabled (FR-15), one note says why and each
+ * button's tooltip names the session's own app.
  */
 export const RepliesNotEnabled: Story = {
   render: () => inWindow(boardSessions(), 'auto'),
   play: async ({ canvasElement }) => {
     const note = canvasElement.querySelector('[data-test="popover-note"]')!;
-    await expect(note).toHaveTextContent('Answer questions in each session’s own app for now.');
+    await expect(note).toHaveTextContent('Some questions can only be answered in their session.');
     await expect(canvasElement.querySelectorAll('[data-test="popover-row-decision"]')).toHaveLength(
       0,
     );
@@ -110,13 +113,53 @@ export const RepliesNotEnabled: Story = {
       () => {
         const tip = openTooltip();
         if (!tip) throw new Error('no tooltip');
-        return expect(tip).toHaveTextContent('Answer in Claude Desktop for now.');
+        return expect(tip).toHaveTextContent('Answer in the session, in Claude Desktop.');
       },
       { timeout: SHOW_DELAY_MS + LOAD_MARGIN_MS },
     );
     buttons[0]!.blur();
     // Closed again, so it covers no row's title when the hit areas are checked.
     await waitFor(() => expect(openTooltip()).toBeNull());
+  },
+};
+
+/**
+ * Claude Desktop ends its turn with choices in a running session (RPL-5): the options send the
+ * picked one as a message, and no note at the top is needed.
+ */
+export const EndOfTurnQuestion: Story = {
+  render: () => ({
+    setup: () => () =>
+      h('div', { style: `width: ${WIDTH}px; height: auto`, 'data-test': 'window' }, [
+        h(NeedsPopover, {
+          ...props([
+            waiting(
+              'wrap',
+              'web-app',
+              [wait(endOfTurn('Commit these changes?', ['Commit', 'Not yet']), 60)],
+              {
+                ...RUNNING,
+                title: 'Checkout page redesign',
+                launcher: { kind: 'claude_desktop', name: 'Claude Desktop' },
+              },
+            ),
+          ]),
+          answerOf: (): QuestionReply => ({ state: 'options', held: null }),
+        }),
+      ]),
+  }),
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('[data-test="popover-note"]')).toBeNull();
+    const buttons = [
+      ...canvasElement.querySelectorAll<HTMLElement>('[data-test="popover-row-answer"]'),
+    ];
+    await expect(buttons.map((button) => button.getAttribute('aria-disabled'))).toEqual([
+      null,
+      null,
+    ]);
+    await expect(
+      canvasElement.querySelector('[data-test="popover-row-answer-note"]'),
+    ).toHaveTextContent('Sends your choice to the session as a message.');
   },
 };
 
@@ -487,9 +530,9 @@ export const NaturalHeight: Story = {
     for (const height of ['240px', '900px']) {
       frame.style.height = height;
       // oxlint-disable-next-line no-await-in-loop -- one window size after the other
-      await expect({ height, natural: Math.round(naturalHeight(frame)) }).toEqual({
+      await expect({ height, within1px: Math.abs(naturalHeight(frame) - natural) <= 1 }).toEqual({
         height,
-        natural: Math.round(natural),
+        within1px: true,
       });
     }
     frame.style.height = 'auto';

@@ -1,6 +1,6 @@
 import { outside } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { expect } from 'storybook/test';
+import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
 import type { Attention, AttentionRequest, SessionSummary } from '../../bindings';
@@ -58,8 +58,9 @@ async function fitsTheCard(canvas: HTMLElement): Promise<void> {
 /**
  * A Needs you card on Home (HOM-3, PRD 07 FR-3): a permission or a question, how long it has
  * waited, the project, launching app and session, the ask and its answers, and a link to the
- * conversation. Allow once and Deny answer a permission Nakama holds (RPL-2a); a question's
- * options are shown but cannot be used until RPL-5 lands.
+ * conversation. Allow once and Deny answer a permission Nakama holds (RPL-2a); an end-of-turn
+ * question's options send the picked one as a message (RPL-5); other questions are answered in
+ * the session (FR-15).
  */
 const meta = {
   title: 'Screens/Home/NeedsCard',
@@ -249,6 +250,143 @@ export const Question: Story = {
       },
       { title: 'Stream review', launcher: { kind: 'claude_desktop', name: 'Claude Desktop' } },
     ),
+  },
+};
+
+/**
+ * Claude Desktop ends its turn with choices, and its session runs (RPL-5): each option sends its
+ * label to the session as a message.
+ */
+export const EndOfTurnQuestion: Story = {
+  args: {
+    need: need(
+      {
+        type: 'question',
+        origin: 'end_of_turn',
+        question: 'Commit these changes?',
+        options: [{ label: 'Commit' }, { label: 'Not yet' }],
+        multi_select: false,
+      },
+      {
+        launcher: { kind: 'claude_desktop', name: 'Claude Desktop' },
+        process: { pid: 4242, liveness: 'running' },
+      },
+    ),
+    answer: { state: 'options', held: null },
+  },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['Commit', 'Not yet'],
+      disabled: [false, false],
+      note: 'Sends your choice to the session as a message.',
+    });
+  },
+};
+
+/** The option is on its way: the buttons wait. */
+export const EndOfTurnSending: Story = {
+  args: { ...EndOfTurnQuestion.args, answer: { state: 'sending', option: 'Commit' } },
+  play: async ({ canvasElement }) => {
+    await expect(decisions(canvasElement).disabled).toEqual([true, true]);
+  },
+};
+
+/** Sent: what was sent, in place of the buttons, until the session moves on. */
+export const EndOfTurnSent: Story = {
+  args: { ...EndOfTurnQuestion.args, answer: { state: 'sent', option: 'Commit' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(canvasElement.querySelector('[data-test="need-decided"]')).toHaveTextContent(
+      'Sent “Commit”',
+    );
+    // The options stay, inert, so focus on one is not lost; the live note says what was sent.
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['Commit', 'Not yet'],
+      disabled: [true, true],
+      note: 'Sent “Commit”. Sent to the session.',
+    });
+  },
+};
+
+/** Claude Code's own question (FR-15): its options show, to answer in the session. */
+export const AskUserQuestionInSession: Story = {
+  args: Question.args,
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['stream', 'events', 'feed', 'timeline'],
+      disabled: [true, true, true, true],
+      note: 'Answer in the session',
+    });
+    await expect(canvasElement.querySelector('[data-test="need-open"]')).not.toBeNull();
+  },
+};
+
+/**
+ * Claude Code's own question, its call held by Nakama (Q84, draft until RPL-P4): a pick answers
+ * the call, and the session asks too.
+ */
+export const AskUserQuestionHeld: Story = {
+  args: { ...Question.args, answer: { state: 'options', held: 'attention-q' } },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement)).toEqual({
+      labels: ['stream', 'events', 'feed', 'timeline'],
+      disabled: [false, false, false, false],
+      note: 'Also asking in the session',
+    });
+    // "Other", as the session's own picker offers, closed until asked for.
+    const other = canvasElement.querySelector<HTMLElement>('[data-test="need-other"]');
+    await expect(other?.textContent.trim()).toBe('Other');
+    await expect(other?.getAttribute('aria-expanded')).toBe('false');
+    await expect(canvasElement.querySelector('[data-test="need-words"]')).toBeNull();
+  },
+};
+
+/**
+ * "Other" on the held question (Q84, the user's decision): a field for the user's own words,
+ * sent as typed, under the options.
+ */
+export const AskUserQuestionOther: Story = {
+  args: AskUserQuestionHeld.args,
+  play: async ({ canvasElement }) => {
+    const other = canvasElement.querySelector<HTMLElement>('[data-test="need-other"]')!;
+    await userEvent.click(other);
+    const field = canvasElement.querySelector<HTMLTextAreaElement>(
+      '[data-test="need-words-field"]',
+    )!;
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    await expect(other.getAttribute('aria-expanded')).toBe('true');
+    const send = canvasElement.querySelector<HTMLElement>('[data-test="need-words-send"]')!;
+    await expect(send.getAttribute('aria-disabled')).toBe('true');
+    await userEvent.type(field, 'Call it pipeline, to match the docs');
+    await expect(send.getAttribute('aria-disabled')).toBeNull();
+    await fitsTheCard(canvasElement);
+    await expect(outside(field.closest('[data-test="need"]')!, [field])).toEqual([]);
+  },
+};
+
+/** The user's own words were sent: "Other" and the options stay, inert, with a long answer cut. */
+export const AskUserQuestionOtherSent: Story = {
+  args: {
+    ...Question.args,
+    answer: {
+      state: 'sent',
+      option:
+        'Call it pipeline, to match the docs and the crate it wraps, and rename the old module to match',
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    await expect(decisions(canvasElement).disabled).toEqual([true, true, true, true]);
+    const other = canvasElement.querySelector<HTMLElement>('[data-test="need-other"]')!;
+    await expect(other.getAttribute('aria-disabled')).toBe('true');
+    await expect(
+      canvasElement.querySelector('[data-test="need-decided"]')?.textContent.trim(),
+    ).toBe(
+      'Sent “Call it pipeline, to match the docs and the crate it wraps, and rename the old …”',
+    );
   },
 };
 

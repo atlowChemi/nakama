@@ -221,7 +221,8 @@ fn a_send_that_failed_before_writing_is_forgotten() {
 fn a_send_that_timed_out_keeps_its_record() {
     let outbox = Outbox::new();
     // Connections queue, but nobody reads: the longest message, larger than the socket's
-    // buffers, never finishes writing.
+    // buffers, never finishes writing. This relies on macOS's 8 KB local-socket buffers (CI runs
+    // on macOS); on Linux, whose buffers are about 200 KB, the write would finish instead.
     let (_dir, path, _listener) = inbox();
     let text = "x".repeat(MAX_CHARS);
     let error =

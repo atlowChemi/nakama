@@ -153,6 +153,20 @@ export const commands = {
 	 */
 	decidePermission: (id: string, choice: PermissionChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("decide_permission", { id, choice }, options),
 	/**
+	 *  Answers the held question `id` (an `AskUserQuestion`, spec question Q84) with the option
+	 *  labelled `option`: the session's hook allows the call with that answer, if its question offers
+	 *  it, else falls back to the session's own prompt. Rejects with a `DecideError` when it is no
+	 *  longer pending or is not a question.
+	 */
+	answerHeldQuestion: (id: string, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question", { id, option }, options),
+	/**
+	 *  Answers the held question `id` in the user's own words ("Other", as Claude Code's own picker
+	 *  offers): the session's hook allows the call with `text` as the answer, as typed. Rejects with a
+	 *  `DecideError` when it is no longer pending or is not a question, or when `text` is blank or
+	 *  longer than 20,000 characters.
+	 */
+	answerHeldQuestionInWords: (id: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_held_question_in_words", { id, text }, options),
+	/**
 	 *  Whether session `key` can be messaged now: resolves when the composer can be offered, and
 	 *  rejects with the `MessagingError` that makes messaging unavailable. Posts nothing.
 	 */
@@ -167,6 +181,15 @@ export const commands = {
 	 *  them. Records live in memory: none from before Nakama started.
 	 */
 	sentMessages: (key: SessionKey, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage[]>("sent_messages", { key }, options),
+	/**
+	 *  Answers session `key`'s end-of-turn question with the option labelled `option`, by posting
+	 *  that label to the session as a message (module docs). Resolves once the session's inbox took
+	 *  the message, within two seconds; rejects with an `AnswerError` when nothing was sent, or when
+	 *  the question was already answered from Nakama.
+	 */
+	answerQuestion: (key: SessionKey, option: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_question", { key, option }, options),
+	/**  Lists the questions answered from Nakama, oldest first. */
+	listAnsweredQuestions: (options?: InvokeOptions) => __TAURI_INVOKE<AnsweredQuestion[]>("list_answered_questions", undefined, options),
 };
 
 /** Events */
@@ -178,6 +201,7 @@ export const events = {
 	mainWindowShown: makeEvent<MainWindowShown, MainWindowShown>("main-window-shown"),
 	pendingPermissionsChanged: makeEvent<PendingPermissionsChanged, PendingPermissionsChanged>("pending-permissions-changed"),
 	popoverShown: makeEvent<PopoverShown, PopoverShown>("popover-shown"),
+	questionsAnswered: makeEvent<QuestionsAnswered, QuestionsAnswered>("questions-answered"),
 	sessionsChanged: makeEvent<SessionsChanged, SessionsChanged>("sessions-changed"),
 	sessionsRemoved: makeEvent<SessionsRemoved, SessionsRemoved>("sessions-removed"),
 };
@@ -192,6 +216,36 @@ export type Answer = {
 	 *  "Skipped", written `"[No preference]"`).
 	 */
 	answer: string | null,
+};
+
+/**  Why `answer_question` sent nothing. */
+export type AnswerError = 
+/**  Sessions are unavailable or could not be read. */
+{ kind: "unavailable" } | 
+/**
+ *  The session no longer asks a question this option answers: it was answered in the
+ *  session, or the session moved on. The card resolves with the session's next change.
+ */
+{ kind: "not_asking" } | 
+/**  The session's process is not known to run, so Nakama does not post to it. */
+{ kind: "not_live" } | 
+/**  The session skips permission prompts, so it would hold the message (module docs). */
+{ kind: "skips_prompts" } | 
+/**  The session reported no inbox socket Nakama can post to: answer in the session. */
+{ kind: "no_socket" } | 
+/**  Posting failed; `message` says why. Nothing was sent. */
+{ kind: "failed"; 
+/**  What went wrong, for the log. */
+message: string };
+
+/**  A question answered from Nakama. */
+export type AnsweredQuestion = {
+	/**  The session that asked. */
+	session: SessionKey,
+	/**  When the question's wait began, in microseconds since 1970: the attention's `since`. */
+	since: Timestamp,
+	/**  The option sent. */
+	option: string,
 };
 
 /**  The app's name and version, as the bundle reports them. */
@@ -458,7 +512,16 @@ export type DecideError =
  *  The request is no longer pending: it was answered in the session, the session moved on,
  *  or it was answered here already. The card resolves with the session's next change.
  */
-{ kind: "not_pending" };
+{ kind: "not_pending" } | 
+/**
+ *  The answer does not fit the request: an option for a permission, or allow or deny for a
+ *  held question, or a label the question does not offer. It stays pending.
+ */
+{ kind: "mismatch" } | 
+/**  The words typed for "Other" are blank. It stays pending. */
+{ kind: "empty" } | 
+/**  The words typed for "Other" are longer than 20,000 characters. It stays pending. */
+{ kind: "too_long" };
 
 /**  Who let a tool call run or stopped it. */
 export type DecidedBy = 
@@ -1159,6 +1222,12 @@ answers: Answer[] } |
 { state: "skipped" } | 
 /**  The user dismissed it (the terminal's Esc), or it failed. */
 { state: "declined" };
+
+/**  A question was answered from Nakama: replace the whole list with `answered`. */
+export type QuestionsAnswered = {
+	/**  The questions answered from Nakama, the last [`ANSWERED_KEPT`], oldest first. */
+	answered: AnsweredQuestion[],
+};
 
 /**  A prompt waiting behind a busy turn or an open question. */
 export type QueuedPrompt = {

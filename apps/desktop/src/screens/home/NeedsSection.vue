@@ -6,7 +6,7 @@ import { NOTHING_NEEDS_YOU } from './needs';
 import NeedsCard from './NeedsCard.vue';
 import { useNeeds } from './useNeeds';
 
-const { items, hold, replyOf, decide } = useNeeds(
+const { items, hold, replyOf, decide, answerOf, answer, answerInWords } = useNeeds(
   useTemplateRef<HTMLElement>('section'),
   useTemplateRef<HTMLElement>('heading'),
 );
@@ -34,7 +34,10 @@ const { items, hold, replyOf, decide } = useNeeds(
           :need="item.need"
           :answered="item.answered"
           :reply="item.need.kind === 'permission' ? replyOf(item.need) : undefined"
+          :answer="item.need.kind === 'question' ? answerOf(item.need) : undefined"
           @decide="(choice) => decide(item.need, choice)"
+          @answer="(option) => answer(item.need, option)"
+          @answer-in-words="(text) => answerInWords(item.need, text)"
         />
       </li>
     </ul>
