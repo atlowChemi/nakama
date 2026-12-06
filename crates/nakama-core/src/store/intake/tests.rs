@@ -12,6 +12,7 @@ use nakama_schema::{
 use super::Intake;
 use crate::ignore::{IgnoreList, Matcher};
 use crate::launcher::{Launcher, LauncherKind};
+use crate::reducer::Status;
 use crate::store::Store;
 
 /// An intake with a fixed process table and ignore list, which counts what it was asked.
@@ -20,11 +21,19 @@ struct Fake {
     launchers: HashMap<u32, Launcher>,
     asked: Vec<u32>,
     ignore: Matcher,
+    /// When the process holding each PID now started, in microseconds.
+    started: HashMap<u32, u64>,
 }
 
 impl Fake {
     fn with_launcher(mut self, pid: u32, name: &str) -> Self {
         self.launchers.insert(pid, app(name));
+        self
+    }
+
+    /// PID `pid` is now held by a process that started at `micros`.
+    fn with_start(mut self, pid: u32, micros: u64) -> Self {
+        self.started.insert(pid, micros);
         self
     }
 
@@ -42,6 +51,11 @@ impl Intake for Fake {
     fn launcher(&mut self, pid: u32, _seen_at: Timestamp) -> Option<Launcher> {
         self.asked.push(pid);
         self.launchers.get(&pid).cloned()
+    }
+
+    fn process_started(&mut self, pid: u32, seen_at: Timestamp) -> Option<Timestamp> {
+        let started = Timestamp::from_micros(*self.started.get(&pid)?);
+        (started <= seen_at).then_some(started)
     }
 
     fn ignores_folders(&self, folders: &[&str]) -> bool {
@@ -158,6 +172,54 @@ fn the_launcher_is_resolved_once_per_process() {
 /// A session revived by another process's event, after an end whose resume was missed, moves
 /// its launch to that process, as a `session.started` would. Events that do not revive it (the
 /// dead process's, or another's older than the end) leave the launch as it was.
+/// A resume whose `session.started` was missed, on a process that got the dead process's PID
+/// back: the process's start time tells it apart, so its event revives the session and moves the
+/// launch to it. The dead process's own late event, seen before the new process started, does not.
+#[test]
+fn a_new_process_on_the_dead_processs_pid_revives_the_session() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut intake = Fake::default()
+        .with_launcher(10, "Claude")
+        .with_start(10, 500);
+    let exited = event(
+        "e2",
+        "s1",
+        2_000,
+        Some(10),
+        EventBody::SessionEnded(nakama_schema::SessionEnded {
+            reason: Some(crate::liveness::PROCESS_EXITED_REASON.to_owned()),
+        }),
+    );
+    store
+        .append_all_with(&[start("e1", "s1", 1_000, 10), exited], &mut intake)
+        .unwrap();
+    let state = |store: &Store| store.session(&key("s1")).unwrap().unwrap();
+    assert_eq!(
+        state(&store).launch().and_then(|launch| launch.started),
+        Some(Timestamp::from_micros(500))
+    );
+
+    let mut intake = intake.with_start(10, 3_000);
+    store
+        .append_all_with(&[prompt("e3", "s1", 2_500, Some(10))], &mut intake)
+        .unwrap();
+    assert_eq!(state(&store).status(), Status::Ended);
+
+    store
+        .append_all_with(&[prompt("e4", "s1", 4_000, Some(10))], &mut intake)
+        .unwrap();
+    let revived = state(&store);
+    assert_eq!(revived.status(), Status::Working);
+    assert_eq!(
+        revived.launch().and_then(|launch| launch.started),
+        Some(Timestamp::from_micros(3_000))
+    );
+
+    // A rebuild from the events keeps the launch, and with it the revival.
+    store.rebuild().unwrap();
+    assert_eq!(state(&store).status(), Status::Working);
+}
+
 #[test]
 fn a_process_that_revives_the_session_is_resolved_as_its_launch() {
     let mut store = Store::open_in_memory().unwrap();

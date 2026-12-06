@@ -574,8 +574,14 @@ All answered.
 - **Proposal:** option 2. Liveness then watches the new process, so a revival by a process that
   is in fact gone is ended again at once. Exit ends stored before they named their process count
   any process's newer event, so a database holding such a session revives it when it is rebuilt
-  (`STATE_FORMAT` 12). Other producers' ends that name no process stay hard. The revived session's
-  launch is resolved for its new process, as on a `session.started`.
+  (`STATE_FORMAT` 12). Only a process liveness could watch counts, on both sides: a Claude Code
+  agent or background job with a PID above 1. Other agents report their hook's shell, new on
+  every hook, and the helper reports launchd (PID 1) when the agent exited first, so their PIDs
+  name no process, and their ends stay hard. A new process that got the dead process's PID back
+  is told apart by its start time, which the store records with the session's launch. The
+  revived session's launch is resolved for its new process, as on a `session.started`. The dead
+  process's turn ends with it: until the new process starts a turn, a call or a wait, the
+  revived session is Idle, whatever else it reports first.
 - **Blocks:** nothing (shipped with the proposal).
 
 ## V2 direction

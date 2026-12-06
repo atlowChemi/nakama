@@ -740,6 +740,110 @@ fn another_process_revives_an_end_whose_resume_was_missed() {
     check_every_order(cases);
 }
 
+/// `event` as another agent's hook reported it: its PID is the hook's shell, new on every hook.
+fn from_other_agent(pid: u32, mut event: SessionEvent) -> SessionEvent {
+    event.tool = ReportingTool::OtherAgent {
+        name: "cursor".to_owned(),
+    };
+    by(pid, event)
+}
+
+/// Only a process liveness could watch, a Claude Code agent with a PID above 1, revives an end:
+/// launchd (PID 1, which the helper reports when the agent exited first) and other agents' hook
+/// shells (a new PID on every hook) say nothing about the session's process.
+#[test]
+fn only_a_process_liveness_could_watch_revives_an_end() {
+    let before = || {
+        vec![
+            by(100, at(10, session_started())),
+            by(100, at(20, prompt())),
+        ]
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "launchd after the user's end",
+            [
+                before(),
+                vec![
+                    by(100, at(21, ended_because("prompt_input_exit"))),
+                    by(1, at(30, turn_finished())),
+                ],
+            ]
+            .concat(),
+            Status::Ended,
+        ),
+        (
+            "launchd after an exit end that names no process",
+            [
+                before(),
+                vec![
+                    at(21, ended_because(crate::liveness::PROCESS_EXITED_REASON)),
+                    by(1, at(30, prompt())),
+                ],
+            ]
+            .concat(),
+            Status::Ended,
+        ),
+        (
+            "another agent's next hook after its end",
+            vec![
+                from_other_agent(501, at(10, prompt())),
+                from_other_agent(503, at(20, ended_because("other"))),
+                from_other_agent(504, at(30, turn_finished())),
+            ],
+            Status::Ended,
+        ),
+    ];
+    check_every_order(cases);
+}
+
+/// A process that died mid-turn leaves its turn behind: the session revived by another process
+/// starts from the end, so a first event that starts no turn (a wait resolved, a call finished)
+/// leaves it Idle, with nothing the old process asked still open.
+#[test]
+fn a_revived_session_leaves_the_dead_processs_turn_behind() {
+    let exited = crate::liveness::PROCESS_EXITED_REASON;
+    let died = |more: Vec<SessionEvent>| {
+        [
+            vec![
+                by(100, at(10, session_started())),
+                by(100, at(20, prompt())),
+                by(100, at(21, tool_started(Some("a")))),
+                by(100, at(22, permission(Some("a")))),
+                by(100, at(23, ended_because(exited))),
+            ],
+            more,
+        ]
+        .concat()
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "the wait resolved in the new process",
+            died(vec![by(200, at(30, resolved(Some("a"))))]),
+            Status::Idle,
+        ),
+        (
+            "the old call finished in the new process",
+            died(vec![by(200, at(30, tool_finished(Some("a"))))]),
+            Status::Idle,
+        ),
+        (
+            "a wait that names no call resolved in the new process",
+            died(vec![by(200, at(30, resolved(None)))]),
+            Status::Idle,
+        ),
+        (
+            "the new process prompts",
+            died(vec![by(200, at(30, prompt()))]),
+            Status::Working,
+        ),
+    ];
+    check_every_order(cases);
+    let revived = run(&died(vec![by(200, at(30, resolved(Some("a"))))]));
+    assert!(revived.attention().is_none(), "{:?}", revived.attention());
+    assert!(revived.running_tool().is_none());
+}
+
 /// The processes a session keeps are the newest few, so a session resumed many times still
 /// revives from its newest process.
 #[test]

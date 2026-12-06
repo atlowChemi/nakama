@@ -473,6 +473,60 @@ fn sessions_in_another_state_format_are_rebuilt_at_open() {
     }
 }
 
+/// A database `STATE_FORMAT` 11 left: an exit end that named no process, then events of a new
+/// process whose `session.started` never arrived, stored as Ended. Opening it rebuilds the session
+/// from its events, which revives it; the same rows in the current format are kept as they are.
+#[test]
+fn a_session_format_11_left_ended_after_a_missed_resume_is_revived_at_open() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).expect("open");
+    let exited = |mut end: SessionEvent| {
+        end.pid = None;
+        end
+    };
+    store
+        .append_all(&[
+            event(
+                "e1",
+                1_000,
+                EventBody::SessionStarted(nakama_schema::SessionStarted::default()),
+            ),
+            exited(event(
+                "e2",
+                2_000,
+                EventBody::SessionEnded(nakama_schema::SessionEnded {
+                    reason: Some(crate::liveness::PROCESS_EXITED_REASON.to_owned()),
+                }),
+            )),
+            SessionEvent {
+                pid: Some(5151),
+                ..prompt("e3", 3_000)
+            },
+        ])
+        .expect("append_all");
+    assert_eq!(stored_state(&store, "s1").status(), Status::Working);
+    drop(store);
+
+    let left_ended = |format: i64| {
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch(&format!(
+            "UPDATE meta SET value = {format} WHERE key = 'state_format';
+             UPDATE sessions SET status = 'ended',
+                 state = json_set(json_remove(state, '$.marks.processes'), '$.status', 'ended');"
+        ))
+        .expect("leave it ended");
+    };
+    left_ended(STATE_FORMAT);
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(stored_state(&store, "s1").status(), Status::Ended);
+    drop(store);
+
+    left_ended(11);
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(stored_state(&store, "s1").status(), Status::Working);
+    assert_eq!(stored_state(&store, "s1").facts().pid.get(), Some(&5151));
+}
+
 /// A database from before the project folder was tracked (`STATE_FORMAT` 2): its sessions have no
 /// `project_dir` or `start_cwd`, and are rebuilt with them at open.
 #[test]

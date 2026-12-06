@@ -154,11 +154,19 @@ impl std::error::Error for LivenessError {}
 #[must_use]
 pub fn watchable(state: &SessionState) -> bool {
     state.status() != Status::Ended
-        && matches!(
-            state.facts().tool.get(),
-            Some(ReportingTool::ClaudeCode | ReportingTool::ClaudeCodeBackgroundJob)
-        )
-        && state.facts().pid.get().is_some_and(|&pid| pid > 1)
+        && watchable_process(state.facts().tool.get(), state.facts().pid.get().copied()).is_some()
+}
+
+/// `pid`, when it is a process liveness can watch: a Claude Code agent or background job's, and
+/// not launchd's. Other agents report their hook's shell, new on every hook, and the helper
+/// reports launchd, PID 1, when the agent exited before it looked.
+#[must_use]
+pub(crate) fn watchable_process(tool: Option<&ReportingTool>, pid: Option<u32>) -> Option<u32> {
+    let agent = matches!(
+        tool,
+        Some(ReportingTool::ClaudeCode | ReportingTool::ClaudeCodeBackgroundJob)
+    );
+    pid.filter(|&pid| agent && pid > 1)
 }
 
 /// The [`watchable`] sessions liveness could not watch (past the cap, or the watch failed), which

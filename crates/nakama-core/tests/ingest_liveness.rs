@@ -364,9 +364,10 @@ fn a_resume_whose_session_start_was_missed_revives_on_its_next_event() {
     server.stop_within(PATIENCE);
 }
 
-/// The case as a database holds it: an exit end written before ends named their process, then
-/// events of a new process that never sent `session.started`. At startup the session is open on
-/// the new process and watched, so that process's exit ends it.
+/// The case as a database `STATE_FORMAT` 11 left it: an exit end that named no process, then
+/// events of a new process that never sent `session.started`, stored as Ended. At startup the
+/// store rebuilds the session, open on the new process, and the startup check watches it, so that
+/// process's exit ends it.
 #[test]
 fn startup_watches_a_session_revived_from_an_unnamed_exit_end() {
     let dir = TempDir::new().unwrap();
@@ -392,14 +393,29 @@ fn startup_watches_a_session_revived_from_an_unnamed_exit_end() {
                 from("a", "a1", then, Some(dead), started_body()),
                 end,
                 prompt("a", "a3", Timestamp::now(), new.pid()),
+                // Open on a process that is gone: the startup check ends it, in the same batch
+                // as `a`, so its end says the check has looked at `a`.
+                from("z", "z1", then, Some(dead), started_body()),
             ])
             .unwrap();
     }
-    assert!(!is_ended(&stored(&config.database_path, "a").unwrap()));
+    let conn = rusqlite::Connection::open(&config.database_path).unwrap();
+    conn.execute_batch(
+        "UPDATE meta SET value = 11 WHERE key = 'state_format';
+         UPDATE sessions SET status = 'ended',
+             state = json_set(json_remove(state, '$.marks.processes'), '$.status', 'ended')
+         WHERE session_id = 'a';",
+    )
+    .unwrap();
+    drop(conn);
 
     let server = Server::start(&config);
-    // The startup check watches the new process: killing it ends the session.
-    std::thread::sleep(Duration::from_millis(300));
+    server.wait_for("z", is_ended);
+    assert!(
+        !is_ended(&stored(&config.database_path, "a").unwrap()),
+        "the startup check found the new process alive"
+    );
+    // Only the watch on the new process can end the session now.
     let mut new = new;
     new.kill();
     let state = server.wait_for("a", is_ended);

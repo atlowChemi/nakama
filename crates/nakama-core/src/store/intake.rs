@@ -58,7 +58,8 @@ impl Intake for NoIntake {}
 /// The session's launch once `event` is applied: kept while its process is the same, resolved
 /// through `intake` for a process seen for the first time, and again when another process resumes
 /// the session: its `session.started`, or any event of it that revives the Ended session (a resume
-/// whose `session.started` never arrived). A later event of an older process never changes it.
+/// whose `session.started` never arrived), also one on the dead process's PID that another process
+/// now holds. A later event of an older process never changes it.
 pub(super) fn launch(
     before: Option<&SessionState>,
     event: &SessionEvent,
@@ -70,13 +71,39 @@ pub(super) fn launch(
     };
     let restarts = || matches!(event.body, EventBody::SessionStarted(_)) || revives(before, event);
     match known {
-        Some(launch) if launch.pid == pid || !restarts() => Some(launch.clone()),
+        Some(launch) if launch.pid == pid => match taken_over(before, launch, event, intake) {
+            Some(started) => Some(Launch {
+                pid,
+                launcher: intake.launcher(pid, event.timestamp),
+                started: Some(started),
+            }),
+            None => Some(launch.clone()),
+        },
+        Some(launch) if !restarts() => Some(launch.clone()),
         _ => Some(Launch {
             pid,
             launcher: intake.launcher(pid, event.timestamp),
             started: intake.process_started(pid, event.timestamp),
         }),
     }
+}
+
+/// When the process that sent `event` started, if it is another process than `launch`'s on the
+/// same PID and the session `before` is Ended: a resume that got the dead process's PID back. The
+/// session's state then revives once it has the new launch ([`SessionState::set_launch`]).
+fn taken_over(
+    before: Option<&SessionState>,
+    launch: &Launch,
+    event: &SessionEvent,
+    intake: &mut dyn Intake,
+) -> Option<Timestamp> {
+    let ended = before.is_some_and(|state| state.status() == Status::Ended);
+    if !ended || matches!(event.body, EventBody::SessionEnded(_)) {
+        return None;
+    }
+    intake
+        .process_started(launch.pid, event.timestamp)
+        .filter(|&started| Some(started) != launch.started)
 }
 
 /// Whether `event` takes the Ended session `before` out of Ended.
