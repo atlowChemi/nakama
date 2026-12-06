@@ -557,8 +557,19 @@ def sessions(p, records=None):
         for key in ("permission_mode", "cwd", "transcript_path"):
             if payload.get(key):
                 s[key] = payload[key]
+        if r["hook"] == "SessionStart":
+            s["started"] = r["start"]
         if r["hook"] == "SessionEnd":
             s["ended"] = True
+    # One process can report more than one session id: the VS Code terminal gave two SessionStarts
+    # 2 s apart on one pid and tty, and only the second wrote a transcript (/clear does the same).
+    # Only the newest session on a process is live; the older ones are never targets.
+    newest = {}
+    for s in by_id.values():
+        if s.get("claude_pid") and not s.get("ended"):
+            key = str(s["claude_pid"])
+            if key not in newest or s.get("started", s["first"]) > newest[key].get("started", newest[key]["first"]):
+                newest[key] = s
     for s in by_id.values():
         s["problem"] = None
         if s.get("ended"):
@@ -569,6 +580,8 @@ def sessions(p, records=None):
             s["problem"] = "not a session in the probe's play-cli folder"
         elif not s.get("claude_pid"):
             s["problem"] = "no CLAUDE_PID in its hooks"
+        elif newest.get(str(s["claude_pid"])) is not s:
+            s["problem"] = "superseded: a newer session started on the same process"
     return sorted(by_id.values(), key=lambda s: s["last"])
 
 
@@ -1038,7 +1051,9 @@ def gate(p, s, expect, uid, records=None):
 
 def find_target(p, target, records):
     rows = [s for s in sessions(p, records) if s.get("launcher") == "cli" and s.get("probe_config") and not s.get("ended")]
-    if target != "cli":
+    if target == "cli":
+        rows = [s for s in rows if not str(s["problem"]).startswith("superseded")]
+    else:
         rows = [s for s in rows if s["session_id"].startswith(target)]
     if not rows:
         return None, "no live terminal probe session matches %r (sessions outside the probe's config and folder are never targets)" % target
@@ -1068,6 +1083,7 @@ def cmd_tty_plan(args):
     records = load_records(p)
     s, problem = find_target(p, args[0], records)
     if problem:
+        log_event(p, now(), "cli -", "PLAN %s refused: %s" % (case, problem.split("\n")[0]))
         die("refused: " + problem, 1)
     problem = gate(p, s, expect, os.getuid(), records)
     info = proc_info(s["claude_pid"])
@@ -1211,10 +1227,13 @@ def cmd_tty_push(args):
                 die("refusing: %s is not your own folder" % path)
     require_setup(p)
     plan, problem = plan_problem(p, args[0], uid)
+    if not problem and not claim_plan(p, plan["id"]):
+        problem = "plan already used"
     if problem:
+        drop_root(uid, gid)
+        label = args[0] if re.match(r"^[a-z0-9-]{1,40}$", args[0]) else "?"
+        log_event(p, now(), "cli -", "PLAN %s refused at push: %s" % (label, problem))
         die("refused: " + problem, 1)
-    if not claim_plan(p, plan["id"]):
-        die("refused: plan already used", 1)
     who = "cli %s" % plan["session_id"][:8]
     records = load_records(p)
     s = next((x for x in sessions(p, records) if x["session_id"] == plan["session_id"]), None)
@@ -1305,9 +1324,15 @@ def parse_time(value):
     return None
 
 
+def path_slug(path):
+    """How Claude Code names a project folder after a path: every other character becomes a dash."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
 class Redactor:
-    def __init__(self, p):
+    def __init__(self, p, home=HOME):
         self.root = p.root
+        self.home = home
         self.labels = {}
 
     def session(self, sid):
@@ -1315,9 +1340,24 @@ class Redactor:
             self.labels[sid] = "session#%d" % (len(self.labels) + 1)
         return self.labels[sid]
 
+    def know(self, sids):
+        """Label these sessions now, so their ids and 8-character prefixes are redacted anywhere."""
+        for sid in sids:
+            self.session(sid)
+
+    def prefix(self, short_id):
+        match = [sid for sid in self.labels if sid.startswith(short_id)]
+        return self.labels[match[0]] if len(match) == 1 else short_id
+
     def __call__(self, text):
         text = str(text)
-        text = text.replace(self.root, "<probe>").replace(HOME, "~")
+        text = text.replace(self.root, "<probe>").replace(path_slug(self.root), "<probe>")
+        text = text.replace(self.home, "~").replace(path_slug(self.home), "~")
+        text = re.sub(r"/Users/[^/\s\"'<>]+", "/Users/<user>", text)
+        text = re.sub(r"-Users-[A-Za-z0-9_]+", "-Users-<user>", text)
+        for sid, label in self.labels.items():
+            text = text.replace(sid, label)
+        text = re.sub(r"\b[0-9a-f]{8}\b", lambda m: self.prefix(m.group(0)), text)
         text = re.sub(r"/[\w./-]*cc-socks/\d+\.sock", "<socket>", text)
         text = re.sub(r"local_[0-9a-fA-F-]{8,}", "local_<id>", text)
         text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
@@ -1334,12 +1374,12 @@ def content_text(content):
     return ""
 
 
-def transcript_rows(path, red):
+def transcript_rows(path, red, t0=0):
     rows = []
     try:
         f = open(path, encoding="utf-8", errors="replace")
     except OSError as err:
-        return [(0, "transcript unreadable: %s" % err)]
+        return [(t0, red("transcript unreadable: %s" % err))]
     with f:
         for raw in f:
             try:
@@ -1382,6 +1422,20 @@ def transcript_rows(path, red):
     return [(t, red(text)) for t, text in rows]
 
 
+def plan_refusal_row(line, red):
+    """A refused plan from events.log as (time, text), with the session id prefix as its label."""
+    m = re.match(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})  cli (\S+)\s+(PLAN \S+ refused(?: at push)?: .*)$", line.rstrip("\n"))
+    if not m:
+        return None
+    try:
+        t = datetime.datetime.strptime("%d-%s" % (datetime.date.today().year, m.group(1)), "%Y-%m-%d %H:%M:%S.%f").timestamp()
+    except ValueError:
+        return None
+    who = red.prefix(m.group(2)) if m.group(2) != "-" else "-"
+    head, rest = m.group(3).split(" refused", 1)
+    return t, red("%s %s refused%s" % (head, who, rest))
+
+
 def cmd_report(_args):
     p = Paths(default_root())
     require_setup(p)
@@ -1392,6 +1446,7 @@ def cmd_report(_args):
     records = load_records(p)
     wanted = set()
     os.makedirs(p.transcripts, mode=0o700, exist_ok=True)
+    red.know(s["session_id"] for s in sorted(sessions(p, records), key=lambda s: s["first"]))
     for s in sessions(p, records):
         path = s.get("transcript_path")
         if s.get("launcher") != "cli" or not path or not os.path.realpath(path).startswith(p.config + os.sep):
@@ -1402,7 +1457,7 @@ def cmd_report(_args):
         except OSError:
             pass
         rows.append((s["first"] - 0.001, "== transcript of %s" % red.session(s["session_id"])))
-        rows += transcript_rows(path, red)
+        rows += transcript_rows(path, red, s["first"])
     for r in records:
         payload = r["_payload"]
         if payload.get("session_id") not in wanted or payload.get("agent_id"):
@@ -1430,10 +1485,10 @@ def cmd_report(_args):
     try:
         with open(p.log, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if "PLAN " in line and " refused: " in line:
-                    t = datetime.datetime.strptime("%d-%s" % (datetime.date.today().year, line[:18]), "%Y-%m-%d %H:%M:%S.%f").timestamp()
-                    rows.append((t, red(line[20:].strip())))
-    except (OSError, ValueError):
+                row = plan_refusal_row(line, red)
+                if row:
+                    rows.append(row)
+    except OSError:
         pass
     rows.sort(key=lambda r: r[0])
     for t, text in rows:
@@ -1553,6 +1608,14 @@ def cmd_selftest(_args):
     desk["env"]["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
     check("sessions: a Desktop session is never a target", sessions(p, [desk])[0]["problem"], "not a terminal session of the probe's own config")
     check("target: prefix that matches nothing", find_target(p, "zzzz", [start, stop])[0], None)
+    sid2 = "66666666-7777-8888-9999-000000000000"
+    later = [start, rec("SessionStart", 2, session_id=sid2), rec("Stop", 4, session_id=sid2)]
+    by_sid = {s["session_id"]: s for s in sessions(p, later)}
+    check("sessions: an older id on the same process is superseded", str(by_sid[sid]["problem"]).startswith("superseded"), True)
+    check("sessions: the newest id on the process is the target", by_sid[sid2]["problem"], None)
+    check("target: cli picks the newest id on the process", (find_target(p, "cli", later)[0] or {}).get("session_id"), sid2)
+    check("target: a superseded id is refused by the gate", str(gate(p, find_target(p, sid[:8], later)[0], "idle", os.getuid(), later)).startswith(
+        "not a probe target: superseded"), True)
 
     s = rows[0]
     fg = {"uid": os.getuid(), "pgid": 4242, "tpgid": 4242, "ppid": 1, "stat": "S+", "tty": "ttys009", "comm": "claude"}
@@ -1621,6 +1684,17 @@ def cmd_selftest(_args):
 
     red = Redactor(p)
     check("redact: probe path and ids", red("%s/x local_0123456789ab %s pid=99" % (p.root, sid)), "<probe>/x local_<id> <uuid> pid=<pid>")
+    red = Redactor(p, home="/Users/someone")
+    red.know([sid])
+    missing = os.path.join(p.config, "projects", path_slug(p.play_cli), sid + ".jsonl")
+    line = transcript_rows(missing, red, 7)[0]
+    check("redact: unreadable transcript line", (line[0], p.root in line[1], path_slug(p.root) in line[1], sid in line[1]), (7, False, False, False))
+    check("redact: another home and its slug", red("/Users/someone/a /Users/other/b -Users-other-c"), "~/a /Users/<user>/b -Users-<user>-c")
+    check("redact: known id prefixes", red("ids %s then 99999999" % sid[:8]), "ids session#1 then 99999999")
+    row = plan_refusal_row("12-06 21:18:26.100  cli %s         PLAN R1 refused: hooks: open (%s/x)\n" % (sid[:8], p.root), red)
+    check("redact: refused plan line", row and row[1], "PLAN R1 session#1 refused: hooks: open (<probe>/x)")
+    row = plan_refusal_row("12-06 21:18:26.100  cli -                PLAN r5-abcd1234 refused at push: plan already used\n", red)
+    check("redact: refused push line", row and row[1], "PLAN r5-abcd1234 - refused at push: plan already used")
     check("answers: from tool_response", question_answers({"tool_response": {"answers": {"Which?": "green"}}}), ["green"])
     shutil.rmtree(tmp)
     print("RESULT selftest failed=%d" % len(failed))
