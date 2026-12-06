@@ -2,7 +2,14 @@
  * Made-up conversations for the conversation view's stories and tests: every item kind, in the
  * order an agent writes them, and hostile markdown (ADR 0003). Times are fixed instants.
  */
-import type { ConversationChange, Item, ParseStats } from '../../bindings';
+import type {
+  ConversationChange,
+  Image,
+  ImageAt,
+  ImageData,
+  Item,
+  ParseStats,
+} from '../../bindings';
 
 const AT = Date.UTC(2026, 11, 3, 10, 42);
 const RESPONSE = { message_id: 'msg-1', model: 'claude-opus-5-5' };
@@ -203,5 +210,99 @@ export function openedWith(items: readonly Item[]): ConversationChange[] {
     { event: 'items', appended: [...items], updated: [], usage: [], stats: CLEAN_STATS },
     { event: 'meta', meta: { title: null, queued: [] } },
     { event: 'loaded', stats: CLEAN_STATS },
+  ];
+}
+
+/** A made-up 160 × 100 PNG: a window with a title bar and a few grey rows. */
+export const PICTURE_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAAA60lEQVR42u3ZwQmAMBBFwfRlT3bl3bMFWE0OHlJAihCWzWbgVZABYb/tOC8VrnkCwAIswAIswAIswIAFWIAFWID1C7h/Q4UDDFiABViABViABRiw9gK+n1cJAwwYMGDAgAVYmYHlDhZgARZgARZgwPI3SbGTBWDAgAEDBizAWgtY7mABFmABFmABBix/kxQ7WQAGDBgwYMACDNiZJMACLMCAvQJgARZgGTpMFoABAwYMGDBgwICdSQIswAIswIAFWIBl6DBZAAYMGDBgwIABA3YmCbAAC7AACzBgAZahw2QBGLBPtAALMGAVbQI8qBMWbRmmjAAAAABJRU5ErkJggg==';
+
+/**
+ * Where the fixtures' images are: line `line`, block `block` (and `part` of a tool result), of
+ * `bytes` bytes.
+ */
+function place(line: number, block: number, bytes: number, part?: number): ImageAt {
+  return {
+    line_at: line * 1000,
+    line_bytes: 900,
+    block,
+    ...(part === undefined ? {} : { part }),
+    bytes,
+  };
+}
+
+/** A pasted screenshot, shown. */
+export const PASTED: Image = {
+  media_type: 'image/png',
+  bytes: 292,
+  width: 160,
+  height: 100,
+  at: place(1, 1, 292),
+};
+/** A second pasted image that is no longer in the transcript when it is read. */
+export const PASTED_GONE: Image = {
+  media_type: 'image/jpeg',
+  bytes: 48_000,
+  width: 1200,
+  height: 800,
+  at: place(1, 2, 48_000),
+};
+/** An image of a type the view does not show (an SVG): no type, no place. */
+export const HOSTILE_TYPE: Image = { bytes: 1_200, refused: 'type' };
+/** An image over the size limit: no place. */
+export const OVERSIZED: Image = {
+  media_type: 'image/png',
+  bytes: 14 * 1024 * 1024,
+  refused: 'size',
+};
+/** An SVG labelled as a PNG: its bytes are not a PNG's, so no place. */
+export const DISGUISED: Image = { media_type: 'image/png', bytes: 900, refused: 'contents' };
+/** A small file that decodes to 30,000 × 30,000 pixels: no place. */
+export const HUGE: Image = {
+  media_type: 'image/png',
+  bytes: 4_000,
+  width: 30_000,
+  height: 30_000,
+  refused: 'dimensions',
+};
+/** A screenshot a tool returned, shown once the call is expanded. */
+export const SCREENSHOT: Image = {
+  media_type: 'image/png',
+  bytes: 292,
+  width: 160,
+  height: 100,
+  at: place(3, 0, 292, 1),
+};
+
+/** The data `conversation_image` returns for the fixtures' images, by `imageKey`. */
+export function imageData(): Record<string, ImageData> {
+  const data: ImageData = { media_type: 'image/png', base64: PICTURE_PNG };
+  return { '1000:900:1:-:292': data, '3000:900:0:1:292': data };
+}
+
+/** A prompt with every kind of image, then a tool call that returned a screenshot. */
+export function imageConversation(): Item[] {
+  return [
+    {
+      id: 'img-p1',
+      at_ms: AT,
+      kind: 'prompt',
+      text: 'Why does the sidebar overlap the list in these?',
+      author: { type: 'human' },
+      images: [PASTED, PASTED_GONE, HOSTILE_TYPE, OVERSIZED, DISGUISED, HUGE],
+    },
+    {
+      id: 'img-t1',
+      at_ms: AT + 60_000,
+      kind: 'tool_call',
+      tool_use_id: 'toolu_shot',
+      name: 'Screenshot',
+      input: { description: 'The Agents screen' },
+      response: RESPONSE,
+      status: 'succeeded',
+      output: 'The screenshot\n[image]',
+      duration_ms: 900,
+      images: [SCREENSHOT],
+    },
   ];
 }

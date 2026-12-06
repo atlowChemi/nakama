@@ -4,6 +4,8 @@ import {
   type ConfirmOutcome,
   type ConnectionStatus,
   type ConversationChange,
+  type ImageAt,
+  type ImageData,
   type DecidedPermission,
   events,
   type InstallerError,
@@ -17,6 +19,7 @@ import {
   type SessionSummary,
 } from '../bindings';
 import { openedWith } from '../screens/agents/conversationFixtures';
+import { imageKey } from '../screens/agents/images';
 
 /** A made-up home folder: paths under it show as `~/…`. */
 export const STORY_HOME = '/Users/dev';
@@ -51,6 +54,10 @@ export interface FakeBackend {
   readonly conversations?: Readonly<Record<string, readonly Item[]>>;
   /** What `open_conversation` sends instead of a conversation: any changes, such as unavailable. */
   readonly conversationChanges?: readonly ConversationChange[];
+  /**
+   * What `conversation_image` returns, by the place's `imageKey`; a place not here is `gone`.
+   */
+  readonly images?: Readonly<Record<string, ImageData>>;
   /** `open_conversation` rejects with this instead. */
   readonly conversationError?: OpenConversationError;
   /** `messaging_status` rejects with this instead of resolving: Messaging unavailable. */
@@ -115,6 +122,15 @@ export function fakeBackend(backend: FakeBackend = {}): () => void {
             }
           }, 0);
           return null;
+        }
+        case 'conversation_image': {
+          const at = typeof args === 'object' && args !== null && 'at' in args ? args.at : null;
+          const found = isImageAt(at) ? backend.images?.[imageKey(at)] : undefined;
+          if (!found) {
+            // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
+            throw { kind: 'gone' };
+          }
+          return found;
         }
         case 'close_conversation':
         case 'open_link':
@@ -266,6 +282,17 @@ function textArg(args: unknown): string {
     if (typeof text === 'string') return text;
   }
   throw new Error('fakeBackend: send_message needs a text');
+}
+
+/** Whether `value` is an image's place, as `conversation_image` takes it. */
+function isImageAt(value: unknown): value is ImageAt {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'line_at' in value &&
+    'line_bytes' in value &&
+    'block' in value
+  );
 }
 
 /** The `project` argument of a pin command. */
