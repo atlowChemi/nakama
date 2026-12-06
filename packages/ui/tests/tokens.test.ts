@@ -149,6 +149,8 @@ const PAIRS: Pair[] = [
  */
 const MARKS = ['green', 'amber', 'blue', 'muted'];
 const MARK_SURFACES = ['side', 'bg', 'surface', 'surface-2'];
+/** Where highlighted code shows: code blocks, and a tool call's row (CNV-7). */
+const CODE_SURFACES = ['code-bg', 'surface', 'surface-2'];
 
 function color(theme: Theme, name: string): Rgba {
   const value = tokens[theme].get(name);
@@ -208,11 +210,16 @@ describe('design tokens', () => {
 
   for (const theme of ['light', 'dark'] as const) {
     describe(`${theme} theme`, () => {
-      it.each(CODE_TOKENS)('code colour %s on code-bg meets 4.5:1', (name) => {
-        const value = codeTokens[theme].get(name);
-        if (!value) throw new Error(`--shiki-token-${name} is missing from tokens.css`);
-        expect(contrast(parseColor(value), color(theme, 'code-bg'))).toBeGreaterThanOrEqual(4.5);
-      });
+      // Code blocks sit on code-bg; a tool call's highlighted command line on its row, a surface
+      // card that turns surface-2 under the pointer (CNV-7).
+      it.each(CODE_TOKENS.flatMap((name) => CODE_SURFACES.map((surface) => ({ name, surface }))))(
+        'code colour $name on $surface meets 4.5:1',
+        ({ name, surface }) => {
+          const value = codeTokens[theme].get(name);
+          if (!value) throw new Error(`--shiki-token-${name} is missing from tokens.css`);
+          expect(contrast(parseColor(value), color(theme, surface))).toBeGreaterThanOrEqual(4.5);
+        },
+      );
 
       it.each(MARKS.flatMap((mark) => MARK_SURFACES.map((surface) => ({ mark, surface }))))(
         '$mark marks on $surface meet 3:1',

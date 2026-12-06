@@ -97,6 +97,20 @@ export function languageOf(lang: string | null): string | null {
   return BUILT_IN[name] ?? LATER_ALIASES[name] ?? (name in LATER ? name : null);
 }
 
+/** Tools whose one-line summary is code, and its language: a shell command. */
+const COMMAND_LANGUAGE: Readonly<Record<string, string>> = {
+  Bash: 'bash',
+};
+
+/**
+ * The language of a tool call's command, by the tool's name, for highlighting it: `bash` for
+ * `Bash`; null for a tool whose summary is a path, a pattern or words, which stay plain.
+ */
+export function commandLanguage(tool: string | null | undefined): string | null {
+  const name = tool?.trim();
+  return name ? (COMMAND_LANGUAGE[name] ?? null) : null;
+}
+
 type Shiki = typeof import('./shiki');
 
 let shiki: Promise<Shiki> | null = null;
@@ -118,19 +132,56 @@ export function highlightable(code: string): boolean {
   return true;
 }
 
-/** The last block's turn: blocks are highlighted one per task, so the page paints between them. */
-let turn: Promise<void> = Promise.resolve();
+/** A block waiting for its task: `start` when its turn comes, `drop` when it is no longer wanted. */
+interface Turn {
+  readonly wanted: () => boolean;
+  readonly start: () => void;
+  readonly drop: () => void;
+}
 
-/** Resolves in a task of its own, after every block queued before. */
-function ownTask(): Promise<void> {
-  const mine = turn.then(
-    () =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, 0);
-      }),
-  );
-  turn = mine;
-  return mine;
+/** The blocks waiting to be highlighted, oldest first. */
+const turns: Turn[] = [];
+let pumping = false;
+
+/**
+ * Starts the next block still wanted, then waits a task before the next: blocks are highlighted
+ * one per task, so the page paints between them. Blocks no longer wanted (a row scrolled away
+ * and unmounted, a block changed meanwhile) are dropped at once, without a task of their own.
+ */
+function pump(): void {
+  let next = turns.shift();
+  while (next && !next.wanted()) {
+    next.drop();
+    next = turns.shift();
+  }
+  if (!next) {
+    pumping = false;
+    return;
+  }
+  next.start();
+  setTimeout(pump, 0);
+}
+
+/**
+ * Resolves true in a task of its own, after every block queued before that is still wanted; false
+ * if `wanted` says no by then.
+ */
+function ownTask(wanted: () => boolean): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    turns.push({
+      wanted,
+      start: () => {
+        resolve(true);
+      },
+      drop: () => {
+        resolve(false);
+      },
+    });
+    if (!pumping) {
+      pumping = true;
+      setTimeout(pump, 0);
+    }
+  });
 }
 
 function cacheKey(lang: string, code: string): string {
@@ -147,12 +198,13 @@ export function cachedHighlight(
 }
 
 /**
- * `code` highlighted as `lang`: lines of tokens, or null when the language is not highlighted or
- * highlighting failed (the block stays plain).
+ * `code` highlighted as `lang`: lines of tokens, or null when the language is not highlighted,
+ * highlighting failed (the block stays plain), or `wanted` said no by the block's turn (it went).
  */
 export async function highlight(
   code: string,
   lang: string | null,
+  wanted: () => boolean = () => true,
 ): Promise<readonly HighlightedLine[] | null> {
   const name = languageOf(lang);
   if (!name || !highlightable(code)) return null;
@@ -175,7 +227,7 @@ export async function highlight(
       }
       await pending;
     }
-    await ownTask();
+    if (!(await ownTask(wanted))) return null;
     // The same block may have been highlighted while this one waited.
     const done = cache.get(key);
     if (done) return done;

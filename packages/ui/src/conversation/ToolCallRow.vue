@@ -2,6 +2,8 @@
 import { computed, useTemplateRef } from 'vue';
 
 import { useOverflow } from '../blocks/useOverflow';
+import { CodeTokens } from '../markdown/CodeLines';
+import { useHighlight } from '../markdown/useHighlight';
 import type { ToolCallState } from './conversation';
 import Disclosure from './Disclosure.vue';
 
@@ -11,6 +13,11 @@ const props = withDefaults(
     name: string;
     /** What it acts on, in one line: the command, the path or the pattern. */
     detail?: string | null;
+    /**
+     * The detail's language when it is code (`bash` for a command), to highlight it; null keeps it
+     * plain. The output is never highlighted: it is a log, not code.
+     */
+    lang?: string | null;
     /** Where it stands. */
     state: ToolCallState;
     /** How long it took, already in words ("1.2 s"). */
@@ -34,6 +41,7 @@ const props = withDefaults(
   }>(),
   {
     detail: null,
+    lang: null,
     duration: null,
     decision: null,
     decisionDenies: false,
@@ -57,6 +65,13 @@ const stateLabel = computed(() =>
     : STATE_LABEL[props.state],
 );
 
+/** The detail's tokens, once highlighted: lazily, a row at a time, so a long feed never waits. */
+const lines = useHighlight(
+  () => props.detail ?? '',
+  () => (props.detail ? props.lang : null),
+  () => true,
+);
+
 const detailLine = useTemplateRef<HTMLElement>('detailLine');
 /** The one-line detail is cut short: the whole of it shows when expanded. */
 const detailCut = useOverflow(detailLine, 'inline');
@@ -76,14 +91,25 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
     <template #summary>
       <span class="tool-call-name">{{ name }}</span>
       <!-- Keyed by its text: a new detail is a new element, measured again. -->
-      <span v-if="detail" ref="detailLine" :key="detail" class="tool-call-detail mono">{{
-        detail
-      }}</span>
+      <span
+        v-if="detail"
+        ref="detailLine"
+        :key="detail"
+        class="tool-call-detail mono"
+        :data-highlighted="lines ? 'true' : undefined"
+        ><CodeTokens :code="detail" :lines
+      /></span>
       <span v-if="stateLabel" class="tool-call-state">{{ stateLabel }}</span>
       <span v-if="decision" class="tool-call-decision">{{ decision }}</span>
       <span v-if="duration" class="tool-call-duration">{{ duration }}</span>
     </template>
-    <p v-if="detail && detailCut" class="tool-call-full mono">{{ detail }}</p>
+    <p
+      v-if="detail && detailCut"
+      class="tool-call-full mono"
+      :data-highlighted="lines ? 'true' : undefined"
+    >
+      <CodeTokens :code="detail" :lines />
+    </p>
     <pre v-if="output" class="tool-call-output mono" tabindex="0"><code>{{ output }}</code></pre>
     <p v-else class="tool-call-empty">{{ empty }}</p>
     <p v-if="truncated" class="tool-call-cut">The output is cut short here.</p>
@@ -100,6 +126,10 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  /* Plain tokens of a highlighted command keep the line's quiet colour; the others are coloured
+     with the code tokens, which meet 4.5:1 on the row's surfaces too (tests/tokens.test.ts). */
+  --shiki-foreground: var(--color-muted);
+
   color: var(--color-muted);
   font-size: var(--text-code);
   text-overflow: ellipsis;

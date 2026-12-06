@@ -1,3 +1,4 @@
+import PanelToggle from '@nakama/ui/buttons/PanelToggle.vue';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, fn, userEvent } from 'storybook/test';
 import { h } from 'vue';
@@ -100,10 +101,60 @@ export const MarkFailed: Story = {
   },
 };
 
-/** A long title in a narrow conversation: it wraps rather than pushing the pill out. */
+/** A long title in a narrow conversation: cut on its one line rather than pushing the pill out. */
 export const Narrow: Story = {
   args: {
     row: { ...row('o-unread'), title: 'Tidy the stories, then the fixtures, then the docs' },
   },
   render: header('320px'),
+};
+
+/**
+ * CNV-7: one compact line with the panel toggles, the list's before the title and the details'
+ * at the end; a long title and the facts after it are cut short to keep the line.
+ */
+export const WithToggles: Story = {
+  args: {
+    row: { ...row('a-perm'), title: 'Wire the hook helper to the socket server, then the docs' },
+    mode: 'auto mode',
+  },
+  render: (args: Args) => ({
+    setup: () => () =>
+      h('div', { style: { width: '640px' } }, [
+        h(
+          ConversationHeader,
+          { row: args.row, mode: args.mode ?? null, error: null },
+          {
+            start: () =>
+              h(PanelToggle, {
+                label: 'Hide session list',
+                icon: 'sidebar',
+                shown: true,
+                keyshortcuts: 'Control+Meta+S',
+                'data-test': 'list-toggle',
+              }),
+            end: () =>
+              h(PanelToggle, {
+                label: 'Show details',
+                icon: 'details',
+                shown: false,
+                'data-test': 'rail-toggle',
+              }),
+          },
+        ),
+      ]),
+  }),
+  play: async ({ canvasElement }) => {
+    const line = part(canvasElement, 'conversation-header')!;
+    const list = part(canvasElement, 'list-toggle')!.getBoundingClientRect();
+    const rail = part(canvasElement, 'rail-toggle')!.getBoundingClientRect();
+    const title = part(canvasElement, 'conversation-title')!.getBoundingClientRect();
+    // One line: the toggles and the title share it.
+    await expect(Math.abs(list.top - rail.top)).toBeLessThanOrEqual(1);
+    await expect(title.left).toBeGreaterThanOrEqual(list.right);
+    await expect(rail.right).toBeLessThanOrEqual(line.getBoundingClientRect().right);
+    await expect(line.getBoundingClientRect().height).toBeLessThanOrEqual(57);
+    const text = canvasElement.querySelector<HTMLElement>('.conversation-header-title-text')!;
+    await expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
+  },
 };

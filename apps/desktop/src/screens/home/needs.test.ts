@@ -102,6 +102,7 @@ describe('needsOf', () => {
       href: '#/agents/claude-code/perm',
       ask: 'Wants to run Bash',
       summary: 'cargo add serde',
+      lang: 'bash',
       message: null,
     });
   });
@@ -138,6 +139,18 @@ describe('needsOf', () => {
       waiting('q', [wait({ ...request, tool_name: 'Edit', summary: 'src/a.rs' }, 10)]),
     ]);
     expect(withSummary).toMatchObject({ ask: 'Wants to run Edit', message: null });
+  });
+
+  it('highlights a Bash command only: a path or a missing summary stays plain (CNV-7)', () => {
+    const request: AttentionRequest = { type: 'permission', tool_name: 'Bash', summary: 'ls -la' };
+    const [command] = needsOf([waiting('b', [wait(request, 10)])]);
+    expect(command).toMatchObject({ summary: 'ls -la', lang: 'bash' });
+    const [path] = needsOf([
+      waiting('e', [wait({ ...request, tool_name: 'Edit', summary: 'src/a.rs' }, 10)]),
+    ]);
+    expect(path).toMatchObject({ summary: 'src/a.rs', lang: null });
+    const [none] = needsOf([waiting('n', [wait({ ...request, summary: null }, 10)])]);
+    expect(none).toMatchObject({ summary: null, lang: null });
   });
 
   it('gives a question card the question and the agent’s own options', () => {

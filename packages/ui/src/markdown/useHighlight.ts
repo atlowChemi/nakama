@@ -1,4 +1,4 @@
-import { type Ref, shallowRef, watch } from 'vue';
+import { getCurrentScope, onScopeDispose, type Ref, shallowRef, watch } from 'vue';
 
 import { cachedHighlight, highlight, type HighlightedLine } from './highlight';
 
@@ -15,10 +15,17 @@ export function useHighlight(
 ): Readonly<Ref<readonly HighlightedLine[] | null>> {
   const lines = shallowRef<readonly HighlightedLine[] | null>(null);
   let asked = 0;
+  let gone = false;
+  // A block unmounted before its turn (a row scrolled out of a long feed) is never highlighted.
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      gone = true;
+    });
+  }
 
   /** Highlights `text` off the render, keeping the result only if it is still the latest ask. */
   async function later(text: string, language: string | null, ask: number): Promise<void> {
-    const found = await highlight(text, language);
+    const found = await highlight(text, language, () => !gone && ask === asked);
     // Only the latest ask: the block may have changed meanwhile.
     if (ask === asked) lines.value = found;
   }

@@ -137,6 +137,29 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
 - **Tests:** Opening a conversation clears Unread; Mark as read clears it; chip counts match.
 - **Done when:** PRD 08 FR-2a is met.
 
+### CNV-7 · Conversation-first layout and command highlighting
+
+- **Issue:** [#262](https://github.com/atlowChemi/nakama/issues/262)
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** CNV-5, RPL-4
+- **Build:** The conversation as the main thing on the Agents screen: full height under a one-line
+  header (list toggle, title, project, launcher, mode, status pill, details toggle); its messages,
+  waits and composer in a centred column about 760 points wide, the composer pinned at the bottom.
+  The session list (264 points, down to 240) hides beside an open conversation, from its toggle or
+  ⌃⌘S. The details rail (300 points) is a column beside the conversation on a wide main area and a
+  panel over it on a narrow one (under 1,080 points), never under it. Nakama remembers the list and
+  the wide rail; over the conversation the rail starts closed. Shell commands are highlighted with
+  the existing Shiki setup in tool-call rows, Home's permission cards and the popover's rows; tool
+  output stays plain.
+- **Touches:** `apps/desktop/src/screens/agents/AgentsScreen.vue`, `ConversationHeader.vue`,
+  `ConversationView.vue`, `useAgentsLayout.ts`; `packages/ui` `PanelToggle`, `CodeBlock`,
+  `CodeLine`, `ToolCallRow`, `VirtualFeed`, `markdown/highlight.ts`
+- **Tests:** Stories at 1,000 and 1,440 points with the list and the rail open and closed; the rail
+  never under the conversation; the remembered panels; ⌃⌘S and focus when a panel closes;
+  highlighted commands in ToolCallRow, NeedsCard and the popover, with output and paths plain.
+- **Done when:** The layout matches the "Agents · conversation first" board in dark and light.
+
 ### CNV-8 · Images in the conversation
 
 - **Issue:** [#264](https://github.com/atlowChemi/nakama/issues/264)

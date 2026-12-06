@@ -18,6 +18,12 @@ const EPSILON_PX = 0.5;
 export const LOAD_MARGIN_MS = 3000;
 
 /**
+ * How long a story waits for code to be highlighted: the first block loads Shiki and compiles its
+ * grammar, which a loaded runner can take several seconds over.
+ */
+export const HIGHLIGHT_MARGIN_MS = 5 * LOAD_MARGIN_MS;
+
+/**
  * How long `element`'s CSS transitions take, delays included, in milliseconds: the longest of its
  * `transition-duration` + `transition-delay` pairs, read from the computed style, so a wait follows
  * the tokens (`--duration-fast`, …) instead of a copy of them. 0 with reduced motion.

@@ -105,8 +105,8 @@ HOM-6.
 The Agents screen shows conversations live; permissions, quick replies and messages work from Home,
 the popover and the conversation.
 
-Tasks: SCH-4, CNV-P1, CNV-D1, CNV-1, CNV-2, CNV-3, CNV-4, CNV-5, CNV-6, RPL-P1, RPL-P2, RPL-P3, RPL-P4, RPL-1,
-RPL-2, RPL-3, RPL-4, RPL-5.
+Tasks: SCH-4, CNV-P1, CNV-D1, CNV-1, CNV-2, CNV-3, CNV-4, CNV-5, CNV-6, CNV-7, RPL-P1, RPL-P2, RPL-P3,
+RPL-P4, RPL-1, RPL-2, RPL-3, RPL-4, RPL-5.
 
 ### M4 · Know your budget
 

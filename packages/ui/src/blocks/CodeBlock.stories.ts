@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
+import { HIGHLIGHT_MARGIN_MS } from '../test-utils/layout';
 import CodeBlock from './CodeBlock.vue';
 
 const LONG = Array.from(
@@ -55,5 +56,29 @@ export const ManyLines: Story = {
     const pre = block(canvasElement);
     await waitFor(() => expect(pre).toHaveAttribute('tabindex', '0'));
     await expect(pre.scrollHeight).toBeGreaterThan(pre.clientHeight);
+  },
+};
+
+/**
+ * A Bash command highlighted (CNV-7): coloured with the code tokens once Shiki has loaded, on the
+ * code background; the text is unchanged.
+ */
+export const Highlighted: Story = {
+  args: {
+    code: 'git -C ~/work/alpha log --oneline -n 5 | grep "fix" && echo $HOME # recent fixes',
+    lang: 'bash',
+  },
+  play: async ({ canvasElement }) => {
+    const pre = block(canvasElement);
+    await waitFor(() => expect(pre).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: HIGHLIGHT_MARGIN_MS,
+    });
+    const coloured = [...pre.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
+      span.style.color.includes('--shiki-'),
+    );
+    await expect(coloured.length).toBeGreaterThan(0);
+    await expect(pre.textContent).toBe(
+      'git -C ~/work/alpha log --oneline -n 5 | grep "fix" && echo $HOME # recent fixes',
+    );
   },
 };
