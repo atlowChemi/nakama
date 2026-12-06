@@ -455,26 +455,36 @@ def keychain_snapshot(p):
     write_json_atomic(path, {"t": now(), "items": items})
 
 
+def expected_keychain_item(p):
+    """The name Claude Code is expected to give a CLAUDE_CONFIG_DIR login: the service name, a dash
+    and the first 8 hex digits of the sha256 of the folder. Not documented: an item with any other
+    name is never signed out by the kit."""
+    return "%s-%s" % (KEYCHAIN_SERVICE, hashlib.sha256(p.config.encode()).hexdigest()[:8])
+
+
 def keychain_status(p):
-    """(probe item name or None, text). The probe's login is safe to sign out only when exactly one
-    new suffixed item appeared after the snapshot: then this version keeps CLAUDE_CONFIG_DIR logins
-    apart, and `auth logout` with the same CLAUDE_CONFIG_DIR removes that item, not the default."""
+    """(probe item name or None, kind, text); kind is probe, none or unsure. The probe's login is
+    safe to sign out only when exactly one new suffixed item appeared after the snapshot and it has
+    the expected name: `auth logout` with the same CLAUDE_CONFIG_DIR then removes that item, not
+    the default."""
     snap = read_json(os.path.join(p.capture, "keychain.json"))
     if not snap:
-        return None, "no keychain snapshot (no `rpl5 cli` run yet)"
+        return None, "none", "no keychain snapshot (no `rpl5 cli` run yet)"
     now_items = keychain_items()
     if now_items is None:
-        return None, "could not read the keychain's item names"
+        return None, "unsure", "could not read the keychain's item names"
     before = snap.get("items", {})
     new = sorted(n for n in now_items if n not in before and n != KEYCHAIN_SERVICE)
     default_note = ""
     if KEYCHAIN_SERVICE in before and before.get(KEYCHAIN_SERVICE) != now_items.get(KEYCHAIN_SERVICE):
         default_note = "; your default item was modified since (a normal token refresh does that too)"
+    if len(new) == 1 and new[0] == expected_keychain_item(p):
+        return new[0], "probe", "probe login in its own item, with the expected name%s" % default_note
     if len(new) == 1:
-        return new[0], "probe login in its own item (%s…)%s" % (new[0][: len(KEYCHAIN_SERVICE) + 3], default_note)
+        return None, "unsure", "one new Claude Code item since the first `rpl5 cli`, but not with the name expected for the probe's folder: not touching it%s" % default_note
     if not new:
-        return None, "NO new Claude Code item since the first `rpl5 cli`: either not signed in yet, or the login went into your default item%s" % default_note
-    return None, "%d new Claude Code items since the first `rpl5 cli`: cannot tell which is the probe's" % len(new)
+        return None, "none", "NO new Claude Code item since the first `rpl5 cli`: not signed in, already signed out, or the login went into your default item%s" % default_note
+    return None, "unsure", "%d new Claude Code items since the first `rpl5 cli`: cannot tell which is the probe's" % len(new)
 
 
 def version_tuple(text):
@@ -730,7 +740,7 @@ def cmd_sessions(_args):
     if not rows:
         print("no sessions seen yet")
     if any(s.get("launcher") == "cli" for s in rows):
-        print("keychain: %s" % keychain_status(p)[1])
+        print("keychain: %s" % keychain_status(p)[2])
     for s in rows:
         token = ""
         if s.get("launcher") == "cli" and s.get("probe_config"):
@@ -1161,11 +1171,17 @@ def cmd_report(args):
 
 
 def cmd_cleanup(_args):
+    """Safe to run again, for instance after a failed sign-out: every step checks what is left."""
     p = Paths(default_root())
     check_root(p.root)
-    require_setup(p)
+    if not os.path.isdir(p.records):
+        die("not set up: run `rpl5 setup` first")
+    again = os.path.exists(p.closed)
+    if again:
+        print("cleanup ran before: retrying what is left (the capture stays as it was)")
     # 1. Tokens: collect redacted copies, scrub the originals, then delete secret/ and the key files.
-    cmd_collect([])
+    if not again:
+        cmd_collect([])
     tokens = captured_tokens(p)
     scrubbed = 0
     for folder, _dirs, files in os.walk(p.config):
@@ -1201,7 +1217,7 @@ def cmd_cleanup(_args):
             print("removed hooks: %s" % path)
     # 3. The isolated login, only from its own keychain item.
     claude = shutil.which("claude")
-    item, status = keychain_status(p)
+    item, kind, status = keychain_status(p)
     print("keychain: %s" % status)
     if claude and os.path.isdir(p.config) and item:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
@@ -1210,7 +1226,9 @@ def cmd_cleanup(_args):
         out = subprocess.run([claude, "auth", "logout"], env=env, capture_output=True, text=True, timeout=60)
         after = keychain_items() or {}
         gone = item not in after
-        print("signed the isolated login out: %s" % ("yes, its item is gone" if out.returncode == 0 and gone else "check by hand (exit %d, item still there: %s)" % (out.returncode, not gone)))
+        print("signed the isolated login out: %s" % ("yes, its item is gone" if out.returncode == 0 and gone else "check by hand (exit %d, item still there: %s); `rpl5 cleanup` can be run again" % (out.returncode, not gone)))
+    elif kind == "none":
+        print("nothing to sign out")
     elif claude and os.path.isdir(p.config):
         print("NOT signing out: the probe's keychain item cannot be told apart from your normal one. Remove it by hand: "
               "Keychain Access > login > search \"Claude Code-credentials-\" > the item created during the probe > Delete. "

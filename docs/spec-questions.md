@@ -584,6 +584,45 @@ All answered.
   revived session is Idle, whatever else it reports first.
 - **Blocks:** nothing (shipped with the proposal).
 
+### Q90 · Replying as the user in Claude Desktop
+
+- **Spec:** messages "cannot … count as typed by you" (Replying to agents), and "Not in v1: any
+  reply path that injects input into a terminal (AppleScript, accessibility APIs). Fragile and
+  unsafe by design." Quick replies send the option text as a message (PRD 09 FR-14).
+- **Issue:** agents refuse a message from another session as the answer to their question, so a
+  quick reply sent as a message does not work: the agent asks again. RPL-P5 tried every socket
+  route, the messaging token and a real child process included: each arrives as "Another Claude
+  session sent a message". In Claude Desktop, macOS Accessibility does reach the session as the user
+  ([RPL-P5](probes/RPL-P5-reply-as-user.md)). With the target session shown in the Code tab, setting
+  the composer's text (`AXSelectedText`) and pressing its Send button, or pressing a next-step
+  button, lands with exactly the fields of the user's own input, without moving Desktop forward,
+  behind another app or hidden. Typing fails while Desktop is minimized; buttons work. Desktop's
+  link (`claude://code/continue?session=local_<id>`) switches to any session but always brings
+  Desktop forward. Desktop's accessibility tree stops updating while it is hidden or minimized, so
+  the screen can only confirm, and the session's hooks must decide whether it is safe to act.
+- **Options:**
+  1. Keep "Not in v1": quick replies stay messages, honestly labelled, and agents refuse them as
+     answers.
+  2. An Accessibility reply route for Desktop sessions only, after the user grants Nakama
+     Accessibility: quick replies and the composer act in the Code tab as the user. Terminal
+     sessions keep messages.
+  3. As 2, and probe typing into terminals (tmux, cmux, iTerm2, Terminal) for terminal sessions.
+- **Proposal:** option 2, with these rules from RPL-P5:
+  - Act only when the session's hooks say it is idle (last hook `Stop`, no open
+    `PermissionRequest` or `AskUserQuestion`) **and** the screen shows the target session: its id
+    in the shown web area's URL, one ProseMirror composer, no permission buttons, no question card
+    ("Skip", "Submit"), no Stop button. Each gate caught a case the other missed.
+  - Type with `AXSelectedText` and press Send, or press the button; no key events, no clipboard.
+  - Confirm delivery by the session's `UserPromptSubmit` with the sent text, never by reading the
+    screen back, and never clear text from the composer.
+  - The owner decides: with Desktop minimized, restore it first or say "Open Claude Desktop to
+    reply"; for a session Desktop does not show, open it there first (visible) or offer only "Open
+    in Desktop"; and whether the Accessibility grant is asked for at onboarding or on first use.
+  - The composer's helper text (PRD 09 FR-11) says which way a reply goes: "Sends as you in Claude
+    Desktop" or "Arrives as a message from another session".
+- **Blocks:** quick replies that answer as the user (PRD 09 FR-14) and any change to FR-11's
+  helper text. Option 3 needs a terminal probe first.
+
 ## V2 direction
 
 Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on
@@ -1876,6 +1915,10 @@ as it is specified. Where a question touches v1, it is only through the four "do
   state. The rule stands as a constraint from now on, since it costs nothing: Nakama never declares
   a permission class, never sends an auth line or the token, and never uses the peer path to ask
   for a permission change.
+- **RPL-P5 (2026-12-06):** the rule loses nothing. A message posted with the token, as agent-deck
+  frames it, or from the session's own child process still arrives as "Another Claude session sent
+  a message", and the agent refuses it as the user's answer
+  ([RPL-P5](probes/RPL-P5-reply-as-user.md)). Replying as the user is Q90.
 - **Affects:** RPL-4 (the rule; no warning in M3), PRD 09 FR-9 and FR-12.
 
 ### Q86 · The held-message reminder

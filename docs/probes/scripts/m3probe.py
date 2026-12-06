@@ -547,9 +547,20 @@ def keychain_snapshot(p):
     write_json_atomic(path, {"t": now(), "items": sorted(names)})
 
 
+# The first Claude Code version known to keep a CLAUDE_CONFIG_DIR login in its own keychain item.
+MIN_ISOLATED_LOGIN = (2, 1, 332)
+
+
+def expected_keychain_item(p):
+    """The name Claude Code is expected to give a CLAUDE_CONFIG_DIR login (undocumented): the
+    service name, a dash and the first 8 hex digits of the sha256 of the folder."""
+    return "%s-%s" % (KEYCHAIN_SERVICE, hashlib.sha256(p.config.encode()).hexdigest()[:8])
+
+
 def probe_keychain_item(p):
-    """The probe login's own item: exactly one suffixed item that appeared after the snapshot.
-    Otherwise None, and the login is not signed out (it could be your normal item)."""
+    """The probe login's own item: exactly one suffixed item that appeared after the snapshot, with
+    the expected name. Otherwise None, and the login is not signed out (it could be your normal
+    item)."""
     try:
         with open(os.path.join(p.capture, "keychain.json"), encoding="utf-8") as f:
             before = set(json.load(f).get("items", []))
@@ -559,7 +570,7 @@ def probe_keychain_item(p):
     if names is None:
         return None
     new = [n for n in names if n not in before and n != KEYCHAIN_SERVICE]
-    return new[0] if len(new) == 1 else None
+    return new[0] if len(new) == 1 and new[0] == expected_keychain_item(p) else None
 
 
 def display_self():
@@ -583,6 +594,11 @@ def cmd_cli(args):
     claude = shutil.which("claude")
     if not claude:
         die("claude is not on PATH")
+    found = claude_version()
+    version = tuple(int(x) for x in found.split(".")) if found else None
+    if not version or version < MIN_ISOLATED_LOGIN:
+        die("Claude Code %s is older than %s, the first version known to keep a CLAUDE_CONFIG_DIR login in its own keychain item: not starting a sign-in that could replace your normal login" % (
+            found or "?", ".".join(map(str, MIN_ISOLATED_LOGIN))))
     env = {k: v for k, v in os.environ.items() if not (k.startswith("CLAUDE") or k == "CLAUDECODE")}
     env["CLAUDE_CONFIG_DIR"] = p.config
     env["DISABLE_AUTOUPDATER"] = "1"
@@ -1067,7 +1083,7 @@ def cmd_cleanup(_args):
         print("the probe's separate login lives in CLAUDE_CONFIG_DIR=%s" % p.config)
         if not probe_keychain_item(p):
             print("  NOT signing out: no keychain item can be shown to be the probe's own (no snapshot from before the "
-                  "sign-in, or not exactly one new item since). Remove it by hand: Keychain Access > login > search "
+                  "sign-in, or not exactly one new item with the expected name since). Remove it by hand: Keychain Access > login > search "
                   "\"Claude Code-credentials-\" > the item created during the probe > Delete. Never delete the item named "
                   "exactly \"Claude Code-credentials\": that is your normal login.")
         elif ask("Sign that separate login out (claude auth logout with CLAUDE_CONFIG_DIR set; your normal login is not touched)?"):

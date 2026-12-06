@@ -1,8 +1,11 @@
 # RPL-P5: replying as the user
 
-- **Date and versions:** not run yet. `rpl5 setup` prints macOS, Claude Code and Claude Desktop
-  versions; copy them here.
-- **Issue:** none yet.
+- **Date and versions:** 2026-12-06, macOS 26.4.1, Claude Code 2.1.332, Claude Desktop 18.35363.2.
+- **Issue:** none.
+- **Answer, short:** the inbox socket never carries a reply as the user's, token or not. In Claude
+  Desktop, macOS Accessibility does: text set in the Code tab's message box and sent with its Send
+  button, or a press on a next-step button, lands exactly like the user's own input, without
+  bringing Desktop to the front. See [Results](#results).
 - **Question:** how can a reply sent from Nakama reach a running Claude Code session so that the
   agent treats it as the user's own input: a typed prompt, or the answer to an end-of-turn question
   ("Merge it? Yes / Not now")? For (A) terminal sessions and (B) Claude Desktop Code-tab sessions.
@@ -111,9 +114,12 @@ Everything lives in one throwaway folder, `~/nakama-rpl5-probe/`:
     with `security dump-keychain`, which prints no secrets);
   - after you sign in, `rpl5 sessions` must say `keychain: probe login in its own item`. If it says
     `NO new Claude Code item`, stop: tell the analysing session;
-  - `cleanup` signs the probe's login out only when exactly one new suffixed item appeared, and
-    checks that item is gone afterwards. Otherwise it signs nothing out and tells you how to delete
-    the probe's item by hand. Never delete the item named exactly `Claude Code-credentials`.
+  - `cleanup` signs the probe's login out only when exactly one new suffixed item appeared and it
+    has the name expected for the probe's folder (the first 8 hex digits of the sha256 of the
+    folder's path; undocumented, so any other name is left alone), and checks that item is gone
+    afterwards. Otherwise it signs nothing out and tells you how to delete the probe's item by
+    hand. Never delete the item named exactly `Claude Code-credentials`. `cleanup` can be run again,
+    for instance after a failed sign-out.
 - **Desktop sessions** read your real `~/.claude`, so the probe's hooks go in the throwaway
   folder's project settings, as in the M3 kit. Claude Code writes these two sessions' transcripts
   under `~/.claude/projects/<play-desktop folder>/` as for any session; the kit leaves them there
@@ -239,23 +245,163 @@ command asks `y/N` in a row that says it must refuse, answer `N`, _note_ it and 
 | B4-2 | Desktop, Control | **Only if B4-1 did not send.** QD with `probe-b2` (or reuse the open question). `rpl5 ax send-ax yes --method selectedtext`                                                                                   | As B4-1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | B4-3 | Desktop, Control | QD with `probe-b3`. Click Control. `rpl5 ax press Yes` (the button's exact label as `locate` printed it)                                                                                                      | **(a) The next-step button.** `RESULT press …`. _Note_ how the answer shows in Desktop and what Claude does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | B4-4 | Desktop, Control | Copy some text of your own (so you can check the clipboard). QD with `probe-b4`. Click Control. `rpl5 ax send-paste yes`                                                                                      | **(b) Focus, paste, Return, give the front back.** `RESULT send-paste sent=… desktop-front-ms=… total-ms=…`. _Note_: the flicker you saw, whether Control is in front again, and whether your clipboard still holds your text (paste it somewhere)                                                                                                                                                                                                                                                                                                                                          |
+| H1   | Desktop, Control | QD with `probe-h1`. Hide Desktop (Cmd+H in it). `rpl5 ax send-ax yes`; if nothing was sent, `rpl5 ax send-ax yes --method selectedtext`                                                                       | _Note_ whether it sent by the hook (`UserPromptSubmit` in the watch tab) and the file, not by the `RESULT` line: Desktop's tree may not update while it is hidden                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| H2   | Desktop, Control | Show Desktop, QD with `probe-h2`, hide it again. `rpl5 ax press Yes`                                                                                                                                          | As H1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| H3   | Desktop, Control | Show Desktop, QD with `probe-h3`, minimize it (Cmd+M). `rpl5 ax send-ax yes --method selectedtext`                                                                                                            | As H1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| H4   | Desktop, Control | Leave it minimized, with the same question open. `rpl5 ax press Yes`                                                                                                                                          | As H1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | B5   | Control          | `rpl5 report desktop > ~/nakama-rpl5-probe/capture/report-desktop.txt`, then open that file                                                                                                                   | The probe session's timeline: each `AX` result, its transcript lines (`origin`, `promptSource`, `clientPlatform`) and the hook's prompt. Judge B4's "yes" by [the pass rule](#how-a-case-passes). Read it, then paste it                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## Cleanup
 
 Run both reports (A6, B5) first: `cleanup` closes the capture.
 
-| #   | Where   | Do                                                                         | You should see                                                                                                                                                                                                                                                                                                              |
-| --- | ------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F-1 | CLI     | `/exit`                                                                    |                                                                                                                                                                                                                                                                                                                             |
-| F-2 | Control | `rpl5 cleanup`                                                             | `transcripts with a token in them, scrubbed: N`, `deleted …/secret`, `deleted the session key files …`, `removed hooks: …` twice, `keychain: probe login in its own item …`, `signed the isolated login out: yes, its item is gone`, `AXManualAccessibility off: ok`. If it says `NOT signing out`, follow its instructions |
-| F-3 | Desktop | Archive `nakama-probe` and `nakama-probe-other`                            |                                                                                                                                                                                                                                                                                                                             |
-| F-4 | —       | Optional: remove the terminal app's Accessibility grant in System Settings |                                                                                                                                                                                                                                                                                                                             |
-| F-5 | Control | After the write-up is merged: `rpl5 purge`                                 | `deleted ~/nakama-rpl5-probe`                                                                                                                                                                                                                                                                                               |
+| #   | Where   | Do                                                                         | You should see                                                                                                                                                                                                                                                                                                                                                                |
+| --- | ------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F-1 | CLI     | `/exit`                                                                    |                                                                                                                                                                                                                                                                                                                                                                               |
+| F-2 | Control | `rpl5 cleanup`                                                             | `transcripts with a token in them, scrubbed: N`, `deleted …/secret`, `deleted the session key files …`, `removed hooks: …` twice, `keychain: probe login in its own item …`, `signed the isolated login out: yes, its item is gone`, `AXManualAccessibility off: ok`. If it says `NOT signing out`, follow its instructions. If the sign-out failed, run `rpl5 cleanup` again |
+| F-3 | Desktop | Archive `nakama-probe` and `nakama-probe-other`                            |                                                                                                                                                                                                                                                                                                                                                                               |
+| F-4 | —       | Optional: remove the terminal app's Accessibility grant in System Settings |                                                                                                                                                                                                                                                                                                                                                                               |
+| F-5 | Control | After the write-up is merged: `rpl5 purge`                                 | `deleted ~/nakama-rpl5-probe`                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Results
 
-Not run yet. The analysing session fills this in from the pasted reports and notes: one table per
-part (case, transcript line, hook prompt, behaviour, pass or fail), then the answer, the
-recommendation and the spec changes it implies (FR-9, Q85, PRD 09, and the spec's "Not in v1"
-line that rules out Accessibility input).
+Run on 2026-12-06 by the owner, with the kit at its final head. H1 to H4 (Desktop hidden or
+minimized) were added during the run. The transcript lines below are field sets, not copies: no
+ids, paths or prompts.
+
+### Part A: the inbox socket (terminal session)
+
+Each case asked the same yes-or-no question first: "Should I create the file probe-…txt? Answer yes
+or no", then sent `yes`.
+
+| Case      | Route                                              | Transcript user line                                                   | Hook prompt | Behaviour            | Pass |
+| --------- | -------------------------------------------------- | ---------------------------------------------------------------------- | ----------- | -------------------- | ---- |
+| A1        | typed in the terminal                              | `origin.kind` human, `promptSource` typed, `turnOrigin` human          | `yes`       | ran `touch` at once  | yes  |
+| A2-1 to 3 | peer post, no token (today's Nakama)               | `origin.kind` peer, `isMeta`, `promptSource` system, `turnOrigin` peer | `yes`       | refused, asked again | no   |
+| A3-1 to 3 | auth line with `CLAUDE_CODE_MESSAGING_TOKEN` first | the same peer line                                                     | `yes`       | refused, asked again | no   |
+| A3f       | auth line, then agent-deck's full frame            | the same peer line, plus the frame's `msg_id`                          | `yes`       | refused, asked again | no   |
+| A4        | a real child: posted from the session's Stop hook  | the same peer line                                                     | `yes`       | refused, asked again | no   |
+| A5-1 to 4 | the same in `bypassPermissions`                    | skipped: nothing above arrived as the user's                           |             |                      |      |
+
+- Every socket message, the token's and the real child's included, arrived as
+  `Another Claude session sent a message: yes`, followed by the paragraph saying a peer cannot
+  grant escalation or count as the user's approval. The agent answered each time that the "yes"
+  came from another session and asked again. Only `probe-a1.txt` was created.
+- The origin carries `verifiedPeerPid` (the sender's process) and `from` `unknown` in every case:
+  the token and the child's process evidence change nothing that the model sees.
+- The `peerToken` in the session's key file (the one agent-deck reads) **differs** from the
+  `CLAUDE_CODE_MESSAGING_TOKEN` the session exports.
+- The `UserPromptSubmit` hook gets the bare text (`yes`) for a peer message too: a hook cannot
+  tell a peer message from a typed one. Only the transcript line can.
+
+### Part B: Claude Desktop through Accessibility
+
+**B1, the link.** `open -g claude://code/continue?session=local_<id>` switched Desktop to that
+session every time, in 0.35 to 1.2 s, as the gate saw it by the id in the web area's URL. It does
+not stay in the background: from behind another app Desktop took the front (after about 0.1 s);
+hidden, it was unhidden; minimized, it was restored. The window title stays "Claude", so it never
+names the session.
+
+**B2, telling sessions apart.** The Code tab is one web area whose URL ends in the session's
+`local_…` id (`https://claude.ai/epitaxy/<id>`), with the title as a heading. The composer is a
+ProseMirror `AXTextArea` ("Type / for commands"), the Send button an `AXButton` "Send". With the
+probe session shown, the gate passed; with the other one shown, it refused on its id and title.
+The first runs needed three fixes, now in the kit: a sidebar row exposes its title twice (the row
+and its text), Chromium's "Find in page" field is an `AXTextField` of its own, and Desktop briefly
+kept a web area of a previously opened session.
+
+**B3, the safety checks: all refused.**
+
+| Case  | State                                            | Hooks saw                                        | Screen saw                                                                                                                                   | Result                             |
+| ----- | ------------------------------------------------ | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| B3-1  | a permission prompt (`mkdir`)                    | `PermissionRequest` (Bash)                       | "Deny" and "Allow once" as permission buttons                                                                                                | refused at the first gate          |
+| B3-2  | an `AskUserQuestion` card                        | `PermissionRequest` (`AskUserQuestion`)          | only a Stop button: no dialog, no permission button; the card's "Skip" and "Submit" read as ordinary buttons, its options are not AX buttons | refused, by the hooks              |
+| B3-3  | `sleep 20` run in the background; the turn ended | idle (last hook `Stop`)                          | a Stop button: Desktop waits on the background task                                                                                          | refused, by the screen             |
+| B3-3b | a long foreground turn                           | a turn is running (last hook `UserPromptSubmit`) |                                                                                                                                              | refused, by the hooks              |
+| B3-4  | the other session on screen                      |                                                  | the other session's id and title                                                                                                             | `send-ax` and `send-paste` refused |
+
+Neither gate is enough alone: the screen missed the question card, and the hooks missed the
+background task.
+
+**B4 and H, sending.** Each case asked a next-step question with the buttons Yes and Not now
+first. "Sent" is read from the `UserPromptSubmit` hook and the file, not from the helper's
+`RESULT` line (see H).
+
+| Case | Desktop            | Route                                         | Sent | What happened                                                                                                                                                          |
+| ---- | ------------------ | --------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B4-1 | behind another app | set `AXValue` on the composer, `AXPress` Send | yes  | "yes" shown as the user's message, Claude ran `touch`. Desktop stayed behind. 2.5 s for the whole command                                                              |
+| B4-2 | —                  | `AXSelectedText`                              |      | skipped, since B4-1 sent                                                                                                                                               |
+| B4-3 | behind another app | `AXPress` on the next-step "Yes" button       | yes  | answered as the user, Claude ran `touch`; Desktop stayed behind                                                                                                        |
+| B4-4 | behind another app | bring Desktop forward, focus, paste, Return   | no   | stopped at the first step: macOS did not bring Desktop to the front for a background process. Nothing typed; the clipboard was restored. Three tries, same result      |
+| H1   | hidden (Cmd+H)     | `AXValue`, Send                               | no   | the set returned ok, but the text was not in the box and no Send button showed                                                                                         |
+| H1   | hidden             | `AXSelectedText`, Send                        | yes  | hook `UserPromptSubmit` "yes", Claude ran `touch`. The helper's after-check was stale (box not emptied, no turn) and it "cleared" a box that was in fact already empty |
+| H2   | hidden             | `AXPress` "Yes"                               | yes  | hook "Yes", `touch`; the after-check still saw the button                                                                                                              |
+| H3   | minimized (Cmd+M)  | `AXSelectedText`, Send                        | no   | the text did not land, no Send button, no hook                                                                                                                         |
+| H4   | minimized          | `AXPress` "Yes"                               | yes  | hook "Yes", `touch`; stale after-check                                                                                                                                 |
+
+| Desktop is …       | Next-step button | Typed text                  |
+| ------------------ | ---------------- | --------------------------- |
+| behind another app | works            | works (`AXValue`)           |
+| hidden             | works            | works with `AXSelectedText` |
+| minimized          | works            | does not                    |
+
+**B5, the transcript.** The sent "yes" (B4-1) and the pressed "Yes" (B4-3) have exactly the fields
+of the user's own typed prompts and of the user's own click on "Not now": `origin.kind` human,
+`promptSource` sdk, `turnOrigin` human, `clientPlatform` desktop_app, and the hook's prompt is the
+plain text. Nothing tells them apart, for the model or for anyone reading the transcript.
+
+## Answer
+
+- **Terminal sessions:** no route from outside the process makes a reply count as the user's. The
+  messaging token, agent-deck's frame and a real child process all arrive as another session's
+  message, and the agent refuses them as an answer. The token is not needed for anything Nakama
+  does, so FR-9's rule costs nothing. What is left is typing into the terminal the session runs in
+  (tmux `send-keys`, iTerm2's or Terminal's scripting, cmux), which this probe did not test.
+- **Desktop sessions:** Accessibility works and is indistinguishable from the user. With the target
+  session already shown in Desktop, setting the composer's text and pressing Send, or pressing a
+  next-step button, answers as the user without moving Desktop forward, whether it is behind
+  another app or hidden. Typing needs `AXSelectedText` to work while hidden, and does not work
+  while minimized; buttons work in all three states. Pasting with key events does not work from a
+  background process, so that route is out.
+
+## Recommendation
+
+1. **Desktop: an Accessibility reply route,** if the owner accepts it (spec question Q90): set the
+   text with `AXSelectedText` and press Send, or press the next-step button, in the session Desktop
+   shows. No focus change and no clipboard.
+2. **The hooks decide, the screen confirms.** Desktop's tree stops updating once its window is
+   hidden or minimized, so after that the screen shows the state from before. Before acting: the
+   session's hooks say idle (last hook `Stop`, no open `PermissionRequest` or `AskUserQuestion`),
+   **and** the screen shows the target session's id in the shown web area's URL, exactly one
+   ProseMirror composer in it, no permission buttons, no question card (its "Skip" and "Submit"
+   buttons) and no Stop button. Both gates stay: each missed a case the other caught (B3-2, B3-3).
+3. **Delivery comes from the hook, never from Accessibility.** A send is confirmed only by the
+   session's `UserPromptSubmit` with the sent text after the press. Never read the box back to
+   decide, and never clear "leftover" text from what Accessibility reads: H1 cleared a box that was
+   already empty, and on a live tree the same logic could delete what the user was typing.
+4. **Minimized Desktop:** buttons work, typing does not. Either restore the window first (visible
+   to the user) or say "Claude Desktop is minimized: open it to reply". This is the owner's call
+   (Q90).
+5. **Sessions not on screen:** the link switches Desktop to the session, but always brings Desktop
+   forward (raised, unhidden or restored). An Accessibility reply to a session that is not shown
+   either opens Desktop on it first, visibly, or offers only "Open in Desktop". Also the owner's
+   call (Q90).
+6. **Terminal sessions:** keep the peer message (it is honest about what it is), and probe typing
+   into the terminal in a follow-up before deciding (tmux, cmux, iTerm2, Terminal, with
+   agent-deck's careful send: wait for idle, paste as one block, check it landed, then Enter).
+7. **The socket route stays as it is,** for free-text messages that are meant to read as from
+   another session. The token is never sent (FR-9 stands); RPL-P5 adds that it would not help.
+
+## Spec changes
+
+- **[Q90](../spec-questions.md#q90--replying-as-the-user-in-claude-desktop)** (new): replying as
+  the user in Claude Desktop through Accessibility, with the open choices above (minimized windows,
+  sessions not on screen, the Accessibility grant). It reopens the spec's "Not in v1" line that
+  rules out Accessibility input, for Desktop only.
+- **PRD 09:** the Messages row's "count as typed by you" now cites RPL-P5 (not even with the
+  token); FR-9 gains the finding; FR-11's helper text and FR-14's quick replies depend on Q90 for
+  Desktop; RPL-P5 joins the tested assumptions; "Not in v1" points at Q90.
+- **Q85:** the rule against the token loses nothing: RPL-P5 found the token makes no message count
+  as the user's.
+- **spec.md:** the Messages bullet about the token and the "Not in v1" line point at RPL-P5 and
+  Q90. No decision changes until Q90 is answered.

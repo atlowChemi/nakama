@@ -19,11 +19,11 @@ acting in the session itself.
 
 ### Channels (spec: Replying to agents)
 
-| Channel              | Mechanism                                                            | Can do                                                              | Cannot do                                                      |
-| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Permission decisions | `PermissionRequest` hook: the helper holds it and returns a decision | Allow or deny one tool call, as you; answer `AskUserQuestion` (Q84) | Wait past Claude Code's hook timeout (one day, set by Nakama)  |
-| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`)          | Send free text; start a turn if idle, or arrive between tool calls  | Approve anything, change config, or count as typed by you      |
-| Quick replies        | A message whose text is the chosen option                            | Answer Desktop's next-step questions and questions in Claude's text | Press Desktop's own buttons; answer `AskUserQuestion` (RPL-P3) |
+| Channel              | Mechanism                                                            | Can do                                                              | Cannot do                                                                                   |
+| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Permission decisions | `PermissionRequest` hook: the helper holds it and returns a decision | Allow or deny one tool call, as you; answer `AskUserQuestion` (Q84) | Wait past Claude Code's hook timeout (one day, set by Nakama)                               |
+| Messages             | The session's inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`)          | Send free text; start a turn if idle, or arrive between tool calls  | Approve anything, change config, or count as typed by you, not even with the token (RPL-P5) |
+| Quick replies        | A message whose text is the chosen option                            | Answer Desktop's next-step questions and questions in Claude's text | Press Desktop's own buttons; answer `AskUserQuestion` (RPL-P3)                              |
 
 ### Permission decisions
 
@@ -52,13 +52,17 @@ acting in the session itself.
 - **FR-8** The message line format `{"type":"user","message":{"role":"user","content":"…"}}` lives in
   one module, with a test harness that runs it against an installed Claude Code version (run on each
   new version; not required in CI).
-- **FR-9** Nakama posts as an ordinary peer and never sends `CLAUDE_CODE_MESSAGING_TOKEN`.
+- **FR-9** Nakama posts as an ordinary peer and never sends `CLAUDE_CODE_MESSAGING_TOKEN`. The
+  token would not make a reply count as the user's anyway: RPL-P5 found a message with the token,
+  in agent-deck's frame or from the session's own child process, arrives as another session's, and
+  the agent refuses it as an answer.
 - **FR-10** Delivery: a sent message is **Sent**; it becomes **Delivered** when it appears in the
   transcript; Claude's response streams in after it. A message not seen within a timeout shows
   **Not delivered** with the reason when known. (The timeout, the **Waiting** state for a queued message, and
   where Nakama keeps what it sent: spec question Q88.)
 - **FR-11** Composer: "Message this session", with the helper text "Arrives as a message from another
-  session. It can't approve permissions; use the cards for those."
+  session. It can't approve permissions; use the cards for those." A Desktop route that sends as
+  the user, and its helper text, wait on spec question Q90.
 - **FR-12** Sessions that bypass permission prompts hold Nakama's messages (RPL-P2): a terminal
   session until the user approves in its own window, a Desktop session until it drops the message
   unseen. A warning before sending is deferred, not part of M3 (spec question Q85, answered). The
@@ -77,7 +81,9 @@ acting in the session itself.
 
 - **FR-14** A question's options (Desktop's `wrap_up` options and `AskUserQuestion` options) are
   buttons on the Home card, the popover and in the conversation. For end-of-turn questions they send
-  the option text as a message; for `AskUserQuestion`, see FR-15.
+  the option text as a message; for `AskUserQuestion`, see FR-15. Agents refuse such a message as
+  the answer and ask again (RPL-P5); answering as the user in Claude Desktop, by pressing its own
+  button through Accessibility, is spec question Q90.
 - **FR-15** For `AskUserQuestion`, which blocks mid-turn, a peer message does not answer it: it
   queues and arrives after the question closes (RPL-P3, spec question Q8). Nakama answers it through
   its `PermissionRequest` hook instead: allow with `updatedInput` holding the picked option in
@@ -88,7 +94,8 @@ acting in the session itself.
 ### Not in v1
 
 - Replying to Codex sessions. Any reply path that injects input into a terminal (AppleScript,
-  accessibility APIs).
+  accessibility APIs). For Claude Desktop, RPL-P5 found Accessibility replies work as the user;
+  whether to build them is spec question Q90.
 
 ## Acceptance criteria
 
@@ -132,10 +139,14 @@ The first three were tested on 2026-12-03:
 - **Answering `AskUserQuestion` through the permission hook:** allow with `updatedInput` holding
   `answers` returns that answer, in both launchers
   ([RPL-P4](../probes/RPL-P4-askuserquestion-hook.md)).
+- **Replying as the user** (tested on 2026-12-06): no socket message counts as the user's, token or
+  not; in Claude Desktop, Accessibility input does, with no way to tell it from the user's
+  ([RPL-P5](../probes/RPL-P5-reply-as-user.md)).
 
 ## Open questions
 
-- Q7 (attention resolution and interrupts), Q18 ("Allow once" wording).
+- Q7 (attention resolution and interrupts), Q18 ("Allow once" wording), Q90 (replying as the user
+  in Claude Desktop).
 - Answered: Q8 (`AskUserQuestion` replies, by RPL-P3), Q82 (the hold time), Q84 (answering
   `AskUserQuestion` through the permission hook, confirmed by RPL-P4), Q85 (messages to sessions that
   skip permission prompts: deferred), Q86 (the held-message reminder: shown, with no Allow or
