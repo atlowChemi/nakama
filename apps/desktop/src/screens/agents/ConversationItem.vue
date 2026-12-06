@@ -24,6 +24,7 @@ import {
   taskLabel,
   taskStatus,
   toolDetail,
+  toolInput,
 } from './conversation';
 import { railPlan } from './details';
 import { ASKED_BELOW } from './pending';
@@ -65,6 +66,11 @@ const images = useImageTiles(() => {
 });
 
 const openImage = useOpenImage();
+
+/** A tool call's input as JSON, made only once its row is expanded. */
+const input = computed(() =>
+  props.item.kind === 'tool_call' && props.expanded ? toolInput(props.item) : null,
+);
 
 /** Image `index` asked for the larger view, from its thumbnail `opener`. */
 function open(index: number, opener: HTMLElement): void {
@@ -124,6 +130,8 @@ function openLink(href: string): void {
         :name="item.name"
         :detail="toolDetail(item)"
         :lang="commandLanguage(item.name)"
+        :input
+        :input-truncated="item.input_truncated ?? false"
         :state="item.status"
         :duration="
           item.duration_ms === null || item.duration_ms === undefined

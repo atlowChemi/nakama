@@ -9,6 +9,8 @@ import type {
   ToolCallState,
 } from '@nakama/ui/conversation/conversation';
 import { pickedOptions } from '@nakama/ui/conversation/conversation';
+import { commandLanguage } from '@nakama/ui/markdown/highlight';
+import { prettyJson } from '@nakama/ui/markdown/json';
 
 import type {
   ConversationChange,
@@ -245,14 +247,34 @@ const DETAIL_FIELD: Readonly<Record<string, string>> = {
 /** Fields tried in order for a tool not in {@link DETAIL_FIELD}. */
 const FALLBACK_FIELDS = ['command', 'file_path', 'path', 'url', 'query', 'pattern', 'description'];
 
+/** The input field a tool call's one line shows, when it has one. */
+function detailField(call: ToolCall): string | null {
+  const known = DETAIL_FIELD[call.name];
+  if (known) return field(call.input, known) === null ? null : known;
+  return FALLBACK_FIELDS.find((name) => field(call.input, name) !== null) ?? null;
+}
+
 /** What a tool call acts on, in one line: the command, the path or the pattern (FR-5). */
 export function toolDetail(call: ToolCall): string | null {
-  const known = DETAIL_FIELD[call.name];
-  const found = known
-    ? field(call.input, known)
-    : (FALLBACK_FIELDS.map((name) => field(call.input, name)).find((value) => value !== null) ??
-      null);
+  const name = detailField(call);
+  const found = name === null ? null : field(call.input, name);
   return found === null ? null : found.replaceAll(/\s+/gu, ' ').trim();
+}
+
+/**
+ * A tool call's input as pretty-printed JSON, for its expanded row; null when it would say nothing
+ * more than its one line: a command (Bash), whose line is the code, an input that is empty or not
+ * an object or array, or one whose only field is the one the line shows (a Read's path).
+ */
+export function toolInput(call: ToolCall): string | null {
+  if (commandLanguage(call.name)) return null;
+  const { input } = call;
+  if (typeof input !== 'object' || input === null) return null;
+  if (Array.isArray(input)) return input.length === 0 ? null : prettyJson(input);
+  const fields = Object.keys(input);
+  if (fields.length === 0) return null;
+  if (fields.length === 1 && fields[0] === detailField(call)) return null;
+  return prettyJson(input);
 }
 
 /** Where a tool call stands, for its row. */

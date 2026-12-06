@@ -3,6 +3,7 @@ import { computed, useTemplateRef } from 'vue';
 
 import { useOverflow } from '../blocks/useOverflow';
 import { CodeTokens } from '../markdown/CodeLines';
+import { JSON_LANG, jsonHighlightable, jsonText } from '../markdown/json';
 import { useHighlight } from '../markdown/useHighlight';
 import type { ToolCallState } from './conversation';
 import Disclosure from './Disclosure.vue';
@@ -15,9 +16,17 @@ const props = withDefaults(
     detail?: string | null;
     /**
      * The detail's language when it is code (`bash` for a command), to highlight it; null keeps it
-     * plain. The output is never highlighted: it is a log, not code.
+     * plain. The output is highlighted only when it is a whole JSON object or array.
      */
     lang?: string | null;
+    /**
+     * What the call was given, as pretty-printed JSON, shown above the output when expanded and
+     * highlighted as JSON unless it is larger than `MAX_JSON_CHARS`. Null shows none: a command,
+     * whose detail says it all.
+     */
+    input?: string | null;
+    /** Some strings in the input were cut short: it is still whole JSON, but not all of it. */
+    inputTruncated?: boolean;
     /** Where it stands. */
     state: ToolCallState;
     /** How long it took, already in words ("1.2 s"). */
@@ -42,6 +51,8 @@ const props = withDefaults(
   {
     detail: null,
     lang: null,
+    input: null,
+    inputTruncated: false,
     duration: null,
     decision: null,
     decisionDenies: false,
@@ -69,6 +80,26 @@ const stateLabel = computed(() =>
 const lines = useHighlight(
   () => props.detail ?? '',
   () => (props.detail ? props.lang : null),
+  () => true,
+);
+
+/** The input's tokens, highlighted as JSON once the row is expanded, if small enough. */
+const inputLines = useHighlight(
+  () => (props.expanded ? (props.input ?? '') : ''),
+  () => (props.expanded && props.input && jsonHighlightable(props.input) ? JSON_LANG : null),
+  () => true,
+);
+
+/**
+ * The output pretty-printed, when it is a whole JSON object or array; parsed only once the row is
+ * expanded. Output cut short is never JSON: it stays as it came.
+ */
+const outputJson = computed(() =>
+  props.expanded && props.output && !props.truncated ? jsonText(props.output) : null,
+);
+const outputLines = useHighlight(
+  () => outputJson.value ?? '',
+  () => (outputJson.value ? JSON_LANG : null),
   () => true,
 );
 
@@ -104,13 +135,31 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
       <span v-if="duration" class="tool-call-duration">{{ duration }}</span>
     </template>
     <p
-      v-if="detail && detailCut"
+      v-if="detail && detailCut && !input"
       class="tool-call-full mono"
       :data-highlighted="lines ? 'true' : undefined"
     >
       <CodeTokens :code="detail" :lines />
     </p>
-    <pre v-if="output" class="tool-call-output mono" tabindex="0"><code>{{ output }}</code></pre>
+    <template v-if="input">
+      <p class="tool-call-label">Input</p>
+      <pre
+        class="tool-call-output mono"
+        tabindex="0"
+        data-test="tool-call-input"
+        :data-highlighted="inputLines ? 'true' : undefined"
+      ><code><CodeTokens :code="input" :lines="inputLines" /></code></pre>
+      <p v-if="inputTruncated" class="tool-call-cut">Long values in the input are cut short.</p>
+      <p class="tool-call-label">Output</p>
+    </template>
+    <pre
+      v-if="output"
+      class="tool-call-output mono"
+      tabindex="0"
+      data-test="tool-call-output"
+      :data-json="outputJson ? 'true' : undefined"
+      :data-highlighted="outputLines ? 'true' : undefined"
+    ><code><CodeTokens :code="outputJson ?? output" :lines="outputLines" /></code></pre>
     <p v-else class="tool-call-empty">{{ empty }}</p>
     <p v-if="truncated" class="tool-call-cut">The output is cut short here.</p>
   </Disclosure>
@@ -177,6 +226,17 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
   margin: 8px 0 0;
 }
 
+.tool-call-label {
+  margin: 0 0 4px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.tool-call-label + .tool-call-output + .tool-call-label,
+.tool-call-label + .tool-call-output + .tool-call-cut + .tool-call-label {
+  margin-block-start: 8px;
+}
+
 .tool-call-full {
   margin: 0 0 8px;
   font-size: var(--text-code);
@@ -192,7 +252,7 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
   border: 1px solid var(--color-border);
   border-radius: var(--radius-xs);
   background: var(--color-code-bg);
-  color: var(--color-text);
+  color: var(--shiki-foreground, var(--color-text));
   font-size: var(--text-code);
   line-height: var(--leading-code);
   overflow-wrap: anywhere;
