@@ -159,3 +159,28 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
   never under the conversation; the remembered panels; ⌃⌘S and focus when a panel closes;
   highlighted commands in ToolCallRow, NeedsCard and the popover, with output and paths plain.
 - **Done when:** The layout matches the "Agents · conversation first" board in dark and light.
+
+### CNV-8 · Images in the conversation
+
+- **Issue:** [#264](https://github.com/atlowChemi/nakama/issues/264)
+- **Kind:** task
+- **Stage:** M3
+- **Blocked by:** CNV-3
+- **Build:** A prompt's pasted images, and the images a tool returned, shown as thumbnails that open
+  a larger view (Escape closes it). Items carry where each image is in the transcript (line,
+  block, type, size, dimensions), never its data; a `conversation_image` command reads one image
+  when it shows, for the main window only, and refuses anything but PNG, JPEG, GIF or WebP as
+  base64 up to 10 MB, whose first bytes are its declared type's and whose header says at most
+  8,000 px a side and 40 megapixels. Images render from `data:` URLs, which the CSP already
+  allows; nothing is loaded from the network, and ADR 0003's rule that markdown images are not
+  loaded stays.
+- **Touches:** `nakama-schema` (transcript items), `crates/nakama-core/src/transcript/**`,
+  `apps/desktop/src-tauri/src/conversation*`, `apps/desktop/src/screens/agents/ConversationItem.vue`,
+  `ConversationView.vue` (the one viewer) and the image composable,
+  `packages/ui/src/conversation/ImageTiles.vue` and `ImageViewer.vue`
+- **Tests:** Parser places for prompt and tool-result images; a hostile media type and an
+  oversized image carry no place and are refused when read; a made-up or stale place reads
+  nothing; the command only for the main window; data URLs only for the four types and plain
+  base64; stories for every tile state and the larger view, opened and closed by keyboard.
+- **Done when:** A pasted image can be seen in the conversation, as a thumbnail and larger on
+  click.

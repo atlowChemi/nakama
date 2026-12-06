@@ -218,12 +218,6 @@ export function peerByline(sender: string | null | undefined): Byline {
   return { author: 'Message from another session', tone: 'other', mark: sender ?? null };
 }
 
-/** "1 image" or "3 images" attached to a prompt; null for none. */
-export function imagesText(count: number | undefined): string | null {
-  if (!count) return null;
-  return count === 1 ? '1 image attached' : `${count} images attached`;
-}
-
 /** A string field of a tool's input, when it has one. */
 function field(input: JsonValue, name: string): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;

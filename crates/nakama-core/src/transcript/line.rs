@@ -12,6 +12,8 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, de::value::MapAccessDeserializer};
 use serde_json::Value;
 
+use super::sniff::{Base64, Probe, probe};
+
 /// One transcript line.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -76,6 +78,26 @@ pub(super) struct Block {
     pub tool_use_id: Text,
     pub content: ResultContent,
     pub is_error: Flag,
+    pub source: Lenient<ImageSource>,
+}
+
+/// An image block's `source`: how its data is given, its type, and the size of its data. The data
+/// itself is scanned, never kept.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ImageSource {
+    #[serde(rename = "type")]
+    pub kind: Text,
+    pub media_type: Text,
+    pub data: DataFacts,
+}
+
+/// What a string of base64 data is: its decoded size and what its header says (`sniff`). Both
+/// `None` when it is not base64.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct DataFacts {
+    pub bytes: Option<u64>,
+    pub probe: Option<Probe>,
 }
 
 /// A line's `type` alone: what a long line is read as first, so a kind the view skips is never
@@ -87,8 +109,8 @@ pub(super) struct KindOnly {
     pub kind: Text,
 }
 
-/// A tool result's `content`: a string, or blocks of which only the text is read. An image's data
-/// is skipped unread.
+/// A tool result's `content`: a string, or blocks of which the text and an image's size are read.
+/// An image's data is scanned, never kept.
 #[derive(Debug, Default)]
 pub(super) enum ResultContent {
     #[default]
@@ -104,6 +126,7 @@ pub(super) struct ResultBlock {
     #[serde(rename = "type")]
     pub kind: Text,
     pub text: Text,
+    pub source: Lenient<ImageSource>,
 }
 
 /// Who wrote a prompt.
@@ -287,6 +310,41 @@ impl<'de> Deserialize<'de> for Text {
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Text, A::Error> {
                 drain_map(map).map(|()| Text(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+impl<'de> Deserialize<'de> for DataFacts {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = DataFacts;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any value")
+            }
+            // serde_json hands a string over borrowed, from the line or its scratch buffer: its
+            // size and header are read and nothing is copied.
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<DataFacts, E> {
+                let data = Base64::new(value);
+                Ok(DataFacts {
+                    bytes: data.map(|data| data.len()),
+                    probe: data.as_ref().and_then(probe),
+                })
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<DataFacts, E> {
+                Ok(DataFacts::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<DataFacts, E> {
+                Ok(DataFacts::default())
+            }
+            ignore_rest!();
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<DataFacts, A::Error> {
+                drain_seq(seq).map(|()| DataFacts::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataFacts, A::Error> {
+                drain_map(map).map(|()| DataFacts::default())
             }
         }
         deserializer.deserialize_any(V)

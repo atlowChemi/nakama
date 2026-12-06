@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
+import ImageViewer from '@nakama/ui/conversation/ImageViewer.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
 import { computed, toRef, useTemplateRef, watch } from 'vue';
 
@@ -12,6 +13,7 @@ import { askedAtTheEnd, askerText, type PendingAsk } from './pending';
 import PendingAskCard from './PendingAskCard.vue';
 import SessionComposer from './SessionComposer.vue';
 import { useConversation } from './useConversation';
+import { provideImageViewer } from './useConversationImages';
 import { usePendingAsks } from './usePendingAsks';
 
 const props = withDefaults(
@@ -81,16 +83,23 @@ const queued = computed(() => state.value.meta?.queued ?? []);
 
 const root = useTemplateRef<HTMLElement>('root');
 const pendingSection = useTemplateRef<HTMLElement>('pending');
-/** What the session waits on you for, oldest first: none unless it needs you (CNV-5). */
-const asks = usePendingAsks(
-  toRef(props, 'session'),
-  pendingSection,
-  // A card that had focus went, and no other is left: the feed, else the conversation.
-  () =>
+
+/** Where focus goes when what had it went: the feed, else the conversation. */
+function feedFocus(): HTMLElement | null {
+  return (
     root.value?.querySelector<HTMLElement>('[data-test="conversation-feed"] [tabindex="0"]') ??
     root.value ??
-    null,
-);
+    null
+  );
+}
+
+/** What the session waits on you for, oldest first: none unless it needs you (CNV-5). */
+const asks = usePendingAsks(toRef(props, 'session'), pendingSection, feedFocus);
+/**
+ * An image shown larger (CNV-8): one view, outside the feed, so a row the feed drops leaves it
+ * open. Closed, focus goes back to its thumbnail, or to the feed when that is gone.
+ */
+const viewer = provideImageViewer(toRef(props, 'session'), feedFocus);
 /** The questions the transcript shows that a card at the end asks too: asked there only. */
 const askedBelow = computed(() => askedAtTheEnd(props.session, state.value.items));
 const launcher = computed(() => props.session.launcher?.name.trim() || null);
@@ -186,6 +195,7 @@ const reading = computed(
       :loaded="state.loaded"
       :unreadable="state.unavailable !== null"
     />
+    <ImageViewer :image="viewer.image.value" @close="viewer.closed" />
   </div>
 </template>
 

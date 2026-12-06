@@ -39,6 +39,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             reveal::reveal_transcript,
             conversation::open_conversation::<tauri::Wry>,
             conversation::close_conversation::<tauri::Wry>,
+            conversation::conversation_image::<tauri::Wry>,
             links::open_link,
             ignore::get_ignore_list,
             ignore::set_ignore_list,
