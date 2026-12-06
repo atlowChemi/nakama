@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useTemplateRef } from 'vue';
+import { computed, useId, useTemplateRef } from 'vue';
 
 import { useOverflow } from '../blocks/useOverflow';
 import { CodeTokens } from '../markdown/CodeLines';
@@ -103,6 +103,10 @@ const outputLines = useHighlight(
   () => true,
 );
 
+/** The labels the input and output blocks are named by. */
+const inputLabel = useId();
+const outputLabel = useId();
+
 const detailLine = useTemplateRef<HTMLElement>('detailLine');
 /** The one-line detail is cut short: the whole of it shows when expanded. */
 const detailCut = useOverflow(detailLine, 'inline');
@@ -142,20 +146,23 @@ const empty = computed(() => (props.state === 'running' ? 'No output yet.' : 'No
       <CodeTokens :code="detail" :lines />
     </p>
     <template v-if="input">
-      <p class="tool-call-label">Input</p>
+      <p :id="inputLabel" class="tool-call-label">Input</p>
       <pre
         class="tool-call-output mono"
         tabindex="0"
+        :aria-labelledby="inputLabel"
         data-test="tool-call-input"
         :data-highlighted="inputLines ? 'true' : undefined"
       ><code><CodeTokens :code="input" :lines="inputLines" /></code></pre>
       <p v-if="inputTruncated" class="tool-call-cut">Long values in the input are cut short.</p>
-      <p class="tool-call-label">Output</p>
+      <p :id="outputLabel" class="tool-call-label">Output</p>
     </template>
     <pre
       v-if="output"
       class="tool-call-output mono"
       tabindex="0"
+      :aria-labelledby="input ? outputLabel : undefined"
+      :aria-label="input ? undefined : 'Output'"
       data-test="tool-call-output"
       :data-json="outputJson ? 'true' : undefined"
       :data-highlighted="outputLines ? 'true' : undefined"

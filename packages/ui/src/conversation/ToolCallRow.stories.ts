@@ -243,7 +243,11 @@ const MESSAGE_INPUT = JSON.stringify(
   null,
   2,
 );
-const MESSAGE_OUTPUT = '{"success":true,"delivered_to":"reviewer","queued":0,"at":null}';
+const MESSAGE_OUTPUT =
+  '{"success":true,"id":12345678901234567890,"delivered_to":"reviewer","ratio":1.0,"at":null}';
+/** The output laid out: indented, with every value as written (the big id, `1.0`). */
+const MESSAGE_LAID_OUT =
+  '{\n  "success": true,\n  "id": 12345678901234567890,\n  "delivered_to": "reviewer",\n  "ratio": 1.0,\n  "at": null\n}';
 
 /** A tool that is not a command, with JSON in and out: collapsed, its line names only the tool. */
 export const JsonCollapsed: Story = {
@@ -270,7 +274,7 @@ export const JsonInput: Story = {
   },
 };
 
-/** A result that is a JSON object: pretty-printed and highlighted. */
+/** A result that is a JSON object: indented and highlighted, its values exactly as written. */
 export const JsonOutput: Story = {
   args: { ...JsonCollapsed.args, expanded: true },
   play: async ({ canvasElement }) => {
@@ -280,7 +284,11 @@ export const JsonOutput: Story = {
       timeout: HIGHLIGHT_MARGIN_MS,
     });
     await expect(colouredTokens(output).length).toBeGreaterThan(0);
-    await expect(output?.textContent).toBe(JSON.stringify(JSON.parse(MESSAGE_OUTPUT), null, 2));
+    await expect(output?.textContent).toBe(MESSAGE_LAID_OUT);
+    await expect(output).toHaveAccessibleName('Output');
+    await expect(canvasElement.querySelector('[data-test="tool-call-input"]')).toHaveAccessibleName(
+      'Input',
+    );
   },
 };
 
@@ -322,6 +330,7 @@ export const LargeJsonOutput: Story = {
     await expect(output).not.toHaveAttribute('data-json');
     await expect(output?.textContent).toBe(args.output);
     await expect(output?.querySelector('span')).toBeNull();
+    await expect(output).toHaveAccessibleName('Output');
     await expect(output!.scrollHeight).toBeGreaterThan(output!.clientHeight);
   },
 };

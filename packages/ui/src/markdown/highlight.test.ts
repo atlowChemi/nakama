@@ -297,6 +297,15 @@ describe('JSON in tool calls', () => {
       'Input',
       'Output',
     ]);
+    // Each block is named by its label.
+    for (const [block, label] of [
+      [input, 'Input'],
+      [output, 'Output'],
+    ] as const) {
+      const id = block.attributes('aria-labelledby');
+      expect(id).toBeTruthy();
+      expect(view.find(`[id="${id}"]`).text()).toBe(label);
+    }
     view.unmount();
   });
 
@@ -310,6 +319,7 @@ describe('JSON in tool calls', () => {
     expect(output.attributes('data-highlighted')).toBeUndefined();
     expect(tokens(output.element)).toEqual([]);
     expect(view.find('.tool-call-label').exists()).toBe(false);
+    expect(output.attributes('aria-label')).toBe('Output');
     view.unmount();
   });
 
