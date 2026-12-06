@@ -161,10 +161,11 @@ export const Several: Story = {
     await expect(status()).toBe('Image 1 of 3, PNG, 48 KB');
     await expect(viewer.open).toBe(true);
 
-    // Escape still closes it.
+    // Escape still closes it, and the status line is cleared.
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(viewer.open).toBe(false));
     await expect(args.onClose).toHaveBeenCalledTimes(1);
+    await expect(status()).toBe('');
   },
 };
 
@@ -203,7 +204,7 @@ export const PreviousAndNext: Story = {
   },
 };
 
-/** An image still being read, or one that could not be, is stepped over. */
+/** An image still being read, or one that could not be, is neither counted nor stepped to. */
 export const StepsOverImagesNotShown: Story = {
   args: {
     images: [
@@ -218,11 +219,93 @@ export const StepsOverImagesNotShown: Story = {
     const viewer = viewerIn(canvasElement);
     const position = () => part(viewer, 'image-viewer-position')?.textContent;
     await waitFor(() => expect(viewer.open).toBe(true));
+    await expect(position()).toBe('1 of 2');
     await userEvent.keyboard('{ArrowRight}');
-    await waitFor(() => expect(position()).toBe('3 of 3'));
+    await waitFor(() => expect(position()).toBe('2 of 2'));
     await expect(viewer).toHaveAccessibleName('Image 3 of 3, PNG, 22 KB');
+    await expect(part(viewer, 'image-viewer-next')).toHaveAttribute('aria-disabled', 'true');
     await userEvent.keyboard('{ArrowLeft}');
-    await waitFor(() => expect(position()).toBe('1 of 3'));
+    await waitFor(() => expect(position()).toBe('1 of 2'));
+  },
+};
+
+/** Of three images only one shows: nothing to move to, so no position, Previous or Next. */
+export const OnlyOneShows: Story = {
+  args: {
+    images: [
+      { key: 'a', label: 'Image 1 of 3', src: null, state: 'loading', note: null },
+      THREE[1]!,
+      { key: 'c', label: 'Image 3 of 3', src: null, state: 'not_shown', note: 'Not shown' },
+    ],
+    index: 1,
+  },
+  render: owned,
+  play: async ({ args, canvasElement }) => {
+    const viewer = viewerIn(canvasElement);
+    await waitFor(() => expect(viewer.open).toBe(true));
+    await expect(part(viewer, 'image-viewer-position')).toBeNull();
+    await expect(part(viewer, 'image-viewer-previous')).toBeNull();
+    await expect(part(viewer, 'image-viewer-next')).toBeNull();
+    await userEvent.keyboard('{ArrowLeft}{ArrowRight}');
+    await expect(args['onUpdate:index']).not.toHaveBeenCalled();
+  },
+};
+
+/**
+ * The owner's images change while the view is open: an image that finishes loading can then be
+ * moved to, and when the image shown goes, the view closes and says so.
+ */
+export const FollowsTheMessage: Story = {
+  args: { images: THREE, index: 0 },
+  render: (args) => ({
+    setup() {
+      const loading: ImageTile = { ...THREE[1]!, src: null, state: 'loading' };
+      const images = shallowRef<readonly ImageTile[]>([THREE[0]!, loading]);
+      const index = shallowRef<number | null>(args.index);
+      // The page under a modal dialog is inert, so the play function uses these directly.
+      const change = (to: readonly ImageTile[]) => () => (images.value = to);
+      return () =>
+        h('div', [
+          h('button', {
+            type: 'button',
+            hidden: true,
+            'data-test': 'loaded',
+            onClick: change([THREE[0]!, THREE[1]!]),
+          }),
+          h('button', {
+            type: 'button',
+            hidden: true,
+            'data-test': 'gone',
+            onClick: change([THREE[0]!]),
+          }),
+          h(ImageViewer, {
+            images: images.value,
+            index: index.value,
+            'onUpdate:index': (to: number) => (index.value = to),
+            onClose: () => {
+              args.onClose?.();
+              index.value = null;
+            },
+          }),
+        ]);
+    },
+  }),
+  play: async ({ args, canvasElement }) => {
+    const viewer = viewerIn(canvasElement);
+    const position = () => part(viewer, 'image-viewer-position')?.textContent;
+    const press = (test: string) =>
+      canvasElement.querySelector<HTMLButtonElement>(`[data-test="${test}"]`)?.click();
+    await waitFor(() => expect(viewer.open).toBe(true));
+    await expect(part(viewer, 'image-viewer-position')).toBeNull();
+
+    press('loaded');
+    await waitFor(() => expect(position()).toBe('1 of 2'));
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() => expect(viewer).toHaveAccessibleName('Image 2 of 3, PNG, 31 KB'));
+
+    press('gone');
+    await waitFor(() => expect(viewer.open).toBe(false));
+    await waitFor(() => expect(args.onClose).toHaveBeenCalledTimes(1));
   },
 };
 

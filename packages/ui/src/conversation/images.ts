@@ -58,3 +58,22 @@ export function imageTileAt(tile: HTMLElement, index: number): HTMLElement | nul
   const tiles = tile.closest('[data-image-tiles]');
   return tiles?.querySelector<HTMLElement>(`[data-image-index="${index}"]`) ?? null;
 }
+
+/**
+ * Where image `index` stands among the message's `images` that can be shown larger: `at` counts
+ * from 1, of `of`. Null when it is not one of them.
+ */
+export function imagePosition(
+  images: readonly ImageTile[],
+  index: number,
+): { at: number; of: number } | null {
+  if (!viewable(images[index])) return null;
+  let at = 0;
+  let of = 0;
+  for (const [place, tile] of images.entries()) {
+    if (!viewable(tile)) continue;
+    of += 1;
+    if (place <= index) at = of;
+  }
+  return { at, of };
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type ImageTile, stepImage, viewable } from './images';
+import { imagePosition, type ImageTile, stepImage, viewable } from './images';
 
 function tile(key: string, state: ImageTile['state'] = 'shown'): ImageTile {
   return {
@@ -51,5 +51,19 @@ describe('stepImage', () => {
     expect(stepImage(mixed, 0, 1)).toBe(3);
     expect(stepImage(mixed, 3, -1)).toBe(0);
     expect(stepImage(mixed, 3, 1)).toBeNull();
+  });
+});
+
+describe('imagePosition', () => {
+  it('counts only the images that show', () => {
+    const mixed = [tile('a', 'failed'), tile('b'), tile('c', 'loading'), tile('d')];
+    expect(imagePosition(mixed, 1)).toEqual({ at: 1, of: 2 });
+    expect(imagePosition(mixed, 3)).toEqual({ at: 2, of: 2 });
+    expect(imagePosition([tile('a')], 0)).toEqual({ at: 1, of: 1 });
+  });
+
+  it('is null for an image that does not show, or is not there', () => {
+    expect(imagePosition([tile('a', 'loading'), tile('b')], 0)).toBeNull();
+    expect(imagePosition([tile('a')], 3)).toBeNull();
   });
 });

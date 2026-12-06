@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
 
-import { type ImageTile, stepImage } from './images';
+import { imagePosition, type ImageTile, stepImage, viewable } from './images';
 
 const props = defineProps<{
   /** The message's images, in order: the view moves among the ones that show. */
@@ -26,12 +26,14 @@ const previous = computed(() =>
 const next = computed(() =>
   props.index === null ? null : stepImage(props.images, props.index, 1),
 );
-/** Where the image is among the message's, when it has more than one: "2 of 3". */
-const position = computed(() =>
-  props.index !== null && props.images.length > 1
-    ? `${props.index + 1} of ${props.images.length}`
-    : null,
-);
+/**
+ * Where the image is among the message's images that show, when more than one does: "2 of 3".
+ * Images still loading, or not shown, are neither counted nor stepped to.
+ */
+const position = computed(() => {
+  const place = props.index === null ? null : imagePosition(props.images, props.index);
+  return place && place.of > 1 ? `${place.at} of ${place.of}` : null;
+});
 /** What a screen reader is told after a step: the name of the image moved to. */
 const announced = shallowRef('');
 
@@ -39,7 +41,7 @@ const announced = shallowRef('');
 function sync(): void {
   const element = dialog.value;
   if (!element) return;
-  const shown = Boolean(image.value?.src);
+  const shown = viewable(image.value ?? undefined);
   if (shown && !element.open) {
     announced.value = '';
     element.showModal();
@@ -54,10 +56,13 @@ function close(): void {
   dialog.value?.close();
 }
 
-/** The dialog closed: by the reader, unless the image was taken away first. */
+/**
+ * The dialog closed: by the reader, or as the image shown went from the message's images. Not
+ * when the owner took the view away first (`index` null).
+ */
 function closed(): void {
   announced.value = '';
-  if (image.value) emit('close');
+  if (props.index !== null) emit('close');
 }
 
 /** A click on the dim area around the image (the dialog itself) closes it. */
@@ -77,11 +82,11 @@ function step(by: -1 | 1): void {
 <template>
   <!-- An image shown larger (CNV-8), in a modal dialog: Escape, its Close button or a click
        around the image closes it, and the owner gives focus back to the thumbnail of the image
-       shown. When the message has more than one image, the Left and Right arrow keys and the
-       Previous and Next buttons move among the ones that show, stopping at either end, and a
-       status line says which one is shown. Escape is handled here as well as by the browser, so
-       any Escape key event closes it the same way. The image is a data: URL from the app, never
-       from the network. -->
+       shown. It closes too when the image shown goes from the message's images. When more than
+       one of them shows, the Left and Right arrow keys and the Previous and Next buttons move
+       among those, stopping at either end, and a status line says which one is shown. Escape is
+       handled here as well as by the browser, so any Escape key event closes it the same way. The
+       image is a data: URL from the app, never from the network. -->
   <dialog
     ref="dialog"
     class="image-viewer"

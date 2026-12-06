@@ -173,49 +173,70 @@ export function useImageTiles(images: () => readonly Image[]): ComputedRef<Image
   return computed(() => imageTiles(images(), reads.value));
 }
 
-/** Shows image `index` of a message's `tiles` larger, opened from its thumbnail `opener`. */
-type OpenImage = (tiles: readonly ImageTile[], index: number, opener: HTMLElement) => void;
+/**
+ * Shows image `index` of a message's images larger, opened from its thumbnail `opener`. `tiles`
+ * gives that message's images as they are now, so the view follows them while it is open.
+ */
+type OpenImage = (tiles: () => readonly ImageTile[], index: number, opener: HTMLElement) => void;
 
 const OPEN_IMAGE: InjectionKey<OpenImage> = Symbol('open-image');
 
 /** The one larger view of a conversation's images. */
 export interface ImageViewing {
-  /** The images of the message the view was opened from; empty while it is closed. */
-  readonly images: Readonly<ShallowRef<readonly ImageTile[]>>;
+  /** The images of the message the view was opened from, as they are now; empty while closed. */
+  readonly images: Readonly<Ref<readonly ImageTile[]>>;
   /** Which of `images` is shown larger; null while the view is closed. */
   readonly index: Readonly<ShallowRef<number | null>>;
   /** The reader moved to image `index` of the same message. */
   show(index: number): void;
-  /** The reader closed the view: focus goes back to the thumbnail of the image shown. */
+  /**
+   * The view closed, by the reader or as its image went: focus goes back to the thumbnail of the
+   * image shown.
+   */
   closed(): void;
 }
 
 /**
  * The conversation view's one larger view of an image (CNV-8), for an `ImageViewer` outside the
  * feed: a row the feed drops, or a reset, leaves it open. Its items open it (`useOpenImage`) on
- * one of a message's images, and the reader can move among that message's images. Closed, it
- * gives focus back to the thumbnail of the image shown when that is still in the page, else to
- * the one it was opened from, else to `fallback` (the feed). It closes when another session
- * opens. Call it in the view's setup.
+ * one of a message's images, and the reader can move among that message's images, which it
+ * follows while open: an image that finishes loading can be moved to, and the view closes when
+ * the one shown goes. Closed, it gives focus back to the thumbnail of the image shown when that
+ * is still in the page, else to the one it was opened from, else to `fallback` (the feed). It
+ * closes when another session opens. Call it in the view's setup.
  */
 export function provideImageViewer(
   session: Readonly<Ref<SessionSummary | null>>,
   fallback: () => HTMLElement | null,
 ): ImageViewing {
-  const images = shallowRef<readonly ImageTile[]>([]);
+  const source = shallowRef<(() => readonly ImageTile[]) | null>(null);
+  const images = computed<readonly ImageTile[]>(() => source.value?.() ?? []);
   const index = shallowRef<number | null>(null);
+  /** The shown image's key, to follow it if the message's images change around it. */
+  let shownKey: string | null = null;
   let opener: HTMLElement | null = null;
 
   provide(OPEN_IMAGE, (tiles, at, from) => {
-    if (!viewable(tiles[at])) return;
+    const tile = tiles()[at];
+    if (!tile || !viewable(tile)) return;
     opener = from;
-    images.value = tiles;
+    shownKey = tile.key;
+    source.value = tiles;
     index.value = at;
+  });
+
+  // The message's images changed while shown: follow the one shown if it moved. If it is gone,
+  // or no longer shows, the viewer closes and says so (`closed`).
+  watch(images, (tiles) => {
+    if (index.value === null || tiles[index.value]?.key === shownKey) return;
+    const moved = tiles.findIndex((tile) => tile.key === shownKey);
+    if (moved >= 0) index.value = moved;
   });
 
   function reset(): void {
     index.value = null;
-    images.value = [];
+    source.value = null;
+    shownKey = null;
     opener = null;
   }
 
@@ -231,7 +252,10 @@ export function provideImageViewer(
   );
 
   function show(at: number): void {
-    if (index.value !== null && viewable(images.value[at])) index.value = at;
+    const tile = images.value[at];
+    if (index.value === null || !tile || !viewable(tile)) return;
+    shownKey = tile.key;
+    index.value = at;
   }
 
   function closed(): void {
