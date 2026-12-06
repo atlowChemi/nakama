@@ -1,0 +1,1268 @@
+// RPL-P7: images, and an off-screen restore of a minimized Claude Desktop. A throwaway probe helper.
+//
+// Steps: docs/probes/RPL-P7-images-and-offscreen.md. Run it through `rpl7probe.py ax …` (and the
+// `pb-…` commands), which pass the probe session's title and `local_…` id, the hook checks, the
+// state folder and the images folder.
+//
+// It is built together with RPL-P5's helper: `rpl7probe.py setup` copies rpl5-ax.swift without its
+// last lines (the command dispatch) and compiles both files, so the gate, the tree reader, the
+// composer checks and `refuse()` are exactly RPL-P5's. This file adds:
+//
+//   frame                  read-only: Desktop's window frame, minimized, hidden, the screens
+//   restore-send [TEXT] --variant plain|before|after|hidden [--corner sliver|far] [--dry]
+//                          Part O. The window must be minimized. Restore it in one of four ways,
+//                          gate again on the fresh tree, focus the composer, type TEXT, press Send,
+//                          then put the window back exactly (frame, minimized, hidden).
+//                            plain   AXMinimized false (RPL-P5's H5v, the baseline)
+//                            before  move the minimized window off-screen first, then restore it
+//                            after   restore it, then move it off-screen at once
+//                            hidden  hide the app, then restore the window inside the hidden app
+//                          --dry moves the window and puts it back without typing anything
+//                          --restore-order minimize-first (default) | frame-first
+//   attachments [--baseline] [--scope-up N]
+//                          the elements around the composer; --baseline records them with an empty
+//                          composer, and later calls list only what is new (an attachment)
+//   send-image NAME [TEXT] --via menu|postpid [--restore VARIANT]
+//                          Part I. Save the pasteboard, put rpl7-NAME.png on it, focus the
+//                          composer, paste with Desktop's own Edit > Paste menu item (AXPress, no
+//                          activation) or with Cmd+V posted to Desktop's process only, restore the
+//                          pasteboard, add TEXT, press Send. --restore unminimizes first (Part O)
+//   attach-panel LABEL [TEXT] [--path NAME]
+//                          press the composer's attach button LABEL, report the file panel, and
+//                          with --path try to pick rpl7-NAME.png in it (Cmd+Shift+G posted to
+//                          Desktop's process, the path set through AX, Return, Open). The panel
+//                          is always cancelled unless it opened the file
+//   pb-info | pb-save-set PNG | pb-restore | pb-check SHA COUNT
+//                          the pasteboard: its types (never its contents); save every item and type
+//                          and put a PNG on it; put the saved items back; does it still hold the
+//                          PNG put there
+//   recover                put back a window frame and a pasteboard a run left behind (a crash)
+//   selftest               the pure parts, without Accessibility; selftest-rpl5 runs RPL-P5's
+//
+// Safety, on top of RPL-P5's gate:
+// - The window's frame, minimized and hidden state are written to the state folder before anything
+//   moves, and put back on every exit path (an atexit handler; Ctrl+C and the like are ignored
+//   while the window is moved). If the frame does not read back exactly while minimized, it is
+//   restored the visible way: restore, set the frame, minimize. `recover` does the same from the
+//   file after a crash.
+// - The pasteboard is saved, every item and type, to a private file before the image is put on
+//   it, and put back on every exit path, unless something else was copied in the meantime (then
+//   the newer copy is left alone). Nothing prints what the pasteboard holds, only type names.
+// - A file panel this helper opened is cancelled on every exit path unless it opened the file.
+// - Keys posted to Desktop's process (Cmd+V, Cmd+Shift+G, Return, Escape) go only after a check that
+//   the element that will get them is the probe composer or the file panel.
+// - Sends are confirmed by the probe session's own hook (UserPromptSubmit with the text, image
+//   tags ignored), and an image by the probe session's own transcript.
+
+import AppKit
+import ApplicationServices
+import CryptoKit
+import Foundation
+
+// MARK: - Options
+
+struct P7 {
+    var o = Options()
+    var methodSet = false
+    var variant = "plain"
+    var corner = "sliver"
+    var order = "minimize-first"
+    var dry = false
+    var via = "menu"
+    var restore: String?
+    var stateDir: String?
+    var imagesDir: String?
+    var scopeUp: Int?
+    var path: String?
+    var baseline = false
+}
+
+let partOVariants: Set<String> = ["plain", "before", "after", "hidden"]
+
+func parseP7(_ argv: [String]) -> P7 {
+    var p = P7()
+    var args = argv
+    guard !args.isEmpty else { fail("usage: rpl7-ax COMMAND [ARGS] (see the header of rpl7-ax.swift)") }
+    p.o.command = args.removeFirst()
+    var i = 0
+    func value() -> String {
+        guard i + 1 < args.count else { fail("\(args[i]) needs a value") }
+        i += 1
+        return args[i]
+    }
+    while i < args.count {
+        switch args[i] {
+        case "--title": p.o.title = value()
+        case "--other-title": p.o.otherTitle = value()
+        case "--probe-id": p.o.probeID = value()
+        case "--other-id": p.o.otherID = value()
+        case "--out-dir": p.o.outDir = value()
+        case "--method": p.o.method = value(); p.methodSet = true
+        case "--max-depth": p.o.maxDepth = Int(value()) ?? 120
+        case "--idle-script": p.o.idleScript = value()
+        case "--probe-session": p.o.probeSession = value()
+        case "--yes": p.o.yes = true
+        case "--focus": p.o.focus = true
+        case "--no-focus": p.o.focus = false
+        case "--variant": p.variant = value()
+        case "--corner": p.corner = value()
+        case "--restore-order": p.order = value()
+        case "--dry": p.dry = true
+        case "--via": p.via = value()
+        case "--restore": p.restore = value()
+        case "--state-dir": p.stateDir = value()
+        case "--images-dir": p.imagesDir = value()
+        case "--scope-up": p.scopeUp = Int(value())
+        case "--path": p.path = value()
+        case "--baseline": p.baseline = true
+        default: p.o.positional.append(args[i])
+        }
+        i += 1
+    }
+    guard p.o.title.hasPrefix("nakama-probe") else { fail("refusing: --title must be a nakama-probe… title") }
+    for id in [p.o.probeID, p.o.otherID].compactMap({ $0 }) where !id.hasPrefix("local_") || id.count < 12 {
+        fail("refusing: session ids must be full local_… ids")
+    }
+    guard partOVariants.contains(p.variant) else { fail("--variant is plain, before, after or hidden") }
+    guard ["sliver", "far"].contains(p.corner) else { fail("--corner is sliver or far") }
+    guard ["minimize-first", "frame-first"].contains(p.order) else { fail("--restore-order is minimize-first or frame-first") }
+    guard ["menu", "postpid"].contains(p.via) else { fail("--via is menu or postpid") }
+    if let r = p.restore, !partOVariants.contains(r) { fail("--restore is plain, before, after or hidden") }
+    guard ["value", "selectedtext"].contains(p.o.method) else { fail("--method is value or selectedtext") }
+    if let n = p.scopeUp, n < 1 || n > 12 { fail("--scope-up is 1 to 12") }
+    return p
+}
+
+/// The options of this run, for the exit handler.
+var cfg = P7()
+
+func holdSignals() {
+    for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGPIPE] { signal(sig, SIG_IGN) }
+}
+
+func waitUntil(_ seconds: Double, step: useconds_t = 50_000, _ done: () -> Bool) -> Bool {
+    let start = Date()
+    while Date().timeIntervalSince(start) < seconds {
+        if done() { return true }
+        usleep(step)
+    }
+    return done()
+}
+
+// MARK: - The state folder
+
+func statePath(_ name: String) -> String? {
+    cfg.stateDir.map { ($0 as NSString).appendingPathComponent(name) }
+}
+
+@discardableResult
+func writePrivate(_ path: String, _ data: Data) -> Bool {
+    let tmp = path + ".tmp\(getpid())"
+    guard FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) else { return false }
+    return Darwin.rename(tmp, path) == 0
+}
+
+func removeFile(_ path: String?) {
+    if let path { try? FileManager.default.removeItem(atPath: path) }
+}
+
+func fileExists(_ path: String?) -> Bool { path.map { FileManager.default.fileExists(atPath: $0) } ?? false }
+
+// MARK: - Window geometry (Accessibility coordinates: origin at the primary screen's top left)
+
+func axRect(_ ns: CGRect, primaryMaxY h: CGFloat) -> CGRect {
+    CGRect(x: ns.minX, y: h - ns.maxY, width: ns.width, height: ns.height)
+}
+
+func screensAX() -> [CGRect] {
+    let screens = NSScreen.screens
+    guard let primary = screens.first else { return [] }
+    return screens.map { axRect($0.frame, primaryMaxY: primary.frame.maxY) }
+}
+
+/// Square points of `f` on any screen (screens do not overlap); -1 when the frame is unreadable.
+func visibleArea(_ f: CGRect?, _ screens: [CGRect]) -> Int {
+    guard let f else { return -1 }
+    return screens.reduce(0) { acc, s in
+        let i = f.intersection(s)
+        return acc + (i.isNull ? 0 : Int(i.width * i.height))
+    }
+}
+
+/// Where to put the window's top left: one point inside the screens' bottom-right corner (macOS is
+/// known to keep a sliver of a window on screen), or far past it.
+func offscreenOrigin(_ corner: String, _ screens: [CGRect]) -> CGPoint {
+    let u = screens.reduce(CGRect.null) { $0.union($1) }
+    if u.isNull { return CGPoint(x: 30000, y: 30000) }
+    return corner == "far" ? CGPoint(x: u.maxX + 20000, y: u.maxY + 20000) : CGPoint(x: u.maxX - 1, y: u.maxY - 1)
+}
+
+func sameFrame(_ a: CGRect?, _ b: CGRect?) -> Bool {
+    guard let a, let b else { return false }
+    return abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
+}
+
+func setPoint(_ w: AXUIElement, _ point: CGPoint) -> AXError {
+    var pt = point
+    guard let v = AXValueCreate(.cgPoint, &pt) else { return .failure }
+    return AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v)
+}
+
+func setSize(_ w: AXUIElement, _ size: CGSize) -> AXError {
+    var sz = size
+    guard let v = AXValueCreate(.cgSize, &sz) else { return .failure }
+    return AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v)
+}
+
+func setFrame(_ w: AXUIElement, _ f: CGRect) -> String {
+    let a = setPoint(w, f.origin)
+    let b = (frameOf(w).map { abs($0.width - f.width) > 1 || abs($0.height - f.height) > 1 } ?? true) ? setSize(w, f.size) : .success
+    return "position \(axError(a)) size \(axError(b))"
+}
+
+func setMinimized(_ w: AXUIElement, _ on: Bool) -> AXError {
+    AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
+}
+
+func isMinimized(_ w: AXUIElement) -> Bool { flag(w, kAXMinimizedAttribute) ?? false }
+
+struct SavedWindow: Codable, Equatable {
+    var x: Double
+    var y: Double
+    var w: Double
+    var h: Double
+    var minimized: Bool
+    var hidden: Bool
+    var pid: Int32
+    var t: Double
+    var frame: CGRect { CGRect(x: x, y: y, width: w, height: h) }
+}
+
+// MARK: - Sampling what the window does
+
+final class Sampler {
+    struct Sample { let ms: Int; let frame: CGRect?; let minimized: Bool; let hidden: Bool }
+    private var items: [Sample] = []
+    private var running = false
+    private let lock = NSLock()
+    let start = Date()
+
+    func begin(_ w: AXUIElement, _ app: NSRunningApplication) {
+        lock.lock(); running = true; lock.unlock()
+        Thread {
+            while self.isRunning() {
+                let s = Sample(ms: ms(self.start), frame: frameOf(w), minimized: isMinimized(w), hidden: app.isHidden)
+                self.lock.lock(); self.items.append(s); self.lock.unlock()
+                usleep(40_000)
+            }
+        }.start()
+    }
+
+    func isRunning() -> Bool { lock.lock(); defer { lock.unlock() }; return running }
+
+    func end() -> [Sample] {
+        lock.lock(); running = false; let copy = items; lock.unlock()
+        usleep(60_000)
+        return copy
+    }
+}
+
+struct Exposure: Equatable {
+    var visibleMs = 0
+    var firstVisibleMs: Int?
+    var maxArea = 0
+    var windowArea = 0
+}
+
+/// How long, and how much of, the window was on a screen: shown (not minimized, app not hidden)
+/// with some of its frame inside a screen. The minimize animation is not in the frame: note it.
+func exposure(_ samples: [Sampler.Sample], _ screens: [CGRect]) -> Exposure {
+    var e = Exposure()
+    for (i, s) in samples.enumerated() {
+        let area = visibleArea(s.frame, screens)
+        guard !s.minimized && !s.hidden && area > 0 else { continue }
+        e.maxArea = max(e.maxArea, area)
+        e.windowArea = max(e.windowArea, Int((s.frame?.width ?? 0) * (s.frame?.height ?? 0)))
+        if e.firstVisibleMs == nil { e.firstVisibleMs = s.ms }
+        let next = i + 1 < samples.count ? samples[i + 1].ms : s.ms + 40
+        e.visibleMs += max(0, next - s.ms)
+    }
+    return e
+}
+
+// MARK: - Part O: restoring a minimized window, out of sight if possible
+
+final class Dance {
+    let window: AXUIElement
+    let claude: NSRunningApplication
+    let variant: String
+    let corner: String
+    let order: String
+    let saved: SavedWindow
+    var notes: [String] = []
+    var closed = false
+
+    init(window: AXUIElement, claude: NSRunningApplication, variant: String, corner: String, order: String, saved: SavedWindow) {
+        self.window = window
+        self.claude = claude
+        self.variant = variant
+        self.corner = corner
+        self.order = order
+        self.saved = saved
+    }
+
+    /// Records the window as it is, on disk first, so `recover` can put it back after a crash.
+    static func begin(window: AXUIElement, claude: NSRunningApplication, variant: String, corner: String, order: String) -> Dance? {
+        guard let f = frameOf(window) else { return nil }
+        let saved = SavedWindow(x: f.minX, y: f.minY, w: f.width, h: f.height, minimized: isMinimized(window), hidden: claude.isHidden,
+                                pid: claude.processIdentifier, t: Date().timeIntervalSince1970)
+        guard let path = statePath("window.json"), let data = try? JSONEncoder().encode(saved), writePrivate(path, data) else { return nil }
+        let d = Dance(window: window, claude: claude, variant: variant, corner: corner, order: order, saved: saved)
+        danceG = d
+        return d
+    }
+
+    /// Restores the window by the variant. nil, or why not.
+    func open(_ screens: [CGRect]) -> String? {
+        let w = window
+        let target = offscreenOrigin(corner, screens)
+        switch variant {
+        case "before":
+            notes.append("position-set-while-minimized=\(axError(setPoint(w, target)))")
+            notes.append("frame-read-while-minimized=\(rect(frameOf(w)).replacingOccurrences(of: " ", with: "_"))")
+        case "hidden":
+            if !claude.isHidden {
+                let ok = claude.hide()
+                let hid = waitUntil(2) { self.claude.isHidden }
+                notes.append("hide-app=\(ok) hidden=\(hid)")
+                if !hid { return "Desktop did not hide within 2 s" }
+            } else {
+                notes.append("hide-app=already-hidden")
+            }
+        default: break
+        }
+        let r = setMinimized(w, false)
+        notes.append("unminimize=\(axError(r))")
+        guard r == .success else { return "AXMinimized could not be set (\(axError(r)))" }
+        if variant == "after" { notes.append("position-set-at-once=\(axError(setPoint(w, target)))") }
+        guard waitUntil(3, { !isMinimized(w) }) else { return "the window was still minimized after 3 s" }
+        if variant == "before" || variant == "after" {
+            // The restore animation may put the frame back: one more move once it reports restored.
+            if visibleArea(frameOf(w), screens) > 4 {
+                notes.append("position-set-again=\(axError(setPoint(w, target)))")
+                usleep(100_000)
+            }
+        }
+        if variant == "hidden" { notes.append("hidden-after-unminimize=\(claude.isHidden)") }
+        notes.append("frame-open=\(rect(frameOf(w)).replacingOccurrences(of: " ", with: "_")) visible-area-open=\(visibleArea(frameOf(w), screens))")
+        return nil
+    }
+
+    /// Puts the window back exactly as it was. Safe to call twice.
+    func close() -> (ok: Bool, summary: String) {
+        if closed { return (true, "already closed") }
+        closed = true
+        danceG = nil
+        let w = window
+        let want = saved.frame
+        var bits: [String] = []
+        var exact = sameFrame(frameOf(w), want)
+        if saved.minimized {
+            if !isMinimized(w) {
+                if order == "frame-first" && !exact {
+                    bits.append("frame-first=\(setFrame(w, want).replacingOccurrences(of: " ", with: "_"))")
+                    usleep(150_000)
+                }
+                bits.append("minimize=\(axError(setMinimized(w, true)))")
+                _ = waitUntil(3) { isMinimized(w) }
+            }
+            exact = sameFrame(frameOf(w), want)
+            if !exact {
+                bits.append("frame-set-while-minimized=\(setFrame(w, want).replacingOccurrences(of: " ", with: "_"))")
+                usleep(200_000)
+                exact = sameFrame(frameOf(w), want)
+            }
+            if !exact {
+                // The visible way: restore, put the frame back, minimize again.
+                bits.append("fallback=visible")
+                _ = setMinimized(w, false)
+                _ = waitUntil(3) { !isMinimized(w) }
+                _ = setFrame(w, want)
+                usleep(250_000)
+                _ = setMinimized(w, true)
+                _ = waitUntil(3) { isMinimized(w) }
+                exact = sameFrame(frameOf(w), want)
+            }
+        } else {
+            if !exact { bits.append("frame=\(setFrame(w, want).replacingOccurrences(of: " ", with: "_"))") }
+            if isMinimized(w) { _ = setMinimized(w, false); _ = waitUntil(3) { !isMinimized(w) } }
+            exact = sameFrame(frameOf(w), want)
+        }
+        if saved.hidden != claude.isHidden {
+            if saved.hidden { claude.hide() } else { claude.unhide() }
+            _ = waitUntil(2) { self.claude.isHidden == self.saved.hidden }
+            bits.append("app-hidden-restored=\(claude.isHidden == saved.hidden)")
+        }
+        let minOK = isMinimized(w) == saved.minimized
+        let hidOK = claude.isHidden == saved.hidden
+        let ok = exact && minOK && hidOK
+        if ok { removeFile(statePath("window.json")) }
+        let summary = "frame-restored=\(exact ? "exact" : "MISMATCH") minimized-after=\(isMinimized(w)) hidden-after=\(claude.isHidden) \(bits.joined(separator: " "))"
+        if !ok {
+            out("WINDOW NOT BACK AS IT WAS (\(summary)): run `rpl7 ax recover`; if that fails, drag Desktop's window back by hand")
+        }
+        return (ok, summary)
+    }
+}
+
+var danceG: Dance?
+
+// MARK: - The pasteboard
+
+func pbEncode(_ saved: [SavedItem]) -> Data? {
+    let arr: [[[String: Any]]] = saved.map { item in item.map { ["t": $0.0.rawValue, "d": $0.1] } }
+    return try? PropertyListSerialization.data(fromPropertyList: arr, format: .binary, options: 0)
+}
+
+func pbDecode(_ data: Data) -> [SavedItem]? {
+    guard let arr = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [[[String: Any]]] else { return nil }
+    return arr.map { item in
+        item.compactMap { pair -> (NSPasteboard.PasteboardType, Data)? in
+            guard let t = pair["t"] as? String, let d = pair["d"] as? Data else { return nil }
+            return (NSPasteboard.PasteboardType(t), d)
+        }
+    }
+}
+
+func sha256hex(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
+
+struct PBMeta: Codable {
+    var changeAfterSet: Int
+    var imageSHA: String
+    var items: Int
+    var types: Int
+    var bytes: Int
+    var t: Double
+}
+
+var pbPendingG = false
+
+/// Saves every item and type of the pasteboard to a private file, then puts the PNG on it (as PNG
+/// and TIFF). Refuses while an earlier save is waiting, so the user's original is never overwritten.
+func pbSaveSet(_ png: String) -> (PBMeta?, String?) {
+    guard let sp = statePath("pasteboard.plist"), let mp = statePath("pasteboard.json") else { return (nil, "no --state-dir") }
+    if fileExists(sp) { return (nil, "a saved pasteboard is waiting: run `rpl7 pb-restore` first") }
+    guard let data = FileManager.default.contents(atPath: png), data.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return (nil, "cannot read the PNG") }
+    let saved = savePasteboard()
+    guard let enc = pbEncode(saved), writePrivate(sp, enc) else { return (nil, "could not save your pasteboard: nothing changed") }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    let item = NSPasteboardItem()
+    item.setData(data, forType: .png)
+    if let tiff = NSImage(data: data)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+    pb.writeObjects([item])
+    pbPendingG = true
+    let meta = PBMeta(changeAfterSet: pb.changeCount, imageSHA: sha256hex(data), items: saved.count, types: saved.reduce(0) { $0 + $1.count },
+                      bytes: saved.reduce(0) { $0 + $1.reduce(0) { $0 + $1.1.count } }, t: Date().timeIntervalSince1970)
+    if let m = try? JSONEncoder().encode(meta) { writePrivate(mp, m) }
+    return (meta, nil)
+}
+
+/// Puts the saved items back and deletes the saved copy. Leaves the pasteboard alone when something
+/// else was copied after the image was put there.
+func pbRestore() -> String {
+    pbPendingG = false
+    guard let sp = statePath("pasteboard.plist"), let mp = statePath("pasteboard.json") else { return "no --state-dir" }
+    guard fileExists(sp) else { return "nothing saved" }
+    defer { removeFile(sp); removeFile(mp) }
+    let pb = NSPasteboard.general
+    if let m = FileManager.default.contents(atPath: mp), let meta = try? JSONDecoder().decode(PBMeta.self, from: m), pb.changeCount != meta.changeAfterSet {
+        return "the pasteboard changed after the image was put there (something else was copied): not restoring over it; the saved copy is deleted"
+    }
+    guard let d = FileManager.default.contents(atPath: sp), let saved = pbDecode(d) else { return "the saved pasteboard is unreadable: NOT restored; the saved copy is deleted" }
+    restorePasteboard(saved)
+    let types = saved.reduce(0) { $0 + $1.count }
+    let back = savePasteboard()
+    let same = back.count == saved.count && back.reduce(0) { $0 + $1.count } >= types
+    return "restored: \(saved.count) items, \(types) types\(same ? "" : " (read back differs: check by pasting)")"
+}
+
+func pbCheck(_ sha: String, _ count: Int) -> String {
+    let pb = NSPasteboard.general
+    guard pb.changeCount == count else { return "changed" }
+    guard let d = pb.data(forType: .png), sha256hex(d) == sha else { return "changed" }
+    return "ok"
+}
+
+// MARK: - Keys to one process, menus
+
+func postKey(_ pid: pid_t, _ code: CGKeyCode, _ flags: CGEventFlags = []) {
+    let source = CGEventSource(stateID: .combinedSessionState)
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return }
+    down.flags = flags
+    up.flags = flags
+    down.postToPid(pid)
+    usleep(15_000)
+    up.postToPid(pid)
+}
+
+func menuTitle(_ e: AXUIElement) -> String { (str(e, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces) }
+
+/// An exact title only: "Paste" is not "Paste and Match Style".
+func titleIs(_ t: String, _ want: String) -> Bool { t == want }
+
+/// The menu item `item` of the menu bar menu `menu` in Desktop, read through AX (no click, no
+/// activation). (item, details) or (nil, why).
+func menuItem(_ app: AXUIElement, menu: String, item: String) -> (AXUIElement?, String) {
+    guard let barRef = attr(app, kAXMenuBarAttribute) else { return (nil, "Desktop has no menu bar in AX") }
+    let bar = barRef as! AXUIElement
+    let tops = children(bar).filter { titleIs(menuTitle($0), menu) }
+    guard tops.count == 1 else { return (nil, "\(tops.count) menu bar items titled \(quote(menu))") }
+    for m in children(tops[0]) {
+        let found = children(m).filter { titleIs(menuTitle($0), item) }
+        if found.count == 1 {
+            return (found[0], "enabled=\(flag(found[0], kAXEnabledAttribute).map { String($0) } ?? "?") actions=\(actionNames(found[0]).joined(separator: ","))")
+        }
+    }
+    return (nil, "no menu item titled \(quote(item)) in \(quote(menu))")
+}
+
+// MARK: - Attachments around the composer
+
+/// The elements under the composer's ancestor `up` levels above it, without the composer's own
+/// subtree (its text).
+func composerScope(_ s: Screen, up: Int) -> [Node] {
+    guard s.messageBoxes.count == 1 else { return [] }
+    let box = s.messageBoxes[0]
+    var top = box.index
+    for _ in 0..<up {
+        let parent = s.tree.nodes[top].parent
+        if parent < 0 { break }
+        top = parent
+    }
+    let nodes = s.tree.nodes
+    var out: [Node] = []
+    var j = top + 1
+    while j < nodes.count && nodes[j].depth > nodes[top].depth {
+        let n = nodes[j]
+        var inBox = false
+        var k = n.index
+        while k >= 0 { if k == box.index { inBox = true; break }; k = nodes[k].parent }
+        if !inBox && !n.hidden { out.append(n) }
+        j += 1
+    }
+    return out
+}
+
+let signatureRoles: Set<String> = ["AXImage", "AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXStaticText", "AXGroup", "AXList", "AXListItem"]
+
+func signature(_ n: Node) -> String? {
+    guard signatureRoles.contains(n.role) else { return nil }
+    if n.role == "AXGroup" || n.role == "AXList" { return n.label.isEmpty ? nil : "\(n.role) \(quote(n.label, 60))" }
+    return "\(n.role) \(quote(n.label, 60))"
+}
+
+/// What `current` has more of than `baseline`, as a multiset.
+func extras(_ current: [String], _ baseline: [String]) -> [String] {
+    var counts: [String: Int] = [:]
+    for b in baseline { counts[b, default: 0] += 1 }
+    var out: [String] = []
+    for c in current {
+        if let n = counts[c], n > 0 { counts[c] = n - 1 } else { out.append(c) }
+    }
+    return out
+}
+
+struct AttachBaseline: Codable {
+    var up: Int
+    var signatures: [String]
+}
+
+func loadBaseline() -> AttachBaseline? {
+    guard let p = statePath("attach-baseline.json"), let d = FileManager.default.contents(atPath: p) else { return nil }
+    return try? JSONDecoder().decode(AttachBaseline.self, from: d)
+}
+
+func newInComposer(_ s: Screen, _ b: AttachBaseline) -> [String] {
+    extras(composerScope(s, up: b.up).compactMap(signature), b.signatures)
+}
+
+func requireBaseline() -> AttachBaseline {
+    guard let b = loadBaseline() else { fail("no attachment baseline: run `rpl7 ax attachments --baseline` with an empty composer first") }
+    return b
+}
+
+// MARK: - Hooks and transcript (through rpl7probe.py)
+
+func runScript(_ args: [String]) -> (Int32, String) {
+    guard let script = cfg.o.idleScript else { return (2, "no script") }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    p.arguments = ["-I", script] + args
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return (2, "failed to run") }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+}
+
+/// The probe session's UserPromptSubmit with this text after `since`; image tags like "[Image #1]"
+/// are ignored, since an image may add one.
+func hookSeenLoose(_ text: String, since: Double, seconds: Double) -> Bool {
+    guard let session = cfg.o.probeSession else { return false }
+    return waitUntil(seconds, step: 300_000) { runScript(["hook-seen", session, text, String(since), "--loose-image"]).0 == 0 }
+}
+
+/// The probe session's own transcript: a user line after `since` with an image block, summarized.
+func imageSeen(since: Double, seconds: Double) -> String {
+    guard let session = cfg.o.probeSession else { return "no session" }
+    var last = "no image block"
+    _ = waitUntil(seconds, step: 400_000) {
+        let (code, text) = runScript(["image-seen", session, String(since)])
+        last = text.isEmpty ? last : text
+        return code == 0
+    }
+    return last
+}
+
+// MARK: - Shared steps
+
+func imagePath(_ name: String) -> String {
+    guard name.range(of: "^[a-z]{2,12}$", options: .regularExpression) != nil else { fail("an image name is a colour such as green (see `rpl7 images`)") }
+    guard let dir = cfg.imagesDir else { fail("no --images-dir (run through rpl7probe.py)") }
+    let path = (dir as NSString).appendingPathComponent("rpl7-\(name).png")
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { fail("no image \(path): run `rpl7 setup`") }
+    return path
+}
+
+/// Gate on a fresh tree after the window was restored (RPL-P5's H5 loop). Exits through refuse().
+func freshGate(_ app: AXUIElement, box: inout AXUIElement, needIdle: Bool, needEmpty: Bool, from t: Date) -> (Screen, Bool) {
+    var fresh: Screen?
+    var why = "no fresh read"
+    usleep(300_000)
+    while Date().timeIntervalSince(t) < 4 {
+        let idle = needIdle ? hookIdle(cfg.o) : nil
+        let s = screen(app, cfg.o)
+        let problem = idle ?? (needIdle ? s.screenProblem : s.sessionProblem.map { "not the probe session: \($0)" })
+            ?? (needEmpty && s.messageBoxes.count == 1 ? draftProblem(s.messageBoxes[0].el) : nil)
+        if problem == nil && s.messageBoxes.count == 1 { fresh = s; break }
+        why = problem ?? "\(s.messageBoxes.count) message boxes"
+        usleep(150_000)
+    }
+    guard let fresh else { refuse("after-restore", "the restored window did not pass the gate within 4 s (\(why))") }
+    var repinned = false
+    if !CFEqual(fresh.messageBoxes[0].el, box) {
+        if fresh.tree.nodes.contains(where: { CFEqual($0.el, box) }) { refuse("after-restore", "the message box changed and the old one is still there") }
+        box = fresh.messageBoxes[0].el
+        repinned = true
+    }
+    return (fresh, repinned)
+}
+
+/// Focus the composer inside Desktop (no activation) and put the caret at the end.
+func focusComposer(_ box: AXUIElement) -> (set: String, range: String, focused: Bool) {
+    let set = axError(AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue))
+    var range = "not-settable"
+    if settable(box, kAXSelectedTextRangeAttribute) {
+        var r = CFRange(location: (boxValue(box) as NSString).length, length: 0)
+        if let v = AXValueCreate(.cfRange, &r) {
+            range = axError(AXUIElementSetAttributeValue(box, kAXSelectedTextRangeAttribute as CFString, v))
+        }
+    }
+    usleep(150_000)
+    return (set, range, flag(box, kAXFocusedAttribute) ?? false)
+}
+
+/// Text (optional) and Send, then the hook and the transcript. Returns RESULT fields.
+func typeAndSend(_ app: AXUIElement, _ claude: NSRunningApplication, box: AXUIElement, text: String, method: String,
+                 since: Double, start: Date, waitSend: Bool) -> [String] {
+    var f: [String] = []
+    if !text.isEmpty {
+        _ = gate(app, cfg.o, stage: "before-text", box: box, empty: true)
+        let attribute = method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
+        let r = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
+        typedNotSent = true
+        out("set \(attribute): \(axError(r)) after \(ms(start)) ms")
+        usleep(300_000)
+        var readBack = boxValue(box)
+        let lag = Date()
+        while waitSend && !holdsExactly(readBack, text) && Date().timeIntervalSince(lag) < 1 {
+            usleep(150_000)
+            readBack = boxValue(box)
+        }
+        f += ["typed-via=\(attribute)", "set=\(axError(r))", "text-in-box=\(holdsExactly(readBack, text))"]
+    }
+    var beforePress = gate(app, cfg.o, stage: "before-press", box: box)
+    let lag = Date()
+    while waitSend && beforePress.sendButtons.isEmpty && Date().timeIntervalSince(lag) < 2 {
+        usleep(150_000)
+        beforePress = gate(app, cfg.o, stage: "before-press", box: box)
+    }
+    var press = "no-send-button"
+    let sends = beforePress.sendButtons
+    if sends.count > 1 || (sends.count == 1 && !beforePress.inWantedArea(sends[0])) {
+        press = "not-pressed-\(sends.count)-send-buttons-or-outside-the-probe-web-area"
+    } else if let send = sends.first {
+        press = axError(AXUIElementPerformAction(send.el, kAXPressAction as CFString))
+        out("AXPress send: \(press) after \(ms(start)) ms")
+    }
+    let confirmed = press == "ok" ? hookSeenLoose(text, since: since, seconds: 15) : hookSeenLoose(text, since: since, seconds: 3)
+    if confirmed { typedNotSent = false }
+    let image = confirmed ? imageSeen(since: since, seconds: 15) : "not checked (no hook)"
+    var left = "no"
+    if !confirmed {
+        left = windowShown(claude, screen(app, cfg.o).tree.window) ? "possibly" : "unknown-window-not-shown"
+        out("text or image left in the composer, not sent (\(left)): it is left alone; remove it in Desktop yourself")
+    }
+    f += ["press=\(press)", "hook-confirmed=\(confirmed)", "image-in-transcript=\(quote(image, 160))", "left-in-box=\(left)"]
+    return f
+}
+
+// MARK: - The file panel
+
+func appWindows(_ app: AXUIElement) -> [AXUIElement] { (attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] }
+
+func sheetsOf(_ w: AXUIElement?) -> [AXUIElement] {
+    guard let w else { return [] }
+    return children(w).filter { str($0, kAXRoleAttribute) == "AXSheet" }
+}
+
+func panelIsOpen(_ panel: AXUIElement, _ app: AXUIElement, _ main: AXUIElement?) -> Bool {
+    guard attr(panel, kAXRoleAttribute) != nil else { return false }
+    return appWindows(app).contains { CFEqual($0, panel) } || sheetsOf(main).contains { CFEqual($0, panel) }
+}
+
+func subtree(_ e: AXUIElement, limit: Int = 4000) -> [AXUIElement] {
+    var out: [AXUIElement] = []
+    var queue = [e]
+    while !queue.isEmpty && out.count < limit {
+        let x = queue.removeFirst()
+        out.append(x)
+        queue += children(x)
+    }
+    return out
+}
+
+func label(_ e: AXUIElement) -> String {
+    [str(e, kAXTitleAttribute), str(e, kAXDescriptionAttribute)].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+}
+
+func panelButton(_ panel: AXUIElement, _ names: [String]) -> AXUIElement? {
+    subtree(panel).first { str($0, kAXRoleAttribute) == "AXButton" && names.contains(label($0)) }
+}
+
+func isInside(_ e: AXUIElement, _ container: AXUIElement) -> Bool {
+    var el: AXUIElement? = e
+    var hops = 0
+    while let x = el, hops < 60 {
+        if CFEqual(x, container) { return true }
+        el = attr(x, kAXParentAttribute).map { $0 as! AXUIElement }
+        hops += 1
+    }
+    return false
+}
+
+/// The panel (or a sheet of it) has the app's keyboard focus: keys posted to the process go there.
+func panelFocused(_ panel: AXUIElement, _ app: AXUIElement) -> Bool {
+    guard let f = attr(app, kAXFocusedUIElementAttribute) else { return false }
+    return isInside(f as! AXUIElement, panel)
+}
+
+var panelG: (panel: AXUIElement, app: AXUIElement, main: AXUIElement?, pid: pid_t)?
+
+func closePanel() -> String {
+    guard let g = panelG else { return "none" }
+    panelG = nil
+    if !panelIsOpen(g.panel, g.app, g.main) { return "closed" }
+    if let cancel = panelButton(g.panel, ["Cancel"]) {
+        _ = AXUIElementPerformAction(cancel, kAXPressAction as CFString)
+        if waitUntil(2, { !panelIsOpen(g.panel, g.app, g.main) }) { return "cancelled" }
+    }
+    if panelFocused(g.panel, g.app) {
+        postKey(g.pid, 53) // Escape
+        if waitUntil(2, { !panelIsOpen(g.panel, g.app, g.main) }) { return "closed-with-escape" }
+    }
+    out("THE FILE PANEL IS STILL OPEN in Desktop: press Cancel in it yourself")
+    return "STILL-OPEN"
+}
+
+// MARK: - Exit handler
+
+func cleanupAll() {
+    if pbPendingG { out("CLEANUP pasteboard: \(pbRestore())") }
+    if panelG != nil { out("CLEANUP file panel: \(closePanel())") }
+    if let d = danceG { out("CLEANUP window: \(d.close().summary)") }
+}
+
+// MARK: - Commands
+
+func requireMinimized(_ w: AXUIElement?, _ stage: String) -> AXUIElement {
+    guard let w else { refuse(stage, "Claude has no window") }
+    guard isMinimized(w) else { refuse(stage, "Desktop's window is not minimized: this case starts minimized (Cmd+M in Desktop)") }
+    return w
+}
+
+func cmdFrame() {
+    requireTrusted()
+    let (claude, app) = requireClaude()
+    let (window, count) = mainWindow(app)
+    let screens = screensAX()
+    out("screens: \(screens.count) \(screens.map { rect($0) }.joined(separator: "; "))")
+    guard let window else { out("RESULT frame window=none windows=\(count)"); return }
+    let f = frameOf(window)
+    var saved = "none"
+    if let p = statePath("window.json"), let d = FileManager.default.contents(atPath: p), let s = try? JSONDecoder().decode(SavedWindow.self, from: d) {
+        saved = "\(rect(s.frame)) minimized=\(s.minimized) hidden=\(s.hidden) matches-now=\(sameFrame(f, s.frame) && isMinimized(window) == s.minimized && claude.isHidden == s.hidden)"
+        out("a run left a saved window state: \(saved). `rpl7 ax recover` puts it back")
+    }
+    out("RESULT frame windows=\(count) frame=\(rect(f).replacingOccurrences(of: " ", with: "_")) minimized=\(isMinimized(window)) hidden=\(claude.isHidden) visible-area=\(visibleArea(f, screens)) frontmost=\(frontmost()) saved-state=\(saved == "none" ? "none" : "present")")
+}
+
+func cmdRestoreSend() {
+    requireTrusted()
+    let text = cfg.o.positional.first ?? ""
+    guard cfg.dry || !text.isEmpty else { fail("usage: restore-send TEXT --variant plain|before|after|hidden [--corner sliver|far] (or --dry, no text)") }
+    let method = cfg.methodSet ? cfg.o.method : (cfg.variant == "hidden" ? "selectedtext" : "value")
+    if fileExists(statePath("window.json")) { fail("a run left a saved window state: run `rpl7 ax recover` first") }
+    let (claude, app) = requireClaude()
+    let frontBefore = frontmost()
+    var fronts = [frontBefore]
+    let first: Screen
+    if cfg.dry {
+        first = screen(app, cfg.o)
+        if let p = first.sessionProblem { refuse("first-gate", "not the probe session: \(p)") }
+    } else {
+        first = gate(app, cfg.o, stage: "first-gate", empty: true)
+    }
+    let window = requireMinimized(first.tree.window, "first-gate")
+    var box = first.messageBoxes.first?.el
+    let hiddenBefore = claude.isHidden
+    out("gate: PASS (\(first.evidence)); minimized=true hidden=\(hiddenBefore) variant=\(cfg.variant) corner=\(cfg.corner) method=\(method)\(cfg.dry ? " DRY: nothing is typed" : "")")
+    let what = cfg.dry ? "restore Desktop's minimized window (\(cfg.variant)), then put it back, typing nothing"
+        : "restore Desktop's minimized window (\(cfg.variant)), type \(quote(text)) into the session on screen (\(cfg.o.title)), press Send, then put the window back"
+    guard confirm(cfg.o, "\(what.prefix(1).uppercased() + what.dropFirst())?") else { out("RESULT restore-send cancelled"); exit(1) }
+    let start = Date()
+    let since = start.timeIntervalSince1970
+    if !cfg.dry, let b = box { _ = gate(app, cfg.o, stage: "after-confirm", box: b, empty: true) }
+    holdSignals()
+    let screens = screensAX()
+    guard let dance = Dance.begin(window: window, claude: claude, variant: cfg.variant, corner: cfg.corner, order: cfg.order) else {
+        refuse("save-state", "could not read the window's frame or write the state file: nothing moved")
+    }
+    out("saved the window: \(rect(dance.saved.frame)) minimized=\(dance.saved.minimized) hidden=\(dance.saved.hidden)")
+    let sampler = Sampler()
+    sampler.begin(window, claude)
+    let t = Date()
+    if let p = dance.open(screens) { refuse("restore", p) }
+    let restoredMs = ms(t)
+    fronts.append(frontmost())
+    out("restored after \(restoredMs) ms: \(dance.notes.joined(separator: " "))")
+    var result: [String] = []
+    var readyMs = 0
+    var repinned = false
+    if var b = box {
+        let (_, re) = freshGate(app, box: &b, needIdle: !cfg.dry, needEmpty: !cfg.dry, from: t)
+        box = b
+        repinned = re
+        readyMs = ms(t)
+        out("gate passed on the fresh tree after \(readyMs) ms\(repinned ? " (message box re-pinned)" : "")")
+        fronts.append(frontmost())
+        if !cfg.dry {
+            let focusFirst = cfg.o.focus ?? true
+            if focusFirst {
+                let fc = focusComposer(b)
+                out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused)")
+                result += ["focus-set=\(fc.set)", "focused-after=\(fc.focused)"]
+                _ = gate(app, cfg.o, stage: "after-focus", box: b, empty: true)
+            }
+            fronts.append(frontmost())
+            result += typeAndSend(app, claude, box: b, text: text, method: method, since: since, start: start, waitSend: true)
+        }
+    } else {
+        usleep(800_000)
+    }
+    fronts.append(frontmost())
+    let closed = dance.close()
+    let e = exposure(sampler.end(), screens)
+    fronts.append(frontmost())
+    let changed = fronts.contains { $0 != frontBefore }
+    out("RESULT restore-send variant=\(cfg.variant) corner=\(cfg.corner) order=\(cfg.order) dry=\(cfg.dry) method=\(method) \(result.joined(separator: " ")) \(dance.notes.joined(separator: " ")) window-restored-ms=\(restoredMs) gate-ready-ms=\(readyMs) box-repinned=\(repinned) visible-ms=\(e.visibleMs) first-visible-ms=\(e.firstVisibleMs.map(String.init) ?? "-") max-visible-area=\(e.maxArea) window-area=\(e.windowArea) \(closed.summary) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    exit(closed.ok ? 0 : 5)
+}
+
+func cmdAttachments() {
+    requireTrusted()
+    let (_, app) = requireClaude()
+    let s = screen(app, cfg.o)
+    if let p = s.screenProblem { refuse("gate", p) }
+    let up = cfg.scopeUp ?? loadBaseline()?.up ?? 4
+    let scope = composerScope(s, up: up)
+    let sigs = scope.compactMap(signature)
+    out("composer scope (\(up) levels up): \(scope.count) elements, \(sigs.count) with a role that could be an attachment")
+    if cfg.baseline {
+        if let p = draftProblem(s.messageBoxes[0].el) { refuse("gate", p) }
+        guard let path = statePath("attach-baseline.json"), let d = try? JSONEncoder().encode(AttachBaseline(up: up, signatures: sigs)), writePrivate(path, d) else {
+            fail("could not write the baseline")
+        }
+        for x in sigs { out("  baseline: \(x)") }
+        out("RESULT attachments baseline=recorded up=\(up) elements=\(sigs.count)")
+        return
+    }
+    guard let b = loadBaseline() else { fail("no baseline: run `rpl7 ax attachments --baseline` with an empty composer first") }
+    let scopeNow = composerScope(s, up: b.up).compactMap(signature)
+    let new = extras(scopeNow, b.signatures)
+    let gone = extras(b.signatures, scopeNow)
+    for x in new { out("  new since the baseline: \(x)") }
+    for x in gone { out("  gone since the baseline: \(x)") }
+    for n in composerScope(s, up: b.up) where n.role == "AXImage" { out("  image element: \(describe(n)) label=\(quote(n.label))") }
+    out("RESULT attachments new=\(new.count) gone=\(gone.count) up=\(b.up) composer-empty=\(composerEmpty(boxValue(s.messageBoxes[0].el)))")
+}
+
+func cmdSendImage() {
+    requireTrusted()
+    guard let name = cfg.o.positional.first else { fail("usage: send-image NAME [TEXT] --via menu|postpid [--restore VARIANT]") }
+    let png = imagePath(name)
+    let text = cfg.o.positional.count > 1 ? cfg.o.positional[1] : ""
+    if fileExists(statePath("pasteboard.plist")) { fail("a saved pasteboard is waiting: run `rpl7 pb-restore` first") }
+    if fileExists(statePath("window.json")) { fail("a run left a saved window state: run `rpl7 ax recover` first") }
+    let baseline = requireBaseline()
+    let (claude, app) = requireClaude()
+    let frontBefore = frontmost()
+    var fronts = [frontBefore]
+    let first = gate(app, cfg.o, stage: "first-gate", empty: true)
+    var box = first.messageBoxes[0].el
+    let pre = newInComposer(first, baseline)
+    if !pre.isEmpty { refuse("first-gate", "the composer may already hold an attachment (\(pre.count) new elements since the baseline: \(pre.prefix(3).joined(separator: ", ")))") }
+    let window = first.tree.window
+    let minimizedBefore = window.map(isMinimized) ?? false
+    let hiddenBefore = claude.isHidden
+    let restoring = cfg.restore != nil && minimizedBefore
+    let method = cfg.methodSet ? cfg.o.method : ((hiddenBefore || cfg.restore == "hidden") ? "selectedtext" : "value")
+    out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore) via=\(cfg.via) restore=\(cfg.restore ?? "no") method=\(method)")
+    guard confirm(cfg.o, "Put rpl7-\(name).png on your pasteboard (saved first, put back after), paste it into the session on screen (\(cfg.o.title)) via \(cfg.via)\(text.isEmpty ? "" : ", type \(quote(text))") and press Send?") else {
+        out("RESULT send-image cancelled"); exit(1)
+    }
+    let start = Date()
+    let since = start.timeIntervalSince1970
+    _ = gate(app, cfg.o, stage: "after-confirm", box: box, empty: true)
+    holdSignals()
+    let screens = screensAX()
+    var dance: Dance?
+    var sampler: Sampler?
+    var danceNotes = "no-restore"
+    if restoring, let window {
+        guard let d = Dance.begin(window: window, claude: claude, variant: cfg.restore!, corner: cfg.corner, order: cfg.order) else {
+            refuse("save-state", "could not read the window's frame or write the state file: nothing moved")
+        }
+        dance = d
+        let sm = Sampler()
+        sm.begin(window, claude)
+        sampler = sm
+        let t = Date()
+        if let p = d.open(screens) { refuse("restore", p) }
+        _ = freshGate(app, box: &box, needIdle: true, needEmpty: true, from: t)
+        danceNotes = d.notes.joined(separator: " ")
+        out("restored (\(cfg.restore!)) and gated after \(ms(t)) ms")
+    }
+    fronts.append(frontmost())
+    // The pasteboard: saved to a private file, then the image. Put back on every exit path.
+    let (meta, pbProblem) = pbSaveSet(png)
+    guard let meta else { refuse("pasteboard", pbProblem ?? "?") }
+    out("pasteboard saved (\(meta.items) items, \(meta.types) types) and the image put on it")
+    let fc = focusComposer(box)
+    let focusedApp = focusedIs(app, box)
+    out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp)")
+    if cfg.via == "postpid" && !focusedApp { refuse("focus", "Desktop's keyboard focus is not in the composer: Cmd+V would go elsewhere") }
+    let s1 = gate(app, cfg.o, stage: "before-paste", box: box, empty: true)
+    let pre2 = newInComposer(s1, baseline)
+    if !pre2.isEmpty { refuse("before-paste", "something new showed in the composer before the paste (\(pre2.prefix(3).joined(separator: ", ")))") }
+    var pasteResult = "?"
+    var menuDetails = "-"
+    if cfg.via == "menu" {
+        let (item, details) = menuItem(app, menu: "Edit", item: "Paste")
+        menuDetails = details
+        guard let item else { refuse("menu", details) }
+        out("Edit > Paste: \(details)")
+        pasteResult = axError(AXUIElementPerformAction(item, kAXPressAction as CFString))
+    } else {
+        postKey(claude.processIdentifier, 9, .maskCommand) // Cmd+V, to Desktop's process only
+        pasteResult = "posted"
+    }
+    typedNotSent = true
+    out("paste via \(cfg.via): \(pasteResult) after \(ms(start)) ms")
+    fronts.append(frontmost())
+    var attachedMs: Int?
+    var newNow: [String] = []
+    _ = waitUntil(5, step: 150_000) {
+        let s = screen(app, cfg.o)
+        newNow = newInComposer(s, baseline)
+        if !newNow.isEmpty { attachedMs = ms(start) }
+        return !newNow.isEmpty
+    }
+    out("composer after the paste: \(newNow.isEmpty ? "nothing new in the AX tree" : newNow.prefix(4).joined(separator: ", "))")
+    usleep(400_000)
+    let pbBack = pbRestore()
+    out("pasteboard: \(pbBack)")
+    let shown = windowShown(claude, window)
+    if attachedMs == nil && shown {
+        typedNotSent = false
+        refuse("after-paste", "no attachment showed in the composer within 5 s (window shown, so the tree is live): the paste did not land")
+    }
+    if attachedMs == nil { out("no attachment visible, but the window is not shown and its tree may be stale: going on; the hook and transcript decide") }
+    fronts.append(frontmost())
+    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring)
+    var closed = "n/a"
+    var ex = Exposure()
+    if let d = dance {
+        closed = d.close().summary
+        ex = exposure(sampler?.end() ?? [], screens)
+    }
+    fronts.append(frontmost())
+    let changed = fronts.contains { $0 != frontBefore }
+    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") pasteboard=\(quote(pbBack, 60)) \(sent.joined(separator: " ")) \(danceNotes) visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+}
+
+func cmdAttachPanel() {
+    requireTrusted()
+    guard let wanted = cfg.o.positional.first, !wanted.isEmpty else { fail("usage: attach-panel LABEL [TEXT] [--path NAME]") }
+    let text = cfg.o.positional.count > 1 ? cfg.o.positional[1] : ""
+    let file = cfg.path.map(imagePath)
+    for re in [permissionPattern, questionPattern, sendPattern, stopPattern] where matches(re, wanted) {
+        fail("refusing: \(quote(wanted)) is not an attach button")
+    }
+    let baseline = requireBaseline()
+    let (claude, app) = requireClaude()
+    let pid = claude.processIdentifier
+    let frontBefore = frontmost()
+    func find(_ s: Screen, _ stage: String) -> Node {
+        let found = s.buttons.filter { $0.trimmed == wanted }
+        guard found.count == 1 else { refuse(stage, "\(found.count) buttons labelled \(quote(wanted)) outside the sidebar (want exactly 1)") }
+        if found[0].inDialog { refuse(stage, "the button is inside a dialog") }
+        if !s.inWantedArea(found[0]) { refuse(stage, "the button is not in the \(cfg.o.title) session's web area") }
+        return found[0]
+    }
+    let first = gate(app, cfg.o, stage: "first-gate", empty: true)
+    let box = first.messageBoxes[0].el
+    let pre = newInComposer(first, baseline)
+    if !pre.isEmpty { refuse("first-gate", "the composer may already hold an attachment (\(pre.prefix(3).joined(separator: ", ")))") }
+    let button = find(first, "first-gate")
+    out("gate: PASS (\(first.evidence)); button: \(buttonDetails(button))")
+    let q = file == nil ? "Press \(quote(wanted)) in the session on screen (\(cfg.o.title)), report the file panel and cancel it?"
+        : "Press \(quote(wanted)), pick \((file! as NSString).lastPathComponent) in the file panel\(text.isEmpty ? "" : ", type \(quote(text))") and press Send?"
+    guard confirm(cfg.o, q) else { out("RESULT attach-panel cancelled"); exit(1) }
+    let start = Date()
+    let since = start.timeIntervalSince1970
+    let again = gate(app, cfg.o, stage: "before-press", box: box, empty: true)
+    guard CFEqual(find(again, "before-press").el, button.el) else { refuse("before-press", "the button is not the same element as at the first gate") }
+    holdSignals()
+    let main = again.tree.window
+    let before = appWindows(app)
+    let r = AXUIElementPerformAction(button.el, kAXPressAction as CFString)
+    out("AXPress \(quote(wanted)): \(axError(r))")
+    var panel: AXUIElement?
+    _ = waitUntil(4, step: 100_000) {
+        if let s = sheetsOf(main).first { panel = s; return true }
+        if let w = appWindows(app).first(where: { w in !before.contains { CFEqual($0, w) } }) { panel = w; return true }
+        return false
+    }
+    let frontAfterPress = frontmost()
+    guard let panel else {
+        out("RESULT attach-panel panel=none front-before=\(frontBefore) front-after=\(frontAfterPress) note=\(quote("no sheet or new window in Desktop within 4 s; a panel run by another process is not read"))")
+        return
+    }
+    panelG = (panel, app, main, pid)
+    let role = str(panel, kAXRoleAttribute) ?? "?"
+    let sub = str(panel, kAXSubroleAttribute) ?? ""
+    let title = str(panel, kAXTitleAttribute) ?? ""
+    let nodes = subtree(panel)
+    let buttons = nodes.filter { str($0, kAXRoleAttribute) == "AXButton" }.map { label($0) }.filter { !$0.isEmpty }
+    let fields = nodes.filter { ["AXTextField", "AXComboBox", "AXSearchField"].contains(str($0, kAXRoleAttribute) ?? "") }
+    out("panel: role=\(role) subrole=\(sub) title=\(["Open", "Choose", ""].contains(title) ? quote(title) : "«\(title.count) chars»") elements=\(nodes.count) focused=\(panelFocused(panel, app))")
+    out("panel buttons: \(buttons.prefix(12).map { quote($0, 30) }.joined(separator: ", "))")
+    for f in fields { out("panel field: role=\(str(f, kAXRoleAttribute) ?? "?") value-settable=\(settable(f, kAXValueAttribute)) placeholder=\(quote(str(f, "AXPlaceholderValue") ?? ""))") }
+    var steps: [String] = []
+    var opened = false
+    if let file {
+        if panelFocused(panel, app) {
+            postKey(pid, 5, [.maskCommand, .maskShift]) // Cmd+Shift+G: "Go to folder"
+            var field: AXUIElement?
+            _ = waitUntil(3, step: 100_000) {
+                guard let f = attr(app, kAXFocusedUIElementAttribute) else { return false }
+                let e = f as! AXUIElement
+                let role = str(e, kAXRoleAttribute) ?? ""
+                guard ["AXTextField", "AXComboBox"].contains(role), !CFEqual(e, box), settable(e, kAXValueAttribute) else { return false }
+                let win = attr(e, kAXWindowAttribute).map { $0 as! AXUIElement }
+                guard isInside(e, panel) || (win.map { w in main.map { !CFEqual(w, $0) } ?? true } ?? false) else { return false }
+                field = e
+                return true
+            }
+            steps.append("go-to-field=\(field != nil)")
+            if let field {
+                steps.append("path-set=\(axError(AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, file as CFString)))")
+                usleep(300_000)
+                if let f = attr(app, kAXFocusedUIElementAttribute), CFEqual(f as! AXUIElement, field) {
+                    postKey(pid, 36) // Return: go to the file
+                    steps.append("return=posted")
+                    usleep(1_200_000)
+                    if let open = panelButton(panel, ["Open", "Choose", "Upload"]), flag(open, kAXEnabledAttribute) ?? false {
+                        steps.append("open=\(axError(AXUIElementPerformAction(open, kAXPressAction as CFString)))")
+                        opened = waitUntil(3) { !panelIsOpen(panel, app, main) }
+                    } else if !panelIsOpen(panel, app, main) {
+                        opened = true
+                        steps.append("closed-by-return")
+                    } else {
+                        steps.append("open=not-enabled")
+                    }
+                } else {
+                    steps.append("return=not-posted-focus-moved")
+                }
+            }
+        } else {
+            steps.append("panel-not-focused: no keys posted")
+        }
+    }
+    if opened { panelG = nil }
+    let closing = opened ? "opened-the-file" : closePanel()
+    out("panel: \(steps.joined(separator: " ")) end=\(closing)")
+    var sent: [String] = []
+    if opened {
+        typedNotSent = true
+        var attached = false
+        _ = waitUntil(5, step: 150_000) { attached = !newInComposer(screen(app, cfg.o), baseline).isEmpty; return attached }
+        out("composer after the panel: attachment \(attached ? "shown" : "not seen in the AX tree")")
+        let method = cfg.methodSet ? cfg.o.method : "value"
+        sent = ["attached-in-ax=\(attached)"] + typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: true)
+    }
+    out("RESULT attach-panel label=\(quote(wanted)) panel=\(role)/\(sub.isEmpty ? "-" : sub) panel-focused=\(panelFocused(panel, app) || opened) buttons=\(buttons.count) fields=\(fields.count) path=\(file != nil) \(steps.joined(separator: " ")) panel-end=\(closing) \(sent.joined(separator: " ")) front-before=\(frontBefore) front-after-press=\(frontAfterPress) front-after=\(frontmost()) total-ms=\(ms(start))")
+}
+
+func cmdPB() {
+    switch cfg.o.command {
+    case "pb-info":
+        let pb = NSPasteboard.general
+        let items = pb.pasteboardItems ?? []
+        let types = Set(items.flatMap { $0.types.map { $0.rawValue } }).sorted()
+        out("RESULT pb-info items=\(items.count) types=\(types.count) change-count=\(pb.changeCount) holds-png=\(types.contains("public.png")) saved-waiting=\(fileExists(statePath("pasteboard.plist")))")
+        out("types: \(types.joined(separator: ", "))")
+    case "pb-save-set":
+        guard let png = cfg.o.positional.first else { fail("usage: pb-save-set PNG") }
+        let (meta, problem) = pbSaveSet(png)
+        guard let meta else { fail("refused: \(problem ?? "?")", code: 1) }
+        pbPendingG = false // the caller restores it (pb-restore), after the push
+        out("RESULT pb-save-set change-count=\(meta.changeAfterSet) sha=\(meta.imageSHA) saved-items=\(meta.items) saved-types=\(meta.types)")
+    case "pb-restore":
+        out("RESULT pb-restore \(pbRestore())")
+    case "pb-check":
+        guard cfg.o.positional.count == 2, let n = Int(cfg.o.positional[1]) else { fail("usage: pb-check SHA COUNT") }
+        let r = pbCheck(cfg.o.positional[0], n)
+        out("RESULT pb-check \(r)")
+        exit(r == "ok" ? 0 : 1)
+    default: break
+    }
+}
+
+func cmdRecover() {
+    var did = false
+    if fileExists(statePath("pasteboard.plist")) { out("pasteboard: \(pbRestore())"); did = true }
+    if let p = statePath("window.json"), let d = FileManager.default.contents(atPath: p), let saved = try? JSONDecoder().decode(SavedWindow.self, from: d) {
+        requireTrusted()
+        guard let claude = claudeApp(), claude.processIdentifier == saved.pid else {
+            out("the saved window state is for a Desktop process that is gone: nothing to put back; deleting it")
+            removeFile(p)
+            out("RESULT recover window=gone")
+            return
+        }
+        let app = appElement(claude)
+        guard let w = mainWindow(app).0 else { out("RESULT recover window=none"); exit(5) }
+        let d = Dance(window: w, claude: claude, variant: "recover", corner: cfg.corner, order: cfg.order, saved: saved)
+        let r = d.close()
+        out("RESULT recover \(r.summary)")
+        exit(r.ok ? 0 : 5)
+    }
+    out("RESULT recover \(did ? "pasteboard-only" : "nothing to recover")")
+}
+
+// MARK: - Self-test (pure parts)
+
+func cmdSelftest7() {
+    var failed = 0
+    func expect(_ name: String, _ ok: Bool) {
+        out("\(ok ? "ok  " : "FAIL") \(name)")
+        if !ok { failed += 1 }
+    }
+    let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let second = CGRect(x: 1440, y: 100, width: 1920, height: 1080)
+    expect("AX coordinates: the primary screen keeps its origin", axRect(primary, primaryMaxY: 900) == CGRect(x: 0, y: 0, width: 1440, height: 900))
+    expect("AX coordinates: a screen above the primary's bottom gets a negative y", axRect(second, primaryMaxY: 900) == CGRect(x: 1440, y: -280, width: 1920, height: 1080))
+    let screens = [axRect(primary, primaryMaxY: 900), axRect(second, primaryMaxY: 900)]
+    let win = CGRect(x: 100, y: 100, width: 800, height: 600)
+    expect("visible area: a window on the primary screen is all visible", visibleArea(win, screens) == 480_000)
+    let sliver = offscreenOrigin("sliver", screens)
+    expect("off-screen: sliver is one point inside the screens' bottom-right corner", sliver == CGPoint(x: 3359, y: 899))
+    expect("off-screen: a window at the sliver point shows at most one square point", visibleArea(CGRect(origin: sliver, size: win.size), screens) <= 1)
+    let far = offscreenOrigin("far", screens)
+    expect("off-screen: far is past every screen", visibleArea(CGRect(origin: far, size: win.size), screens) == 0)
+    expect("off-screen: no screens still gives a point far away", offscreenOrigin("sliver", []) == CGPoint(x: 30000, y: 30000))
+    expect("visible area: unreadable frame is -1", visibleArea(nil, screens) == -1)
+    expect("same frame: within a point", sameFrame(win, win.offsetBy(dx: 0.5, dy: -1)))
+    expect("same frame: two points off is not", !sameFrame(win, win.offsetBy(dx: 2, dy: 0)))
+    expect("same frame: unreadable is not", !sameFrame(nil, win))
+    let s1 = Sampler.Sample(ms: 0, frame: win, minimized: true, hidden: false)
+    let s2 = Sampler.Sample(ms: 40, frame: win, minimized: false, hidden: false)
+    let s3 = Sampler.Sample(ms: 80, frame: CGRect(origin: far, size: win.size), minimized: false, hidden: false)
+    let s4 = Sampler.Sample(ms: 120, frame: win, minimized: false, hidden: true)
+    let e = exposure([s1, s2, s3, s4], screens)
+    expect("exposure: only shown, on-screen samples count", e.visibleMs == 40 && e.firstVisibleMs == 40 && e.maxArea == 480_000)
+    expect("exposure: nothing shown is zero", exposure([s1, s3, s4], screens) == Exposure())
+    let items: [SavedItem] = [[(.string, Data("a".utf8)), (NSPasteboard.PasteboardType("com.example.x"), Data([0, 1, 2]))], [(.png, Data([9]))]]
+    let back = pbEncode(items).flatMap(pbDecode)
+    expect("pasteboard: items, types and bytes round-trip", back.map { b in
+        b.count == 2 && b[0].count == 2 && b[0][1].0.rawValue == "com.example.x" && b[0][1].1 == Data([0, 1, 2]) && b[1][0].1 == Data([9])
+    } ?? false)
+    expect("pasteboard: an empty pasteboard round-trips", pbEncode([]).flatMap(pbDecode).map { $0.isEmpty } ?? false)
+    expect("pasteboard: garbage does not decode", pbDecode(Data("nope".utf8)) == nil)
+    expect("sha256 of abc", sha256hex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    expect("attachments: only what is new counts", extras(["a", "b", "b", "c"], ["a", "a", "b"]) == ["b", "c"])
+    expect("attachments: the same set is nothing new", extras(["x", "y"], ["y", "x"]).isEmpty)
+    expect("menu: exact titles only", titleIs("Paste", "Paste") && !titleIs("Paste and Match Style", "Paste") && !titleIs("paste", "Paste"))
+    let saved = SavedWindow(x: 10, y: 20, w: 300, h: 200, minimized: true, hidden: false, pid: 42, t: 1)
+    let enc = try? JSONEncoder().encode(saved)
+    expect("window state: round-trips", enc.flatMap { try? JSONDecoder().decode(SavedWindow.self, from: $0) } == saved)
+    expect("window state: frame", saved.frame == CGRect(x: 10, y: 20, width: 300, height: 200))
+    expect("image names: colours only", "green".range(of: "^[a-z]{2,12}$", options: .regularExpression) != nil
+        && "../x".range(of: "^[a-z]{2,12}$", options: .regularExpression) == nil)
+    let opts = parseP7(["restore-send", "yes", "--variant", "before", "--corner", "far", "--title", "nakama-probe", "--method", "selectedtext"])
+    expect("options: Part O flags", opts.variant == "before" && opts.corner == "far" && opts.methodSet && opts.o.positional == ["yes"])
+    expect("options: the default method is not set by hand", !parseP7(["frame"]).methodSet)
+    out("RESULT selftest failed=\(failed)")
+    exit(failed == 0 ? 0 : 1)
+}
+
+// MARK: - Dispatch
+
+let argv = Array(CommandLine.arguments.dropFirst())
+switch argv.first {
+case "selftest": cmdSelftest7()
+case "selftest-rpl5": cmdSelftest()
+default: break
+}
+cfg = parseP7(argv)
+atexit { cleanupAll() }
+switch cfg.o.command {
+case "check": cmdCheck(cfg.o)
+case "dump": cmdDump(cfg.o)
+case "locate": cmdLocate(cfg.o)
+case "frame": cmdFrame()
+case "restore-send": cmdRestoreSend()
+case "attachments": cmdAttachments()
+case "send-image": cmdSendImage()
+case "attach-panel": cmdAttachPanel()
+case "pb-info", "pb-save-set", "pb-restore", "pb-check": cmdPB()
+case "recover": cmdRecover()
+case "ax-off": cmdAXOff(cfg.o)
+default: fail("unknown command \(cfg.o.command) (see the header of rpl7-ax.swift)")
+}

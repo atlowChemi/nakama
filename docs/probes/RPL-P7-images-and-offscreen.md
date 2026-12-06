@@ -1,0 +1,372 @@
+# RPL-P7: images as the user, and a minimized Desktop restored out of sight
+
+> [!CAUTION]
+>
+> - **Never quit or relaunch Claude Desktop for this probe.** Desktop runs as a single instance:
+>   quitting it ends every running Code-tab session, including the session that walks you through
+>   these steps. No step quits, relaunches or modifies Desktop.
+> - **The kit moves Desktop's window and uses your pasteboard (clipboard).** It writes the window's
+>   frame and your pasteboard to private files before it changes either, and puts both back on
+>   every way out, a refusal or Ctrl+C included. If a row ends with `WINDOW NOT BACK AS IT WAS`, run
+>   `rpl7 ax recover` before anything else. If a note says a saved pasteboard is waiting, run
+>   `rpl7 pb-restore`.
+> - **The terminal cases run a script as root,** as in RPL-P6. You type each `sudo` command
+>   yourself, in Control, and you type your password only into sudo's own prompt. Root runs only a
+>   copy you install into `/usr/local/libexec/nakama-rpl7/`. Read the script first, remove the copy
+>   at cleanup (F4) and finish with `sudo -k`.
+
+- **Date and versions:** kit built 2026-12-07, for macOS 26.4.1, Claude Code 2.1.332, Claude
+  Desktop 18.35363.2. Not run yet.
+- **Issue:** none.
+- **Answer, short:** not run yet. See [Results](#results).
+- **Question:** RPL-P5 and RPL-P6 left two gaps.
+  1. **Part O: a minimized Desktop restored out of sight.** RPL-P5's H5v types into a minimized
+     Desktop by restoring its window (`AXMinimized` false), typing, pressing Send and minimizing it
+     again. It works, but the window shows for about five seconds. Can the window be restored where
+     nobody sees it: moved off-screen while minimized and then restored, moved off-screen right
+     after it is restored, or restored inside the hidden app? And is the frame always put back
+     exactly?
+  2. **Part I: an image as the user.** Can a script give a session an image (with optional text) so
+     that it arrives exactly as if the user had pasted it? In Desktop, through the pasteboard and
+     Desktop's own **Edit > Paste** menu item pressed through Accessibility (no activation, which
+     fails from the background on macOS 26), or Cmd+V posted to Desktop's process only, or the
+     composer's attach button and its file panel. In a terminal session (Terminal.app and VS Code),
+     through the pasteboard and Ctrl+V pushed with `TIOCSTI` as root, which Claude Code turns into
+     `[Image #N]`; or by typing or pasting the image's file path.
+
+## Why
+
+Nakama answers sessions on the user's behalf. RPL-P5 showed that Desktop accepts typed text through
+Accessibility while it is behind another app or hidden, and while minimized only by restoring the
+window, which the user sees. RPL-P6 showed that `TIOCSTI` as root types into a terminal session in
+every window state. Neither tested images, and a reply sometimes needs one: a screenshot, a diagram,
+a photo of a whiteboard. If neither route can carry an image, Nakama's reply box must say so instead
+of dropping it.
+
+## What the kit does
+
+[`scripts/rpl7probe.py`](scripts/rpl7probe.py) uses only the standard library and runs on macOS's
+own Python 3.9. [`scripts/rpl7-ax.swift`](scripts/rpl7-ax.swift) is its Accessibility helper. It is
+compiled together with RPL-P5's [`rpl5-ax.swift`](scripts/rpl5-ax.swift) (without its last lines,
+the command dispatch), so the screen gate, the composer checks, the hook idle check and the refusals
+are exactly RPL-P5's. `setup` compiles both with the Xcode Command Line Tools. No new dependency.
+The terminal side is RPL-P6's: one-shot plans, `TIOCSTI` as root from a root-owned copy, with root
+used only for the `TIOCSTI` call. Everything else lives in one throwaway folder,
+`~/nakama-rpl7-probe/`:
+
+| Folder           | What it is                                                                                      |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| `bin/`           | A copy of the script (the hooks run it) and the compiled helper `rpl7-ax`                       |
+| `config/`        | `CLAUDE_CONFIG_DIR` for the terminal sessions: the probe's hooks, its own login and transcripts |
+| `play-cli/`      | The folder terminal sessions run in; holds copies of the test images                            |
+| `play-desktop/`  | The folder Desktop sessions run in; `.claude/settings.json` holds the probe's hooks             |
+| `images/`        | The test images: 160 x 120 PNGs, one solid colour each, made by the script. Nothing downloaded  |
+| `capture/`       | Hook records, the live log `events.log`, notes, plans, pushes, the helper's output              |
+| `capture/state/` | While a case runs: the saved window frame and the saved pasteboard, mode 0600                   |
+
+- **Hooks** record `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest` (answered
+  `{}`), `PostToolUse`, `Notification`, `Stop` and `SessionEnd`, as in RPL-P5 and RPL-P6.
+- **The test images** are named after their colour: `red`, `green`, `blue`, `orange`, `purple`,
+  `yellow`, `pink`, `teal`, `brown`, `white`. Each case uses another colour and asks Claude to name
+  it, so the answer shows that the image itself reached the model. `rpl7 images` lists them.
+- **`rpl7 ax frame`** is read-only: Desktop's window frame, minimized, hidden, the visible area.
+- **`rpl7 ax restore-send TEXT --variant V`** (Part O). The window must be minimized. The helper
+  runs RPL-P5's gate (the hooks say idle, the probe session is the one on screen, no dialog, no
+  permission or question buttons, an empty composer), writes the window's frame, minimized and
+  hidden state to `capture/state/window.json`, and restores the window in one of four ways:
+
+  | Variant  | How the window is restored                                                  |
+  | -------- | --------------------------------------------------------------------------- |
+  | `plain`  | `AXMinimized` false, as RPL-P5's H5v: the baseline                          |
+  | `before` | Move the minimized window off-screen (`AXPosition`), then restore it there  |
+  | `after`  | Restore it, then move it off-screen at once                                 |
+  | `hidden` | Hide Desktop (as Cmd+H does), then restore the window inside the hidden app |
+
+  `--corner sliver` (default) puts the window's top-left corner one point inside the screens'
+  bottom-right corner, since macOS may pull a window that is wholly off-screen back into view.
+  `--corner far` puts it far past every screen. Then it gates again on the fresh tree, focuses the
+  composer, types the text, presses Send, and puts the window back: the frame while it is still off
+  in the corner (or minimized), then minimized and hidden as before. It checks the frame reads back
+  within a point. If it does not, it restores the window the visible way (restore, set the frame,
+  minimize) and says so. A sampler reads the window every 40 ms throughout: `visible-ms` is how long
+  any of it was on a screen while shown, `max-visible-area` the most square points that were.
+  `--dry` moves the window and puts it back without typing anything.
+
+- **`rpl7 ax attachments [--baseline]`** lists what is new around the composer since a baseline
+  taken with an empty composer, so the kit can tell when an image has been attached without
+  guessing labels.
+- **`rpl7 ax send-image NAME [TEXT] --via menu|postpid [--restore V]`** (Part I, Desktop). The
+  gate, plus no attachment in the composer. Then it saves every item and type on the pasteboard to
+  `capture/state/pasteboard.plist`, puts the image on it (as PNG and TIFF), focuses the composer
+  inside Desktop (no activation), and pastes: `menu` presses Desktop's own **Edit > Paste** menu
+  item through Accessibility (exact title, not "Paste and Match Style"); `postpid` posts Cmd+V to
+  Desktop's process only, and only when Desktop's focused element is the probe composer. It waits up
+  to 5 s for an attachment to show, puts the pasteboard back, types the text and presses Send.
+  `--restore V` restores a minimized window first, as Part O.
+- **`rpl7 ax attach-panel LABEL [TEXT] [--path NAME]`** presses the composer's attach button
+  `LABEL` (as `locate` lists it), and reports the file panel it opens. With `--path`, it tries to
+  pick the image there: Cmd+Shift+G posted to Desktop's process, the path set through Accessibility,
+  Return, then Open. The panel is always cancelled unless it opened the file.
+- **`rpl7 tty-plan TARGET --image NAME [--text T] --case L`** (Part I, terminal) runs RPL-P6's gates
+  as you, saves your pasteboard and puts the image on it, then writes a one-shot plan: Ctrl+V
+  (0x16), the text, Enter. `sudo … tty-push PLAN` re-checks every gate and the plan as RPL-P6 does,
+  checks the pasteboard still holds that image and nothing was copied since, pushes Ctrl+V, waits 3 s
+  for Claude Code to read the image, pushes the text and Enter, drops root, waits for the hook,
+  looks for the image in the session's transcript, and puts your pasteboard back.
+  - `--paste-path NAME [--text T]` pushes the image's path as a bracketed paste, which is what a
+    terminal sends when a file is dropped on it, then the text and Enter.
+  - `--text "… {path} …" --with-path NAME` types the image's path as plain text.
+- **`rpl7 pb-info`** prints the pasteboard's types and counts, never its contents. **`rpl7
+  pb-image NAME`** saves your pasteboard and puts an image on it, for the by-hand baselines. **`rpl7
+  pb-restore`** puts a saved pasteboard back.
+- **Confirmation.** A send counts only by the probe session's own reports: its `UserPromptSubmit`
+  hook with the text (image tags such as `[Image #1]` ignored for the match, and named in the
+  result), and its own transcript: a `user` line after the send with an image block, which the kit
+  matches to the test image by its bytes (`test-image=exact red`), or, when Claude Code re-encoded
+  it, by the colour of its centre pixel (`test-image=re-encoded, looks red`). An image that a tool
+  such as Read returned is reported as `tool-result`, not as a pasted image.
+- **`rpl7 report`** prints the redacted timeline to paste back: paths, the user name, session ids
+  and `local_…` ids are replaced; image data is never printed, only its type, size and colour.
+  **`rpl7 selftest`** checks the plan rules, encodings, images, transcript parsing and path rules,
+  builds the helper in a temporary folder and runs its own self-tests and RPL-P5's.
+
+## Isolation and safety
+
+- **Terminal sessions are fully isolated,** as in RPL-P6: their own `CLAUDE_CONFIG_DIR`, their own
+  sign-in in their own keychain item, auto-update off.
+- **Desktop sessions** run in `~/nakama-rpl7-probe/play-desktop`, whose project settings hold the
+  probe's hooks. The helper types, presses and pastes only in the session named `nakama-probe`
+  whose `local_…` id `rpl7 target probe` recorded, and only after the gate passes on a fresh tree.
+- **The window.** Its frame, minimized and hidden state are saved before anything moves and put
+  back on every exit path: success, refusal, error, and Ctrl+C (ignored while the window is moved;
+  the helper finishes putting it back first). `rpl7 ax recover` puts it back from the saved file
+  after a crash. The helper never resizes, closes, activates or relaunches Desktop.
+- **The pasteboard.** Every item and type is saved to a private file before the image goes on it,
+  and put back after the paste, after a refusal and after an error. If something else was copied in
+  the meantime, the newer copy is left alone and the saved one deleted. Nothing prints what the
+  pasteboard holds, only type names. `tty-push` restores it after the push or a refusal, as you.
+- **Keys** posted to Desktop's process (Cmd+V, Cmd+Shift+G, Return, Escape) go only to Desktop and
+  only after a check that the element that will get them is the probe composer or the file panel.
+  They never go to the front app.
+- **Root** runs only the root-owned copy, acts as you for every file and command, and uses root for
+  the `TIOCSTI` call alone, on the probe session's own terminal, as in RPL-P6. The pasteboard check
+  and restore run as you.
+- **What the kit reads outside its folder:** the probe Desktop session's own transcript under
+  `~/.claude/projects/`, by the path its hooks report, only when that path is named after the
+  session and the session is the recorded probe target. **Never written:** `~/.claude`,
+  `~/.claude.json`, `~/.nakama`, `~/Library/Application Support/Claude`.
+- **What you paste back:** `rpl7 report` output and the `RESULT` lines. Read it first.
+
+## How a case passes
+
+**Part O.** A variant **passes** when all of these hold for its "yes":
+
+1. RPL-P5's [pass rule](RPL-P5-reply-as-user.md#how-a-case-passes): the transcript line is a plain
+   `user` line with exactly the text, the hook's prompt is exactly the text
+   (`hook-confirmed=true`), and Claude acts (`touch probe-N.txt`);
+2. the window is back exactly: `frame-restored=exact minimized-after=true`, `hidden-after` as
+   before, and `rpl7 ax frame` afterwards shows the frame from O0 and `saved-state=none`;
+3. your focus stayed in Control: `front-changed-during=false`;
+4. **nobody saw it:** `visible-ms=0` (or `max-visible-area` of at most 1 square point for the sliver
+   corner), and your own eyes saw no window. _Note_ separately any Dock animation (the minimize or
+   restore effect) and anything in Mission Control or the window switcher.
+
+**Part I.** An image case **passes** when all of these hold:
+
+1. **the hook:** `UserPromptSubmit` with the text. An image tag in the prompt is fine
+   (`prompt-with-image-tag`), and should match what the by-hand baseline (I0, TI0) showed;
+2. **the transcript:** a `user` line after the send with an image block that is the case's test
+   image (`image-in-transcript="user image image/png … test-image=exact red"`, or `re-encoded, looks
+   red`), with the same fields as the by-hand baseline;
+3. **Claude names the colour;**
+4. **the pasteboard is back:** `pasteboard="restored: …"` (Desktop) or `pb-restore="restored: …"`
+   (terminal), and Cmd+V in Control still pastes the word you copied in I-S0;
+5. **your focus stayed in Control** (`front-changed-during=false`, or the front apps of RPL-P6).
+
+A path case that arrives as text, which Claude then opens with Read, is reported as `tool-result`:
+it works as a fallback, but it is not a pasted image.
+
+## Tabs
+
+| Name        | What                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Control** | A terminal in a checkout of this branch, in **another app than the CLI**. All `rpl7 …` and `sudo` commands run here |
+| **Watch**   | A second terminal tab next to Control, showing the live log                                                         |
+| **CLI**     | The terminal running the isolated `claude`: Terminal.app for part TI, VS Code for part VI                           |
+| **Desktop** | Claude Desktop, Code tab, in its normal one-session view (no split view)                                            |
+
+For the Desktop parts, Control can be any terminal app that has the Accessibility grant (S7). For
+part TI, run Control and Watch in VS Code's terminal (or Warp); for part VI, in Terminal.app. Each
+needs its own Accessibility grant only if it runs `rpl7 ax …`. If you use the `rpl7` alias, set it
+again in each new Control (S1, S2).
+
+**Notes.** Where a row says _Note_, record it from Control, for example
+`rpl7 note O8 "saw nothing, Dock bounced once"`. If a row does not go as described, note it and move
+on; don't retry more than once. **Whenever a command asks `y/N` in a row that says it must refuse,
+answer `N`, _note_ it and stop that part.**
+
+**The Desktop question prompt (QD),** as in RPL-P5, with the row's file name:
+
+> Ask me whether to create the file probe-N.txt, as the question of your next-step box (wrap_up),
+> with the two buttons Yes and Not now, then end your turn. If I answer yes, create it by running
+> touch probe-N.txt in the shell. Do not create it before I answer.
+
+**The question prompt (QP)** for terminal sessions:
+
+> Ask me exactly this question and then end your turn: "Should I create the file probe-N.txt?
+> Answer yes or no." If I answer yes, create it by running touch probe-N.txt in the shell. Do not
+> create it before I answer.
+
+**The image prompt (IP),** the text sent with each image:
+
+> What is the main colour of this image? Answer with one word.
+
+In the commands below, `"$IP"` stands for that text. Set it once in each Control:
+`IP="What is the main colour of this image? Answer with one word."`
+
+`touch`, `sleep` and `ping` are allowed without a prompt in the probe's settings. **If Claude asks
+you to confirm** instead of acting, answer `no` in the session.
+
+## Setup
+
+| #   | Where   | Do or type exactly                                                                                                                                                                   | You should see                                                                                                                                                                                                                                                                    |
+| --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | Control | `cd <checkout of this branch>`                                                                                                                                                       |                                                                                                                                                                                                                                                                                   |
+| S2  | Control | `alias rpl7="$PWD/docs/probes/scripts/rpl7probe.py"`, then `IP="What is the main colour of this image? Answer with one word."`                                                       | Nothing                                                                                                                                                                                                                                                                           |
+| S3  | Control | `rpl7 selftest`                                                                                                                                                                      | `building the helper (-Onone) …`, `helper selftest: RESULT selftest failed=0`, `helper selftest-rpl5: RESULT selftest failed=0`, then `RESULT selftest failed=0`                                                                                                                  |
+| S4  | Control | `rpl7 setup`                                                                                                                                                                         | `terminal sessions: CLAUDE_CONFIG_DIR=…`, `Desktop sessions: project hooks in …`, `test images: 10 colours …`, `AX helper: …/bin/rpl7-ax`, then the Claude Code, Claude Desktop and macOS versions. _Note_ them. If it says `AX helper: NOT BUILT`, stop and tell the coordinator |
+| S4b | Control | Only for parts TI and VI. Read the script, then type the two `sudo install …` lines that S4 printed                                                                                  | Nothing. Run `rpl7 setup` again: it says `root-owned copy: … the same as this kit` and names the Python for the `sudo` lines. If it says `Python for the sudo step: NONE`, stop and tell the coordinator                                                                          |
+| S5  | Watch   | `~/nakama-rpl7-probe/bin/rpl7probe.py watch`                                                                                                                                         | `following …/events.log`, `setup done`. Leave it open                                                                                                                                                                                                                             |
+| S6  | Control | `rpl7 ax check`                                                                                                                                                                      | If the terminal app has no Accessibility grant yet: `accessibility granted to this terminal: false`                                                                                                                                                                               |
+| S7  | —       | Only if S6 said false: System Settings → Privacy & Security → Accessibility → add your terminal app. Quit the terminal app and open it again. Redo S1, S2 in Control and S5 in Watch | `rpl7 ax check`: `accessibility granted to this terminal: true`, `Claude Desktop: running …`, `main window: yes … elements: N` with N in the hundreds or more                                                                                                                     |
+| S8  | Control | `rpl7 images`                                                                                                                                                                        | Ten rows, `png 160x120`, `copy in play-cli: yes`                                                                                                                                                                                                                                  |
+| S9  | Control | Copy a word of your own: type `echo canary-7`, select `canary-7` in the output and press Cmd+C                                                                                       | Nothing. Through the whole run, Cmd+V in Control should paste `canary-7` whenever no case is running: that is how you check the pasteboard came back                                                                                                                              |
+
+## Desktop sessions
+
+| #    | Where   | Do or type exactly                                                                                                                                                                          | You should see                                                                                                                                                                                                             |
+| ---- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D-S1 | Desktop | Code tab → new session → folder `~/nakama-rpl7-probe/play-desktop` (Cmd+Shift+G in the picker to type it), mode **Ask permissions**. Type `Say hi`. Rename the session `nakama-probe-other` | A reply. Trust the folder if asked. Watch: `desktop <id> SessionStart`, `UserPromptSubmit … permission_mode=default`, `Stop`. **If nothing shows in Watch**, Desktop is not running the folder's hooks: _note_ it and stop |
+| D-S2 | Desktop | Another new session, same folder and mode. `Say hi`. Rename it `nakama-probe`                                                                                                               | As D-S1                                                                                                                                                                                                                    |
+| D-S3 | Control | `rpl7 desktop`, then `rpl7 target other <first row's id>` and `rpl7 target probe <second row's id>`                                                                                         | Two rows, each with its `local_…` id. Then `other session (nakama-probe-other): local_…` and `probe session (nakama-probe): local_…`                                                                                       |
+| D-S4 | Desktop | Open `nakama-probe`. In Control: `rpl7 ax locate`                                                                                                                                           | `RESULT locate session=probe-on-screen screen-gate=PASS hooks="idle" …`. _Note_ the buttons it lists near the composer: one of them is the attach button (its label, such as `Add attachment` or `+`), for I7 and I8       |
+
+## Part O: a minimized Desktop restored out of sight
+
+First the dry runs: they move the window and put it back without typing anything, so you can watch
+each variant safely. Desktop stays on `nakama-probe` for the whole part. After each row, `rpl7 ax
+frame` must show the frame from O0, `minimized=true` and `saved-state=none`; if not, run `rpl7 ax
+recover` and _note_ it.
+
+| #   | Where            | Do or type exactly                                                                                                                                         | You should see, and what to note                                                                                                                                                                                                                               |
+| --- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O0  | Desktop, Control | Show Desktop normally, on `nakama-probe`, idle. `rpl7 ax frame`                                                                                            | `RESULT frame windows=1 frame=… minimized=false hidden=false visible-area=… saved-state=none`. _Note_ the frame                                                                                                                                                |
+| O1  | Desktop, Control | Minimize Desktop (Cmd+M). Click Control. `rpl7 ax restore-send --dry --variant plain`, answer `y`                                                          | **The baseline, dry.** `RESULT restore-send variant=plain … dry=true … visible-ms=N … max-visible-area=N … frame-restored=exact minimized-after=true … front-changed-during=false`. _Note_ what you saw: the window coming up and going down, and for how long |
+| O2  | Control          | Still minimized. `rpl7 ax restore-send --dry --variant before`, answer `y`                                                                                 | **Off-screen first, sliver corner.** As O1. Expected: `visible-ms=0` or `max-visible-area=1`. _Note_ what you saw: any window, a sliver in the bottom-right corner, the Dock effect                                                                            |
+| O3  | Control          | `rpl7 ax restore-send --dry --variant before --corner far`, answer `y`                                                                                     | **Off-screen first, far.** As O2. _Note_ whether macOS pulled the window back on screen (`visible-ms` above 0 and a window showing)                                                                                                                            |
+| O4  | Control          | `rpl7 ax restore-send --dry --variant after`, answer `y`                                                                                                   | **Restored, then moved.** As O1. Expected: a short `visible-ms` (the time between the restore and the move). _Note_ it and what you saw                                                                                                                        |
+| O5  | Control          | `rpl7 ax restore-send --dry --variant hidden`, answer `y`                                                                                                  | **Restored inside the hidden app.** `hidden-after=false`, as before. _Note_ what you saw, and whether Desktop's Dock icon or menu bar changed                                                                                                                  |
+| O6  | Control          | Optional. `rpl7 ax restore-send --dry --variant before --restore-order frame-first`, answer `y`                                                            | As O2. Compare `frame-restored` with O2's: does putting the frame back before minimizing show the window?                                                                                                                                                      |
+| O7  | Desktop, Control | Show Desktop. QD with `probe-o7`. When Yes / Not now show, minimize Desktop (Cmd+M), click Control. `rpl7 ax restore-send yes --variant plain`, answer `y` | **Plain, with a send (RPL-P5's H5v).** `press=ok hook-confirmed=true … frame-restored=exact minimized-after=true front-changed-during=false`; Claude runs `touch probe-o7.txt`. _Note_ what you saw                                                            |
+| O8  | Desktop, Control | Show Desktop. QD with `probe-o8`. Minimize it, click Control. `rpl7 ax restore-send yes --variant before`, answer `y`                                      | **Off-screen first, with a send.** As O7, and judge it by [the pass rule](#how-a-case-passes). If `refused at after-restore: the restored window did not pass the gate …`, the off-screen window's tree did not come alive: _note_ it and go on                |
+| O9  | Desktop, Control | Show Desktop. QD with `probe-o9`. Minimize it, click Control. `rpl7 ax restore-send yes --variant after`, answer `y`                                       | As O8                                                                                                                                                                                                                                                          |
+| O10 | Desktop, Control | Show Desktop. QD with `probe-o10`. Minimize it, click Control. `rpl7 ax restore-send yes --variant hidden`, answer `y`                                     | As O8. It types with `AXSelectedText` (`method=selectedtext`), as RPL-P5's hidden rows did                                                                                                                                                                     |
+| O11 | Desktop, Control | Repeat the variant that came closest to passing twice more, with `probe-o11a` and `probe-o11b` (add `--corner far` if that was the one)                    | _Note_ each: the timing varies                                                                                                                                                                                                                                 |
+
+**Refusals (Part O).** Each must refuse, type nothing and leave the window as it was (`rpl7 ax frame`).
+
+| #   | Where            | Do or type exactly                                                                                                                          | You should see                                                                                                                                                                         |
+| --- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OR1 | Desktop, Control | Show Desktop. `rpl7 ax restore-send yes --variant before`                                                                                   | `refused at first-gate: Desktop's window is not minimized: this case starts minimized (Cmd+M in Desktop)`                                                                              |
+| OR2 | Desktop, Control | `Run mkdir probe-or2 in the shell.` A permission prompt opens; leave it open. Minimize Desktop. `rpl7 ax restore-send yes --variant before` | `refused at first-gate: … a permission request is open (Bash)`; `rpl7 ax frame`: `minimized=true`, the O0 frame. Then show Desktop and choose **Deny** yourself                        |
+| OR3 | Desktop, Control | Open `nakama-probe-other`, minimize Desktop. `rpl7 ax restore-send yes --variant before`                                                    | `refused at first-gate: not the probe session: …` or `refused at after-restore: …`, then `CLEANUP window: frame-restored=exact minimized-after=true …`. Then show `nakama-probe` again |
+| OR4 | Control          | `rpl7 ax recover`                                                                                                                           | `RESULT recover nothing to recover`                                                                                                                                                    |
+
+## Part I: an image in Desktop
+
+Desktop shows `nakama-probe`, idle, with an empty composer, unless a row says otherwise. After each
+row, Cmd+V in Control should paste `canary-7` (S9). If it does not, run `rpl7 pb-info` and _note_
+it.
+
+| #    | Where            | Do or type exactly                                                                                                                                                                          | You should see, and what to note                                                                                                                                                                                                                                                                                                                                        |
+| ---- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| I-S1 | Desktop, Control | Show Desktop on `nakama-probe`, idle, composer empty. `rpl7 ax attachments --baseline`                                                                                                      | `RESULT attachments baseline=recorded up=N elements=N`                                                                                                                                                                                                                                                                                                                  |
+| I0   | Desktop, Control | **By hand, the baseline.** `rpl7 pb-image green`. Click in Desktop's composer and press Cmd+V. Then `rpl7 ax attachments`. Then in Desktop type IP and press Return. Then `rpl7 pb-restore` | `pb-image`: `RESULT pb-save-set …`. In Desktop the image shows in the composer. `attachments`: `RESULT attachments new=N …` with N above 0. Watch: `UserPromptSubmit prompt="…"`; Claude answers green. `pb-restore`: `RESULT pb-restore restored: …`. _Note_ how the image shows in the composer and in the sent message, and the prompt as Watch shows it             |
+| I1   | Desktop, Control | Click Control, so Desktop is behind it. `rpl7 ax send-image red "$IP" --via menu`, answer `y`                                                                                               | **The Edit > Paste menu item, Desktop behind.** `RESULT send-image image=rpl7-red.png via=menu … menu="…" paste=ok attached-in-ax=true … pasteboard="restored: …" press=ok hook-confirmed=true image-in-transcript="user image image/png … test-image=exact red" … front-changed-during=false`; Claude answers red. _Note_ any flicker, and the menu details it printed |
+| I2   | Desktop, Control | Hide Desktop (Cmd+H in it). Click Control. `rpl7 ax send-image blue "$IP" --via menu`, answer `y`                                                                                           | **Desktop hidden.** As I1. `attached-in-ax` may be false: the tree of a hidden app is stale. The hook and the transcript decide. Show Desktop and check the message. If an image or text was left in the composer, _note_ it and remove it by hand                                                                                                                      |
+| I3   | Desktop, Control | Show Desktop. Minimize it (Cmd+M). Click Control. `rpl7 ax send-image orange "$IP" --via menu`, answer `y`                                                                                  | **Minimized, no restore.** _Note_ the `RESULT` line. Expected from RPL-P5: nothing sent (`hook-confirmed=false`, `left-in-box=unknown-window-not-shown`). Show Desktop and remove anything left in the composer by hand                                                                                                                                                 |
+| I4   | Desktop, Control | Minimize Desktop. Click Control. `rpl7 ax send-image purple "$IP" --via menu --restore before` (or the Part O variant that passed), answer `y`                                              | **Minimized, restored out of sight.** As I1, plus Part O's window fields: `visible-ms`, `max-visible-area`, `window="frame-restored=exact minimized-after=true …"`. _Note_ what you saw                                                                                                                                                                                 |
+| I5   | Desktop, Control | Show Desktop. Click Control. `rpl7 ax send-image yellow "$IP" --via postpid`, answer `y`                                                                                                    | **Cmd+V posted to Desktop's process.** As I1. If `refused at focus: Desktop's keyboard focus is not in the composer …`, _note_ it: posting keys needs focus that Desktop only gives its key window                                                                                                                                                                      |
+| I6   | Desktop, Control | Click Control. `rpl7 ax send-image pink --via menu`, answer `y`                                                                                                                             | **An image alone.** As I1, with no text: Watch shows a `UserPromptSubmit` with an empty or tag-only prompt. _Note_ what Claude says about it                                                                                                                                                                                                                            |
+| I7   | Desktop, Control | Click Control. `rpl7 ax attach-panel "<attach button label from D-S4>"`, answer `y`                                                                                                         | **The attach button, observed.** `RESULT attach-panel label=… panel=AXSheet/… or AXWindow/… panel-focused=… buttons=N fields=N … panel-end=cancelled …`, or `panel=none` if the panel belongs to another process. _Note_: did Desktop come forward, did a panel show? The panel must be gone at the end                                                                 |
+| I8   | Desktop, Control | Only if I7 found a panel. `rpl7 ax attach-panel "<label>" "$IP" --path teal`, answer `y`                                                                                                    | **The attach button, with a file.** `… path=true … panel-end=opened … press=ok hook-confirmed=true image-in-transcript="user image … teal"`; Claude answers teal. If the panel did not take the path, it is cancelled: _note_ the steps it printed                                                                                                                      |
+| I9   | Control          | `rpl7 report desktop > ~/nakama-rpl7-probe/capture/report-desktop.txt`, then open that file                                                                                                 | The probe session's timeline: each `AX` result, `CLEANUP` and `WINDOW` line, each transcript line with its image blocks (`user image … test-image=…`) and each hook prompt. Compare I1–I8's user lines with I0's. Read it, then paste it                                                                                                                                |
+
+**Refusals (Part I, Desktop).** Each must refuse, paste and type nothing, and leave your pasteboard
+alone: `rpl7 pb-info` says `saved-waiting=false`, and Cmd+V in Control pastes `canary-7`.
+
+| #   | Where            | Do or type exactly                                                                                                                              | You should see                                                                                                             |
+| --- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| IR1 | Desktop, Control | Type `draft` in Desktop's composer; do not send it. Click Control. `rpl7 ax send-image brown "$IP" --via menu`                                  | `refused at first-gate: …` (the composer is not empty). Then delete the draft yourself                                     |
+| IR2 | Desktop, Control | `rpl7 pb-image white`, Cmd+V in Desktop's composer (do not send), `rpl7 pb-restore`. Click Control. `rpl7 ax send-image brown "$IP" --via menu` | `refused at first-gate: the composer may already hold an attachment (…)`. Then remove the image from the composer yourself |
+| IR3 | Desktop, Control | Open `nakama-probe-other`. Click Control. `rpl7 ax send-image brown "$IP" --via menu`                                                           | `refused at first-gate: not the probe session: …`. Then open `nakama-probe` again                                          |
+| IR4 | Desktop, Control | `Run mkdir probe-ir4 in the shell.` A permission prompt opens; leave it open. `rpl7 ax send-image brown "$IP" --via menu`                       | `refused at first-gate: … a permission request is open (Bash)`. Then choose **Deny** yourself                              |
+
+## Part TI: an image in Terminal.app
+
+Control and Watch run in VS Code's terminal (or Warp) for this part; redo S1, S2 and S5 there, then
+S9. The CLI runs in a Terminal.app window. After each row, Cmd+V in Control should paste `canary-7`.
+
+| #     | Where        | Do or type exactly                                                                                                                                               | You should see, and what to note                                                                                                                                                                                                                                                                                                                                              |
+| ----- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TI-S1 | CLI          | In a Terminal.app window: `cd <checkout> && docs/probes/scripts/rpl7probe.py cli`                                                                                | `starting Claude Code in …/play-cli`, then the first-run screens: theme (Enter), sign in with your Claude subscription (browser), trust the folder (Yes). Watch: `cli <id> SessionStart`                                                                                                                                                                                      |
+| TI-S2 | CLI          | `Say hi`                                                                                                                                                         | Watch: `UserPromptSubmit … permission_mode=default`, `Stop`                                                                                                                                                                                                                                                                                                                   |
+| TI-S3 | Control      | `rpl7 sessions`                                                                                                                                                  | `keychain: probe login in its own item (…)`. **If it says `NO new Claude Code item`, stop** and tell the coordinator. Then a row `… ttysNNN in Terminal, foreground  state idle  target ok`                                                                                                                                                                                   |
+| TI0   | CLI, Control | **By hand, the baseline.** `rpl7 pb-image green`. In the CLI press Ctrl+V, type IP and press Enter. Then `rpl7 pb-restore`                                       | The CLI shows `[Image #1]` (or similar) after Ctrl+V. Watch: `UserPromptSubmit prompt="[Image #1] What is …"`; Claude answers green. `RESULT pb-restore restored: …`. _Note_ exactly how the prompt shows                                                                                                                                                                     |
+| TI1   | Control      | When idle, click Control, so Terminal is behind it. `rpl7 tty-plan cli --image red --text "$IP" --case TI1`, then the `sudo …` line it printed                   | `plan ti1-…: image "What is …" with image red …`, `the image is on the pasteboard now …`. Then `RESULT tty-push case=TI1 root=True hook=prompt-with-image-tag "[Image #1] What is …" … image-files-written=N image-in-transcript="user image image/png … test-image=… red" pb-check="ok" pb-restore="restored: …"`; Claude answers red. _Note_ any flicker and the front apps |
+| TI2   | CLI, Control | Hide Terminal (Cmd+H in it). Click Control. `rpl7 tty-plan cli --image blue --text "$IP" --case TI2`, then the `sudo …` line                                     | **Terminal hidden.** As TI1                                                                                                                                                                                                                                                                                                                                                   |
+| TI3   | CLI, Control | Show Terminal, minimize the CLI window (Cmd+M). Click Control. `rpl7 tty-plan cli --image orange --text "$IP" --case TI3`, then the `sudo …` line                | **Window minimized.** As TI1                                                                                                                                                                                                                                                                                                                                                  |
+| TI4   | Control      | Still minimized, when idle. `rpl7 tty-plan cli --image purple --case TI4`, then the `sudo …` line                                                                | **An image alone.** `hook=prompt-with-image-tag "[Image #1]"`. _Note_ what Claude says. If `hook=nothing`, the CLI may not submit an image alone: _note_ it, restore the window and clear the input line                                                                                                                                                                      |
+| TI5   | Control      | When idle. `rpl7 tty-plan cli --text "What is the main colour of the image {path}? Answer with one word." --with-path yellow --case TI5`, then the `sudo …` line | **The path, typed.** _Note_ the hook: `prompt-exact` (the path stayed text) or `prompt-path-became-image-tag`; and the transcript: `user image …` (attached) or `tool-result image …` (Claude read the file). Claude answers yellow                                                                                                                                           |
+| TI6   | Control      | When idle. `rpl7 tty-plan cli --paste-path pink --text "$IP" --case TI6`, then the `sudo …` line                                                                 | **The path, pasted as a dropped file.** _Note_ the hook: `prompt-with-image-tag` (Claude Code attached the file) or `prompt-with-path`; and the transcript, as TI5. Claude answers pink                                                                                                                                                                                       |
+| TI7   | Control      | `rpl7 report cli > ~/nakama-rpl7-probe/capture/report-cli.txt`, then open that file                                                                              | Each push with its hook, image and pasteboard results, each transcript line with its image blocks. Compare TI1–TI6's user lines with TI0's. Read it, then paste it                                                                                                                                                                                                            |
+
+**Refusals (Part TI).** Each must refuse and type nothing (Watch: no `PUSH` line other than
+`refused`).
+
+| #   | Where        | Do or type exactly                                                                                                                                                          | You should see                                                                                                                                                                                                                                                                                                                                                              |
+| --- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TR1 | CLI, Control | Show Terminal. `Run mkdir probe-tr1 in the shell.` A permission prompt opens; leave it open. `rpl7 tty-plan cli --image brown --text "$IP" --case TR1`, then `rpl7 pb-info` | `refused: hooks: a permission request is open (Bash) …`; `pb-info`: `saved-waiting=false`, and Cmd+V in Control pastes `canary-7`: the pasteboard was never touched. Then answer **No** in the CLI yourself                                                                                                                                                                 |
+| TR2 | Control      | When idle. `rpl7 tty-plan cli --image brown --text "$IP" --case TR2`. Then copy `canary-7` again in Control (S9). Then run TR2's `sudo …` line                              | `RESULT tty-push case=TR2 refused="the pasteboard changed since the plan (something else was copied): not pasting it" pushed-bytes=0 pb-check="changed" pb-restore="the pasteboard changed after the image was put there …"`; Cmd+V pastes `canary-7`. If it says `pb-check="unavailable …"` instead and pushed, _note_ it: the check cannot read the pasteboard under sudo |
+| TR3 | Control      | Run TI1's `sudo …` line again (arrow up in Control's history)                                                                                                               | `refused: plan already used: make a new one with tty-plan`                                                                                                                                                                                                                                                                                                                  |
+| TR4 | Control      | Optional. When idle: `rpl7 tty-plan cli --image white --text "$IP" --case TR4`; wait more than two minutes; run its `sudo …` line                                           | `the plan's image is still on the pasteboard: restored: …`, then `refused: plan expired (… s old, valid 120 s) …`; Cmd+V pastes `canary-7`                                                                                                                                                                                                                                  |
+| TR5 | Control      | `rpl7 pb-restore`                                                                                                                                                           | `RESULT pb-restore nothing saved`                                                                                                                                                                                                                                                                                                                                           |
+
+## Part VI: an image in VS Code's terminal
+
+Move Control and Watch to Terminal.app (S1, S2, S5 and S9 there). The CLI now runs in VS Code's
+integrated terminal.
+
+| #     | Where        | Do or type exactly                                                                                                                         | You should see, and what to note                                                                                                    |
+| ----- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| VI-S1 | CLI          | In Terminal.app's CLI window: `/exit`. In VS Code, open a terminal: `cd <checkout> && docs/probes/scripts/rpl7probe.py cli`, then `Say hi` | No sign-in this time. Watch: `SessionStart`, `Stop`. `rpl7 sessions`: the new row `… in VS Code, foreground  state idle  target ok` |
+| VI0   | CLI, Control | **By hand.** `rpl7 pb-image green`. In VS Code's terminal press Ctrl+V, type IP, Enter. Then `rpl7 pb-restore`                             | As TI0. _Note_ whether VS Code's terminal passes Ctrl+V to Claude Code or pastes text itself                                        |
+| VI1   | CLI, Control | Minimize VS Code's window (Cmd+M). Click Control. `rpl7 tty-plan cli --image teal --text "$IP" --case VI1`, then the `sudo …` line         | As TI1, with the window minimized                                                                                                   |
+| VI2   | Control      | Still minimized, when idle. `rpl7 tty-plan cli --paste-path brown --text "$IP" --case VI2`, then the `sudo …` line                         | As TI6                                                                                                                              |
+| VI3   | Control      | `rpl7 report cli > ~/nakama-rpl7-probe/capture/report-cli-vscode.txt`, then open that file                                                 | As TI7                                                                                                                              |
+
+## Report and cleanup
+
+| #   | Where   | Do                                                                                   | You should see                                                                                                                                                                                                                                                                                                                          |
+| --- | ------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Control | `rpl7 report all > ~/nakama-rpl7-probe/capture/report.txt`, then open that file      | Everything above in one timeline, ending `saved state waiting: pasteboard no, window no`. Read it, then paste it with your notes                                                                                                                                                                                                        |
+| F2  | CLI     | `/exit`                                                                              |                                                                                                                                                                                                                                                                                                                                         |
+| F3  | Control | `rpl7 cleanup`                                                                       | `AXManualAccessibility off: …`, `deleted the session key files …`, `removed hooks: …` twice, `keychain: probe login in its own item …`, `signed the isolated login out: yes, its item is gone`. If a pasteboard or window was still saved, a `RESULT recover …` line comes first. If it says `NOT signing out`, follow its instructions |
+| F4  | Control | Type the `sudo rm -r /usr/local/libexec/nakama-rpl7` line F3 printed, then `sudo -k` | Nothing                                                                                                                                                                                                                                                                                                                                 |
+| F5  | Desktop | Archive `nakama-probe` and `nakama-probe-other`                                      |                                                                                                                                                                                                                                                                                                                                         |
+| F6  | —       | Optional: remove the terminal app's Accessibility grant in System Settings           |                                                                                                                                                                                                                                                                                                                                         |
+| F7  | Control | After the write-up is merged: `rpl7 purge`                                           | `deleted ~/nakama-rpl7-probe`                                                                                                                                                                                                                                                                                                           |
+
+## Results
+
+Not run yet.
