@@ -1038,6 +1038,39 @@ describe('ConversationView', () => {
     expect(document.activeElement).toBe(feed);
   });
 
+  it("moves among one message's images, and gives focus to the one shown (CNV-8)", async () => {
+    const { view } = await render();
+    await send(opened(), openedWith(imageConversation()));
+    // The prompt's six images: the first two show, the other four are not shown.
+    const tiles = view.findAll('[data-test="prompt-images"] [data-test="image-tile"]');
+    expect(tiles).toHaveLength(2);
+    const viewer = viewerOf(view);
+    const position = () => viewer.querySelector('[data-test="image-viewer-position"]')?.textContent;
+
+    await tiles[0]!.trigger('click');
+    await flushPromises();
+    expect(viewer.open).toBe(true);
+    expect(position()).toBe('1 of 6');
+    expect(viewer.getAttribute('aria-label')).toMatch(/^Image 1 of 6/);
+
+    viewer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await flushPromises();
+    expect(position()).toBe('2 of 6');
+    expect(viewer.getAttribute('aria-label')).toMatch(/^Image 2 of 6/);
+    // The rest of the message's images are not shown: it stops here.
+    viewer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await flushPromises();
+    expect(position()).toBe('2 of 6');
+    expect(
+      viewer.querySelector('[data-test="image-viewer-next"]')?.getAttribute('aria-disabled'),
+    ).toBe('true');
+
+    viewer.close();
+    await flushPromises();
+    expect(viewer.open).toBe(false);
+    expect(document.activeElement).toBe(tiles[1]!.element);
+  });
+
   it('closes the larger view when another session opens, with focus on the feed', async () => {
     const { view, current } = await render();
     await send(opened(), openedWith(imageConversation()));

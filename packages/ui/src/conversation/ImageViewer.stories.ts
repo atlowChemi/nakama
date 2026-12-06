@@ -3,18 +3,28 @@ import { expect, fn, userEvent, waitFor } from 'storybook/test';
 import { h, shallowRef } from 'vue';
 
 import { picture, shown } from './imageFixtures';
-import type { ImageTile } from './images';
+import { imageTileAt, type ImageTile } from './images';
 import ImageTiles from './ImageTiles.vue';
 import ImageViewer from './ImageViewer.vue';
 
 const meta = {
   title: 'Components/Conversation/ImageViewer',
   component: ImageViewer,
-  args: { image: null, onClose: fn() },
+  args: { images: [], index: null, onClose: fn(), 'onUpdate:index': fn() },
 } satisfies Meta<typeof ImageViewer>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+/** One image, as a message with a single pasted screenshot has. */
+const ONE: readonly ImageTile[] = [shown('a', 'Image 1 of 1, PNG, 48 KB', picture(960, 540, 210))];
+
+/** Three images of one message: a wide screenshot, a tall one and a square one. */
+const THREE: readonly ImageTile[] = [
+  shown('a', 'Image 1 of 3, PNG, 48 KB', picture(960, 540, 210)),
+  shown('b', 'Image 2 of 3, PNG, 31 KB', picture(360, 720, 140)),
+  shown('c', 'Image 3 of 3, PNG, 22 KB', picture(600, 600, 30)),
+];
 
 /** A plain button in the design tokens, as the viewer's own Close button is, in either theme. */
 const TOKEN_BUTTON = {
@@ -29,6 +39,38 @@ const TOKEN_BUTTON = {
   fontSize: 'var(--text-sm)',
 };
 
+/** The viewer's part `test` (its `data-test`), or null when it is not drawn. */
+function part(viewer: HTMLElement, test: string): HTMLElement | null {
+  return viewer.querySelector<HTMLElement>(`[data-test="${test}"]`);
+}
+
+/** The viewer as an owner holds it: it moves to the image asked for and closes when asked. */
+function owned(args: {
+  images: readonly ImageTile[];
+  index: number | null;
+  onClose?: () => void;
+  'onUpdate:index'?: (index: number) => void;
+}) {
+  return {
+    setup() {
+      const index = shallowRef(args.index);
+      return () =>
+        h(ImageViewer, {
+          images: args.images,
+          index: index.value,
+          'onUpdate:index': (to: number) => {
+            args['onUpdate:index']?.(to);
+            index.value = to;
+          },
+          onClose: () => {
+            args.onClose?.();
+            index.value = null;
+          },
+        });
+    },
+  };
+}
+
 function viewerIn(canvasElement: HTMLElement): HTMLDialogElement {
   const viewer = canvasElement.querySelector<HTMLDialogElement>('[data-test="image-viewer"]');
   if (!viewer) throw new Error('no viewer');
@@ -37,12 +79,21 @@ function viewerIn(canvasElement: HTMLElement): HTMLDialogElement {
 
 /** An image shown larger, with its label as the dialog's name and the image's text. */
 export const Open: Story = {
-  args: { image: shown('a', 'Image 1 of 1, PNG, 48 KB', picture(960, 540, 210)) },
-  play: async ({ canvasElement }) => {
+  args: { images: ONE, index: 0 },
+  play: async ({ args, canvasElement }) => {
     const viewer = viewerIn(canvasElement);
     await waitFor(() => expect(viewer.open).toBe(true));
     await expect(viewer).toHaveAccessibleName('Image 1 of 1, PNG, 48 KB');
     await expect(viewer.querySelector('img')).toHaveAttribute('alt', 'Image 1 of 1, PNG, 48 KB');
+    // A single image has nothing to move to: no position, no Previous or Next, and the arrow
+    // keys do nothing.
+    await expect(part(viewer, 'image-viewer-position')).toBeNull();
+    await expect(part(viewer, 'image-viewer-previous')).toBeNull();
+    await expect(part(viewer, 'image-viewer-next')).toBeNull();
+    await expect(document.activeElement).toBe(part(viewer, 'image-viewer-close'));
+    await userEvent.keyboard('{ArrowRight}{ArrowLeft}');
+    await expect(args['onUpdate:index']).not.toHaveBeenCalled();
+    await expect(viewer.open).toBe(true);
   },
 };
 
@@ -56,19 +107,7 @@ export const Closed: Story = {
 /** Escape, the Close button and a click around the image each close it, and say so. */
 export const ClosedByTheReader: Story = {
   args: Open.args,
-  render: (args) => ({
-    setup() {
-      const image = shallowRef<ImageTile | null>(args.image);
-      return () =>
-        h(ImageViewer, {
-          image: image.value,
-          onClose: () => {
-            args.onClose?.();
-            image.value = null;
-          },
-        });
-    },
-  }),
+  render: owned,
   play: async ({ args, canvasElement }) => {
     const viewer = viewerIn(canvasElement);
     await waitFor(() => expect(viewer.open).toBe(true));
@@ -78,12 +117,121 @@ export const ClosedByTheReader: Story = {
   },
 };
 
+/**
+ * Three images of one message: the Left and Right arrow keys move among them, the position
+ * says where, and the status line says which image is shown. They stop at either end.
+ */
+export const Several: Story = {
+  args: { images: THREE, index: 0 },
+  render: owned,
+  play: async ({ args, canvasElement }) => {
+    const viewer = viewerIn(canvasElement);
+    const position = () => part(viewer, 'image-viewer-position')?.textContent;
+    const status = () => part(viewer, 'image-viewer-status')?.textContent?.trim();
+    await waitFor(() => expect(viewer.open).toBe(true));
+    await expect(position()).toBe('1 of 3');
+    await expect(status()).toBe('');
+    // At the first image there is nothing before it.
+    await expect(part(viewer, 'image-viewer-previous')).toHaveAttribute('aria-disabled', 'true');
+    await expect(part(viewer, 'image-viewer-next')).not.toHaveAttribute('aria-disabled');
+    await userEvent.keyboard('{ArrowLeft}');
+    await expect(args['onUpdate:index']).not.toHaveBeenCalled();
+
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() => expect(position()).toBe('2 of 3'));
+    await expect(viewer).toHaveAccessibleName('Image 2 of 3, PNG, 31 KB');
+    await expect(viewer.querySelector('img')).toHaveAttribute('alt', 'Image 2 of 3, PNG, 31 KB');
+    await expect(status()).toBe('Image 2 of 3, PNG, 31 KB');
+    await expect(part(viewer, 'image-viewer-previous')).not.toHaveAttribute('aria-disabled');
+
+    // At the last image it stops: no wrapping round to the first.
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() => expect(position()).toBe('3 of 3'));
+    await expect(part(viewer, 'image-viewer-next')).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.keyboard('{ArrowRight}');
+    await expect(position()).toBe('3 of 3');
+    await expect(args['onUpdate:index']).toHaveBeenCalledTimes(2);
+
+    // An arrow with a modifier is left alone.
+    await userEvent.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+    await expect(position()).toBe('3 of 3');
+
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}');
+    await waitFor(() => expect(position()).toBe('1 of 3'));
+    await expect(status()).toBe('Image 1 of 3, PNG, 48 KB');
+    await expect(viewer.open).toBe(true);
+
+    // Escape still closes it.
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(viewer.open).toBe(false));
+    await expect(args.onClose).toHaveBeenCalledTimes(1);
+  },
+};
+
+/** Previous and Next do the same with the mouse, and do nothing at either end. */
+export const PreviousAndNext: Story = {
+  args: { images: THREE, index: 1 },
+  render: owned,
+  play: async ({ args, canvasElement }) => {
+    const viewer = viewerIn(canvasElement);
+    const position = () => part(viewer, 'image-viewer-position')?.textContent;
+    await waitFor(() => expect(viewer.open).toBe(true));
+    await expect(position()).toBe('2 of 3');
+    const previous = part(viewer, 'image-viewer-previous');
+    const next = part(viewer, 'image-viewer-next');
+    if (!previous || !next) throw new Error('no Previous or Next button');
+    await expect(previous).toHaveAccessibleName('Previous image');
+    await expect(next).toHaveAccessibleName('Next image');
+
+    await userEvent.click(next);
+    await waitFor(() => expect(position()).toBe('3 of 3'));
+    // Disabled at the end, it keeps focus, so the next press is not lost.
+    await expect(next).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(next);
+    await expect(position()).toBe('3 of 3');
+
+    await userEvent.click(previous);
+    await waitFor(() => expect(position()).toBe('2 of 3'));
+    await userEvent.click(previous);
+    await waitFor(() => expect(position()).toBe('1 of 3'));
+    await expect(previous).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(previous);
+    await expect(position()).toBe('1 of 3');
+    await expect(args['onUpdate:index']).toHaveBeenCalledTimes(3);
+    await expect(viewer.open).toBe(true);
+    await expect(args.onClose).not.toHaveBeenCalled();
+  },
+};
+
+/** An image still being read, or one that could not be, is stepped over. */
+export const StepsOverImagesNotShown: Story = {
+  args: {
+    images: [
+      THREE[0]!,
+      { key: 'b', label: 'Image 2 of 3', src: null, state: 'failed', note: 'Could not be read' },
+      shown('c', 'Image 3 of 3, PNG, 22 KB', picture(600, 600, 30)),
+    ],
+    index: 0,
+  },
+  render: owned,
+  play: async ({ canvasElement }) => {
+    const viewer = viewerIn(canvasElement);
+    const position = () => part(viewer, 'image-viewer-position')?.textContent;
+    await waitFor(() => expect(viewer.open).toBe(true));
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() => expect(position()).toBe('3 of 3'));
+    await expect(viewer).toHaveAccessibleName('Image 3 of 3, PNG, 22 KB');
+    await userEvent.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(position()).toBe('1 of 3'));
+  },
+};
+
 /** The image taken away by its owner (another session opened): it closes without a `close`. */
 export const TakenAway: Story = {
   args: Open.args,
   render: (args) => ({
     setup() {
-      const image = shallowRef<ImageTile | null>(args.image);
+      const index = shallowRef(args.index);
       return () =>
         h('div', [
           h(
@@ -92,11 +240,11 @@ export const TakenAway: Story = {
               type: 'button',
               style: TOKEN_BUTTON,
               'data-test': 'take-away',
-              onClick: () => (image.value = null),
+              onClick: () => (index.value = null),
             },
             'Take away',
           ),
-          h(ImageViewer, { image: image.value, onClose: args.onClose }),
+          h(ImageViewer, { images: args.images, index: index.value, onClose: args.onClose }),
         ]);
     },
   }),
@@ -112,7 +260,8 @@ export const TakenAway: Story = {
 
 /**
  * Thumbnails and one viewer, as a screen puts them together: a thumbnail opens the view by
- * keyboard, and Escape or Close gives focus back to it.
+ * keyboard, and Escape or Close gives focus back to the thumbnail of the image shown, which the
+ * arrow keys may have changed.
  */
 export const WithThumbnails: Story = {
   render: () => ({
@@ -121,46 +270,62 @@ export const WithThumbnails: Story = {
         shown('a', 'Image 1 of 2, PNG, 48 KB', picture(960, 540, 210)),
         shown('b', 'Image 2 of 2, PNG, 31 KB', picture(360, 720, 140)),
       ];
-      const image = shallowRef<ImageTile | null>(null);
+      const index = shallowRef<number | null>(null);
       let opener: HTMLElement | null = null;
       return () =>
         h('div', { style: { maxWidth: '560px' } }, [
           h(ImageTiles, {
             images: tiles,
-            onOpen: (index: number, from: HTMLElement) => {
+            onOpen: (at: number, from: HTMLElement) => {
               opener = from;
-              image.value = tiles[index] ?? null;
+              index.value = at;
             },
           }),
           h(ImageViewer, {
-            image: image.value,
+            images: tiles,
+            index: index.value,
+            'onUpdate:index': (to: number) => (index.value = to),
             onClose: () => {
-              image.value = null;
-              opener?.focus();
+              const shownTile =
+                opener && index.value !== null ? imageTileAt(opener, index.value) : null;
+              index.value = null;
+              (shownTile ?? opener)?.focus();
             },
           }),
         ]);
     },
   }),
   play: async ({ canvasElement }) => {
-    const tile = canvasElement.querySelector<HTMLButtonElement>('[data-test="image-tile"]');
-    if (!tile) throw new Error('no tile');
+    const [first, second] = canvasElement.querySelectorAll<HTMLButtonElement>(
+      '[data-test="image-tile"]',
+    );
+    if (!first || !second) throw new Error('no tiles');
     const viewer = viewerIn(canvasElement);
-    tile.focus();
+    first.focus();
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(viewer.open).toBe(true));
     await expect(viewer).toHaveAccessibleName('Image 1 of 2, PNG, 48 KB');
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(viewer.open).toBe(false));
-    await waitFor(() => expect(document.activeElement).toBe(tile));
+    await waitFor(() => expect(document.activeElement).toBe(first));
 
     // Its Close button closes it too.
-    await userEvent.click(tile);
+    await userEvent.click(first);
     await waitFor(() => expect(viewer.open).toBe(true));
-    const close = viewer.querySelector<HTMLButtonElement>('[data-test="image-viewer-close"]');
+    const close = part(viewer, 'image-viewer-close');
     if (!close) throw new Error('no close button');
     await userEvent.click(close);
     await waitFor(() => expect(viewer.open).toBe(false));
-    await waitFor(() => expect(document.activeElement).toBe(tile));
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    // Moved on to the second image, it gives focus to the second thumbnail.
+    first.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(viewer.open).toBe(true));
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() => expect(viewer).toHaveAccessibleName('Image 2 of 2, PNG, 31 KB'));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(viewer.open).toBe(false));
+    await waitFor(() => expect(document.activeElement).toBe(second));
   },
 };

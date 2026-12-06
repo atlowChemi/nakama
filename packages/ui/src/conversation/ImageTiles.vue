@@ -22,7 +22,7 @@ function open(index: number, event: MouseEvent): void {
        (`open`), which `ImageViewer` shows: one per screen, outside the feed's rows, so a row the
        feed drops leaves it open. Images come as data: URLs from the app, never from the network.
        A tile that shows no image says why. -->
-  <div class="image-tiles">
+  <div class="image-tiles" data-image-tiles>
     <ul class="image-tiles-list" aria-label="Images">
       <li v-for="(image, index) in images" :key="image.key" class="image-tiles-item">
         <button
@@ -31,6 +31,7 @@ function open(index: number, event: MouseEvent): void {
           class="image-tile"
           aria-haspopup="dialog"
           :aria-label="`Open ${image.label}`"
+          :data-image-index="index"
           data-test="image-tile"
           @click="open(index, $event)"
         >

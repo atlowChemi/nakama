@@ -1,4 +1,4 @@
-import type { ImageTile } from '@nakama/ui/conversation/images';
+import { imageTileAt, type ImageTile, viewable } from '@nakama/ui/conversation/images';
 import {
   type ComputedRef,
   computed,
@@ -173,59 +173,75 @@ export function useImageTiles(images: () => readonly Image[]): ComputedRef<Image
   return computed(() => imageTiles(images(), reads.value));
 }
 
-/** Shows `tile` larger, opened from `opener`. */
-type OpenImage = (tile: ImageTile, opener: HTMLElement) => void;
+/** Shows image `index` of a message's `tiles` larger, opened from its thumbnail `opener`. */
+type OpenImage = (tiles: readonly ImageTile[], index: number, opener: HTMLElement) => void;
 
 const OPEN_IMAGE: InjectionKey<OpenImage> = Symbol('open-image');
 
 /** The one larger view of a conversation's images. */
 export interface ImageViewing {
-  /** The image shown larger; null while the view is closed. */
-  readonly image: Readonly<ShallowRef<ImageTile | null>>;
-  /** The reader closed the view: focus goes back where it was opened from. */
+  /** The images of the message the view was opened from; empty while it is closed. */
+  readonly images: Readonly<ShallowRef<readonly ImageTile[]>>;
+  /** Which of `images` is shown larger; null while the view is closed. */
+  readonly index: Readonly<ShallowRef<number | null>>;
+  /** The reader moved to image `index` of the same message. */
+  show(index: number): void;
+  /** The reader closed the view: focus goes back to the thumbnail of the image shown. */
   closed(): void;
 }
 
 /**
  * The conversation view's one larger view of an image (CNV-8), for an `ImageViewer` outside the
- * feed: a row the feed drops, or a reset, leaves it open. Its items open it (`useOpenImage`).
- * Closed, it gives focus back to the thumbnail it was opened from when that is still in the page,
- * else to `fallback` (the feed). It closes when another session opens. Call it in the view's
- * setup.
+ * feed: a row the feed drops, or a reset, leaves it open. Its items open it (`useOpenImage`) on
+ * one of a message's images, and the reader can move among that message's images. Closed, it
+ * gives focus back to the thumbnail of the image shown when that is still in the page, else to
+ * the one it was opened from, else to `fallback` (the feed). It closes when another session
+ * opens. Call it in the view's setup.
  */
 export function provideImageViewer(
   session: Readonly<Ref<SessionSummary | null>>,
   fallback: () => HTMLElement | null,
 ): ImageViewing {
-  const image = shallowRef<ImageTile | null>(null);
+  const images = shallowRef<readonly ImageTile[]>([]);
+  const index = shallowRef<number | null>(null);
   let opener: HTMLElement | null = null;
 
-  provide(OPEN_IMAGE, (tile, from) => {
-    if (!tile.src) return;
+  provide(OPEN_IMAGE, (tiles, at, from) => {
+    if (!viewable(tiles[at])) return;
     opener = from;
-    image.value = tile;
+    images.value = tiles;
+    index.value = at;
   });
+
+  function reset(): void {
+    index.value = null;
+    images.value = [];
+    opener = null;
+  }
 
   // Another session opened: its thumbnails are gone, so focus goes to its feed.
   watch(
     () => (session.value ? sessionId(session.value.key) : null),
     () => {
-      if (!image.value) return;
-      image.value = null;
-      opener = null;
+      if (index.value === null) return;
+      reset();
       fallback()?.focus();
     },
     { flush: 'post' },
   );
 
+  function show(at: number): void {
+    if (index.value !== null && viewable(images.value[at])) index.value = at;
+  }
+
   function closed(): void {
-    const back = opener?.isConnected ? opener : fallback();
-    image.value = null;
-    opener = null;
+    const shownTile = opener && index.value !== null ? imageTileAt(opener, index.value) : null;
+    const back = shownTile?.isConnected ? shownTile : opener?.isConnected ? opener : fallback();
+    reset();
     back?.focus();
   }
 
-  return { image, closed };
+  return { images, index, show, closed };
 }
 
 /** Opens an image in the conversation view's larger view; null outside a conversation view. */
