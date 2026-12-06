@@ -11,6 +11,7 @@ import {
   questionView,
   slashText,
   toolDetail,
+  toolInput,
 } from './conversation';
 import {
   CLEAN_STATS,
@@ -126,6 +127,43 @@ describe('toolDetail', () => {
     expect(toolDetail(call('mcp__files__read', { path: 'notes.md' }))).toBe('notes.md');
     expect(toolDetail(call('TodoWrite', { todos: [] }))).toBeNull();
     expect(toolDetail(call('Bash', 'not an object'))).toBeNull();
+  });
+});
+
+describe('toolInput', () => {
+  it('pretty-prints the input of a tool that is not a command', () => {
+    expect(toolInput(call('SendMessage', { to: 'reviewer', message: 'Ready for review.' }))).toBe(
+      '{\n  "to": "reviewer",\n  "message": "Ready for review."\n}',
+    );
+    expect(toolInput(call('mcp__notes__search', { query: 'release', limit: 5 }))).toBe(
+      '{\n  "query": "release",\n  "limit": 5\n}',
+    );
+    expect(
+      toolInput(call('Edit', { file_path: '/a/b.ts', old_string: 'x', new_string: 'y' })),
+    ).toBe('{\n  "file_path": "/a/b.ts",\n  "old_string": "x",\n  "new_string": "y"\n}');
+    expect(toolInput(call('mcp__list__add', [{ name: 'a' }]))).toBe(
+      '[\n  {\n    "name": "a"\n  }\n]',
+    );
+  });
+
+  it('shows none for a command: its line is the code', () => {
+    expect(
+      toolInput(call('Bash', { command: 'pnpm test', description: 'Run the tests' })),
+    ).toBeNull();
+  });
+
+  it('shows none when the input says no more than the line', () => {
+    expect(toolInput(call('Read', { file_path: '/a/b.ts' }))).toBeNull();
+    expect(toolInput(call('mcp__files__read', { path: 'notes.md' }))).toBeNull();
+    expect(toolInput(call('TodoWrite', {}))).toBeNull();
+    expect(toolInput(call('mcp__list__add', []))).toBeNull();
+    expect(toolInput(call('Odd', 'not an object'))).toBeNull();
+    expect(toolInput(call('Odd', null))).toBeNull();
+  });
+
+  it('shows a single field that is not the line’s', () => {
+    expect(toolInput(call('TodoWrite', { todos: [] }))).toBe('{\n  "todos": []\n}');
+    expect(toolInput(call('Read', { file_path: '' }))).toBe('{\n  "file_path": ""\n}');
   });
 });
 

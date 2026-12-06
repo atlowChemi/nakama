@@ -231,3 +231,114 @@ export const PlainPath: Story = {
     await expect(line?.querySelector('span')).toBeNull();
   },
 };
+
+const MESSAGE_INPUT = JSON.stringify(
+  {
+    to: 'reviewer',
+    summary: 'Parser fix ready',
+    message: 'The CRLF fix is pushed; 3 tests added, all green.',
+    attach: ['src/parser.ts', 'src/parser.test.ts'],
+    urgent: false,
+  },
+  null,
+  2,
+);
+const MESSAGE_OUTPUT =
+  '{"success":true,"id":12345678901234567890,"delivered_to":"reviewer","ratio":1.0,"at":null}';
+/** The output laid out: indented, with every value as written (the big id, `1.0`). */
+const MESSAGE_LAID_OUT =
+  '{\n  "success": true,\n  "id": 12345678901234567890,\n  "delivered_to": "reviewer",\n  "ratio": 1.0,\n  "at": null\n}';
+
+/** A tool that is not a command, with JSON in and out: collapsed, its line names only the tool. */
+export const JsonCollapsed: Story = {
+  args: { name: 'SendMessage', detail: null, input: MESSAGE_INPUT, output: MESSAGE_OUTPUT },
+  play: async ({ canvasElement }) => {
+    await expect(toggle(canvasElement).textContent).toContain('SendMessage');
+    await expect(canvasElement.querySelector('[data-test="tool-call-input"]')).toBeNull();
+    await expect(canvasElement.textContent).not.toContain('delivered_to');
+  },
+};
+
+/** Expanded: the input, pretty-printed and highlighted as JSON, above the output. */
+export const JsonInput: Story = {
+  args: { ...JsonCollapsed.args, output: 'Message sent to reviewer.', expanded: true },
+  play: async ({ canvasElement }) => {
+    const input = canvasElement.querySelector('[data-test="tool-call-input"]');
+    await waitFor(() => expect(input).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: HIGHLIGHT_MARGIN_MS,
+    });
+    await expect(colouredTokens(input).length).toBeGreaterThan(0);
+    await expect(input?.textContent).toBe(MESSAGE_INPUT);
+    const labels = [...canvasElement.querySelectorAll('.tool-call-label')];
+    await expect(labels.map((label) => label.textContent)).toEqual(['Input', 'Output']);
+  },
+};
+
+/** A result that is a JSON object: indented and highlighted, its values exactly as written. */
+export const JsonOutput: Story = {
+  args: { ...JsonCollapsed.args, expanded: true },
+  play: async ({ canvasElement }) => {
+    const output = canvasElement.querySelector('[data-test="tool-call-output"]');
+    await expect(output).toHaveAttribute('data-json', 'true');
+    await waitFor(() => expect(output).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: HIGHLIGHT_MARGIN_MS,
+    });
+    await expect(colouredTokens(output).length).toBeGreaterThan(0);
+    await expect(output?.textContent).toBe(MESSAGE_LAID_OUT);
+    await expect(output).toHaveAccessibleName('Output');
+    await expect(canvasElement.querySelector('[data-test="tool-call-input"]')).toHaveAccessibleName(
+      'Input',
+    );
+  },
+};
+
+/** A result in words stays as it came, plain, under the highlighted input. */
+export const NonJsonOutput: Story = {
+  args: {
+    ...JsonCollapsed.args,
+    output: 'Message queued for reviewer: {"id": 7} (they are busy)',
+    expanded: true,
+  },
+  play: async ({ canvasElement }) => {
+    const output = canvasElement.querySelector('[data-test="tool-call-output"]');
+    await expect(output).not.toHaveAttribute('data-json');
+    await expect(output?.textContent).toBe(
+      'Message queued for reviewer: {"id": 7} (they are busy)',
+    );
+    await expect(output?.querySelector('span')).toBeNull();
+  },
+};
+
+/** JSON over the 20,000-character cap stays as it came: neither pretty-printed nor highlighted. */
+export const LargeJsonOutput: Story = {
+  args: {
+    name: 'mcp__notes__list',
+    detail: null,
+    input: JSON.stringify({ folder: 'drafts', limit: 500 }, null, 2),
+    output: JSON.stringify(
+      Array.from({ length: 400 }, (_, index) => ({
+        id: index + 1,
+        title: `Draft note ${index + 1}`,
+        tags: ['draft', 'notes'],
+      })),
+    ),
+    expanded: true,
+  },
+  play: async ({ canvasElement, args }) => {
+    await expect(args.output!.length).toBeGreaterThan(20_000);
+    const output = canvasElement.querySelector('[data-test="tool-call-output"]');
+    await expect(output).not.toHaveAttribute('data-json');
+    await expect(output?.textContent).toBe(args.output);
+    await expect(output?.querySelector('span')).toBeNull();
+    await expect(output).toHaveAccessibleName('Output');
+    await expect(output!.scrollHeight).toBeGreaterThan(output!.clientHeight);
+  },
+};
+
+/** An input whose long values were cut says so under it. */
+export const JsonInputCut: Story = {
+  args: { ...JsonInput.args, inputTruncated: true },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.textContent).toContain('Long values in the input are cut short.');
+  },
+};

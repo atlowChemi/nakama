@@ -151,7 +151,9 @@ Milestone: [08 Conversation view](https://github.com/atlowChemi/nakama/milestone
   panel over it on a narrow one (under 1,080 points), never under it. Nakama remembers the list and
   the wide rail; over the conversation the rail starts closed. Shell commands are highlighted with
   the existing Shiki setup in tool-call rows, Home's permission cards and the popover's rows; tool
-  output stays plain.
+  output stays plain. Follow-up: an expanded tool call that is not a command shows its input as
+  pretty-printed, highlighted JSON, and a result that is a whole JSON object or array (not cut
+  short, at most 20,000 characters) is pretty-printed and highlighted too.
 - **Touches:** `apps/desktop/src/screens/agents/AgentsScreen.vue`, `ConversationHeader.vue`,
   `ConversationView.vue`, `useAgentsLayout.ts`; `packages/ui` `PanelToggle`, `CodeBlock`,
   `CodeLine`, `ToolCallRow`, `VirtualFeed`, `markdown/highlight.ts`

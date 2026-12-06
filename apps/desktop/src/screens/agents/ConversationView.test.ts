@@ -312,6 +312,51 @@ describe('ConversationView', () => {
     expect(view.find('[data-test="tool-call"]').text()).toContain('all green');
   });
 
+  it('shows a tool call’s input and JSON result pretty-printed once it is expanded', async () => {
+    const { view } = await render();
+    const call: Item = {
+      id: 'm',
+      kind: 'tool_call',
+      tool_use_id: 'm',
+      name: 'SendMessage',
+      input: { to: 'reviewer', message: 'The fix is ready.' },
+      response: RESPONSE,
+      status: 'succeeded',
+      output: '{"success":true,"delivered_to":"reviewer"}',
+    };
+    const bash: Item = {
+      id: 'b',
+      kind: 'tool_call',
+      tool_use_id: 'b',
+      name: 'Bash',
+      input: { command: 'pnpm test', description: 'Run the tests' },
+      response: RESPONSE,
+      status: 'succeeded',
+      output: '{"not":"shown as JSON?"} trailing words',
+    };
+    await send(opened(), openedWith([call, bash]));
+    const rows = () => view.findAll('[data-test="tool-call"]');
+    expect(rows()[0]!.find('[data-test="tool-call-input"]').exists()).toBe(false);
+
+    await rows()[0]!.find('button').trigger('click');
+    const sent = rows()[0]!;
+    expect(sent.find('[data-test="tool-call-input"]').text()).toBe(
+      '{\n  "to": "reviewer",\n  "message": "The fix is ready."\n}',
+    );
+    const output = sent.find('[data-test="tool-call-output"]');
+    expect(output.attributes('data-json')).toBe('true');
+    expect(output.text()).toBe('{\n  "success": true,\n  "delivered_to": "reviewer"\n}');
+
+    // A command shows no input block, and output that is not JSON stays as it came.
+    await rows()[1]!.find('button').trigger('click');
+    const ran = rows()[1]!;
+    expect(ran.find('[data-test="tool-call-input"]').exists()).toBe(false);
+    expect(ran.find('[data-test="tool-call-output"]').attributes('data-json')).toBeUndefined();
+    expect(ran.find('[data-test="tool-call-output"]').text()).toBe(
+      '{"not":"shown as JSON?"} trailing words',
+    );
+  });
+
   it('closes the old conversation when another session opens, and ignores its late events', async () => {
     const { view, current } = await render(summary('s1'));
     const first = opened();
