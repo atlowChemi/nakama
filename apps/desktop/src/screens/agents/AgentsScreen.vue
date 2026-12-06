@@ -41,9 +41,9 @@ const { error: markError, markRead } = useMarkSeen(selected);
 // CNV-7: the conversation first. The list hides beside it, the rail opens beside or over it.
 const frame = useTemplateRef<HTMLElement>('frame');
 const { narrow, listShown, railShown, overlay, toggleList, toggleRail } = useAgentsLayout({
-    frame,
-    open: () => header.value !== null,
-  });
+  frame,
+  open: () => header.value !== null,
+});
 const listId = useId();
 const railId = useId();
 /** Where the rail is, for tests and stories: beside the conversation, over it, or closed. */

@@ -37,7 +37,8 @@ export function isListShortcut(event: KeyboardEvent): boolean {
  * Where Escape belongs to something else: a dialog, a menu or a list of options closes itself on it,
  * so the rail stays.
  */
-const OWNS_ESCAPE = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+const OWNS_ESCAPE =
+  'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 /** Whether a key press is an Escape for the rail over the conversation, not for something else. */
 export function isOverlayEscape(event: KeyboardEvent): boolean {

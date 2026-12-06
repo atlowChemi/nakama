@@ -1139,7 +1139,11 @@ describe('the Agents screen', () => {
       dialog.remove();
 
       // Something earlier (a tooltip) took this Escape.
-      const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      const taken = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
       taken.preventDefault();
       document.body.dispatchEvent(taken);
       await flushPromises();
