@@ -594,9 +594,11 @@ All answered.
   route, the messaging token and a real child process included: each arrives as "Another Claude
   session sent a message". In Claude Desktop, macOS Accessibility does reach the session as the user
   ([RPL-P5](probes/RPL-P5-reply-as-user.md)). With the target session shown in the Code tab, setting
-  the composer's text (`AXSelectedText`) and pressing its Send button, or pressing a next-step
-  button, lands with exactly the fields of the user's own input, without moving Desktop forward,
-  behind another app or hidden. Typing fails while Desktop is minimized; buttons work. Desktop's
+  the composer's text and pressing its Send button, or pressing a next-step button, lands with
+  exactly the fields of the user's own input, without moving Desktop forward or taking keyboard
+  focus. Buttons work behind another app, hidden and minimized. Text needs `AXValue` behind another
+  app and `AXSelectedText` while hidden; while minimized, it lands only after restoring the window
+  through Accessibility, which shows it for about 4 s. Desktop's
   link (`claude://code/continue?session=local_<id>`) switches to any session but always brings
   Desktop forward. Desktop's accessibility tree stops updating while it is hidden or minimized, so
   the screen can only confirm, and the session's hooks must decide whether it is safe to act.
@@ -612,11 +614,13 @@ All answered.
     `PermissionRequest` or `AskUserQuestion`) **and** the screen shows the target session: its id
     in the shown web area's URL, one ProseMirror composer, no permission buttons, no question card
     ("Skip", "Submit"), no Stop button. Each gate caught a case the other missed.
-  - Type with `AXSelectedText` and press Send, or press the button; no key events, no clipboard.
+  - Press the button, or type and press Send: `AXValue` with the window shown, `AXSelectedText`
+    with the app hidden. No key events, no clipboard.
   - Confirm delivery by the session's `UserPromptSubmit` with the sent text, never by reading the
     screen back, and never clear text from the composer.
-  - The owner decides: with Desktop minimized, restore it first or say "Open Claude Desktop to
-    reply"; for a session Desktop does not show, open it there first (visible) or offer only "Open
+  - The owner decides: with Desktop minimized, restore its window through Accessibility to type
+    (shown for about 4 s, focus unchanged, minimized again) or say "Open Claude Desktop to reply";
+    for a session Desktop does not show, open it there first (visible) or offer only "Open
     in Desktop"; and whether the Accessibility grant is asked for at onboarding or on first use.
   - The composer's helper text (PRD 09 FR-11) says which way a reply goes: "Sends as you in Claude
     Desktop" or "Arrives as a message from another session".

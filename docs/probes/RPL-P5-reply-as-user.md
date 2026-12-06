@@ -5,7 +5,8 @@
 - **Answer, short:** the inbox socket never carries a reply as the user's, token or not. In Claude
   Desktop, macOS Accessibility does: text set in the Code tab's message box and sent with its Send
   button, or a press on a next-step button, lands exactly like the user's own input, without
-  bringing Desktop to the front. See [Results](#results).
+  bringing Desktop to the front or moving keyboard focus. A minimized Desktop takes a button press
+  as it is; typed text needs its window restored for about 4 s. See [Results](#results).
 - **Question:** how can a reply sent from Nakama reach a running Claude Code session so that the
   agent treats it as the user's own input: a typed prompt, or the answer to an end-of-turn question
   ("Merge it? Yes / Not now")? For (A) terminal sessions and (B) Claude Desktop Code-tab sessions.
@@ -260,7 +261,9 @@ again on a fresh tree, types with `AXSelectedText`, presses Send and minimizes t
 samples the front app throughout. H5's first try restored the window but typed nothing, probably
 because the restored composer had no caret, so `--unminimize` now also focuses the composer inside
 Desktop (no activation) and moves the caret to the end first (`--focus`, `--no-focus` to skip), and
-gives the read-back and the Send button up to a second more each. Every send now reports `hook-confirmed`: the probe session's
+gives the read-back and the Send button up to a second more each; `--method value` is allowed too
+(H5a and H5v, see [Results](#part-b-claude-desktop-through-accessibility)). Every send now reports
+`hook-confirmed`: the probe session's
 `UserPromptSubmit` with exactly the sent text, since the read-back is stale while Desktop is hidden
 or minimized. Leftover text is taken out of the box only when the hook saw nothing and the window is
 shown.
@@ -296,7 +299,7 @@ Run both reports (A6, B5) first: `cleanup` closes the capture.
 
 ## Results
 
-Run on 2026-12-06 by the owner, with the kit at its final head. H1 to H4 (Desktop hidden or
+Run on 2026-12-06 by the owner, with the kit at its final head. H1 to H5 (Desktop hidden or
 minimized) were added during the run. The transcript lines below are field sets, not copies: no
 ids, paths or prompts.
 
@@ -358,26 +361,29 @@ background task.
 first. "Sent" is read from the `UserPromptSubmit` hook and the file, not from the helper's
 `RESULT` line (see H).
 
-| Case | Desktop                        | Route                                                                           | Sent | What happened                                                                                                                                                                            |
-| ---- | ------------------------------ | ------------------------------------------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| B4-1 | behind another app             | set `AXValue` on the composer, `AXPress` Send                                   | yes  | "yes" shown as the user's message, Claude ran `touch`. Desktop stayed behind. 2.5 s for the whole command                                                                                |
-| B4-2 | —                              | `AXSelectedText`                                                                |      | skipped, since B4-1 sent                                                                                                                                                                 |
-| B4-3 | behind another app             | `AXPress` on the next-step "Yes" button                                         | yes  | answered as the user, Claude ran `touch`; Desktop stayed behind                                                                                                                          |
-| B4-4 | behind another app             | bring Desktop forward, focus, paste, Return                                     | no   | stopped at the first step: macOS did not bring Desktop to the front for a background process. Nothing typed; the clipboard was restored. Three tries, same result                        |
-| H1   | hidden (Cmd+H)                 | `AXValue`, Send                                                                 | no   | the set returned ok, but the text was not in the box and no Send button showed                                                                                                           |
-| H1   | hidden                         | `AXSelectedText`, Send                                                          | yes  | hook `UserPromptSubmit` "yes", Claude ran `touch`. The helper's after-check was stale (box not emptied, no turn) and it "cleared" a box that was in fact already empty                   |
-| H2   | hidden                         | `AXPress` "Yes"                                                                 | yes  | hook "Yes", `touch`; the after-check still saw the button                                                                                                                                |
-| H3   | minimized (Cmd+M)              | `AXSelectedText`, Send                                                          | no   | the text did not land, no Send button, no hook                                                                                                                                           |
-| H4   | minimized                      | `AXPress` "Yes"                                                                 | yes  | hook "Yes", `touch`; stale after-check                                                                                                                                                   |
-| H5   | minimized, restored through AX | `AXMinimized` false, `AXSelectedText`, Send, minimize again                     | no   | restored in 675 ms without changing the front app, and the gate passed on the fresh tree after 1.2 s; the set returned ok, but no text landed and no Send button showed. Minimized again |
-| H5a  | minimized, restored through AX | as H5, after focusing the composer and putting the caret at the end (`--focus`) |      | not run yet                                                                                                                                                                              |
-| H5v  | minimized, restored through AX | `AXValue` instead, with `--focus`                                               |      | not run yet                                                                                                                                                                              |
+| Case | Desktop                        | Route                                                                           | Sent | What happened                                                                                                                                                                                                                                     |
+| ---- | ------------------------------ | ------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B4-1 | behind another app             | set `AXValue` on the composer, `AXPress` Send                                   | yes  | "yes" shown as the user's message, Claude ran `touch`. Desktop stayed behind. 2.5 s for the whole command                                                                                                                                         |
+| B4-2 | —                              | `AXSelectedText`                                                                |      | skipped, since B4-1 sent                                                                                                                                                                                                                          |
+| B4-3 | behind another app             | `AXPress` on the next-step "Yes" button                                         | yes  | answered as the user, Claude ran `touch`; Desktop stayed behind                                                                                                                                                                                   |
+| B4-4 | behind another app             | bring Desktop forward, focus, paste, Return                                     | no   | stopped at the first step: macOS did not bring Desktop to the front for a background process. Nothing typed; the clipboard was restored. Three tries, same result                                                                                 |
+| H1   | hidden (Cmd+H)                 | `AXValue`, Send                                                                 | no   | the set returned ok, but the text was not in the box and no Send button showed                                                                                                                                                                    |
+| H1   | hidden                         | `AXSelectedText`, Send                                                          | yes  | hook `UserPromptSubmit` "yes", Claude ran `touch`. The helper's after-check was stale (box not emptied, no turn) and it "cleared" a box that was in fact already empty                                                                            |
+| H2   | hidden                         | `AXPress` "Yes"                                                                 | yes  | hook "Yes", `touch`; the after-check still saw the button                                                                                                                                                                                         |
+| H3   | minimized (Cmd+M)              | `AXSelectedText`, Send                                                          | no   | the text did not land, no Send button, no hook                                                                                                                                                                                                    |
+| H4   | minimized                      | `AXPress` "Yes"                                                                 | yes  | hook "Yes", `touch`; stale after-check                                                                                                                                                                                                            |
+| H5   | minimized, restored through AX | `AXMinimized` false, `AXSelectedText`, Send, minimize again                     | no   | restored in 675 ms without changing the front app, and the gate passed on the fresh tree after 1.2 s; the set returned ok, but no text landed and no Send button showed. Minimized again                                                          |
+| H5a  | minimized, restored through AX | as H5, after focusing the composer and putting the caret at the end (`--focus`) | no   | focus and caret both set, and the composer reported focused; still no text and no Send button, no hook. Minimized again                                                                                                                           |
+| H5v  | minimized, restored through AX | `AXValue` instead, with `--focus`                                               | yes  | hook `UserPromptSubmit` "yes", Claude ran `touch`. Restored in 657 ms, gate passed at 1.3 s, minimized again; 3.9 s in all. The front app never changed and keyboard focus stayed in the terminal; the owner saw the window up for about 4 to 5 s |
 
-| Desktop is …       | Next-step button | Typed text                                     |
-| ------------------ | ---------------- | ---------------------------------------------- |
-| behind another app | works            | works (`AXValue`)                              |
-| hidden             | works            | works with `AXSelectedText`                    |
-| minimized          | works            | does not (H5 tests restoring the window first) |
+| Desktop is …       | Next-step button | Typed text                                                                                                  |
+| ------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| behind another app | works            | works with `AXValue`                                                                                        |
+| hidden             | works            | works with `AXSelectedText`; `AXValue` does not land                                                        |
+| minimized          | works            | only after restoring the window through AX, then `AXValue`; `AXSelectedText` does not land, even with focus |
+
+Each state takes one method, and the other does not land. Restoring the window shows it to the user
+for about 4 s, but changes neither the front app nor keyboard focus.
 
 **B5, the transcript.** The sent "yes" (B4-1) and the pressed "Yes" (B4-3) have exactly the fields
 of the user's own typed prompts and of the user's own click on "Not now": `origin.kind` human,
@@ -393,16 +399,21 @@ plain text. Nothing tells them apart, for the model or for anyone reading the tr
   (tmux `send-keys`, iTerm2's or Terminal's scripting, cmux), which this probe did not test.
 - **Desktop sessions:** Accessibility works and is indistinguishable from the user. With the target
   session already shown in Desktop, setting the composer's text and pressing Send, or pressing a
-  next-step button, answers as the user without moving Desktop forward, whether it is behind
-  another app or hidden. Typing needs `AXSelectedText` to work while hidden, and does not work
-  while minimized; buttons work in all three states. Pasting with key events does not work from a
-  background process, so that route is out.
+  next-step button, answers as the user without moving Desktop forward or taking keyboard focus.
+  Buttons work behind another app, hidden and minimized. Typed text works in all three with the
+  right method: `AXValue` behind another app; `AXSelectedText` while hidden; while minimized, only
+  by restoring the window through AX (`AXMinimized` false), focusing the composer, `AXValue`, Send,
+  and minimizing it again, which shows the window for about 4 s. Pasting with key events does not
+  work from a background process (macOS 26 does not let it bring Desktop forward), so that route is
+  out. Driving Desktop through a debugging pipe or the Chrome DevTools protocol is ruled out too:
+  the app has the hardened runtime and refuses to start with debugging switches (RPL-P6).
 
 ## Recommendation
 
-1. **Desktop: an Accessibility reply route,** if the owner accepts it (spec question Q90): set the
-   text with `AXSelectedText` and press Send, or press the next-step button, in the session Desktop
-   shows. No focus change and no clipboard.
+1. **Desktop: an Accessibility reply route,** if the owner accepts it (spec question Q90): press
+   the next-step button, or set the text and press Send, in the session Desktop shows. The method
+   follows the window: `AXValue` when it is shown (behind another app), `AXSelectedText` when the
+   app is hidden. No focus change and no clipboard.
 2. **The hooks decide, the screen confirms.** Desktop's tree stops updating once its window is
    hidden or minimized, so after that the screen shows the state from before. Before acting: the
    session's hooks say idle (last hook `Stop`, no open `PermissionRequest` or `AskUserQuestion`),
@@ -413,9 +424,11 @@ plain text. Nothing tells them apart, for the model or for anyone reading the tr
    session's `UserPromptSubmit` with the sent text after the press. Never read the box back to
    decide, and never clear "leftover" text from what Accessibility reads: H1 cleared a box that was
    already empty, and on a live tree the same logic could delete what the user was typing.
-4. **Minimized Desktop:** buttons work, typing does not. Either restore the window first (visible
-   to the user) or say "Claude Desktop is minimized: open it to reply". This is the owner's call
-   (Q90).
+4. **Minimized Desktop:** buttons work as they are. Typed text needs the window restored through
+   AX (`AXMinimized` false, no activation), the full gate again on the fresh tree, focus on the
+   composer, `AXValue`, Send, and the window minimized again (H5v): the window shows for about 4 s,
+   but keyboard focus and the front app stay put. The alternative is to say "Claude Desktop is
+   minimized: open it to reply". This is the owner's call (Q90).
 5. **Sessions not on screen:** the link switches Desktop to the session, but always brings Desktop
    forward (raised, unhidden or restored). An Accessibility reply to a session that is not shown
    either opens Desktop on it first, visibly, or offers only "Open in Desktop". Also the owner's
@@ -425,13 +438,15 @@ plain text. Nothing tells them apart, for the model or for anyone reading the tr
    agent-deck's careful send: wait for idle, paste as one block, check it landed, then Enter).
 7. **The socket route stays as it is,** for free-text messages that are meant to read as from
    another session. The token is never sent (FR-9 stands); RPL-P5 adds that it would not help.
+   Pasting with key events and driving Desktop through a debugging pipe are not options either
+   (B4-4, RPL-P6).
 
 ## Spec changes
 
 - **[Q90](../spec-questions.md#q90--replying-as-the-user-in-claude-desktop)** (new): replying as
-  the user in Claude Desktop through Accessibility, with the open choices above (minimized windows,
-  sessions not on screen, the Accessibility grant). It reopens the spec's "Not in v1" line that
-  rules out Accessibility input, for Desktop only.
+  the user in Claude Desktop through Accessibility, with the open choices above (restoring a
+  minimized window to type, sessions not on screen, the Accessibility grant). It reopens the spec's
+  "Not in v1" line that rules out Accessibility input, for Desktop only.
 - **PRD 09:** the Messages row's "count as typed by you" now cites RPL-P5 (not even with the
   token); FR-9 gains the finding; FR-11's helper text and FR-14's quick replies depend on Q90 for
   Desktop; RPL-P5 joins the tested assumptions; "Not in v1" points at Q90.
