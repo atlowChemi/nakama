@@ -40,8 +40,7 @@ const { error: markError, markRead } = useMarkSeen(selected);
 
 // CNV-7: the conversation first. The list hides beside it, the rail opens beside or over it.
 const frame = useTemplateRef<HTMLElement>('frame');
-const { narrow, listShown, railShown, overlay, toggleList, toggleRail, closeOverlay } =
-  useAgentsLayout({
+const { narrow, listShown, railShown, overlay, toggleList, toggleRail } = useAgentsLayout({
     frame,
     open: () => header.value !== null,
   });
@@ -60,8 +59,9 @@ const railPlace = computed(() => {
        and its details rail. The conversation runs the full height; the rail is a column beside it on
        a wide main area and a panel over it on a narrow one, never under it. Both routes of the
        screen render this one component, so the chip in effect stays while rows are picked. -->
-  <!-- Escape anywhere in the screen closes the rail while it lies over the conversation. -->
-  <div ref="frame" class="agents-frame" data-test="agents-screen" @keydown.esc="closeOverlay">
+  <!-- Escape anywhere in the window closes the rail while it lies over the conversation
+       (useAgentsLayout). -->
+  <div ref="frame" class="agents-frame" data-test="agents-screen">
     <div
       class="agents"
       :class="{ 'agents--open': header, 'agents--no-list': !listShown }"

@@ -160,13 +160,19 @@ function nameOf(toggle: { attributes(name: string): string | undefined }): strin
   return ids.map((id) => document.getElementById(id)?.textContent.trim() ?? '').join(' ');
 }
 
+/** Presses Escape on `target` (the body by default); returns whether something took it. */
+function escape(target: EventTarget = document.body): boolean {
+  const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 function shortcut(): void {
   window.dispatchEvent(
     new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, metaKey: true }),
   );
 }
 
-/** The main area measures `width` points wide. */
 /**
  * The screen's main area (its frame) measures `width` points wide. Every other element measures 0,
  * as it does in the test DOM, which has no layout.
@@ -1095,12 +1101,58 @@ describe('the Agents screen', () => {
       expect(document.activeElement).toBe(railToggle(view).element);
     });
 
+    it('closes the overlaid rail on Escape with focus on the body, after a click on the conversation', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      await railToggle(view).trigger('click');
+      await flushPromises();
+      expect(railPlace(view)).toBe('over');
+
+      // A click on the inert conversation leaves focus on the body, outside the screen.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement) focused.blur();
+      expect(document.activeElement).toBe(document.body);
+      expect(escape()).toBe(true);
+      await flushPromises();
+      expect(railPlace(view)).toBe('closed');
+      expect(view.find<HTMLElement>('[data-test="agents-conversation"]').element.inert).toBe(false);
+    });
+
+    it('leaves Escape to a dialog or menu, and to whatever already took it', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      await railToggle(view).trigger('click');
+      await flushPromises();
+
+      for (const role of ['dialog', 'menu', 'listbox']) {
+        const owner = document.createElement('div');
+        owner.setAttribute('role', role);
+        const inside = document.createElement('button');
+        owner.append(inside);
+        document.body.append(owner);
+        expect(escape(inside)).toBe(false);
+        owner.remove();
+      }
+      const dialog = document.createElement('dialog');
+      document.body.append(dialog);
+      expect(escape(dialog)).toBe(false);
+      dialog.remove();
+
+      // Something earlier (a tooltip) took this Escape.
+      const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      taken.preventDefault();
+      document.body.dispatchEvent(taken);
+      await flushPromises();
+      expect(railPlace(view)).toBe('over');
+    });
+
     it('leaves the conversation usable beside a wide rail, and Escape alone there', async () => {
       mainArea(RAIL_INLINE_MIN_WIDTH + 200);
       const { view } = await render(OPEN);
       expect(railPlace(view)).toBe('beside');
       expect(view.find<HTMLElement>('[data-test="agents-conversation"]').element.inert).toBe(false);
-      await view.find('[data-test="agents-screen"]').trigger('keydown', { key: 'Escape' });
+      expect(escape()).toBe(false);
+      await flushPromises();
       expect(railPlace(view)).toBe('beside');
     });
 

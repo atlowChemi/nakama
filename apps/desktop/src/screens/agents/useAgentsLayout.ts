@@ -33,6 +33,20 @@ export function isListShortcut(event: KeyboardEvent): boolean {
   );
 }
 
+/**
+ * Where Escape belongs to something else: a dialog, a menu or a list of options closes itself on it,
+ * so the rail stays.
+ */
+const OWNS_ESCAPE = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+/** Whether a key press is an Escape for the rail over the conversation, not for something else. */
+export function isOverlayEscape(event: KeyboardEvent): boolean {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  const target = event.target;
+  return !(target instanceof Element && target.closest(OWNS_ESCAPE));
+}
+
 /** The parts the layout moves focus between, by their `data-agents-part`. */
 export type AgentsPart = 'list' | 'list-toggle' | 'rail' | 'rail-toggle';
 
@@ -70,7 +84,8 @@ export interface AgentsLayout {
   readonly railShown: Readonly<Ref<boolean>>;
   /**
    * The rail lies over the conversation. The conversation is then inert, so neither the pointer
-   * nor Tab reaches what the rail covers, and Escape anywhere in the screen closes the rail.
+   * nor Tab reaches what the rail covers, and Escape anywhere in the window closes the rail
+   * (unless a dialog or menu has focus: the Escape is its own).
    */
   readonly overlay: Readonly<Ref<boolean>>;
   /** Hides or shows the session list, while a conversation is open; the choice is remembered. */
@@ -81,7 +96,7 @@ export interface AgentsLayout {
    */
   toggleRail(): void;
   /**
-   * Closes the rail when it is over the conversation (Escape anywhere in the screen). Focus in it
+   * Closes the rail when it is over the conversation (Escape anywhere in the window). Focus in it
    * goes to its toggle.
    */
   closeOverlay(): void;
@@ -170,7 +185,14 @@ export function useAgentsLayout(options: {
     if (narrow.value && overlayOpen.value) setRail(false);
   }
 
+  // On the window, not the frame: Escape still closes the rail after a click on the inert
+  // conversation, which leaves focus on the body, or with focus in the window's other parts.
   function onKeydown(event: KeyboardEvent): void {
+    if (overlay.value && isOverlayEscape(event)) {
+      event.preventDefault();
+      closeOverlay();
+      return;
+    }
     if (!isListShortcut(event) || !open()) return;
     event.preventDefault();
     toggleList();
