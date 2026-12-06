@@ -17,12 +17,16 @@
 //   ax-off                 turn Electron's manual accessibility back off
 //
 // The gate. Every command that types or presses refuses unless all of these hold:
-// - a web area's URL holds the probe session's `local_…` id (E1). The window title or title text
-//   on screen are reported, never enough;
+// - a web area inside the window has a URL holding the probe session's `local_…` id (E1). The window
+//   title or title text on screen are reported, never enough. Web areas whose frame misses the
+//   window (views Desktop keeps but does not show) are left out of the session evidence;
 // - nothing points to another session: the other session's title or id, any other `local_…` id in
-//   a URL, or the probe title on more than one sidebar row or more than once outside the sidebar;
-// - exactly one message box, no dialog element (sheet, dialog, alert dialog) and no button that
-//   reads like a permission answer outside the sidebar, and no Stop button;
+//   a shown web area's URL, or the probe title on more than one sidebar row (counted by row, not by
+//   text element) or more than once outside the sidebar;
+// - exactly one message box (Chromium's "Find in page" field is not one), and it is the ProseMirror
+//   composer inside the probe session's web area; no dialog element (sheet, dialog, alert dialog),
+//   no button that reads like a permission answer and no Stop button outside the sidebar, shown or
+//   not;
 // - the probe's own hooks say the session is idle: its last hook was `Stop`, with no permission or
 //   question since (`rpl5probe.py idle`). This holds whatever Desktop's buttons are labelled.
 // It runs before the y/N question, again after it, and again right before every value set, press
@@ -150,6 +154,15 @@ final class Node {
     let isDialog: Bool
     let inDialog: Bool
     var label = ""
+    // Set by walk(): this node's index, its parent's, its nearest web area (self included) and that
+    // area's URL, its nearest row-like element (self included), and whether it sits in a web area that
+    // is not inside the window (a view Desktop keeps but does not show).
+    var index = -1
+    var parent = -1
+    var webArea = -1
+    var areaURL = ""
+    var row = -1
+    var hidden = false
 
     init(_ el: AXUIElement, depth: Int, parentInSidebar: Bool, parentInDialog: Bool) {
         self.el = el
@@ -171,6 +184,12 @@ final class Node {
     }
 
     var isButton: Bool { role == "AXButton" || role == "AXMenuButton" || role == "AXPopUpButton" }
+    /// A sidebar row exposes its title on the row element and on its text child: both are one row.
+    var isRowLike: Bool { isButton || ["AXRow", "AXLink", "AXMenuItem", "AXCell", "AXRadioButton", "AXTab"].contains(role) }
+    /// Chromium's own find bar is a web area of its own with a "Find in page" field.
+    var isFindInPage: Bool {
+        placeholder.lowercased().hasPrefix("find in page") || areaURL.contains("find_in_page") || areaURL.contains("find-in-page")
+    }
     var isText: Bool { role == "AXStaticText" || role == "AXHeading" }
     var trimmed: String { label.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isMessageBox: Bool {
@@ -185,8 +204,45 @@ struct Tree {
     let windowTitle: String
     let windowCount: Int
     let minimized: Bool
+    var frame: CGRect?
     var nodes: [Node] = []
     var truncated = false
+    /// Web areas (index → frame, shown). Shown unless its frame is readable and misses the window.
+    var areas: [(index: Int, frame: CGRect?, shown: Bool)] = []
+
+    /// Matches that are one element: the same nearest row, or one inside another's row or element.
+    func distinct(_ matches: [Node]) -> [Node] {
+        distinctKeys(matches.map { $0.row >= 0 ? $0.row : $0.index }, parents: nodes.map { $0.parent }).map { nodes[$0] }
+    }
+}
+
+func distinctKeys(_ keys: [Int], parents: [Int]) -> [Int] {
+    let set = Set(keys)
+    func underAnother(_ k: Int) -> Bool {
+        var i = parents[k]
+        while i >= 0 {
+            if set.contains(i) { return true }
+            i = parents[i]
+        }
+        return false
+    }
+    return set.sorted().filter { !underAnother($0) }
+}
+
+/// Fail closed: an unreadable frame counts as shown.
+func areaShown(_ f: CGRect?, window w: CGRect?) -> Bool {
+    guard let f, let w else { return true }
+    let both = f.intersection(w)
+    return f.width >= 2 && f.height >= 2 && !both.isNull && both.width >= 2 && both.height >= 2
+}
+
+func frameOf(_ e: AXUIElement) -> CGRect? {
+    guard let p = attr(e, kAXPositionAttribute), let z = attr(e, kAXSizeAttribute),
+          CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(z) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(z as! AXValue, .cgSize, &size) else { return nil }
+    return CGRect(origin: point, size: size)
 }
 
 func appElement(_ app: NSRunningApplication) -> AXUIElement {
@@ -216,14 +272,34 @@ func walk(_ app: AXUIElement, maxDepth: Int, maxNodes: Int = 40000) -> Tree {
     var tree = Tree(window: window, windowTitle: window.flatMap { str($0, kAXTitleAttribute) } ?? "", windowCount: count,
                     minimized: window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false)
     guard let window else { return tree }
-    var stack: [(AXUIElement, Int, Bool, Bool)] = [(window, 0, false, false)]
-    while let (el, depth, inSidebar, inDialog) = stack.popLast() {
+    tree.frame = frameOf(window)
+    var stack: [(AXUIElement, Int, Bool, Bool, Int)] = [(window, 0, false, false, -1)]
+    while let (el, depth, inSidebar, inDialog, parent) = stack.popLast() {
         if tree.nodes.count >= maxNodes { tree.truncated = true; break }
         let node = Node(el, depth: depth, parentInSidebar: inSidebar, parentInDialog: inDialog)
+        node.index = tree.nodes.count
+        node.parent = parent
         tree.nodes.append(node)
         if depth < maxDepth {
-            for child in children(el).reversed() { stack.append((child, depth + 1, node.inSidebar, node.inDialog)) }
+            for child in children(el).reversed() { stack.append((child, depth + 1, node.inSidebar, node.inDialog, node.index)) }
         }
+    }
+    // Pre-order: a parent always comes before its children.
+    for n in tree.nodes {
+        let up = n.parent >= 0 ? tree.nodes[n.parent] : nil
+        if n.role == "AXWebArea" {
+            let f = frameOf(n.el)
+            let shown = areaShown(f, window: tree.frame)
+            tree.areas.append((n.index, f, shown))
+            n.webArea = n.index
+            n.areaURL = n.url
+            n.hidden = !shown || (up?.hidden ?? false)
+        } else {
+            n.webArea = up?.webArea ?? -1
+            n.areaURL = up?.areaURL ?? ""
+            n.hidden = up?.hidden ?? false
+        }
+        n.row = n.isRowLike ? n.index : (up?.row ?? -1)
     }
     // Buttons with no name of their own take their text children's.
     for (i, n) in tree.nodes.enumerated() where n.isButton && n.label.isEmpty {
@@ -299,18 +375,27 @@ struct Screen {
     let avoidTitle: String
     let avoidID: String?
 
+    // Dialogs, permission answers and Stop count everywhere outside the sidebar, shown or not (fail
+    // closed). Which session is on screen is read only from web areas inside the window.
     var outside: [Node] { tree.nodes.filter { !$0.inSidebar } }
+    var seen: [Node] { outside.filter { !$0.hidden } }
     var sidebarFound: Bool { tree.nodes.contains { $0.inSidebar } }
-    var messageBoxes: [Node] { tree.nodes.filter { $0.isMessageBox } }
+    var messageBoxes: [Node] { tree.nodes.filter { $0.isMessageBox && !$0.hidden && !$0.isFindInPage } }
+    var ignoredBoxes: [Node] { tree.nodes.filter { $0.isMessageBox && ($0.hidden || $0.isFindInPage) } }
     var buttons: [Node] { outside.filter { $0.isButton } }
     var sendButtons: [Node] { buttons.filter { matches(sendPattern, $0.label) && !$0.inDialog } }
     var stopButtons: [Node] { buttons.filter { matches(stopPattern, $0.label) } }
     var permissionButtons: [Node] { buttons.filter { matches(permissionPattern, $0.label) } }
     var dialogs: [Node] { outside.filter { $0.isDialog } }
-    var urls: [String] { tree.nodes.filter { !$0.url.isEmpty }.map { $0.url } }
+    /// Only web areas (not links), and only those inside the window.
+    var urls: [String] { tree.areas.filter { $0.shown }.map { tree.nodes[$0.index].url }.filter { !$0.isEmpty } }
+    var hiddenURLs: [String] { tree.areas.filter { !$0.shown }.map { tree.nodes[$0.index].url }.filter { !$0.isEmpty } }
+    /// In the wanted session's own web area, inside the window.
+    func inWantedArea(_ n: Node) -> Bool { !n.hidden && wantID.map { n.areaURL.contains($0) } ?? false }
 
-    var titleInSidebar: Int { tree.nodes.filter { $0.inSidebar && $0.trimmed == wantTitle }.count }
-    var titleOutside: Int { outside.filter { $0.isText && $0.trimmed == wantTitle }.count }
+    var sidebarRows: [Node] { tree.distinct(tree.nodes.filter { $0.inSidebar && !$0.hidden && $0.trimmed == wantTitle }) }
+    var titleInSidebar: Int { sidebarRows.count }
+    var titleOutside: Int { tree.distinct(seen.filter { $0.isText && $0.trimmed == wantTitle }).count }
 
     var e0: Bool { titleParts(tree.windowTitle).contains(wantTitle) }
     var e1: Bool { wantID.map { id in urls.contains { $0.contains(id) } } ?? false }
@@ -321,7 +406,7 @@ struct Screen {
         if titleParts(tree.windowTitle).contains(avoidTitle) { reasons.append("the window title is the other session's") }
         if let avoidID, urls.contains(where: { $0.contains(avoidID) }) { reasons.append("a URL holds the other session's id") }
         if urls.flatMap({ idsIn($0) }).contains(where: { $0 != wantID }) { reasons.append("a URL holds another session's id") }
-        if outside.contains(where: { $0.isText && $0.trimmed == avoidTitle }) { reasons.append("the other session's title shows outside the sidebar") }
+        if seen.contains(where: { $0.isText && $0.trimmed == avoidTitle }) { reasons.append("the other session's title shows outside the sidebar") }
         if titleInSidebar > 1 { reasons.append("\(titleInSidebar) sidebar rows are titled \(wantTitle)") }
         if titleOutside > 1 { reasons.append("\(wantTitle) shows \(titleOutside) times outside the sidebar") }
         return reasons
@@ -348,6 +433,9 @@ struct Screen {
     var screenProblem: String? {
         if let p = sessionProblem { return "not the probe session: \(p)" }
         if messageBoxes.count != 1 { return "\(messageBoxes.count) message boxes outside the sidebar (want exactly 1)" }
+        let box = messageBoxes[0]
+        if !box.classes.contains("ProseMirror") { return "the message box is not the ProseMirror composer (\(describe(box)))" }
+        if !inWantedArea(box) { return "the message box is not in the \(wantTitle) session's web area" }
         if !dialogs.isEmpty { return "a dialog is open (\(dialogs.map { $0.subrole.isEmpty ? $0.role : $0.subrole }.joined(separator: ", ")))" }
         if !permissionButtons.isEmpty { return "a permission prompt is open (\(permissionButtons.map { quote($0.label) }.joined(separator: ", ")))" }
         if !stopButtons.isEmpty { return "the session is busy (a Stop button shows)" }
@@ -413,6 +501,11 @@ func buttonDetails(_ n: Node) -> String {
     "\(quote(n.label)) \(describe(n)) enabled=\(flag(n.el, kAXEnabledAttribute).map { String($0) } ?? "?") actions=\(actionNames(n.el).joined(separator: ","))"
 }
 
+func rect(_ r: CGRect?) -> String {
+    guard let r else { return "unreadable" }
+    return "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))"
+}
+
 func frontmost() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?" }
 
 // MARK: - The gate
@@ -437,12 +530,13 @@ func refuse(_ stage: String, _ problem: String) -> Never {
     exit(4)
 }
 
-/// The whole gate: screen, hooks, and (after the first) the same message box. Exits on failure.
+/// The whole gate: hooks first, then the screen (so the screen read is the latest thing before the
+/// action), and (after the first) the same message box. Exits on failure.
 func gate(_ app: AXUIElement, _ o: Options, stage: String, box: AXUIElement? = nil) -> Screen {
+    if let p = hookIdle(o) { refuse(stage, p) }
     let s = screen(app, o)
     if let p = s.screenProblem { refuse(stage, p) }
     if let box, !CFEqual(box, s.messageBoxes[0].el) { refuse(stage, "the message box is not the same element as at the first gate") }
-    if let p = hookIdle(o) { refuse(stage, p) }
     return s
 }
 
@@ -514,16 +608,24 @@ func printLocate(_ s: Screen, _ o: Options) {
     let t = s.tree
     out("windows: \(t.windowCount); main window title: \(redactTitle(t.windowTitle, o)); minimized: \(t.minimized); elements: \(t.nodes.count)\(t.truncated ? " (truncated)" : "")")
     out("sidebar found: \(s.sidebarFound) (elements marked: \(t.nodes.filter { $0.inSidebar }.count))")
-    let urls = Array(Set(s.urls.map { redactURL($0, o) })).sorted()
-    out("URLs (web areas, documents): \(urls.isEmpty ? "none" : urls.joined(separator: " | "))")
+    out("window frame: \(rect(t.frame))")
+    out("web areas: \(t.areas.count)")
+    for a in t.areas {
+        let u = t.nodes[a.index].url
+        out("  \(a.shown ? "shown" : "NOT shown (ignored for the session)"): frame=\(rect(a.frame)) url=\(u.isEmpty ? "(none)" : redactURL(u, o))")
+    }
     for title in [o.title, o.otherTitle] {
         let hits = t.nodes.filter { $0.trimmed == title }
-        let inSide = hits.filter { $0.inSidebar }.count
-        let outRoles = hits.filter { !$0.inSidebar }.map { describe($0) }
-        out("title \(quote(title)): \(inSide) in the sidebar, \(hits.count - inSide) outside\(outRoles.isEmpty ? "" : ": " + outRoles.joined(separator: " ; "))")
+        let side = hits.filter { $0.inSidebar && !$0.hidden }
+        let rows = t.distinct(side)
+        let outShown = hits.filter { !$0.inSidebar && !$0.hidden }
+        out("title \(quote(title)): \(rows.count) sidebar row(s) from \(side.count) element(s), \(t.distinct(outShown).count) outside from \(outShown.count) element(s), \(hits.filter { $0.hidden }.count) in web areas not shown")
+        for r in rows { out("  sidebar row: \(describe(r))") }
+        for n in outShown { out("  outside: \(describe(n))") }
     }
     out("message boxes outside the sidebar: \(s.messageBoxes.count)")
-    for b in s.messageBoxes { out("  box: \(boxDetails(b))") }
+    for b in s.messageBoxes { out("  box: \(boxDetails(b)) composer=\(b.classes.contains("ProseMirror")) in-\(s.wantTitle)-web-area=\(s.inWantedArea(b))") }
+    for b in s.ignoredBoxes { out("  ignored (\(b.isFindInPage ? "find in page" : "web area not shown")): \(describe(b)) placeholder=\(quote(b.placeholder))") }
     out("dialogs outside the sidebar: \(s.dialogs.count)")
     for d in s.dialogs { out("  dialog: \(describe(d)) buttons inside: \(s.buttons.filter { $0.inDialog }.count)") }
     out("send buttons: \(s.sendButtons.count)")
@@ -609,7 +711,10 @@ func cmdSendAX(_ o: Options) {
     out("message box now holds the text: \(readBack.contains(text)) (length \(readBack.count))")
     let beforePress = gate(app, o, stage: "before-press", box: box)
     var pressResult = "no-send-button"
-    if let send = beforePress.sendButtons.first {
+    let sends = beforePress.sendButtons
+    if sends.count > 1 || (sends.count == 1 && !beforePress.inWantedArea(sends[0])) {
+        pressResult = "not-pressed-\(sends.count)-send-buttons-or-outside-the-probe-web-area"
+    } else if let send = sends.first {
         out("send button: \(buttonDetails(send))")
         pressResult = axError(AXUIElementPerformAction(send.el, kAXPressAction as CFString))
         out("AXPress send: \(pressResult) after \(ms(start)) ms")
@@ -639,6 +744,7 @@ func cmdPress(_ o: Options) {
         let found = s.buttons.filter { $0.trimmed.lowercased() == want }
         guard found.count == 1 else { refuse(stage, "\(found.count) buttons labelled \(quote(label)) outside the sidebar (want exactly 1)") }
         if found[0].inDialog { refuse(stage, "the button is inside a dialog") }
+        if !s.inWantedArea(found[0]) { refuse(stage, "the button is not in the \(o.title) session's web area") }
         return found[0]
     }
     let first = gate(app, o, stage: "first-gate")
@@ -710,7 +816,7 @@ func cmdSendPaste(_ o: Options) {
     _ = gate(app, o, stage: "after-confirm", box: box)
     // From here until the clipboard and the front are given back, Ctrl+C and the like are ignored:
     // an interrupted run would leave the clipboard replaced and Claude in front. It takes seconds.
-    for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP] { signal(sig, SIG_IGN) }
+    for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGPIPE] { signal(sig, SIG_IGN) }
     let previous = NSWorkspace.shared.frontmostApplication
     let frontBefore = previous?.bundleIdentifier ?? "?"
     let saved = savePasteboard()
@@ -729,10 +835,10 @@ func cmdSendPaste(_ o: Options) {
     }
     func check(_ name: String, holding: Bool = false) {
         stage = name
+        if let p = hookIdle(o) { finish(false, "gate failed: \(p)") }
         let s = screen(app, o)
         if let p = s.screenProblem { finish(false, "gate failed: \(p)") }
         if !CFEqual(s.messageBoxes[0].el, box) { finish(false, "gate failed: the message box is not the same element") }
-        if let p = hookIdle(o) { finish(false, "gate failed: \(p)") }
         if frontmost() != claudeBundleID { finish(false, "Claude is no longer the front app") }
         if !focusedIs(app, box) { finish(false, "the message box lost focus") }
         if holding && !boxValue(box).contains(text) { finish(false, "the pasted text is not in the message box") }
@@ -754,9 +860,10 @@ func cmdSendPaste(_ o: Options) {
     key(9, command: true) // Cmd+V
     usleep(250_000)
     stage = "before-return"
+    let idle = hookIdle(o)
     let s = screen(app, o)
-    let problem = s.screenProblem ?? (CFEqual(s.messageBoxes[0].el, box) ? nil : "the message box is not the same element")
-        ?? hookIdle(o) ?? (frontmost() == claudeBundleID ? nil : "Claude is no longer the front app")
+    let problem = idle ?? s.screenProblem ?? (CFEqual(s.messageBoxes[0].el, box) ? nil : "the message box is not the same element")
+        ?? (frontmost() == claudeBundleID ? nil : "Claude is no longer the front app")
         ?? (focusedIs(app, box) ? nil : "the message box lost focus")
         ?? (boxValue(box).contains(text) ? nil : "the pasted text is not in the message box")
     if let problem {
@@ -772,12 +879,39 @@ func cmdSendPaste(_ o: Options) {
     finish(true, "pasted and pressed Return in \(ms(start)) ms")
 }
 
+/// The gate's pure parts, without Accessibility: `rpl5-ax selftest`.
+func cmdSelftest() {
+    var failed = 0
+    func expect(_ name: String, _ ok: Bool) {
+        out("\(ok ? "ok  " : "FAIL") \(name)")
+        if !ok { failed += 1 }
+    }
+    // 0 sidebar, 1 row A (button), 2 text in A, 3 row B (link), 4 text in B, 5 a project row holding B.
+    // parents: 1→0, 2→1, 5→0, 3→5, 4→3
+    let parents = [-1, 0, 1, 5, 3, 0]
+    expect("a row's own name and its text child are one row", distinctKeys([1, 1], parents: parents) == [1])
+    expect("two rows stay two", distinctKeys([1, 3], parents: parents).count == 2)
+    expect("a text with no row inside a counted element merges", distinctKeys([1, 2], parents: parents) == [1])
+    expect("a row nested in a matching row merges", distinctKeys([5, 3], parents: parents) == [5])
+    let w = CGRect(x: 100, y: 100, width: 1200, height: 800)
+    expect("a web area inside the window is shown", areaShown(CGRect(x: 360, y: 140, width: 940, height: 760), window: w))
+    expect("a zero-size web area is not", !areaShown(CGRect(x: 360, y: 140, width: 0, height: 0), window: w))
+    expect("a web area off the window is not", !areaShown(CGRect(x: -5000, y: -5000, width: 940, height: 760), window: w))
+    expect("an unreadable frame counts as shown", areaShown(nil, window: w))
+    expect("an unreadable window counts every area as shown", areaShown(CGRect(x: -5000, y: 0, width: 9, height: 9), window: nil))
+    expect("permission pattern still catches Allow", matches(permissionPattern, "Allow once"))
+    expect("send pattern does not catch Submit", !matches(sendPattern, "Submit"))
+    out("RESULT selftest failed=\(failed)")
+    exit(failed == 0 ? 0 : 1)
+}
+
 func cmdAXOff(_ o: Options) {
     guard let app = claudeApp() else { out("Claude Desktop is not running"); return }
     let r = AXUIElementSetAttributeValue(appElement(app), "AXManualAccessibility" as CFString, kCFBooleanFalse)
     out("AXManualAccessibility off: \(axError(r))")
 }
 
+if CommandLine.arguments.dropFirst().first == "selftest" { cmdSelftest() }
 let options = parseOptions()
 switch options.command {
 case "check": cmdCheck(options)

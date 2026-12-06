@@ -488,6 +488,9 @@ def compile_ax(p):
         print("AX helper: rpl5-ax.swift not found beside this script; Part B cannot run")
         return
     shutil.copyfile(source, p.ax_source)
+    # Never leave an older build behind: `ax` would run it against the new source's steps.
+    if os.path.exists(p.ax_binary):
+        os.remove(p.ax_binary)
     swiftc = shutil.which("swiftc") or "/usr/bin/swiftc"
     try:
         out = subprocess.run([swiftc, "-O", "-o", p.ax_binary, p.ax_source], capture_output=True, text=True, timeout=300)
@@ -893,11 +896,26 @@ def ax_argv(p):
     return [swift, p.ax_source]
 
 
+def ax_stale(p):
+    """Why the helper in bin/ is not this kit's, or None. Rerun `rpl5 setup` to rebuild it."""
+    here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "rpl5-ax.swift")
+    try:
+        with open(here, "rb") as a, open(p.ax_source, "rb") as b:
+            return None if a.read() == b.read() else "the AX helper in bin/ is older than rpl5-ax.swift"
+    except OSError as err:
+        return "cannot compare the AX helper with rpl5-ax.swift (%s)" % err
+
+
 def cmd_ax(args):
     p = Paths(default_root())
     require_setup(p)
     if not args:
-        die("usage: ax {check,link,dump,locate,send-ax,press,send-paste,ax-off} [ARGS]")
+        die("usage: ax {check,selftest,link,dump,locate,send-ax,press,send-paste,ax-off} [ARGS]")
+    stale = ax_stale(p)
+    if stale:
+        die("%s: run `rpl5 setup` again to rebuild it (it keeps the capture)" % stale)
+    if args[0] == "selftest":
+        sys.exit(subprocess.run(ax_argv(p) + ["selftest"]).returncode)
     targets = read_json(p.targets, {})
     argv = ax_argv(p) + list(args) + ["--title", PROBE_TITLE, "--other-title", OTHER_TITLE, "--out-dir", p.ax]
     if targets.get("probe"):
