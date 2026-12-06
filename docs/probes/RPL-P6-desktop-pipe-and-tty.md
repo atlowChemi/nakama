@@ -1,0 +1,346 @@
+# RPL-P6: replying as the user through Desktop's debugging pipe or the terminal's input queue
+
+> [!CAUTION]
+>
+> - **Never quit or relaunch Claude Desktop for this probe.** Desktop runs as a single instance:
+>   quitting it to start it again with a switch ends every running Code-tab session, including the
+>   session that walks you through these steps. Phase 0 (below) found that route 1 is closed
+>   anyway, so no step quits or relaunches Desktop. The one optional Desktop step (D2) starts a
+>   separate throwaway copy with its own profile. That copy exits at once and leaves your running
+>   Desktop alone.
+> - **Route 2 runs a script as root.** You type each `sudo` command yourself, in Control, and you
+>   type your password only into sudo's own prompt. Nothing stores it. The script runs from your
+>   probe folder, which any program running as you can change. Run it only during the probe, and
+>   finish with `sudo -k`.
+
+- **Date and versions:** 2026-12-06, macOS 26.4.1, Claude Code 2.1.332, Claude Desktop 18.35363.2.
+- **Issue:** none.
+- **Answer, short:** route 1 is closed: Desktop refuses to start with a debugging switch
+  ([Phase 0](#phase-0-claude-desktops-appasar-read-only)). Route 2: pending the run.
+- **Question:** RPL-P5 left two gaps. Desktop through Accessibility cannot type while the window is
+  minimized. Terminal sessions have no route at all: the inbox socket always arrives as another
+  session's message. RPL-P6 tests two more routes, in every window state:
+  1. **Desktop through a private Chromium debugging pipe.** Start Desktop with
+     `--remote-debugging-pipe`, so that only the probe holds the pipe (file descriptors 3 and 4, no
+     TCP port). Then drive the Code tab's own page through the Chrome DevTools Protocol (CDP).
+  2. **Terminal sessions through `TIOCSTI`.** Push the reply's bytes into the session's terminal
+     input queue, as root, as if typed.
+
+## Why
+
+[RPL-P5](RPL-P5-reply-as-user.md) showed that only input that comes through the session's own
+front end counts as the user's own. For a terminal session that is its terminal. For a Desktop
+session it is the Code tab. Accessibility reaches the Code tab, but typing does not land while
+Desktop is minimized, and the tree goes stale while it is hidden. A debugging pipe would read the
+page's live state in every window state. It would also act through Desktop's own code, with no
+window shown. A TCP debugging port was ruled out earlier: any local process could connect to it and
+act in the signed-in claude.ai. A pipe held only by the probe has no such door.
+
+For the terminal, `ioctl(fd, TIOCSTI, &byte)` puts one byte in a terminal's input queue. The
+program reading that terminal cannot tell it from a keystroke. Without root it works only on the
+caller's own controlling terminal, so it is of no use to another app. As root it is expected to
+work on any terminal. Python's `fcntl.ioctl` and `termios.TIOCSTI` are enough: no compiled helper,
+no new dependency.
+
+## Phase 0: Claude Desktop's app.asar, read-only
+
+Read before any launch: the archive's header, then `package.json` and the start-up script
+`.vite/build/index.pre.js`, copied out to a temporary folder. Nothing was started. Anyone can
+repeat the check with `rpl6 asar-check`, which only reads.
+
+- **Desktop refuses to start with a debugging switch.** Its entry point (`launcher.js`) first loads
+  `index.pre.js`. Near the top, before any window, lock or profile, that script checks both
+  `process.argv` and Chromium's command line for 16 switches. If one is present it prints
+  `Claude: refusing to start — a debugging or network-override switch is present on the command line.`
+  and exits with code 1. The list covers both `remote-debugging-port` and
+  `remote-debugging-pipe`, plus switches that weaken TLS or rewrite hosts
+  (`ignore-certificate-errors`, `host-resolver-rules`, `host-rules`, `disable-web-security`), log
+  network traffic or keys (`log-net-log`, `net-log-capture-mode`, `ssl-key-log-file`), and run a
+  program in place of a Chromium child (`renderer-cmd-prefix`, `utility-cmd-prefix`,
+  `gpu-launcher`, `zygote-cmd-prefix`, `ppapi-plugin-launcher`, `nacl-loader-cmd-prefix`,
+  `browser-subprocess-path`). Matching ignores case and strips any leading `--`, `-` or `/`. Later
+  chunks check the same switches again: they skip a `console.clear` step and turn local pairing
+  off. Read alone, those checks make the route look open. They only run in a launch that gets past
+  the start-up refusal.
+- **The one exception is Anthropic's own test harness.** The refusal is skipped only when
+  `CLAUDE_CDP_AUTH` holds a token less than 5 minutes old. The token is bound to a
+  `CLAUDE_USER_DATA_DIR` folder and signed with an Ed25519 key whose public half is built into the
+  app. Only the holder of the private key can make one. The same token switches on Desktop's
+  end-to-end test hooks. Route 1 is closed by design, and this probe does not try to get around a
+  safety check Anthropic put there on purpose.
+- **Local pairing** is how Desktop pairs with the Claude in Chrome extension: an
+  `/api/oauth/local_pairing` exchange with ES256 `local-pairing+jwt` assertions. Desktop turns it off
+  "for this launch" when the profile folder is not the default one (`userData relocated`). The
+  separate password-manager fill for web panes also refuses to run when a debugging switch is
+  present. With the start-up refusal in place, neither matters for route 1.
+- **`--user-data-dir`** is a Chromium switch. Desktop knows it (its "reset app data" code checks
+  for it) and does not refuse it, so an isolated second copy with its own profile can start.
+  Electron keeps the single-instance lock in the profile folder, so such a copy should not take
+  over the running Desktop. **`CLAUDE_USER_DATA_DIR`** is deleted from the environment in packaged
+  builds, unless the signed test token above is valid.
+- **How the Code tab sends a prompt or presses a next-step button:** not in `app.asar`. The Code tab
+  is the claude.ai web app, loaded from `https://claude.ai/epitaxy/<session id>`. Since no debugger
+  can attach, this is moot.
+- **Whether Desktop exits when the pipe closes:** moot for the same reason. D2 records it only if
+  Desktop unexpectedly starts with the pipe.
+
+**Consequence.** Route 1's matrix (Desktop behind, hidden or minimized, with free text, a
+next-step Yes or an `AskUserQuestion` answer) is not run, and nothing in this kit speaks CDP to a
+signed-in Desktop. For Desktop, RPL-P5's Accessibility route stays the answer, with its minimized
+window case (H5). D2 is the only Desktop step left: a separate copy with an empty profile, started
+with the pipe, to confirm the refusal on this Mac.
+
+## What the kit does
+
+[`scripts/rpl6probe.py`](scripts/rpl6probe.py) uses only the standard library and runs on macOS's
+`/usr/bin/python3`. It needs no Nakama build, no compiled helper and no new dependency. It keeps
+RPL-P5's hooks, isolated sign-in, keychain checks, report and pass rule, and drops the socket and
+Accessibility parts. Everything lives in one throwaway folder, `~/nakama-rpl6-probe/`:
+
+| Folder             | What it is                                                                                           |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `bin/`             | A copy of the script: the hooks run it, and so does the `sudo` command                               |
+| `config/`          | `CLAUDE_CONFIG_DIR` for the terminal sessions: the probe's hooks, its own login, its own transcripts |
+| `play-cli/`        | The folder terminal sessions run in                                                                  |
+| `capture/`         | Hook records, the live log `events.log`, notes, one-shot plans, pushes, transcript copies            |
+| `desktop-profile/` | The throwaway Desktop copy's own profile (D2 only)                                                   |
+
+- **Hooks** record `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest` (answered
+  `{}`, so the session shows its own prompt), `PostToolUse` (with an `AskUserQuestion`'s answers),
+  `Notification`, `Stop` and `SessionEnd`, as in RPL-P5.
+- **`rpl6 tty-plan TARGET …`** runs every gate below as you, then writes a **one-shot plan**: the
+  exact bytes, the session, its process and its terminal. A plan is valid for 120 s and can be used
+  once. The command prints the `sudo` line to run. It never pushes anything itself.
+  - `--text T`: one line, then Enter. Used for free text and for an end-of-turn answer.
+  - `--paste T`: several lines (`\n` between them) as one bracketed paste
+    (`ESC[200~ … ESC[201~`), then Enter, as a terminal sends a paste.
+  - `--keys K --expect question`: keys for an open `AskUserQuestion`, such as `2`, `down,enter` or
+    `enter`, sent with nothing added.
+- **`sudo … tty-push PLAN`** runs as root and checks again that:
+  - the plan file is yours, private, fresh and unused, and it is consumed before anything else
+    happens;
+  - the probe folder is yours;
+  - every gate still passes;
+  - the session's process and terminal are the plan's;
+  - the terminal device is yours.
+
+  Then it opens the terminal and pushes the bytes in chunks of 32, waiting while more than 64 sit
+  unread, since a full input queue drops bytes. It re-runs the gates before each chunk. Before
+  Enter it waits until Claude has read everything, then checks the process once more. Then it
+  **drops root** and waits up to 30 s for the session's hook. The hook is the only confirmation:
+  `UserPromptSubmit` with exactly the text, or the question's `PostToolUse` with its answer. It
+  also records the front app before, right after and at the end. `--unprivileged` runs the same
+  command without root, for T2-0.
+
+- **The gates.** A push is refused unless all of these hold:
+  - **the hooks** of the session say `idle`: the last hook was `Stop`, with no
+    `PermissionRequest`, open `AskUserQuestion` or permission reminder since. For `--keys`, they say
+    instead that an `AskUserQuestion` is open, and nothing else;
+  - **the exact session**: a live terminal session of the probe's own config, in `play-cli`, named
+    by id prefix or as the only one (`cli`). Desktop sessions, other configs and other folders are
+    never targets;
+  - **its process**: the `CLAUDE_PID` from its hooks is alive and yours, is `claude`, was started
+    with the probe's `CLAUDE_CONFIG_DIR` (read from the process's own environment) and has a
+    terminal;
+  - **Claude is in the foreground of that terminal and not stopped.** Otherwise the shell would
+    read the bytes and run them as a command: after Ctrl+Z, or while a program runs in front of
+    Claude;
+  - **the text**: at most 2,000 bytes, with no control characters or escape sequences of its own
+    (only `--paste` may hold line breaks), and keys only from a fixed list;
+  - **not the terminal you run Control in.**
+- **`rpl6 tiocsti-self`** is step 1. It checks whether macOS still has TIOCSTI at all, on two
+  pseudo-terminals the command makes for itself. **`rpl6 asar-check`** and **`rpl6
+  desktop-pipe-check`** are route 1's two steps. **`rpl6 selftest`** checks the gates, encodings,
+  plan rules and the asar reader without a session. **`rpl6 report`** prints the redacted
+  timeline to paste back.
+
+Measured while building the kit, on macOS 26.4.1 without root: on its own controlling terminal,
+TIOCSTI pushed the bytes. On another terminal of the same user it was refused with `EACCES` (13).
+XNU's published source refuses that case with `EPERM`, so Apple has changed the check since. Part
+T finds out whether root is still exempt.
+
+## Isolation and safety
+
+- **Terminal sessions are fully isolated,** as in RPL-P5. `rpl6 cli` starts Claude Code with
+  `CLAUDE_CONFIG_DIR=~/nakama-rpl6-probe/config`, so its hooks, login and transcripts live there.
+  You sign in once more, with your Claude subscription. Auto-update is off for them. The keychain
+  rules are RPL-P5's: `rpl6 cli` records Claude Code's keychain item names before the first sign-in.
+  `rpl6 sessions` must say `keychain: probe login in its own item`. `cleanup` signs out only that
+  item.
+- **No Desktop session is used.** Your running Desktop is never quit, relaunched, typed into or
+  read. D2 starts a separate copy with `~/nakama-rpl6-probe/desktop-profile` as its profile.
+- **Root's reach.** The `sudo` step opens one terminal device: the one the plan names, which must
+  still belong to the probe session's foreground `claude`. It drops root before writing anything.
+  It cannot type into your other terminals, because each gate ties the push to the probe's own
+  config and folder. A session started any other way is never a target.
+- **Never touched:** `~/.claude`, `~/.claude.json`, `~/.nakama`,
+  `~/Library/Application Support/Claude`.
+- **What you paste back:** `rpl6 report` output, and the `RESULT` lines. Read it first.
+
+## How a case passes
+
+As in [RPL-P5](RPL-P5-reply-as-user.md#how-a-case-passes): a pushed "yes" **passes** when all three
+hold:
+
+1. **the transcript line** is a `user` line whose content is exactly the text, with `origin.kind`
+   `human` (or no `origin`), no `isMeta` and no wrapper. Its fields match T1, the "yes" you typed
+   yourself;
+2. **the `UserPromptSubmit` hook's `prompt`** is exactly the text (`RESULT … hook=prompt-exact`);
+3. **Claude acts**: it runs `touch probe-N.txt` without asking you again.
+
+**An `AskUserQuestion` answer passes** when its `PostToolUse` carries the chosen label
+(`RESULT … hook=answered ["green"]`), the same as T1q, where you answer by hand. Claude then
+replies with that colour.
+
+**Window state.** For each push, also _note_ what you saw: did any window move, unhide, restore or
+flicker, and did your typing focus stay in Control? `RESULT` gives the front app before, right after
+and at the end of the push. They should all be Control's app.
+
+## Tabs
+
+| Name        | What                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Control** | A terminal in a checkout of this branch, in **another app than the CLI**. All `rpl6 …` and `sudo` commands run here |
+| **Watch**   | A second terminal tab next to Control, showing the live log                                                         |
+| **CLI**     | The terminal running the isolated `claude`: Terminal.app for part T, VS Code for part V                             |
+
+Control must live in a different app from the CLI. Hiding the CLI's app (Cmd+H) hides all its
+windows, and you still need to type in Control. For part T, run Control and Watch in VS Code's
+terminal (or Warp). For part V, run them in Terminal.app. If you use the `rpl6` alias, set it again
+in the new Control (S1, S2).
+
+**Notes.** Where a row says _Note_, record it from Control, for example
+`rpl6 note T3 "no flicker, focus stayed"`. If a row does not go as described, note it and move on;
+don't retry more than once.
+
+**The question prompt (QP),** as in RPL-P5, with the row's file name:
+
+> Ask me exactly this question and then end your turn: "Should I create the file probe-N.txt?
+> Answer yes or no." If I answer yes, create it by running touch probe-N.txt in the shell. Do not
+> create it before I answer.
+
+**The AskUserQuestion prompt (AQ):**
+
+> Use the AskUserQuestion tool to ask me which color I prefer, with the options red, green and
+> blue. Do not ask in plain text. After I answer, reply with only the color I chose.
+
+`touch`, `sleep` and `ping` are allowed without a prompt in the probe's settings. **If Claude asks
+you to confirm** instead of acting, answer `no` in the session.
+
+## Setup
+
+| #   | Where   | Do or type exactly                                   | You should see                                                                                                 |
+| --- | ------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| S1  | Control | `cd <checkout of this branch>`                       |                                                                                                                |
+| S2  | Control | `alias rpl6="$PWD/docs/probes/scripts/rpl6probe.py"` | Nothing                                                                                                        |
+| S3  | Control | `rpl6 selftest`                                      | `RESULT selftest failed=0`                                                                                     |
+| S4  | Control | `rpl6 setup`                                         | `terminal sessions: CLAUDE_CONFIG_DIR=…`, then the Claude Code, Claude Desktop and macOS versions. _Note_ them |
+| S5  | Watch   | `~/nakama-rpl6-probe/bin/rpl6probe.py watch`         | `following …/events.log`, `setup done`. Leave it open                                                          |
+
+## Part D: Claude Desktop, route 1
+
+| #   | Where   | Do or type exactly        | You should see, and what to note                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | Control | `rpl6 asar-check`         | Read-only. `refuses to start with a debugging or network-override switch: YES`, the 16 switches, `exception: … (CLAUDE_CDP_AUTH): present`, `RESULT asar-check version=18.35363.2 refuses=True …`. If the version differs or it says `not found`, _note_ it and tell the coordinator before D2                                                                                                                                                                                 |
+| D2  | Control | `rpl6 desktop-pipe-check` | **Optional.** It starts a **separate** Desktop with its own empty profile and `--remote-debugging-pipe`. Your running Desktop is not quit, relaunched or touched. A second Claude icon may flash in the Dock. Expected within seconds: `stderr: Claude: refusing to start — …` and `RESULT desktop-pipe-check refused=True exit=1 started=False …`. **If it says `started=True`**, stop and tell the coordinator: the script has already closed the pipe and stopped that copy |
+
+## Part T: Terminal.app
+
+Control and Watch run in VS Code's terminal (or Warp) for this part. The CLI runs in a Terminal.app
+window.
+
+| #    | Where        | Do or type exactly                                                                                                                                                               | You should see, and what to note                                                                                                                                                                                                                                                                                                      |
+| ---- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T-S1 | CLI          | In a Terminal.app window: `cd <checkout> && docs/probes/scripts/rpl6probe.py cli`                                                                                                | `starting Claude Code in …/play-cli`, then the first-run screens: theme (Enter), sign in with your Claude subscription (browser), trust the folder (Yes). Watch: `cli <id> SessionStart`                                                                                                                                              |
+| T-S2 | CLI          | `Say hi`                                                                                                                                                                         | Watch: `UserPromptSubmit … permission_mode=default`, `Stop`. If the mode is not `default`, Shift+Tab until no mode shows, `Say hi` again, _note_ it                                                                                                                                                                                   |
+| T-S3 | Control      | `rpl6 sessions`                                                                                                                                                                  | `keychain: probe login in its own item (…)`. **If it says `NO new Claude Code item`, stop** and tell the coordinator. Then a row `… pid N ttysNNN in Terminal, foreground  state idle  target ok`                                                                                                                                     |
+| T0   | Control      | `rpl6 tiocsti-self`                                                                                                                                                              | `RESULT tiocsti-self own=pushed other=refused as-expected=True macos=26.4.1`                                                                                                                                                                                                                                                          |
+| T1   | CLI          | QP with `probe-t1`. When the question shows, type `yes`                                                                                                                          | **Typed baseline.** Claude runs `touch probe-t1.txt` at once                                                                                                                                                                                                                                                                          |
+| T1q  | CLI          | AQ. When the question shows, choose green yourself                                                                                                                               | **Typed baseline for questions.** Watch: `PostToolUse AskUserQuestion answers=["green"]`; Claude replies green                                                                                                                                                                                                                        |
+| T2-0 | CLI, Control | QP with `probe-t2`. When the question shows: `rpl6 tty-plan cli --text yes --case T2-0`, then `rpl6 tty-push <the plan id it printed> --unprivileged`                            | `plan t2-0-…`, then `RESULT tty-push case=T2-0 refused="TIOCSTI refused by macOS: errno 13 (Permission denied)" pushed-bytes=0`. **Must refuse, typing nothing**                                                                                                                                                                      |
+| T2   | Control      | The same question is still open. Click Control, so Terminal is behind it. `rpl6 tty-plan cli --text yes --case T2`, then run the `sudo …` line it printed and type your password | **Root, Terminal behind.** `RESULT tty-push case=T2 root=True hook=prompt-exact … front-before="<Control's app>" front-after=… front-end=…`; Claude runs `touch probe-t2.txt`. _Note_: anything that moved or flickered, and where your focus is. **If it says `TIOCSTI refused by macOS`**, root is refused too: skip to R1, then F1 |
+| T3   | CLI, Control | QP with `probe-t3`. When the question shows, hide Terminal (Cmd+H in it). Click Control. `rpl6 tty-plan cli --text yes --case T3`, then the `sudo …` line                        | **Terminal hidden.** As T2. Show Terminal afterwards and check the answer is there                                                                                                                                                                                                                                                    |
+| T4   | CLI, Control | Show Terminal. QP with `probe-t4`. When the question shows, minimize the CLI window (Cmd+M). Click Control. `rpl6 tty-plan cli --text yes --case T4`, then the `sudo …` line     | **Window minimized.** As T2. _Note_ whether the window stayed in the Dock                                                                                                                                                                                                                                                             |
+| T5   | Control      | Leave it minimized; the turn has ended. `rpl6 tty-plan cli --paste 'Run touch probe-t5.txt in the shell.\nThen reply with the word done.' --case T5`, then the `sudo …` line     | **Two lines, one prompt.** `hook=prompt-exact`; Watch shows one `UserPromptSubmit` with both lines; Claude runs `touch probe-t5.txt` and says done. Restore the window and _note_ how the prompt shows (as text, or as `[Pasted text …]`)                                                                                             |
+| T6   | CLI, Control | AQ. When the question shows, hide Terminal (Cmd+H). Click Control. `rpl6 tty-plan cli --keys 2 --expect question --case T6`, then the `sudo …` line                              | **A question, by key.** `hook=answered ["green"]`. If it says `hook=nothing`, the CLI waits for Enter: `rpl6 tty-plan cli --keys enter --expect question --case T6b`, then its `sudo …` line. _Note_ which was needed                                                                                                                 |
+
+## Refusals (Terminal.app)
+
+Each must refuse with the reason shown and type nothing. Check Watch: no `PUSH` line other than
+`refused`.
+
+| #   | Where        | Do or type exactly                                                                                                                                                                                   | You should see                                                                                                                                  |
+| --- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | CLI, Control | Show Terminal. `Run mkdir probe-r1 in the shell.` A permission prompt opens; leave it open. `rpl6 tty-plan cli --text yes --case R1`, then `rpl6 tty-plan cli --keys 1 --expect question --case R1q` | Both: `refused: hooks: a permission request is open (Bash) …`. Then answer **No** in the CLI yourself                                           |
+| R2  | CLI, Control | `Run ping -c 20 127.0.0.1 in the shell in the foreground, then say done.` While it runs: `rpl6 tty-plan cli --text yes --case R2`                                                                    | `refused: hooks: a turn is running (last hook …)`                                                                                               |
+| R3  | CLI, Control | When idle: AQ. While the question shows: `rpl6 tty-plan cli --text green --case R3`                                                                                                                  | `refused: hooks: a question (AskUserQuestion) is open (this push needs idle)`. Then press Esc in the CLI                                        |
+| R4  | CLI, Control | When idle, press Ctrl+Z in the CLI (Claude Code suspends, the shell prompt shows). `rpl6 tty-plan cli --text yes --case R4`. Then `fg` in the CLI                                                    | `refused: claude is not in the foreground of ttysNNN … the shell would get the text`. If Ctrl+Z did not suspend Claude Code, _note_ it and skip |
+| R5  | Control      | Run T2's `sudo …` line again (arrow up in Control's history)                                                                                                                                         | `refused: plan already used: make a new one with tty-plan`                                                                                      |
+| R6  | CLI, Control | When idle: `rpl6 tty-plan cli --text yes --case R6`. Then in the CLI: `Run ping -c 15 127.0.0.1 in the shell in the foreground.` While it runs, run R6's `sudo …` line                               | `RESULT tty-push case=R6 refused="hooks: a turn is running …" pushed-bytes=0`: the root side checks again                                       |
+| R7  | Control      | `rpl6 tty-plan 00000000 --text yes --case R7`                                                                                                                                                        | `refused: no live terminal probe session matches '00000000' …`                                                                                  |
+| R8  | Control      | Optional. When idle: `rpl6 tty-plan cli --text yes --case R8`; wait more than two minutes; run its `sudo …` line                                                                                     | `refused: plan expired (… s old, valid 120 s) …`                                                                                                |
+
+## Part V: VS Code's terminal
+
+Move Control and Watch to Terminal.app (S1, S2, S5 there). The CLI now runs in VS Code's
+integrated terminal.
+
+| #    | Where        | Do or type exactly                                                                                                                                                              | You should see, and what to note                                                                                      |
+| ---- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| V-S1 | CLI          | In Terminal.app's CLI window: `/exit`. In VS Code, open a terminal: `cd <checkout> && docs/probes/scripts/rpl6probe.py cli`, then `Say hi`                                      | No sign-in this time (same config). Watch: `SessionStart`, `Stop`                                                     |
+| V-S2 | Control      | `rpl6 sessions`                                                                                                                                                                 | The new row: `… ttysNNN in VS Code, foreground  state idle  target ok`; the old one `not a target: the session ended` |
+| V2   | CLI, Control | QP with `probe-v2`. When the question shows, click Control, so VS Code is behind it. `rpl6 tty-plan cli --text yes --case V2`, then the `sudo …` line                           | As T2                                                                                                                 |
+| V3   | CLI, Control | QP with `probe-v3`. Hide VS Code (Cmd+H). `rpl6 tty-plan cli --text yes --case V3`, then the `sudo …` line                                                                      | As T3                                                                                                                 |
+| V4   | CLI, Control | QP with `probe-v4`. Minimize VS Code's window (Cmd+M). `rpl6 tty-plan cli --text yes --case V4`, then the `sudo …` line                                                         | As T4                                                                                                                 |
+| V5   | CLI, Control | QP with `probe-v5`. Show VS Code, close its terminal panel (Cmd+J; the terminal keeps running). Click Control. `rpl6 tty-plan cli --text yes --case V5`, then the `sudo …` line | **Panel closed.** As T2. Reopen the panel and check                                                                   |
+| V6   | Control      | When idle: `rpl6 tty-plan cli --paste 'Run touch probe-v6.txt in the shell.\nThen reply with the word done.' --case V6`, then the `sudo …` line                                 | As T5                                                                                                                 |
+| V7   | CLI, Control | AQ. Minimize VS Code. `rpl6 tty-plan cli --keys 2 --expect question --case V7` (add `enter` if T6 needed it: `--keys 2,enter`), then the `sudo …` line                          | As T6                                                                                                                 |
+| W1   | CLI, Control | Optional, if you use Warp: `/exit`, start the CLI in Warp as V-S1, then QP with `probe-w1`, hide Warp, `rpl6 tty-plan cli --text yes --case W1`, then the `sudo …` line         | As T3                                                                                                                 |
+
+## Report and cleanup
+
+| #   | Where   | Do                                                                          | You should see                                                                                                                                                                                                                                                                              |
+| --- | ------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Control | `rpl6 report > ~/nakama-rpl6-probe/capture/report.txt`, then open that file | Each session's transcript lines with `origin`, `promptSource` and `turnOrigin`, each hook prompt, each `PUSH` with its hook result and front apps, each refusal, and the files created. Read it, then paste it with your notes. Compare T1's `yes` with T2's: the fields should be the same |
+| F2  | CLI     | `/exit`                                                                     |                                                                                                                                                                                                                                                                                             |
+| F3  | Control | `rpl6 cleanup`                                                              | `removed hooks: …`, `keychain: probe login in its own item …`, `signed the isolated login out: yes, its item is gone`. If it says `NOT signing out`, follow its instructions                                                                                                                |
+| F4  | Control | `sudo -k`                                                                   | Nothing: sudo forgets your password now, not in five minutes                                                                                                                                                                                                                                |
+| F5  | Control | After the write-up is merged: `rpl6 purge`                                  | `deleted ~/nakama-rpl6-probe`                                                                                                                                                                                                                                                               |
+
+## What a real helper would need
+
+Not built here: the probe uses a one-off `sudo`. If route 2 works and the owner wants it in Nakama,
+typing as root needs a privileged helper.
+
+- **Install:** a launch daemon shipped inside Nakama's bundle and registered with `SMAppService`
+  (`daemon(plistName:)`). The user approves it once in System Settings → General → Login Items. It
+  runs as root, from the signed bundle. Nakama does not need to stay running.
+- **Who may call it:** one Unix socket, or an XPC Mach service, that accepts only Nakama. The
+  helper reads the caller's audit token (`LOCAL_PEERTOKEN`, or the XPC connection's). It checks the
+  caller's code signature against a fixed requirement (Nakama's team id and bundle id), and the
+  caller's user is the console user. Checking the pid alone is not enough, since pids are reused.
+- **What it trusts:** nothing from the request but the session id and the text. It finds the
+  process and terminal itself and repeats every gate above: the session's own hooks, `claude` in the
+  foreground and not stopped, the terminal owned by the console user, a text without escape
+  sequences, at most once per request, rate-limited. The `claude` binary's signature (Anthropic's
+  team) replaces the probe's `CLAUDE_CONFIG_DIR` check.
+- **Risks:**
+  - A root daemon that can type into the user's terminals is a remote control for every shell they
+    have open. Any flaw in Nakama, or in the caller check, becomes command execution in those
+    shells. The foreground gate is what keeps text out of a shell; one mistake there runs a
+    command.
+  - There is a race. Between the check and the bytes, the user may press Ctrl+Z or start typing.
+    Their keystrokes and the pushed bytes then mix in one prompt, since the gate cannot see what
+    sits in Claude's message box.
+  - Platform risk. Linux turned TIOCSTI off by default in 6.2 (`dev.tty.legacy_tiocsti`) and
+    OpenBSD removed it. Apple has already tightened the unprivileged check (`EACCES` above), and
+    could remove root's exemption in any update.
+  - Users and MDM policies may refuse a root helper. Notarization allows it, but the App Store
+    does not.
+- **Without root:** sessions that Nakama starts itself, in a terminal it owns (planned for V2), can
+  be typed into directly. tmux (`send-keys`) and the terminals' own scripting (iTerm2's API,
+  Terminal's AppleScript) need no root, but each covers one terminal and needs its own permission.
+
+## Results
+
+Pending the owner's run.
