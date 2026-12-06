@@ -85,17 +85,6 @@ function feedFocus(): HTMLElement | null {
   );
 }
 
-/** What the session waits on you for, oldest first: none unless it needs you (CNV-5). */
-const asks = usePendingAsks(toRef(props, 'session'), pendingSection, feedFocus);
-/**
- * An image shown larger (CNV-8): one view, outside the feed, so a row the feed drops leaves it
- * open. Closed, focus goes back to its thumbnail, or to the feed when that is gone.
- */
-const viewer = provideImageViewer(toRef(props, 'session'), feedFocus);
-/** The questions the transcript shows that a card at the end asks too: asked there only. */
-const askedBelow = computed(() => askedAtTheEnd(props.session, state.value.items));
-const launcher = computed(() => props.session.launcher?.name.trim() || null);
-
 /*
  * Answering the waits in place (PRD 09 FR-6, FR-14), as Home and the popover do: Allow once and
  * Deny on a permission Nakama holds (RPL-2b); an end-of-turn question's options, sent to the
@@ -105,6 +94,22 @@ const launcher = computed(() => props.session.launcher?.name.trim() || null);
  */
 const permissions = usePermissions();
 const answers = useAnswers(permissions.pending);
+
+/**
+ * What the session waits on you for, oldest first: none unless it needs you (CNV-5). A card's
+ * controls follow its reply, which can change before the session does.
+ */
+const asks = usePendingAsks(toRef(props, 'session'), pendingSection, feedFocus, (ask) =>
+  JSON.stringify([replyOf(ask) ?? null, answerOf(ask) ?? null]),
+);
+/**
+ * An image shown larger (CNV-8): one view, outside the feed, so a row the feed drops leaves it
+ * open. Closed, focus goes back to its thumbnail, or to the feed when that is gone.
+ */
+const viewer = provideImageViewer(toRef(props, 'session'), feedFocus);
+/** The questions the transcript shows that a card at the end asks too: asked there only. */
+const askedBelow = computed(() => askedAtTheEnd(props.session, state.value.items));
+const launcher = computed(() => props.session.launcher?.name.trim() || null);
 
 function replyOf(ask: PendingAsk): PermissionReply | undefined {
   return ask.kind === 'permission' ? permissions.replyOf(ask) : undefined;

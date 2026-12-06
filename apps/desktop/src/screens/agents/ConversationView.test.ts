@@ -860,6 +860,23 @@ describe('ConversationView', () => {
       expect(document.activeElement).toBe(card!.element);
     });
 
+    it('keeps focus when the held request goes before the session moves on', async () => {
+      // Answered in the terminal: the hook hangs up, so the held requests change first, and the
+      // card falls back to "answer in the session", with no buttons.
+      const wait = permissionWait();
+      held = [holding(wait)];
+      const { view } = await render(waiting([wait]));
+      focusOn(buttonsOf(view.get('[data-test="pending-ask"]'))[0]);
+      await events.pendingPermissionsChanged.emit({ pending: [], decided: [] });
+      await flushPromises();
+      const card = view.get<HTMLElement>('[data-test="pending-ask"]');
+      expect(buttonsOf(card)).toHaveLength(0);
+      expect(document.activeElement).toBe(card.element);
+      // The card takes focus only while it has it.
+      view.get<HTMLElement>('[data-test="conversation-pending"]').element.focus();
+      expect(card.attributes('tabindex')).toBeUndefined();
+    });
+
     it('keeps focus when the focused waits section goes with its last card', async () => {
       const first = permissionWait(1, 'agent-1');
       const second = permissionWait(2);

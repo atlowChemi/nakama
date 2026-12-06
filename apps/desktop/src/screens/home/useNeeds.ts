@@ -6,7 +6,7 @@ import { decidableId, type PermissionReply } from '../../replies/permissions';
 import type { QuestionReply } from '../../replies/questions';
 import { useAnswers } from '../../replies/useAnswers';
 import { usePermissions } from '../../replies/usePermissions';
-import { cardFocus, restoreCardFocus } from '../cardFocus';
+import { cardFocus, keepCardFocus, restoreCardFocus } from '../cardFocus';
 import { type Need, type NeedItem, needsOf, holdNeeds } from './needs';
 import { type Hold, useHold } from './useExpiryHold';
 import { useHomeSessions } from './useHomeSessions';
@@ -43,7 +43,8 @@ export interface Needs {
  * ({@link useHold}) an answered card stays in its place, marked answered, and new cards join at
  * the end; once the hold ends, the cards are put in order. When a change drops keyboard focus
  * ({@link restoreCardFocus}), it moves to the same card if it stayed (its wait changed kind), else
- * to the card now in its place, else to the one before, else to the section's `heading`. Call it in a component's setup.
+ * to the card now in its place, else to the one before, else to the section's `heading`, also when
+ * only a card's controls change (its reply). Call it in a component's setup.
  */
 export function useNeeds(
   section: Readonly<Ref<HTMLElement | null>> = ref(null),
@@ -86,6 +87,24 @@ export function useNeeds(
   function answerInWords(need: Need, text: string): void {
     if (need.kind === 'question') void answers.answerInWords(need, text);
   }
+  // A card's controls follow its reply, which can change before the session does (the held
+  // request answered in the session takes Allow and Deny away): focus is kept across that too.
+  keepCardFocus(
+    () =>
+      JSON.stringify(
+        items.value.map(({ need }) => [
+          need.id,
+          need.kind === 'permission' ? permissions.replyOf(need) : null,
+          answerOf(need),
+        ]),
+      ),
+    {
+      container: () => section.value,
+      cards,
+      ids: () => ids(items.value),
+      fallback: () => heading.value,
+    },
+  );
   return {
     items,
     hold: { onPointer, onFocus },

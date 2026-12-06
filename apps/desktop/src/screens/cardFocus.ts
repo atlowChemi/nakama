@@ -1,9 +1,12 @@
+import { nextTick, watch, type WatchSource } from 'vue';
+
 /**
  * Keeping keyboard focus while cards come and go (PRD 07 FR-8), for Home's Needs you and the
  * conversation's waits. Removing the element with focus drops focus to the page: a card that
  * went, a card whose kind changed (its controls are others), or a container that went with its
  * last card. Read where focus was with {@link cardFocus} before the cards change, and put it back
- * with {@link restoreCardFocus} once they rendered.
+ * with {@link restoreCardFocus} once they rendered; {@link keepCardFocus} does both for a change
+ * of the cards' controls alone.
  */
 
 /** Where focus was among the cards, read before they change. */
@@ -44,7 +47,17 @@ export function focusTarget(card: Element | undefined): HTMLElement | null {
   const control = card?.querySelector<HTMLElement>('a[href], button');
   if (control) return control;
   if (!(card instanceof HTMLElement)) return null;
-  if (!card.hasAttribute('tabindex')) card.tabIndex = -1;
+  if (!card.hasAttribute('tabindex')) {
+    card.tabIndex = -1;
+    // Only while it has focus: the card is the template's, which sets no tabindex.
+    card.addEventListener(
+      'blur',
+      () => {
+        card.removeAttribute('tabindex');
+      },
+      { once: true },
+    );
+  }
   return card;
 }
 
@@ -65,4 +78,30 @@ export function restoreCardFocus(
   let at = same;
   if (at === -1 && before.index !== -1) at = Math.min(before.index, cards.length - 1);
   (focusTarget(cards[at]) ?? fallback())?.focus();
+}
+
+/** Where the cards are, for {@link keepCardFocus}. */
+export interface Cards {
+  /** The element that holds the cards; null while it is not shown. */
+  readonly container: () => Element | null;
+  /** The cards, in order. */
+  readonly cards: () => Element[];
+  /** The cards' ids, in the same order. */
+  readonly ids: () => readonly string[];
+  /** Where focus goes when no card is left to take it. */
+  readonly fallback: () => HTMLElement | null;
+}
+
+/**
+ * Keeps focus among `cards` when `controls` changes: what the cards' controls show, which can
+ * change while the cards stay (Allow and Deny go when the held request is answered in the session
+ * before the session reports it). Call it in a component's setup.
+ */
+export function keepCardFocus(controls: WatchSource<string>, cards: Cards): void {
+  watch(controls, async () => {
+    const before = cardFocus(cards.container(), cards.cards(), cards.ids());
+    if (!before.inside) return;
+    await nextTick();
+    restoreCardFocus(before, cards.cards(), cards.ids(), cards.fallback);
+  });
 }

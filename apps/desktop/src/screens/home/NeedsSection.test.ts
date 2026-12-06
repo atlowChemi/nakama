@@ -854,6 +854,21 @@ describe('NeedsSection (HOM-3)', () => {
       expect(titles(view)).toEqual(['Hook helper']);
     });
 
+    it('keeps focus in a card whose held request goes before the session moves on', async () => {
+      // Answered in the terminal: the held requests change first, and Allow and Deny go.
+      mockBackend();
+      const view = await render();
+      const card = () => view.findAll('[data-test="need"]')[1]!;
+      const allow = card().get<HTMLElement>('[data-test="need-action"]').element;
+      allow.focus();
+      await events.pendingPermissionsChanged.emit({ pending: [], decided: [] });
+      await flushPromises();
+      expect(card().find('[data-test="need-action"]').exists()).toBe(false);
+      expect(allow.isConnected).toBe(false);
+      expect(document.activeElement).not.toBe(document.body);
+      expect(card().element.contains(document.activeElement)).toBe(true);
+    });
+
     it('keeps focus in a card whose wait changes kind under it', async () => {
       // The main agent's question is answered in the session, and it asks for a permission: the
       // same card (its session and agent), whose options are gone.
