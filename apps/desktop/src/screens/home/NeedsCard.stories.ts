@@ -1,4 +1,4 @@
-import { outside } from '@nakama/ui/test-utils/layout';
+import { HIGHLIGHT_MARGIN_MS, outside } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
@@ -207,7 +207,7 @@ export const HighlightedCommand: Story = {
     await fitsTheCard(canvasElement);
     const code = canvasElement.querySelector<HTMLElement>('[data-test="need-summary"]')!;
     await waitFor(() => expect(code).toHaveAttribute('data-highlighted', 'true'), {
-      timeout: 5000,
+      timeout: HIGHLIGHT_MARGIN_MS,
     });
     const coloured = [...code.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
       span.style.color.includes('--shiki-'),

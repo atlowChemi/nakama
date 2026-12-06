@@ -40,10 +40,11 @@ const { error: markError, markRead } = useMarkSeen(selected);
 
 // CNV-7: the conversation first. The list hides beside it, the rail opens beside or over it.
 const frame = useTemplateRef<HTMLElement>('frame');
-const { narrow, listShown, railShown, toggleList, toggleRail, closeOverlay } = useAgentsLayout({
-  frame,
-  open: () => header.value !== null,
-});
+const { narrow, listShown, railShown, overlay, toggleList, toggleRail, closeOverlay } =
+  useAgentsLayout({
+    frame,
+    open: () => header.value !== null,
+  });
 const listId = useId();
 const railId = useId();
 /** Where the rail is, for tests and stories: beside the conversation, over it, or closed. */
@@ -59,7 +60,8 @@ const railPlace = computed(() => {
        and its details rail. The conversation runs the full height; the rail is a column beside it on
        a wide main area and a panel over it on a narrow one, never under it. Both routes of the
        screen render this one component, so the chip in effect stays while rows are picked. -->
-  <div ref="frame" class="agents-frame" data-test="agents-screen">
+  <!-- Escape anywhere in the screen closes the rail while it lies over the conversation. -->
+  <div ref="frame" class="agents-frame" data-test="agents-screen" @keydown.esc="closeOverlay">
     <div
       class="agents"
       :class="{ 'agents--open': header, 'agents--no-list': !listShown }"
@@ -101,10 +103,13 @@ const railPlace = computed(() => {
           </template>
         </ConversationHeader>
         <div class="agents-body">
+          <!-- Inert under the rail lying over it: Tab and the pointer never reach what it covers. -->
           <section
             class="agents-conversation"
             :class="{ 'agents-conversation--open': selected }"
             aria-labelledby="conversation-heading"
+            :inert="overlay || undefined"
+            data-test="agents-conversation"
           >
             <h2 v-if="!header" id="conversation-heading" class="visually-hidden">Conversation</h2>
             <EmptyState
@@ -125,7 +130,6 @@ const railPlace = computed(() => {
             :class="{ 'agents-rail--over': narrow }"
             tabindex="-1"
             data-agents-part="rail"
-            @keydown.esc="closeOverlay"
           >
             <DetailsRail :session="selected" :row="header" />
           </div>
@@ -210,6 +214,12 @@ const railPlace = computed(() => {
 
 .agents-rail:focus {
   outline: none;
+}
+
+/* Focus moved into the rail as it opens over the conversation: a ring when the keyboard moved it. */
+.agents-rail:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
 }
 
 /* Over the conversation: a panel at its end, under the header, that leaves some of it in sight. */

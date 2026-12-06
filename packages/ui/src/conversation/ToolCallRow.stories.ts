@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 import { h, ref } from 'vue';
 
+import { HIGHLIGHT_MARGIN_MS } from '../test-utils/layout';
 import ToolCallRow from './ToolCallRow.vue';
 
 const OUTPUT = Array.from({ length: 40 }, (_, line) => `test case_${line + 1} ... ok`).join('\n');
@@ -208,7 +209,7 @@ export const HighlightedCommand: Story = {
   play: async ({ canvasElement }) => {
     const line = canvasElement.querySelector('.tool-call-detail');
     await waitFor(() => expect(line).toHaveAttribute('data-highlighted', 'true'), {
-      timeout: 5000,
+      timeout: HIGHLIGHT_MARGIN_MS,
     });
     await expect(colouredTokens(line).length).toBeGreaterThan(0);
     // The text is the command, as given, highlighted or not.

@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
+import { HIGHLIGHT_MARGIN_MS } from '../test-utils/layout';
 import CodeBlock from './CodeBlock.vue';
 
 const LONG = Array.from(
@@ -70,7 +71,7 @@ export const Highlighted: Story = {
   play: async ({ canvasElement }) => {
     const pre = block(canvasElement);
     await waitFor(() => expect(pre).toHaveAttribute('data-highlighted', 'true'), {
-      timeout: 5000,
+      timeout: HIGHLIGHT_MARGIN_MS,
     });
     const coloured = [...pre.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
       span.style.color.includes('--shiki-'),

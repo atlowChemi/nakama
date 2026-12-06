@@ -90,6 +90,13 @@ describe('highlight', () => {
     expect(new Set(seen).size).toBe(3);
   });
 
+  it('skips a block no longer wanted by its turn, neither tokenizing nor caching it', async () => {
+    tokenize.mockClear();
+    await expect(highlight('echo unwanted', 'bash', () => false)).resolves.toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+    expect(cachedHighlight('echo unwanted', 'bash')).toBeNull();
+  });
+
   it('leaves an unknown language plain without loading anything', async () => {
     tokenize.mockClear();
     expect(await highlight('+[-->]', 'brainfuck')).toBeNull();
@@ -165,16 +172,41 @@ describe('highlighted commands (CNV-7)', () => {
     tokenize.mockClear();
     const block = mount(CodeBlock, { props: { code: 'src/plain.rs' } });
     const line = mount(CodeLine, { props: { code: 'src/plain.rs' } });
-    await nextTick();
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
+    // A block queued after them is highlighted only once everything queued before it ran.
+    const sentinel = mount(CodeBlock, { props: { code: 'echo after-plain', lang: 'bash' } });
+    await vi.waitFor(() => {
+      expect(sentinel.find('pre').attributes('data-highlighted')).toBe('true');
     });
+    expect(tokenize.mock.calls.map(([code]) => code)).toEqual(['echo after-plain']);
     expect(tokens(block.find<HTMLElement>('pre').element)).toEqual([]);
     expect(block.find('pre').attributes('data-highlighted')).toBeUndefined();
     expect(line.find('code').attributes('data-highlighted')).toBeUndefined();
-    expect(tokenize).not.toHaveBeenCalled();
     block.unmount();
     line.unmount();
+    sentinel.unmount();
+  });
+
+  it('never highlights rows unmounted before their turn (a long feed scrolled past)', async () => {
+    tokenize.mockClear();
+    const gone = Array.from({ length: 5 }, (_, index) =>
+      mount(ToolCallRow, {
+        props: {
+          name: 'Bash',
+          detail: `echo scrolled-past-${index}`,
+          lang: 'bash',
+          state: 'succeeded',
+          expanded: false,
+        },
+      }),
+    );
+    for (const row of gone) row.unmount();
+    const shown = mount(CodeBlock, { props: { code: 'echo still-shown', lang: 'bash' } });
+    await vi.waitFor(() => {
+      expect(shown.find('pre').attributes('data-highlighted')).toBe('true');
+    });
+    expect(tokenize.mock.calls.map(([code]) => code)).toEqual(['echo still-shown']);
+    expect(cachedHighlight('echo scrolled-past-0', 'bash')).toBeNull();
+    shown.unmount();
   });
 
   it('colours a CodeLine’s command and keeps it on its element', async () => {

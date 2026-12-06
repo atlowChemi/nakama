@@ -197,6 +197,20 @@ async function opened(canvas: HTMLElement) {
   };
 }
 
+/**
+ * The rail is never under the conversation: it shares the conversation's rows (beside it, or over
+ * its end), starting under the header.
+ */
+async function notUnder(canvas: HTMLElement): Promise<void> {
+  const rail = canvas.querySelector('[data-agents-part="rail"]')!.getBoundingClientRect();
+  const conversation = part(canvas, 'agents-conversation').getBoundingClientRect();
+  const header = part(canvas, 'conversation-header').getBoundingClientRect();
+  await expect(rail.top).toBeGreaterThanOrEqual(header.bottom - 0.5);
+  await expect(rail.top).toBeLessThan(conversation.bottom);
+  await expect(Math.round(rail.bottom)).toBe(Math.round(conversation.bottom));
+  await expect(rail.left).toBeGreaterThan(conversation.left);
+}
+
 function railPlace(canvas: HTMLElement): string | undefined {
   return canvas.querySelector<HTMLElement>('.agents')?.dataset['rail'];
 }
@@ -229,6 +243,7 @@ export const Wide: Story = {
     await expect(Math.round(rail.width)).toBe(300);
     await expect(rail.left).toBeGreaterThanOrEqual(parts.feed.right - 0.5);
     await expect(Math.round(rail.bottom)).toBe(Math.round(parts.screen.bottom));
+    await notUnder(canvasElement);
     // The items' column, centred in the feed.
     const items = column(canvasElement);
     await expect(items.width).toBeLessThanOrEqual(808.5);
@@ -311,8 +326,14 @@ export const NarrowRailOver: Story = {
     await expect(rail.top).toBeGreaterThanOrEqual(parts.header.bottom - 0.5);
     await expect(Math.round(rail.right)).toBe(Math.round(parts.screen.right));
     await expect(rail.left).toBeGreaterThan(feed.left);
+    await notUnder(canvasElement);
     const panel = canvasElement.querySelector('[data-agents-part="rail"]');
     await waitFor(() => expect(panel).toHaveFocus());
+    // What the rail covers is inert: the browser keeps focus out of it (Tab, Shift+Tab, a click),
+    // so focusing the composer under the rail leaves focus in the rail.
+    await expect(part(canvasElement, 'agents-conversation')).toHaveAttribute('inert');
+    part(canvasElement, 'composer-field').focus();
+    await expect(panel).toHaveFocus();
     // Opening it over the conversation is not remembered.
     await expect(localStorage.getItem(STORAGE_KEYS.agentsRailOpen)).toBe('true');
     // The pointer leaves the toggle: an open tooltip takes the first Escape (WCAG 1.4.13).
@@ -330,9 +351,9 @@ export const NarrowRailOver: Story = {
 export const NarrowRailOpen: Story = {
   args: { session: OPEN },
   parameters: {
-    // The rail lies over the conversation's end on purpose, covering the controls there (the
-    // composer's Send) until Escape or its toggle closes it, so the hit-area check would count them
-    // as too small. NarrowRailOver checks the same screen with the rail closed again.
+    // The rail lies over the conversation on purpose, which is inert under it until Escape or the
+    // toggle closes it, so the hit-area check would count its controls as too small.
+    // NarrowRailOver checks the same screen with the rail closed again.
     hitAreas: false,
   },
   render: screen({ height: '760px', width: '1000px' }),
@@ -382,5 +403,38 @@ export const Stacked: Story = {
     await expect(Math.round(list.width)).toBe(560);
     // The rail never stacks under the conversation: it starts closed, and opens over it.
     await expect(railPlace(canvasElement)).toBe('closed');
+    await waitFor(() => expect(part(canvasElement, 'conversation-feed')).toBeTruthy(), {
+      timeout: LOAD_MARGIN_MS,
+    });
+    await userEvent.click(part(canvasElement, 'rail-toggle'));
+    await waitFor(() => expect(railPlace(canvasElement)).toBe('over'));
+    await notUnder(canvasElement);
+    // Closed again for the hit-area check: under the rail, the conversation is inert on purpose.
+    await waitFor(() =>
+      expect(canvasElement.querySelector('[data-agents-part="rail"]')).toHaveFocus(),
+    );
+    await userEvent.unhover(part(canvasElement, 'rail-toggle'));
+    await waitFor(() =>
+      expect(document.querySelector('[data-test="tooltip"][data-open]')).toBeNull(),
+    );
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(railPlace(canvasElement)).toBe('closed'));
+  },
+};
+
+/**
+ * The window narrows with focus in the rail beside the conversation: the rail closes (it would lie
+ * over the conversation, which starts closed) and focus moves to its toggle, not to the page.
+ */
+export const ResizeWithFocusInRail: Story = {
+  args: { session: OPEN },
+  render: screen({ height: '760px', width: '1440px' }),
+  play: async ({ canvasElement }) => {
+    await opened(canvasElement);
+    await expect(railPlace(canvasElement)).toBe('beside');
+    canvasElement.querySelector<HTMLElement>('[data-test="reveal-transcript"]')!.focus();
+    part(canvasElement, 'agents-screen').parentElement!.style.width = '1000px';
+    await waitFor(() => expect(railPlace(canvasElement)).toBe('closed'));
+    await waitFor(() => expect(part(canvasElement, 'rail-toggle')).toHaveFocus());
   },
 };

@@ -167,8 +167,16 @@ function shortcut(): void {
 }
 
 /** The main area measures `width` points wide. */
+/**
+ * The screen's main area (its frame) measures `width` points wide. Every other element measures 0,
+ * as it does in the test DOM, which has no layout.
+ */
 function mainArea(width: number): void {
-  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function measured(
+    this: HTMLElement,
+  ) {
+    return this.classList.contains('agents-frame') ? width : 0;
+  });
 }
 
 /** One working session, then `count` ended ones, newest first. */
@@ -1065,6 +1073,35 @@ describe('the Agents screen', () => {
       await flushPromises();
       expect(railPlace(view)).toBe('closed');
       expect(document.activeElement).toBe(railToggle(view).element);
+    });
+
+    it('keeps what the overlaid rail covers out of reach, and closes it on Escape from anywhere', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      const conversation = view.find<HTMLElement>('[data-test="agents-conversation"]');
+      expect(conversation.attributes('inert')).toBeUndefined();
+
+      await railToggle(view).trigger('click');
+      await flushPromises();
+      // Inert under the rail: neither Tab (Shift+Tab from the rail) nor the pointer reaches it.
+      expect(conversation.element.inert).toBe(true);
+
+      // Escape with focus outside the rail (back on its toggle) still closes it.
+      railToggle(view).element.focus();
+      await railToggle(view).trigger('keydown', { key: 'Escape' });
+      await flushPromises();
+      expect(railPlace(view)).toBe('closed');
+      expect(conversation.element.inert).toBe(false);
+      expect(document.activeElement).toBe(railToggle(view).element);
+    });
+
+    it('leaves the conversation usable beside a wide rail, and Escape alone there', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH + 200);
+      const { view } = await render(OPEN);
+      expect(railPlace(view)).toBe('beside');
+      expect(view.find<HTMLElement>('[data-test="agents-conversation"]').element.inert).toBe(false);
+      await view.find('[data-test="agents-screen"]').trigger('keydown', { key: 'Escape' });
+      expect(railPlace(view)).toBe('beside');
     });
 
     it('never puts the rail under the conversation: it is beside it or over it', async () => {

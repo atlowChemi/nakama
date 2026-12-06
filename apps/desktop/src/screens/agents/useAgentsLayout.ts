@@ -68,6 +68,11 @@ export interface AgentsLayout {
   readonly listShown: Readonly<Ref<boolean>>;
   /** Whether the details rail shows, beside or over the conversation. */
   readonly railShown: Readonly<Ref<boolean>>;
+  /**
+   * The rail lies over the conversation. The conversation is then inert, so neither the pointer
+   * nor Tab reaches what the rail covers, and Escape anywhere in the screen closes the rail.
+   */
+  readonly overlay: Readonly<Ref<boolean>>;
   /** Hides or shows the session list, while a conversation is open; the choice is remembered. */
   toggleList(): void;
   /**
@@ -75,7 +80,10 @@ export interface AgentsLayout {
    * starts closed every time, and opening it moves focus into it.
    */
   toggleRail(): void;
-  /** Closes the rail when it is over the conversation (Escape), handing focus to its toggle. */
+  /**
+   * Closes the rail when it is over the conversation (Escape anywhere in the screen). Focus in it
+   * goes to its toggle.
+   */
   closeOverlay(): void;
 }
 
@@ -105,14 +113,22 @@ export function useAgentsLayout(options: {
   watch(railOpen, (value) => {
     writePreference(STORAGE_KEYS.agentsRailOpen, String(value));
   });
-  // Over the conversation, the rail starts closed: each time the screen shows, and whenever the
-  // area turns narrow or wide again.
-  watch(narrow, () => {
-    overlayOpen.value = false;
-  });
-
   const listShown = computed(() => !open() || !listHidden.value);
   const railShown = computed(() => open() && (narrow.value ? overlayOpen.value : railOpen.value));
+  /** The rail lies over the conversation: the conversation is inert under it. */
+  const overlay = computed(() => narrow.value && railShown.value);
+
+  // Over the conversation, the rail starts closed: each time the screen shows, and whenever the
+  // area turns narrow or wide again. A rail that goes with focus in it hands focus to its toggle.
+  watch(narrow, () => {
+    const hadFocus = holdsFocus('rail');
+    overlayOpen.value = false;
+    if (hadFocus) {
+      void nextTick(() => {
+        if (!railShown.value) part('rail-toggle')?.focus();
+      });
+    }
+  });
 
   function part(name: AgentsPart): HTMLElement | null {
     return frame.value?.querySelector<HTMLElement>(`[data-agents-part="${name}"]`) ?? null;
@@ -164,5 +180,5 @@ export function useAgentsLayout(options: {
     window.removeEventListener('keydown', onKeydown);
   });
 
-  return { narrow, listShown, railShown, toggleList, toggleRail, closeOverlay };
+  return { narrow, listShown, railShown, overlay, toggleList, toggleRail, closeOverlay };
 }

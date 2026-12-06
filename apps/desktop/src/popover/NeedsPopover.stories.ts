@@ -1,4 +1,4 @@
-import { LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
+import { HIGHLIGHT_MARGIN_MS, LOAD_MARGIN_MS } from '@nakama/ui/test-utils/layout';
 import { SHOW_DELAY_MS } from '@nakama/ui/tooltip/useTooltip';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
@@ -510,7 +510,7 @@ export const HighlightedCommand: Story = {
       row.querySelector<HTMLElement>('[data-test="popover-row-summary"]')!,
     );
     await waitFor(() => expect(command).toHaveAttribute('data-highlighted', 'true'), {
-      timeout: LOAD_MARGIN_MS,
+      timeout: HIGHLIGHT_MARGIN_MS,
     });
     const coloured = [...command!.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
       span.style.color.includes('--shiki-'),

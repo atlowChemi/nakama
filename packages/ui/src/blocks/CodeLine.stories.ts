@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, waitFor } from 'storybook/test';
 import { h } from 'vue';
 
+import { HIGHLIGHT_MARGIN_MS } from '../test-utils/layout';
 import CodeLine from './CodeLine.vue';
 
 /** One line of code, such as the command a permission asks to run. */
@@ -41,7 +42,7 @@ export const Highlighted: Story = {
   play: async ({ canvasElement }) => {
     const code = canvasElement.querySelector<HTMLElement>('[data-test="code-line"]')!;
     await waitFor(() => expect(code).toHaveAttribute('data-highlighted', 'true'), {
-      timeout: 5000,
+      timeout: HIGHLIGHT_MARGIN_MS,
     });
     const coloured = [...code.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
       span.style.color.includes('--shiki-'),
