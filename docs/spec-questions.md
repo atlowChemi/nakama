@@ -554,6 +554,36 @@ All answered.
     in the transcript is what Delivered means.
 - **Blocks:** nothing (RPL-4 ships with the proposal).
 
+### Q89 · A resume whose `session.started` never arrived
+
+- **Spec:** "Ended has no way out except a newer `session.started` (a resumed session)" (PRD 03
+  FR-8); a process exit is a hard end that a resume revives (FR-14).
+- **Issue:** Claude Desktop resumes a session on a new process, with the same session id, after a
+  relaunch or a crash (ING-P1). When that process's `SessionStart` never reaches Nakama (Nakama
+  was not running, or the hook was lost), every later event of the new process is stored, its PID
+  and plan included, but the session stays Ended for good, "PID … · exited", and liveness never
+  watches the new process. Seen on a long-running Desktop session listed as Ended for two days
+  while it kept working.
+- **Options:**
+  1. Keep the rule: such a session stays Ended until its next `SessionStart` (the next resume or
+     compaction).
+  2. An end ends its own process only: a newer event (other than an end) from another process
+     than the one the end ended revives the session. Ends name their process by the event's
+     `pid`: a hook's end carries its process's, and liveness's exit end now carries the exited
+     one's. Events of the ended process itself still change nothing.
+- **Proposal:** option 2. Liveness then watches the new process, so a revival by a process that
+  is in fact gone is ended again at once. Exit ends stored before they named their process count
+  any process's newer event, so a database holding such a session revives it when it is rebuilt
+  (`STATE_FORMAT` 12). Only a process liveness could watch counts, on both sides: a Claude Code
+  agent or background job with a PID above 1. Other agents report their hook's shell, new on
+  every hook, and the helper reports launchd (PID 1) when the agent exited first, so their PIDs
+  name no process, and their ends stay hard. A new process that got the dead process's PID back
+  is told apart by its start time, which the store records with the session's launch. The
+  revived session's launch is resolved for its new process, as on a `session.started`. The dead
+  process's turn ends with it: until the new process starts a turn, a call or a wait, the
+  revived session is Idle, whatever else it reports first.
+- **Blocks:** nothing (shipped with the proposal).
+
 ## V2 direction
 
 Questions raised by the spec's [V2 direction](spec.md#v2-direction) section and the V2 boards on

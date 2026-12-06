@@ -319,6 +319,9 @@ pub struct SessionSummary {
     /// The agent's current plan with its progress (Claude Desktop's `update_plan`, Claude Code's
     /// `TodoWrite`), if it shared one.
     pub plan: Option<Plan>,
+    /// When the hooks last reported a change to `plan`; `null` without one. The conversation's
+    /// own plan replaces it when that is newer.
+    pub plan_at: Option<Timestamp>,
     /// The agent's permission mode, as it names it (`default`, `plan`, `auto`,
     /// `bypassPermissions`); `null` when it has not reported one.
     pub permission_mode: Option<String>,
@@ -378,6 +381,7 @@ impl From<&SessionState> for SessionSummary {
             attention: state.attention().as_ref().map(Attention::from),
             attentions: state.attentions().iter().map(Attention::from).collect(),
             plan: facts.current_plan(),
+            plan_at: facts.plan_updated_at(),
             permission_mode: facts.permission_mode.get().cloned(),
             effort: facts.effort.get().cloned(),
             process: SessionProcess::of(state),

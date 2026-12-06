@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
-import { computed, toRef, useTemplateRef } from 'vue';
+import { computed, toRef, useTemplateRef, watch } from 'vue';
 
 import type { Item, PermissionChoice, SessionSummary } from '../../bindings';
 import { decidableId, type PermissionReply } from '../../replies/permissions';
@@ -11,6 +11,7 @@ import { usePermissions } from '../../replies/usePermissions';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
+import type { ConversationPlan } from './details';
 import { askedAtTheEnd, askerText, type PendingAsk } from './pending';
 import PendingAskCard from './PendingAskCard.vue';
 import SessionComposer from './SessionComposer.vue';
@@ -22,8 +23,25 @@ const props = defineProps<{
   session: SessionSummary;
 }>();
 
+const emit = defineEmits<{
+  /**
+   * The plan as the transcript leaves it, once it is all read, with when it changed; null until
+   * then, when the transcript has none, and when it cannot be read. The details rail shows it when
+   * it is newer than the plan the hooks reported, which misses what ran while Nakama was not
+   * running.
+   */
+  plan: [plan: ConversationPlan | null];
+}>();
+
 const conversation = useConversation(toRef(props, 'session'));
 const { number, feed, state, error, expanded, setExpanded, openLink } = conversation;
+
+const plan = computed((): ConversationPlan | null => {
+  const meta = state.value.meta;
+  if (!state.value.loaded || state.value.unavailable || !meta?.plan) return null;
+  return { plan: meta.plan, atMs: meta.plan_at_ms ?? null };
+});
+watch(plan, (current) => emit('plan', current), { immediate: true });
 
 /** The block shown in place of the feed, when there are no items to show. */
 const block = computed(() => {

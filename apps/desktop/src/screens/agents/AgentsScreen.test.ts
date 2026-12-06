@@ -9,6 +9,7 @@ import { createMemoryHistory, type Router, RouterView } from 'vue-router';
 
 import {
   type Attention,
+  type ConversationChange,
   events,
   type PendingPermission,
   type RevealError,
@@ -16,6 +17,7 @@ import {
 } from '../../bindings';
 import { createAppRouter, sessionPath } from '../../shell/router';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
+import { CLEAN_STATS } from './conversationFixtures';
 import { agentsFixture, DESKTOP_PID } from './fixtures';
 import { ENDED_PAGE } from './list';
 
@@ -34,6 +36,8 @@ let revealGate: Promise<void> | null = null;
 /** The permission requests Nakama holds (RPL-2b), and each `decide_permission` call. */
 let held: PendingPermission[] = [];
 let decided: unknown[] = [];
+/** The conversation number the last `open_conversation` named. */
+let openedConversation: number | null = null;
 
 /** `reveal_transcript`'s answer: after {@link revealGate}, {@link revealError} or nothing. */
 async function answerReveal(): Promise<null> {
@@ -55,6 +59,10 @@ function mockBackend(sessions: SessionSummary[], error?: { kind: 'storage'; mess
         // oxlint-disable-next-line typescript/only-throw-error -- the command rejects with it
         if (error) throw error;
         return sessions;
+      }
+      if (cmd === 'open_conversation') {
+        openedConversation = conversationArg(args);
+        return null;
       }
       if (cmd === 'reveal_transcript') {
         revealed.push(keyId(args));
@@ -94,6 +102,15 @@ function keyId(args: unknown): string {
     }
   }
   throw new Error('the command needs a session key');
+}
+
+/** The conversation `open_conversation` was asked for, or `null` without one. */
+function conversationArg(args: unknown): number | null {
+  if (typeof args === 'object' && args !== null && 'conversation' in args) {
+    const { conversation } = args;
+    if (typeof conversation === 'number') return conversation;
+  }
+  return null;
 }
 
 function markArgs(args: unknown): { id: string; through: number | null } {
@@ -192,6 +209,7 @@ afterEach(() => {
   revealGate = null;
   held = [];
   decided = [];
+  openedConversation = null;
   // Back to jsdom's own answer.
   Reflect.deleteProperty(document, 'visibilityState');
   resetTooltips();
@@ -885,6 +903,72 @@ describe('the Agents screen', () => {
       const none = rail(view).find('[data-test="rail-plan"]');
       expect(none.find('h2').text()).toBe('Plan');
       expect(none.find('[data-test="rail-no-plan"]').text()).toContain('No plan shared');
+    });
+
+    it('shows the plan the transcript leaves over the one the hooks reported', async () => {
+      // The hooks of the newest `update_plan` calls never reached Nakama: the summary still has
+      // an older plan, at step 2 of 4. The transcript has three steps, all done.
+      const { view } = await render(DESKTOP);
+      const heading = () => rail(view).find('[data-test="rail-plan"] h2').text();
+      expect(heading()).toBe('Plan · step 2 of 4');
+      const conversation = openedConversation;
+      if (conversation === null) throw new Error('no conversation was opened');
+      const steps = ['Restart', 'Send', 'Walk through'].map((content) => ({
+        content,
+        status: 'completed' as const,
+      }));
+      const changes: ConversationChange[] = [
+        { event: 'reset' },
+        { event: 'meta', meta: { queued: [], plan: { steps } } },
+      ];
+      for (const change of changes) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- in order, as the backend sends them
+        await events.conversationChanged.emit({ conversation, change });
+      }
+      await flushPromises();
+      // Not before the transcript is all read: an older plan may still be ahead of the newest.
+      expect(heading()).toBe('Plan · step 2 of 4');
+
+      await events.conversationChanged.emit({
+        conversation,
+        change: { event: 'loaded', stats: CLEAN_STATS },
+      });
+      await flushPromises();
+      expect(heading()).toBe('Plan · all 3 done');
+
+      // A transcript that can no longer be read says nothing current: the hooks' plan is back.
+      await events.conversationChanged.emit({
+        conversation,
+        change: { event: 'unavailable', reason: 'missing' },
+      });
+      await flushPromises();
+      expect(heading()).toBe('Plan · step 2 of 4');
+    });
+
+    it('keeps the plan the hooks reported when it is newer than the transcript’s', async () => {
+      // Claude Code's `TodoWrite` reaches the rail through the hooks only: a newer one there wins
+      // over an older `update_plan` in the transcript.
+      const session = agentsFixture().find((each) => each.key.id === 'a-perm')!;
+      const { view } = await render(DESKTOP);
+      const heading = () => rail(view).find('[data-test="rail-plan"] h2').text();
+      const conversation = openedConversation;
+      if (conversation === null) throw new Error('no conversation was opened');
+      const atMs = Date.parse('2026-12-04T11:47:00.000Z');
+      await events.sessionsChanged.emit({
+        sessions: [{ ...session, plan_at: (atMs + 60_000) * 1000 }],
+      });
+      const steps = [{ content: 'Older', status: 'in_progress' as const }];
+      const changes: ConversationChange[] = [
+        { event: 'reset' },
+        { event: 'meta', meta: { queued: [], plan: { steps }, plan_at_ms: atMs } },
+        { event: 'loaded', stats: CLEAN_STATS },
+      ];
+      for (const change of changes) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- in order, as the backend sends them
+        await events.conversationChanged.emit({ conversation, change });
+      }
+      await flushPromises();
+      expect(heading()).toBe('Plan · step 2 of 4');
     });
 
     it('follows the plan as it advances', async () => {

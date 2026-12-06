@@ -18,7 +18,7 @@ use nakama_core::reducer::{SessionState, Status};
 use nakama_core::store::{Intake, Store};
 use nakama_schema::framing::encode_batch;
 use nakama_schema::{
-    Batch, EventBody, Message, SessionEnded, SessionEvent, SessionStarted, Timestamp,
+    Batch, EventBody, Message, SessionEnded, SessionEvent, SessionStarted, Timestamp, TurnStarted,
 };
 use tempfile::TempDir;
 
@@ -305,6 +305,126 @@ fn a_session_ended_by_its_exit_comes_back_on_resume() {
     server.wait_for("a", |state| !is_ended(state));
     new.kill();
     server.wait_for("a", is_ended);
+    server.stop_within(PATIENCE);
+}
+
+/// A prompt from process `pid`, at `at`: what a resumed Claude Code sends first when its
+/// `SessionStart` never reached Nakama.
+fn prompt(session: &str, id: &str, at: Timestamp, pid: u32) -> SessionEvent {
+    from(
+        session,
+        id,
+        at,
+        Some(pid),
+        EventBody::TurnStarted(TurnStarted::default()),
+    )
+}
+
+/// Claude Desktop resumed the session on a new process, and its `session.started` was lost (the
+/// hook failed, or Nakama was not running then): the new process's first event revives the
+/// session, the new process is watched, and its exit ends the session again. The end names the
+/// process that exited, and the dead process's own later events change nothing.
+#[test]
+fn a_resume_whose_session_start_was_missed_revives_on_its_next_event() {
+    let dir = TempDir::new().unwrap();
+    let config = liveness_config(dir.path());
+    let server = Server::start(&config);
+    let mut old = Sleeper::start();
+    server.send(vec![started("a", "a1", old.pid())]);
+    server.wait_for("a", |state| !is_ended(state));
+    old.kill();
+    server.wait_for("a", is_ended);
+    old.reap();
+    let ends = Store::open(&config.database_path)
+        .unwrap()
+        .events(&key("a"))
+        .unwrap()
+        .into_iter()
+        .filter(|event| matches!(event.body, EventBody::SessionEnded(_)))
+        .map(|event| event.pid)
+        .collect::<Vec<_>>();
+    assert_eq!(ends, [Some(old.pid())], "the end names the exited process");
+
+    // A late event of the dead process does not revive the session.
+    server.send(vec![prompt("a", "a2", Timestamp::now(), old.pid())]);
+    let quiet = server.drain(Duration::from_millis(300));
+    assert!(
+        quiet.iter().all(is_ended),
+        "the dead process revived it: {quiet:?}"
+    );
+
+    let mut new = Sleeper::start();
+    server.send(vec![prompt("a", "a3", Timestamp::now(), new.pid())]);
+    let state = server.wait_for("a", |state| !is_ended(state));
+    assert_eq!(state.status(), Status::Working);
+    assert_eq!(state.facts().pid.get(), Some(&new.pid()));
+    new.kill();
+    let state = server.wait_for("a", is_ended);
+    assert_eq!(end_reason(&state), Some(PROCESS_EXITED_REASON));
+    server.stop_within(PATIENCE);
+}
+
+/// The case as a database `STATE_FORMAT` 11 left it: an exit end that named no process, then
+/// events of a new process that never sent `session.started`, stored as Ended. At startup the
+/// store rebuilds the session, open on the new process, and the startup check watches it, so that
+/// process's exit ends it.
+#[test]
+fn startup_watches_a_session_revived_from_an_unnamed_exit_end() {
+    let dir = TempDir::new().unwrap();
+    let config = liveness_config(dir.path());
+    let new = Sleeper::start();
+    let dead = Sleeper::start().pid();
+    let then = Timestamp::from_micros(Timestamp::now().as_micros() - 2_000_000);
+    let mut end = from(
+        "a",
+        "a2",
+        Timestamp::from_micros(then.as_micros() + 1),
+        None,
+        EventBody::SessionEnded(SessionEnded {
+            reason: Some(PROCESS_EXITED_REASON.to_owned()),
+        }),
+    );
+    end.cwd = None;
+    end.project_dir = None;
+    {
+        let mut store = Store::open(&config.database_path).unwrap();
+        store
+            .append_all(&[
+                from("a", "a1", then, Some(dead), started_body()),
+                end,
+                prompt("a", "a3", Timestamp::now(), new.pid()),
+                // Open on a process that is gone: the startup check ends it, in the same batch
+                // as `a`, so its end says the check has looked at `a`.
+                from("z", "z1", then, Some(dead), started_body()),
+            ])
+            .unwrap();
+    }
+    let conn = rusqlite::Connection::open(&config.database_path).unwrap();
+    conn.execute_batch(
+        "UPDATE meta SET value = 11 WHERE key = 'state_format';
+         UPDATE sessions SET status = 'ended',
+             state = json_set(json_remove(state, '$.marks.processes'), '$.status', 'ended')
+         WHERE session_id = 'a';",
+    )
+    .unwrap();
+    drop(conn);
+
+    let server = Server::start(&config);
+    server.wait_for("z", is_ended);
+    assert!(
+        !is_ended(&stored(&config.database_path, "a").unwrap()),
+        "the startup check found the new process alive"
+    );
+    // Only the watch on the new process can end the session now.
+    let mut new = new;
+    new.kill();
+    let state = server.wait_for("a", is_ended);
+    assert_eq!(end_reason(&state), Some(PROCESS_EXITED_REASON));
+    assert_eq!(
+        stored_ends(&config.database_path, "a").len(),
+        2,
+        "the old end and the new process's"
+    );
     server.stop_within(PATIENCE);
 }
 
