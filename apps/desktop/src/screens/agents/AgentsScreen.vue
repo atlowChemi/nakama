@@ -2,11 +2,10 @@
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import { computed, shallowRef } from 'vue';
 
-import type { Plan } from '../../bindings';
 import AgentsList from './AgentsList.vue';
 import ConversationHeader from './ConversationHeader.vue';
 import ConversationView from './ConversationView.vue';
-import { headerMode } from './details';
+import { type ConversationPlan, headerMode } from './details';
 import DetailsRail from './DetailsRail.vue';
 import { agentRow, CONVERSATION, type RoutedSession } from './list';
 import { useAgentsList } from './useAgentsList';
@@ -32,7 +31,7 @@ const mode = computed(() => (selected.value ? headerMode(selected.value) : null)
 // Opening a conversation marks it seen; Mark as read covers a reply read elsewhere (FR-2a).
 const { error: markError, markRead } = useMarkSeen(selected);
 /** The open conversation's plan, as its transcript leaves it (null until read, or none). */
-const conversationPlan = shallowRef<Plan | null>(null);
+const conversationPlan = shallowRef<ConversationPlan | null>(null);
 </script>
 
 <template>

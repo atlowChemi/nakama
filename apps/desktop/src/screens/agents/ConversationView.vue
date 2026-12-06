@@ -3,10 +3,11 @@ import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import VirtualFeed from '@nakama/ui/conversation/VirtualFeed.vue';
 import { computed, toRef, useTemplateRef, watch } from 'vue';
 
-import type { Item, Plan, SessionSummary } from '../../bindings';
+import type { Item, SessionSummary } from '../../bindings';
 import { offersComposer } from './composer';
 import { CONVERSATION_TEXT, unavailableText } from './conversation';
 import ConversationItem from './ConversationItem.vue';
+import type { ConversationPlan } from './details';
 import { askedAtTheEnd, askerText, type PendingAsk } from './pending';
 import PendingAskCard from './PendingAskCard.vue';
 import SessionComposer from './SessionComposer.vue';
@@ -32,17 +33,22 @@ const emit = defineEmits<{
   /** Options were picked on the question `ask`: their labels. */
   pick: [ask: PendingAsk, labels: string[]];
   /**
-   * The plan as the transcript leaves it, once it is all read; null until then, or when it has
-   * none. The details rail prefers it to the plan the hooks reported, which misses what ran while
-   * Nakama was not running.
+   * The plan as the transcript leaves it, once it is all read, with when it changed; null until
+   * then, when the transcript has none, and when it cannot be read. The details rail shows it when
+   * it is newer than the plan the hooks reported, which misses what ran while Nakama was not
+   * running.
    */
-  plan: [plan: Plan | null];
+  plan: [plan: ConversationPlan | null];
 }>();
 
 const conversation = useConversation(toRef(props, 'session'));
 const { number, feed, state, error, expanded, setExpanded, openLink } = conversation;
 
-const plan = computed(() => (state.value.loaded ? (state.value.meta?.plan ?? null) : null));
+const plan = computed((): ConversationPlan | null => {
+  const meta = state.value.meta;
+  if (!state.value.loaded || state.value.unavailable || !meta?.plan) return null;
+  return { plan: meta.plan, atMs: meta.plan_at_ms ?? null };
+});
 watch(plan, (current) => emit('plan', current), { immediate: true });
 
 /** The block shown in place of the feed, when there are no items to show. */

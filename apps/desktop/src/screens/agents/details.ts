@@ -7,6 +7,7 @@ import type {
   RevealError,
   SessionProcess,
   SessionSummary,
+  Timestamp,
 } from '../../bindings';
 import { displayPath, projectFolder } from '../home/projects';
 
@@ -137,6 +138,30 @@ export function railPlan(plan: Plan | null): PlanStepView[] | null {
     .map((step) => ({ text: text(step.content), state: STEP_STATE[step.status] }))
     .filter((step): step is PlanStepView => step.text !== null);
   return steps.length === 0 ? null : steps;
+}
+
+/** The plan as a conversation's transcript leaves it, and when it last changed, in milliseconds. */
+export interface ConversationPlan {
+  plan: Plan;
+  atMs: number | null;
+}
+
+/**
+ * The plan the rail shows: the newer of the one the hooks reported (`hooks`, changed at `hooksAt`,
+ * in microseconds) and the one the transcript leaves (`transcript`), which also has what ran while
+ * Nakama missed the hooks. A transcript plan with no time loses to a hooks plan with one; an
+ * emptied transcript plan, when newer, shows none.
+ */
+export function shownPlan(
+  hooks: Plan | null,
+  hooksAt: Timestamp | null,
+  transcript: ConversationPlan | null,
+): Plan | null {
+  if (!transcript) return hooks;
+  if (hooks && hooksAt !== null && (transcript.atMs === null || hooksAt / 1000 > transcript.atMs)) {
+    return hooks;
+  }
+  return transcript.plan;
 }
 
 /** What the rail says when the session shared no plan. */

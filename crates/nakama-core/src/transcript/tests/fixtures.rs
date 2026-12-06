@@ -872,10 +872,15 @@ fn a_repeated_harness_line_is_skipped() {
 
 /// A Desktop tool call line for the plan tests.
 fn desktop_call(uuid: &str, name: &str, input: &serde_json::Value) -> String {
+    desktop_call_at(uuid, name, input, "2026-12-04T11:47:00.000Z")
+}
+
+/// [`desktop_call`] written at `timestamp`.
+fn desktop_call_at(uuid: &str, name: &str, input: &serde_json::Value, timestamp: &str) -> String {
     serde_json::json!({
         "type": "assistant",
         "uuid": uuid,
-        "timestamp": "2026-12-04T11:47:00.000Z",
+        "timestamp": timestamp,
         "message": {
             "id": format!("msg-{uuid}"),
             "content": [{"type": "tool_use", "id": format!("call-{uuid}"), "name": name,
@@ -949,4 +954,50 @@ fn the_conversation_meta_carries_the_newest_plan() {
     parser
         .push_line(desktop_call("u6", WRAP_UP, &serde_json::json!({"recap": "Again."})).as_bytes());
     assert!(parser.take_changes().meta.is_none());
+}
+
+/// The plan says when it last changed, so the details rail can prefer the hooks' plan when that is
+/// newer. A `wrap_up` before any plan says nothing; an `update_plan` with no items clears it.
+#[test]
+fn the_conversation_plan_says_when_it_changed_and_when_it_was_cleared() {
+    let ms = |timestamp: &str| crate::transcript::text::timestamp_ms(timestamp);
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(
+        desktop_call_at(
+            "u1",
+            WRAP_UP,
+            &serde_json::json!({"recap": "Nothing planned."}),
+            "2026-12-04T11:40:00.000Z",
+        )
+        .as_bytes(),
+    );
+    assert_eq!(parser.meta().plan, None);
+    assert_eq!(parser.meta().plan_at_ms, None);
+
+    let planned = "2026-12-04T11:47:00.000Z";
+    parser.push_line(
+        desktop_call_at(
+            "u2",
+            UPDATE_PLAN,
+            &serde_json::json!({"items": plan_items(3, 1)}),
+            planned,
+        )
+        .as_bytes(),
+    );
+    assert_eq!(parser.meta().plan_at_ms, ms(planned));
+    let _ = parser.take_changes();
+
+    let cleared = "2026-12-04T12:05:00.000Z";
+    parser.push_line(
+        desktop_call_at(
+            "u3",
+            UPDATE_PLAN,
+            &serde_json::json!({"items": []}),
+            cleared,
+        )
+        .as_bytes(),
+    );
+    let meta = parser.take_changes().meta.expect("the clearing is sent");
+    assert_eq!(meta.plan.map(|plan| plan.steps.len()), Some(0));
+    assert_eq!(meta.plan_at_ms, ms(cleared));
 }

@@ -441,10 +441,15 @@ export type ConversationMeta = {
 	/**
 	 *  The agent's plan as the conversation leaves it: Claude Desktop's newest `update_plan`
 	 *  with the progress since, the step in progress done once a `wrap_up` ends the turn. `None`
-	 *  until a plan with steps is read. Written as the agent works, so it holds even when the
-	 *  hooks that report the plan never reached Nakama.
+	 *  until an `update_plan` is read; without steps once one cleared the plan. Written as the
+	 *  agent works, so it holds even when the hooks that report the plan never reached Nakama.
 	 */
 	plan?: Plan | null,
+	/**
+	 *  When [`Self::plan`] last changed, in milliseconds since the Unix epoch, when known: the
+	 *  hooks' plan (Claude Code's `TodoWrite` too) replaces it when that is newer.
+	 */
+	plan_at_ms?: number | null,
 };
 
 /**  Why `decide_permission` did nothing. */
@@ -1467,6 +1472,11 @@ export type SessionSummary = {
 	 *  `TodoWrite`), if it shared one.
 	 */
 	plan: Plan | null,
+	/**
+	 *  When the hooks last reported a change to `plan`; `null` without one. The conversation's
+	 *  own plan replaces it when that is newer.
+	 */
+	plan_at: Timestamp | null,
 	/**
 	 *  The agent's permission mode, as it names it (`default`, `plan`, `auto`,
 	 *  `bypassPermissions`); `null` when it has not reported one.

@@ -364,11 +364,16 @@ impl Parser {
         }
     }
 
-    /// Puts the plan, once it has steps, in the conversation's facts.
-    fn plan_changed(&mut self) {
-        let plan = (!self.plan.steps.is_empty()).then(|| self.plan.clone());
-        if plan.is_some() && self.meta.plan != plan {
-            self.meta.plan = plan;
+    /// Puts the plan in the conversation's facts, with when it changed (`at_ms`), once an
+    /// `update_plan` set one: `replaced` says this call set the whole plan, emptied or not. Before
+    /// that, a `wrap_up` or a change to no plan says nothing about one.
+    fn plan_changed(&mut self, at_ms: Option<i64>, replaced: bool) {
+        if self.meta.plan.is_none() && !replaced && self.plan.steps.is_empty() {
+            return;
+        }
+        if self.meta.plan.as_ref() != Some(&self.plan) {
+            self.meta.plan = Some(self.plan.clone());
+            self.meta.plan_at_ms = at_ms.or(self.meta.plan_at_ms);
             self.meta_changed = true;
         }
     }
@@ -912,7 +917,7 @@ impl Parser {
                     (PlanEdit::Progress(change), _) => change.apply(self.plan.clone()),
                     (PlanEdit::Replace, None) => self.plan.clone(),
                 };
-                self.plan_changed();
+                self.plan_changed(at_ms, matches!(edit, (PlanEdit::Replace, Some(_))));
                 ItemBody::PlanUpdate(PlanUpdate {
                     tool_use_id: tool_use_id.clone(),
                     edit: edit.0,
@@ -927,7 +932,7 @@ impl Parser {
                         step.status = PlanStepStatus::Completed;
                     }
                 }
-                self.plan_changed();
+                self.plan_changed(at_ms, false);
                 ItemBody::Recap(Recap {
                     tool_use_id: tool_use_id.clone(),
                     recap: string_field(&input, "recap").unwrap_or_default(),

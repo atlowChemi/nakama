@@ -186,6 +186,19 @@ impl SessionFacts {
         )
     }
 
+    /// When the agent's current plan last changed: its newest full plan or a change since.
+    #[must_use]
+    pub fn plan_updated_at(&self) -> Option<Timestamp> {
+        let base = self.plan.key()?;
+        let changed = self
+            .plan_changes
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at > base)
+            .max();
+        Some(changed.unwrap_or(base).timestamp())
+    }
+
     /// Records a change to the plan's progress, unless the newest full plan is newer.
     fn change_plan(&mut self, change: &PlanChange, at: OrderKey) {
         let order = |(key, change): &(OrderKey, PlanChange)| {
