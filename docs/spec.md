@@ -235,14 +235,14 @@ Nakama replies to Claude Code sessions through two supported channels with diffe
 
 - The helper captures the session's socket path from its environment on the first event. Nakama never derives the path itself.
 - Nakama posts one newline-delimited JSON line: `{"type":"user","message":{"role":"user","content":"…"}}`. This line format is known from Claude Code's own debug output and community use but is not yet in Anthropic's docs, so it lives in one small module, covered by a test run against each new Claude Code version.
-- Nakama posts as an ordinary peer. It never sends the session's `CLAUDE_CODE_MESSAGING_TOKEN`, which would make the message count as the session's own child process and skip the inbound holds that protect sessions running without permission prompts.
+- Nakama posts as an ordinary peer. It never sends the session's `CLAUDE_CODE_MESSAGING_TOKEN`, which would make the message count as the session's own child process and skip the inbound holds that protect sessions running without permission prompts. It would not make a reply count as the user's either: with the token, or from the session's own child, a message still arrives as another session's (RPL-P5).
 - Sessions that bypass permission prompts hold peer messages for approval, and Desktop cannot show that dialog, so those messages expire (RPL-P2). A composer warning for such sessions is deferred (Q85). Nakama never declares a permission class to get past the hold. When a terminal session holds a message, its reminder ("A message from another session needs your approval") shows as its own kind of Needs you: "A message from another session needs your approval in the session", with no Allow or Deny, since the approval happens in the session (Q86).
 - The socket returns nothing. Delivery is confirmed by watching the transcript: a message moves from **Sent** to **Delivered** when it appears there, and Claude's response streams in after it.
 
 ### Not in v1
 
 - Replying to Codex sessions.
-- Any reply path that injects input into a terminal (AppleScript, accessibility APIs). Fragile and unsafe by design.
+- Any reply path that injects input into a terminal (AppleScript, accessibility APIs). Fragile and unsafe by design. For Claude Desktop, probe RPL-P5 found Accessibility replies land as the user's own input; whether v1 builds them is open (Q90).
 
 ## Agent panels and the MCP server
 
