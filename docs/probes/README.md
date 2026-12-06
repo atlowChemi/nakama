@@ -112,3 +112,12 @@ The first run (2026-12-03) is written up in [CNV-P1](CNV-P1-transcripts.md),
 [RPL-P1](RPL-P1-permission-hold.md), [RPL-P2](RPL-P2-bypass-messages.md) and
 [RPL-P3](RPL-P3-askuserquestion.md). The steps' follow-up rows (P1-8, Q-6 to Q-9) ran on
 2026-12-04 as probe [RPL-P4](RPL-P4-askuserquestion-hook.md).
+
+## RPL-P5 kit: replying as the user
+
+[RPL-P5](RPL-P5-reply-as-user.md) asks how a reply from Nakama can reach a session as the user's own
+input. [`rpl5probe.py`](scripts/rpl5probe.py) runs throwaway terminal sessions under their own
+`CLAUDE_CONFIG_DIR` and posts to their inbox socket with and without the session's messaging token;
+[`rpl5-ax.swift`](scripts/rpl5-ax.swift) drives two throwaway Claude Desktop sessions through
+Desktop's `claude://code/continue` link and macOS Accessibility, behind a gate that refuses to type
+into any other session. The steps and the results are in the write-up.
