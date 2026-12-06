@@ -10,8 +10,10 @@
 //                          that session, and does it come to the front?
 //   dump                   the whole AX tree of Claude's main window to a private file in --out-dir
 //   locate                 what the gate sees, redacted: session evidence, message box, buttons
-//   send-ax TEXT [--method value|selectedtext]
-//                          set the message box's text through AX and press Send, without focusing
+//   send-ax TEXT [--method value|selectedtext] [--unminimize]
+//                          set the message box's text through AX and press Send, without focusing.
+//                          --unminimize: restore a minimized window first (AXMinimized, no
+//                          activation), gate again on the fresh tree, and minimize it again after
 //   press LABEL            AXPress the button with exactly this label (an end-of-turn next step)
 //   send-paste TEXT        focus Desktop, paste, Return, then give the front back
 //   ax-off                 turn Electron's manual accessibility back off
@@ -35,6 +37,10 @@
 // ignores Ctrl+C while it holds the front and the clipboard, restores the clipboard and gives the
 // front back. `locate` never prints text from other sessions; `dump` writes everything, to a
 // private file.
+//
+// Delivery: send-ax and press report `hook-confirmed`, the probe session's own UserPromptSubmit with
+// exactly the sent text, because Desktop's tree goes stale while it is hidden or minimized. They take
+// leftover text out of the box only when the hook saw nothing and the window is shown.
 
 import AppKit
 import ApplicationServices
@@ -57,6 +63,7 @@ struct Options {
     var maxDepth = 120
     var idleScript: String?
     var probeSession: String?
+    var unminimize = false
 }
 
 func parseOptions() -> Options {
@@ -82,6 +89,7 @@ func parseOptions() -> Options {
         case "--idle-script": o.idleScript = value()
         case "--probe-session": o.probeSession = value()
         case "--yes": o.yes = true
+        case "--unminimize": o.unminimize = true
         default: o.positional.append(args[i])
         }
         i += 1
@@ -524,7 +532,14 @@ func requireClaude() -> (NSRunningApplication, AXUIElement) {
     return (app, el)
 }
 
+/// A window `send-ax --unminimize` restored; refuse() minimizes it again before exiting.
+var restoreMinimized: AXUIElement?
+
 func refuse(_ stage: String, _ problem: String) -> Never {
+    if let w = restoreMinimized {
+        out("minimizing Desktop's window again: \(axError(AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)))")
+        restoreMinimized = nil
+    }
     out("refused at \(stage): \(problem)")
     out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160))")
     exit(4)
@@ -690,25 +705,107 @@ func cmdLink(_ o: Options) {
 
 func boxValue(_ box: AXUIElement) -> String { str(box, kAXValueAttribute) ?? "" }
 
+/// Did the probe session report UserPromptSubmit with exactly this text since `since`? Polled for up
+/// to `seconds`. The session's hooks are the delivery record: Desktop's AX tree goes stale while it is
+/// hidden or minimized (H1 to H4).
+func hookSeen(_ o: Options, _ text: String, since: TimeInterval, seconds: Double = 5) -> Bool {
+    guard let script = o.idleScript, let session = o.probeSession else { return false }
+    let start = Date()
+    repeat {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = ["-I", script, "hook-seen", session, text, String(since)]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        if (try? p.run()) != nil {
+            p.waitUntilExit()
+            if p.terminationStatus == 0 { return true }
+        }
+        usleep(250_000)
+    } while Date().timeIntervalSince(start) < seconds
+    return false
+}
+
+/// The window is on screen (not minimized, app not hidden): only then is the AX tree fresh enough to
+/// act on what it reads back.
+func windowShown(_ claude: NSRunningApplication, _ window: AXUIElement?) -> Bool {
+    guard let window else { return false }
+    return !claude.isHidden && !(flag(window, kAXMinimizedAttribute) ?? true)
+}
+
 func cmdSendAX(_ o: Options) {
     requireTrusted()
-    guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-ax TEXT [--method value|selectedtext]") }
+    guard let text = o.positional.first, !text.isEmpty else { fail("usage: send-ax TEXT [--method value|selectedtext] [--unminimize]") }
     guard o.method == "value" || o.method == "selectedtext" else { fail("--method is value or selectedtext") }
+    if o.unminimize && o.method != "selectedtext" { fail("--unminimize goes with --method selectedtext") }
     let (claude, app) = requireClaude()
-    let first = gate(app, o, stage: "first-gate")
-    let box = first.messageBoxes[0].el
-    out("gate: PASS (\(first.evidence))")
-    guard confirm(o, "Type \(quote(text)) into the session on screen (\(o.title)) through AX and press Send?") else { out("RESULT send-ax cancelled"); exit(1) }
     let frontBefore = frontmost()
+    var fronts = [frontBefore]
+    // Hooks first, then the screen: the gate checks the hooks before it reads anything.
+    let first = gate(app, o, stage: "first-gate")
+    var box = first.messageBoxes[0].el
+    let window = first.tree.window
+    let minimizedBefore = window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false
+    let hiddenBefore = claude.isHidden
+    out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore)")
+    if minimizedBefore && !o.unminimize { out("note: Desktop is minimized; typed text did not land in that state (H3)") }
+    let unminimizing = o.unminimize && minimizedBefore
+    let question = unminimizing
+        ? "Restore Desktop's minimized window (no activation), type \(quote(text)) into the session on screen (\(o.title)), press Send and minimize it again?"
+        : "Type \(quote(text)) into the session on screen (\(o.title)) through AX and press Send?"
+    guard confirm(o, question) else { out("RESULT send-ax cancelled"); exit(1) }
     let start = Date()
+    let since = start.timeIntervalSince1970
     _ = gate(app, o, stage: "after-confirm", box: box)
+    var restoredMs: Int?
+    var readyMs: Int?
+    var repinned = false
+    if unminimizing, let window {
+        // Until the window is minimized again, Ctrl+C and the like are ignored: an interrupted run
+        // would leave it restored. refuse() minimizes it again.
+        for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGPIPE] { signal(sig, SIG_IGN) }
+        let r = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        out("set AXMinimized=false: \(axError(r))")
+        guard r == .success else { refuse("unminimize", "AXMinimized could not be set (\(axError(r)))") }
+        restoreMinimized = window
+        let t = Date()
+        while Date().timeIntervalSince(t) < 3 && (flag(window, kAXMinimizedAttribute) ?? true) {
+            fronts.append(frontmost())
+            usleep(50_000)
+        }
+        guard !(flag(window, kAXMinimizedAttribute) ?? true) else { refuse("after-unminimize", "the window was still minimized after 3 s") }
+        restoredMs = ms(t)
+        // The tree read while minimized is stale: wait for the restored window's tree to settle, then
+        // gate on a fresh read.
+        var fresh: Screen?
+        usleep(300_000)
+        while Date().timeIntervalSince(t) < 3.5 {
+            fronts.append(frontmost())
+            let idle = hookIdle(o)
+            let s = screen(app, o)
+            if idle == nil, s.screenProblem == nil { fresh = s; break }
+            usleep(150_000)
+        }
+        guard let fresh else { refuse("after-unminimize", "the restored window did not pass the gate within 3.5 s") }
+        readyMs = ms(t)
+        if !CFEqual(fresh.messageBoxes[0].el, box) {
+            // The composer may be a new element after the restore. The gate just checked the new one
+            // (one ProseMirror composer, in the probe session's web area); pin it unless the old one
+            // is still in the tree.
+            if fresh.tree.nodes.contains(where: { CFEqual($0.el, box) }) { refuse("after-unminimize", "the message box changed and the old one is still there") }
+            box = fresh.messageBoxes[0].el
+            repinned = true
+        }
+        out("window restored after \(restoredMs!) ms, gate passed after \(readyMs!) ms\(repinned ? " (message box re-pinned)" : "")")
+    }
+    fronts.append(frontmost())
     _ = gate(app, o, stage: "before-set", box: box)
     let attribute = o.method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
     let setResult = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
     out("set \(attribute): \(axError(setResult)) after \(ms(start)) ms")
     usleep(300_000)
     let readBack = boxValue(box)
-    out("message box now holds the text: \(readBack.contains(text)) (length \(readBack.count))")
+    out("message box now holds the text (AX read-back, stale when the window is not shown): \(readBack.contains(text)) (length \(readBack.count))")
     let beforePress = gate(app, o, stage: "before-press", box: box)
     var pressResult = "no-send-button"
     let sends = beforePress.sendButtons
@@ -719,19 +816,33 @@ func cmdSendAX(_ o: Options) {
         pressResult = axError(AXUIElementPerformAction(send.el, kAXPressAction as CFString))
         out("AXPress send: \(pressResult) after \(ms(start)) ms")
     }
-    usleep(1_200_000)
+    fronts.append(frontmost())
+    let confirmed = hookSeen(o, text, since: since)
+    fronts.append(frontmost())
     let end = screen(app, o)
     let left = boxValue(box)
     var cleared = "n/a"
-    if left.contains(text) {
-        // Not sent: take the text back out, only from the same box in the probe session.
-        if end.sessionProblem == nil, end.messageBoxes.count == 1, CFEqual(end.messageBoxes[0].el, box) {
+    if !confirmed && left.contains(text) {
+        // Not delivered, and the box seems to hold our text. Take it out only from a tree that is
+        // fresh (window shown), in the same box of the probe session.
+        if !windowShown(claude, window) {
+            cleared = "skipped-window-not-shown"
+        } else if end.sessionProblem == nil, end.messageBoxes.count == 1, CFEqual(end.messageBoxes[0].el, box) {
             cleared = axError(AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString))
         } else {
             cleared = "skipped-not-probe-session"
         }
     }
-    out("RESULT send-ax method=\(o.method) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) cleared-leftover=\(cleared) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
+    var reminimized = "n/a"
+    if let w = restoreMinimized {
+        reminimized = axError(AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue))
+        restoreMinimized = nil
+        usleep(400_000)
+    }
+    fronts.append(frontmost())
+    let minimizedAfter = window.flatMap { flag($0, kAXMinimizedAttribute) } ?? false
+    let changed = fronts.contains { $0 != frontBefore }
+    out("RESULT send-ax method=\(o.method) unminimize=\(o.unminimize) hook-confirmed=\(confirmed) set=\(axError(setResult)) text-in-box=\(readBack.contains(text)) press=\(pressResult) box-emptied=\(!left.contains(text)) turn-started=\(!end.stopButtons.isEmpty) cleared-leftover=\(cleared) minimized-before=\(minimizedBefore) minimized-after=\(minimizedAfter) reminimized=\(reminimized) hidden-before=\(hiddenBefore) hidden-after=\(claude.isHidden) window-restored-ms=\(restoredMs.map(String.init) ?? "-") gate-ready-ms=\(readyMs.map(String.init) ?? "-") box-repinned=\(repinned) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) front-samples=\(fronts.count) total-ms=\(ms(start))")
 }
 
 func cmdPress(_ o: Options) {
@@ -749,18 +860,21 @@ func cmdPress(_ o: Options) {
     }
     let first = gate(app, o, stage: "first-gate")
     let box = first.messageBoxes[0].el
-    let button = find(first, "first-gate").el
-    out("gate: PASS (\(first.evidence)); button: \(buttonDetails(find(first, "first-gate")))")
+    let firstButton = find(first, "first-gate")
+    let button = firstButton.el
+    let sentText = firstButton.trimmed
+    out("gate: PASS (\(first.evidence)); button: \(buttonDetails(firstButton))")
     guard confirm(o, "Press \(quote(label)) in the session on screen (\(o.title))?") else { out("RESULT press cancelled"); exit(1) }
     let frontBefore = frontmost()
     let start = Date()
+    let since = start.timeIntervalSince1970
     _ = gate(app, o, stage: "after-confirm", box: box)
     let again = gate(app, o, stage: "before-press", box: box)
     guard CFEqual(find(again, "before-press").el, button) else { refuse("before-press", "the button is not the same element as at the first gate") }
     let r = AXUIElementPerformAction(button, kAXPressAction as CFString)
-    usleep(1_200_000)
+    let confirmed = hookSeen(o, sentText, since: since)
     let end = screen(app, o)
-    out("RESULT press label=\(quote(label)) press=\(axError(r)) turn-started=\(!end.stopButtons.isEmpty) button-still-there=\(end.buttons.contains { $0.trimmed.lowercased() == want }) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
+    out("RESULT press label=\(quote(label)) press=\(axError(r)) hook-confirmed=\(confirmed) turn-started=\(!end.stopButtons.isEmpty) button-still-there=\(end.buttons.contains { $0.trimmed.lowercased() == want }) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) desktop-hidden=\(claude.isHidden) total-ms=\(ms(start))")
 }
 
 typealias SavedItem = [(NSPasteboard.PasteboardType, Data)]

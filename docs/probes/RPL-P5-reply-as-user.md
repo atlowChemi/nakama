@@ -251,6 +251,32 @@ command asks `y/N` in a row that says it must refuse, answer `N`, _note_ it and 
 | H4   | Desktop, Control | Leave it minimized, with the same question open. `rpl5 ax press Yes`                                                                                                                                          | As H1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | B5   | Control          | `rpl5 report desktop > ~/nakama-rpl5-probe/capture/report-desktop.txt`, then open that file                                                                                                                   | The probe session's timeline: each `AX` result, its transcript lines (`origin`, `promptSource`, `clientPlatform`) and the hook's prompt. Judge B4's "yes" by [the pass rule](#how-a-case-passes). Read it, then paste it                                                                                                                                                                                                                                                                                                                                                                    |
 
+## H5: restoring a minimized Desktop to type
+
+Added after the first run, since typing did not land while Desktop was minimized (H3).
+`send-ax --unminimize` checks the hooks and the screen first, then sets the window's
+`AXMinimized` to false (no activation, no link), waits until the restored window passes the gate
+again on a fresh tree, types with `AXSelectedText`, presses Send and minimizes the window again. It
+samples the front app throughout. Every send now reports `hook-confirmed`: the probe session's
+`UserPromptSubmit` with exactly the sent text, since the read-back is stale while Desktop is hidden
+or minimized. Leftover text is taken out of the box only when the hook saw nothing and the window is
+shown.
+
+This runs after a cleanup: `rpl5 setup` reopens the capture and puts the hooks back. A Desktop
+session reads its hooks when it starts, so H5 uses a new `nakama-probe` session; the old two are
+archived first, so only one sidebar row carries the title.
+
+| #   | Where            | Do                                                                                                                                                                       | You should see                                                                                                                                                                                                                                |
+| --- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1 | Desktop          | Archive `nakama-probe` and `nakama-probe-other`, if they are still there                                                                                                 |                                                                                                                                                                                                                                               |
+| R-2 | Control          | `rpl5 setup`                                                                                                                                                             | `reopened the capture after a cleanup …`, the hooks, `AX helper: compiled …`                                                                                                                                                                  |
+| R-3 | Control          | `rpl5 ax selftest`                                                                                                                                                       | `RESULT selftest failed=0`                                                                                                                                                                                                                    |
+| R-4 | Desktop, Control | A new session in `~/nakama-rpl5-probe/play-desktop`, mode **Ask permissions**. `Say hi`. Rename it `nakama-probe`. Then `rpl5 desktop`                                   | The new session's row, `live`                                                                                                                                                                                                                 |
+| R-5 | Control          | `rpl5 target probe <the new row's id>`, then `rpl5 ax locate`                                                                                                            | `probe session (nakama-probe): local_…`; `RESULT locate session=probe-on-screen screen-gate=PASS hooks="idle" …`                                                                                                                              |
+| H5  | Desktop, Control | QD with `probe-h5`. When Yes / Not now show, minimize Desktop (Cmd+M). Click the Control window. `rpl5 ax send-ax yes --method selectedtext --unminimize` and answer `y` | `RESULT send-ax … hook-confirmed=true … minimized-before=true minimized-after=true … front-changed-during=false …`, Claude runs `touch`. _Note_: did you see the window animate up and back down? Did your typing focus stay in the terminal? |
+| H5b | Desktop, Control | Optional. QD with `probe-h5b`. Minimize Desktop (Cmd+M), then hide it (Cmd+Tab to it, Cmd+H). Click Control. The same command                                            | _Note_ the `RESULT` line and what you saw: a hidden app's restored window may stay out of sight                                                                                                                                               |
+| R-6 | Control          | `rpl5 report desktop > ~/nakama-rpl5-probe/capture/report-desktop-h5.txt`, then `rpl5 cleanup`, then archive the new session in Desktop                                  | The H5 timeline; then the cleanup lines as in F-2                                                                                                                                                                                             |
+
 ## Cleanup
 
 Run both reports (A6, B5) first: `cleanup` closes the capture.
@@ -327,23 +353,24 @@ background task.
 first. "Sent" is read from the `UserPromptSubmit` hook and the file, not from the helper's
 `RESULT` line (see H).
 
-| Case | Desktop            | Route                                         | Sent | What happened                                                                                                                                                          |
-| ---- | ------------------ | --------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| B4-1 | behind another app | set `AXValue` on the composer, `AXPress` Send | yes  | "yes" shown as the user's message, Claude ran `touch`. Desktop stayed behind. 2.5 s for the whole command                                                              |
-| B4-2 | —                  | `AXSelectedText`                              |      | skipped, since B4-1 sent                                                                                                                                               |
-| B4-3 | behind another app | `AXPress` on the next-step "Yes" button       | yes  | answered as the user, Claude ran `touch`; Desktop stayed behind                                                                                                        |
-| B4-4 | behind another app | bring Desktop forward, focus, paste, Return   | no   | stopped at the first step: macOS did not bring Desktop to the front for a background process. Nothing typed; the clipboard was restored. Three tries, same result      |
-| H1   | hidden (Cmd+H)     | `AXValue`, Send                               | no   | the set returned ok, but the text was not in the box and no Send button showed                                                                                         |
-| H1   | hidden             | `AXSelectedText`, Send                        | yes  | hook `UserPromptSubmit` "yes", Claude ran `touch`. The helper's after-check was stale (box not emptied, no turn) and it "cleared" a box that was in fact already empty |
-| H2   | hidden             | `AXPress` "Yes"                               | yes  | hook "Yes", `touch`; the after-check still saw the button                                                                                                              |
-| H3   | minimized (Cmd+M)  | `AXSelectedText`, Send                        | no   | the text did not land, no Send button, no hook                                                                                                                         |
-| H4   | minimized          | `AXPress` "Yes"                               | yes  | hook "Yes", `touch`; stale after-check                                                                                                                                 |
+| Case | Desktop                        | Route                                                       | Sent | What happened                                                                                                                                                          |
+| ---- | ------------------------------ | ----------------------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B4-1 | behind another app             | set `AXValue` on the composer, `AXPress` Send               | yes  | "yes" shown as the user's message, Claude ran `touch`. Desktop stayed behind. 2.5 s for the whole command                                                              |
+| B4-2 | —                              | `AXSelectedText`                                            |      | skipped, since B4-1 sent                                                                                                                                               |
+| B4-3 | behind another app             | `AXPress` on the next-step "Yes" button                     | yes  | answered as the user, Claude ran `touch`; Desktop stayed behind                                                                                                        |
+| B4-4 | behind another app             | bring Desktop forward, focus, paste, Return                 | no   | stopped at the first step: macOS did not bring Desktop to the front for a background process. Nothing typed; the clipboard was restored. Three tries, same result      |
+| H1   | hidden (Cmd+H)                 | `AXValue`, Send                                             | no   | the set returned ok, but the text was not in the box and no Send button showed                                                                                         |
+| H1   | hidden                         | `AXSelectedText`, Send                                      | yes  | hook `UserPromptSubmit` "yes", Claude ran `touch`. The helper's after-check was stale (box not emptied, no turn) and it "cleared" a box that was in fact already empty |
+| H2   | hidden                         | `AXPress` "Yes"                                             | yes  | hook "Yes", `touch`; the after-check still saw the button                                                                                                              |
+| H3   | minimized (Cmd+M)              | `AXSelectedText`, Send                                      | no   | the text did not land, no Send button, no hook                                                                                                                         |
+| H4   | minimized                      | `AXPress` "Yes"                                             | yes  | hook "Yes", `touch`; stale after-check                                                                                                                                 |
+| H5   | minimized, restored through AX | `AXMinimized` false, `AXSelectedText`, Send, minimize again |      | not run yet                                                                                                                                                            |
 
-| Desktop is …       | Next-step button | Typed text                  |
-| ------------------ | ---------------- | --------------------------- |
-| behind another app | works            | works (`AXValue`)           |
-| hidden             | works            | works with `AXSelectedText` |
-| minimized          | works            | does not                    |
+| Desktop is …       | Next-step button | Typed text                                     |
+| ------------------ | ---------------- | ---------------------------------------------- |
+| behind another app | works            | works (`AXValue`)                              |
+| hidden             | works            | works with `AXSelectedText`                    |
+| minimized          | works            | does not (H5 tests restoring the window first) |
 
 **B5, the transcript.** The sent "yes" (B4-1) and the pressed "Yes" (B4-3) have exactly the fields
 of the user's own typed prompts and of the user's own click on "Not now": `origin.kind` human,

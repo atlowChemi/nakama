@@ -39,6 +39,9 @@ Commands (run from a terminal app, not inside a Claude session):
     ax COMMAND [ARGS]           run the Accessibility helper on Claude Desktop (see rpl5-ax.swift)
     idle SESSION_ID             (for the helper) "idle" if the session's last hook was Stop with no
                                 permission or question since; else why not, exit 1
+    hook-seen SESSION_ID TEXT SINCE
+                                (for the helper) "seen" if the session sent UserPromptSubmit with
+                                exactly TEXT after SINCE (epoch seconds); else exit 1
     collect                     copy the terminal sessions' transcripts into capture/transcripts
     report {cli,desktop}        print a redacted timeline: sent messages, transcript lines, hook
                                 prompts, Claude's reply, files created
@@ -522,6 +525,10 @@ def cmd_setup(_args):
         os.makedirs(d, exist_ok=True)
     for d in (p.root, p.capture, p.records, p.ax, p.config, p.secret):
         os.chmod(d, 0o700)
+    if os.path.exists(p.closed):
+        # A rerun after `cleanup`, for another case: reopen the capture and put the hooks back.
+        os.remove(p.closed)
+        print("reopened the capture after a cleanup: run `rpl5 cleanup` again when done")
     shutil.copyfile(os.path.realpath(__file__), p.script)
     os.chmod(p.script, 0o700)
     settings = {"permissions": PERMISSIONS, "hooks": hooks_config(p), "dialogExpiry": DIALOG_EXPIRY}
@@ -848,6 +855,27 @@ def idle_problem(p, sid):
     if notice:
         return "a %s reminder came after the last Stop" % notice
     return None
+
+
+def cmd_hook_seen(args):
+    """Delivery as the session reports it: the AX tree of a hidden or minimized Desktop is stale."""
+    p = Paths(default_root())
+    require_setup(p)
+    if len(args) != 3:
+        die("usage: hook-seen SESSION_ID TEXT SINCE")
+    sid, text = args[0], args[1]
+    try:
+        since = float(args[2])
+    except ValueError:
+        die("SINCE is epoch seconds")
+    for r in load_records(p):
+        payload = r["_payload"]
+        if (r.get("hook") == "UserPromptSubmit" and payload.get("session_id") == sid and not payload.get("agent_id")
+                and payload.get("prompt") == text and r.get("start", 0) > since):
+            print("seen")
+            sys.exit(0)
+    print("not seen")
+    sys.exit(1)
 
 
 def cmd_idle(args):
@@ -1264,6 +1292,7 @@ COMMANDS = {
     "disarm": cmd_disarm,
     "note": cmd_note,
     "idle": cmd_idle,
+    "hook-seen": cmd_hook_seen,
     "desktop": cmd_desktop,
     "target": cmd_target,
     "ax": cmd_ax,
