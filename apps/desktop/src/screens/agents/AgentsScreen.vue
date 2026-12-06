@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
-import { computed, shallowRef } from 'vue';
+import PanelToggle from '@nakama/ui/buttons/PanelToggle.vue';
+import { computed, shallowRef, useId, useTemplateRef } from 'vue';
 
 import AgentsList from './AgentsList.vue';
 import ConversationHeader from './ConversationHeader.vue';
@@ -8,6 +9,12 @@ import ConversationView from './ConversationView.vue';
 import { type ConversationPlan, headerMode } from './details';
 import DetailsRail from './DetailsRail.vue';
 import { agentRow, CONVERSATION, type RoutedSession } from './list';
+import {
+  LIST_SHORTCUT,
+  listToggleLabel,
+  railToggleLabel,
+  useAgentsLayout,
+} from './useAgentsLayout';
 import { useAgentsList } from './useAgentsList';
 import { useMarkSeen } from './useMarkSeen';
 
@@ -32,52 +39,118 @@ const mode = computed(() => (selected.value ? headerMode(selected.value) : null)
 const { error: markError, markRead } = useMarkSeen(selected);
 /** The open conversation's plan, as its transcript leaves it (null until read, or none). */
 const conversationPlan = shallowRef<ConversationPlan | null>(null);
+
+// CNV-7: the conversation first. The list hides beside it, the rail opens beside or over it.
+const frame = useTemplateRef<HTMLElement>('frame');
+const { narrow, listShown, railShown, overlay, toggleList, toggleRail } = useAgentsLayout({
+  frame,
+  open: () => header.value !== null,
+});
+const listId = useId();
+const railId = useId();
+/** Where the rail is, for tests and stories: beside the conversation, over it, or closed. */
+const railPlace = computed(() => {
+  if (!header.value) return undefined;
+  if (!railShown.value) return 'closed';
+  return narrow.value ? 'over' : 'beside';
+});
 </script>
 
 <template>
-  <!-- PRD 08: the session list, the conversation, and the open session's details rail. Both routes
-       of the screen render this one component, so the chip in effect stays while rows are picked.
-       The open session's header heads the conversation. -->
-  <div class="agents-frame" data-test="agents-screen">
-    <div class="agents" :class="{ 'agents--rail': selected && header }">
-      <AgentsList class="agents-side" :list />
-      <section
-        class="agents-conversation"
-        :class="{ 'agents-conversation--open': selected }"
-        aria-labelledby="conversation-heading"
+  <!-- PRD 08 and CNV-7: the session list, then the open session's header across the conversation
+       and its details rail. The conversation runs the full height; the rail is a column beside it on
+       a wide main area and a panel over it on a narrow one, never under it. Both routes of the
+       screen render this one component, so the chip in effect stays while rows are picked. -->
+  <!-- Escape anywhere in the window closes the rail while it lies over the conversation
+       (useAgentsLayout). -->
+  <div ref="frame" class="agents-frame" data-test="agents-screen">
+    <div
+      class="agents"
+      :class="{ 'agents--open': header, 'agents--no-list': !listShown }"
+      :data-rail="railPlace"
+    >
+      <div
+        v-show="listShown"
+        :id="listId"
+        class="agents-side"
+        data-agents-part="list"
+        data-test="agents-side"
       >
-        <ConversationHeader v-if="header" :row="header" :mode :error="markError" @mark="markRead" />
-        <h2 v-else id="conversation-heading" class="visually-hidden">Conversation</h2>
-        <EmptyState
-          v-if="pane"
-          class="agents-pane"
-          :title="pane.title"
-          :hint="pane.hint"
-          tone="plain"
-          data-test="conversation-pane"
-        />
-        <ConversationView
-          v-else-if="selected"
-          :session="selected"
-          @plan="(plan) => (conversationPlan = plan)"
-        />
-      </section>
-      <DetailsRail
-        v-if="selected && header"
-        class="agents-rail"
-        :session="selected"
-        :row="header"
-        :plan="pane ? null : conversationPlan"
-      />
+        <AgentsList :list />
+      </div>
+      <div class="agents-main">
+        <ConversationHeader v-if="header" :row="header" :mode :error="markError" @mark="markRead">
+          <template #start>
+            <PanelToggle
+              icon="sidebar"
+              :label="listToggleLabel(listShown)"
+              :shown="listShown"
+              :controls="listShown ? listId : null"
+              :keyshortcuts="LIST_SHORTCUT.aria"
+              data-agents-part="list-toggle"
+              data-test="list-toggle"
+              @toggle="toggleList"
+            />
+          </template>
+          <template #end>
+            <PanelToggle
+              icon="details"
+              :label="railToggleLabel(railShown)"
+              :shown="railShown"
+              :controls="railShown ? railId : null"
+              data-agents-part="rail-toggle"
+              data-test="rail-toggle"
+              @toggle="toggleRail"
+            />
+          </template>
+        </ConversationHeader>
+        <div class="agents-body">
+          <!-- Inert under the rail lying over it: Tab and the pointer never reach what it covers. -->
+          <section
+            class="agents-conversation"
+            :class="{ 'agents-conversation--open': selected }"
+            aria-labelledby="conversation-heading"
+            :inert="overlay || undefined"
+            data-test="agents-conversation"
+          >
+            <h2 v-if="!header" id="conversation-heading" class="visually-hidden">Conversation</h2>
+            <EmptyState
+              v-if="pane"
+              class="agents-pane"
+              :title="pane.title"
+              :hint="pane.hint"
+              tone="plain"
+              data-test="conversation-pane"
+            />
+            <ConversationView
+              v-else-if="selected"
+              :session="selected"
+              @plan="(plan) => (conversationPlan = plan)"
+            />
+          </section>
+          <!-- Focusable from code only: opened over the conversation, focus moves into it. -->
+          <div
+            v-if="selected && header && railShown"
+            :id="railId"
+            class="agents-rail"
+            :class="{ 'agents-rail--over': narrow }"
+            tabindex="-1"
+            data-agents-part="rail"
+          >
+            <DetailsRail :session="selected" :row="header" :plan="pane ? null : conversationPlan" />
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 /*
- * Panes that scroll apart, each in its own column: the list (280 to 340 px, as on the board), the
- * conversation, and the open session's details rail (240 to 300 px). In a middle-sized main area
- * the rail sits under the conversation; in a narrow one everything stacks, the list first.
+ * CNV-7: the list (264 px, down to 240), and the main area: the header across it, then the
+ * conversation and the rail (300 px) side by side, each scrolling apart. On a narrow main area the
+ * rail lies over the conversation's end, under the header. In a very narrow one everything stacks,
+ * the list first.
  */
 .agents-frame {
   height: 100%;
@@ -86,9 +159,13 @@ const conversationPlan = shallowRef<ConversationPlan | null>(null);
 
 .agents {
   display: grid;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  grid-template-columns: minmax(240px, 264px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   height: 100%;
+}
+
+.agents--no-list {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .agents-side {
@@ -97,8 +174,23 @@ const conversationPlan = shallowRef<ConversationPlan | null>(null);
   overscroll-behavior: contain;
 }
 
+.agents-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.agents-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
 .agents-conversation {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
@@ -112,54 +204,50 @@ const conversationPlan = shallowRef<ConversationPlan | null>(null);
   justify-content: center;
 }
 
-/* The conversation's feed scrolls itself, under the header. */
+/* The conversation's feed scrolls itself, from edge to edge: its column centres inside it. */
 .agents-conversation--open {
   overflow: hidden;
-}
-
-.agents--rail {
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) minmax(240px, 300px);
+  padding: 0 0 16px;
 }
 
 .agents-rail {
+  flex: none;
+  width: 300px;
   overflow: auto;
   border-inline-start: 1px solid var(--color-border);
   overscroll-behavior: contain;
 }
 
-@container (max-width: 1080px) {
-  /* The rail under the conversation takes what the conversation leaves, and scrolls. */
-  .agents--rail {
-    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
-    grid-template-rows: minmax(min(480px, 100%), 1fr) minmax(0, auto);
-  }
+.agents-rail:focus {
+  outline: none;
+}
 
-  .agents--rail .agents-side {
-    grid-row: 1 / span 2;
-  }
+/* Focus moved into the rail as it opens over the conversation: a ring when the keyboard moved it. */
+.agents-rail:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
 
-  .agents-rail {
-    max-height: 45vh;
-    border-block-start: 1px solid var(--color-border);
-    border-inline-start: 0;
-  }
+/* Over the conversation: a panel at its end, under the header, that leaves some of it in sight. */
+.agents-rail--over {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 1;
+  width: min(300px, calc(100% - 48px));
+  background: var(--color-surface);
+  box-shadow: var(--shadow-overlay);
 }
 
 @container (max-width: 620px) {
-  .agents,
-  .agents--rail {
+  .agents {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
     height: auto;
   }
 
-  .agents--rail .agents-side {
-    grid-row: auto;
-  }
-
   .agents-side,
-  .agents-conversation,
-  .agents-rail {
+  .agents-conversation {
     max-height: none;
     overflow: visible;
   }
@@ -169,9 +257,12 @@ const conversationPlan = shallowRef<ConversationPlan | null>(null);
     border-block-end: 1px solid var(--color-border);
   }
 
-  /* Stacked, the page scrolls: the feed gets a height of its own. */
-  .agents-conversation--open {
+  /* Stacked, the page scrolls: the conversation gets a height of its own. */
+  .agents--open .agents-main {
     height: min(80vh, 760px);
+  }
+
+  .agents-conversation--open {
     overflow: hidden;
   }
 }

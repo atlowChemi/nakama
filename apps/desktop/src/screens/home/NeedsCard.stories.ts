@@ -1,4 +1,4 @@
-import { outside } from '@nakama/ui/test-utils/layout';
+import { HIGHLIGHT_MARGIN_MS, outside } from '@nakama/ui/test-utils/layout';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { expect, userEvent, waitFor } from 'storybook/test';
 import { h } from 'vue';
@@ -194,6 +194,39 @@ export const LongCommand: Story = {
         ).join(' && \\\n  '),
       ),
     ),
+  },
+};
+
+/**
+ * The command highlighted (CNV-7): keywords, strings and variables in the code colours, which meet
+ * 4.5:1 on the code background in both themes. The text is the command as given.
+ */
+export const HighlightedCommand: Story = {
+  args: { need: need(bash('if [ -f .env ]; then source .env; fi; echo "$DATABASE_URL" | wc -c')) },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    const code = canvasElement.querySelector<HTMLElement>('[data-test="need-summary"]')!;
+    await waitFor(() => expect(code).toHaveAttribute('data-highlighted', 'true'), {
+      timeout: HIGHLIGHT_MARGIN_MS,
+    });
+    const coloured = [...code.querySelectorAll<HTMLElement>('span[style]')].filter((span) =>
+      span.style.color.includes('--shiki-'),
+    );
+    await expect(coloured.length).toBeGreaterThan(0);
+    await expect(code.textContent).toBe(
+      'if [ -f .env ]; then source .env; fi; echo "$DATABASE_URL" | wc -c',
+    );
+  },
+};
+
+/** A file path is not a command: it stays plain. */
+export const PlainPath: Story = {
+  args: { need: need({ type: 'permission', tool_name: 'Write', summary: 'docs/notes.md' }) },
+  play: async ({ canvasElement }) => {
+    await fitsTheCard(canvasElement);
+    const code = canvasElement.querySelector<HTMLElement>('[data-test="need-summary"]')!;
+    await expect(code).not.toHaveAttribute('data-highlighted');
+    await expect(code.querySelector('span')).toBeNull();
   },
 };
 

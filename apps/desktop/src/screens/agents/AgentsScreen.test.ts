@@ -15,10 +15,12 @@ import {
   type SessionSummary,
 } from '../../bindings';
 import { createAppRouter, sessionPath } from '../../shell/router';
+import { STORAGE_KEYS } from '../../shell/storage';
 import { agoUs, NOW_MS, summary } from '../home/fixtures';
 import { CLEAN_STATS } from './conversationFixtures';
 import { agentsFixture, DESKTOP_PID } from './fixtures';
 import { ENDED_PAGE } from './list';
+import { RAIL_INLINE_MIN_WIDTH } from './useAgentsLayout';
 
 let wrapper: VueWrapper | null = null;
 
@@ -168,6 +170,43 @@ const rowNamed = (view: VueWrapper, title: string) => {
   return found;
 };
 
+const listToggle = (view: VueWrapper) => view.find<HTMLElement>('[data-test="list-toggle"]');
+const railToggle = (view: VueWrapper) => view.find<HTMLElement>('[data-test="rail-toggle"]');
+const side = (view: VueWrapper) => view.find<HTMLElement>('[data-test="agents-side"]');
+const listShown = (view: VueWrapper) => side(view).element.style.display !== 'none';
+const railPlace = (view: VueWrapper) => view.find<HTMLElement>('.agents').element.dataset['rail'];
+
+/** A toggle's accessible name: its tooltip, which labels it. */
+function nameOf(toggle: { attributes(name: string): string | undefined }): string {
+  const ids = toggle.attributes('aria-labelledby')?.split(' ') ?? [];
+  return ids.map((id) => document.getElementById(id)?.textContent.trim() ?? '').join(' ');
+}
+
+/** Presses Escape on `target` (the body by default); returns whether something took it. */
+function escape(target: EventTarget = document.body): boolean {
+  const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function shortcut(): void {
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, metaKey: true }),
+  );
+}
+
+/**
+ * The screen's main area (its frame) measures `width` points wide. Every other element measures 0,
+ * as it does in the test DOM, which has no layout.
+ */
+function mainArea(width: number): void {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function measured(
+    this: HTMLElement,
+  ) {
+    return this.classList.contains('agents-frame') ? width : 0;
+  });
+}
+
 /** One working session, then `count` ended ones, newest first. */
 function withEnded(count: number): SessionSummary[] {
   return [
@@ -201,6 +240,9 @@ afterEach(() => {
   openedConversation = null;
   // Back to jsdom's own answer.
   Reflect.deleteProperty(document, 'visibilityState');
+  localStorage.removeItem(STORAGE_KEYS.agentsListHidden);
+  localStorage.removeItem(STORAGE_KEYS.agentsRailOpen);
+  vi.restoreAllMocks();
   resetTooltips();
   clearMocks();
 });
@@ -1009,6 +1051,222 @@ describe('the Agents screen', () => {
     it('shows no rail without a session', async () => {
       const { view } = await render('/agents');
       expect(rail(view).exists()).toBe(false);
+    });
+  });
+
+  describe('the panels beside the conversation (CNV-7)', () => {
+    const OPEN = sessionPath('claude-code', 'a-perm');
+    it('names each toggle by what it does, and points it at its panel while it shows', async () => {
+      const { view } = await render(OPEN);
+
+      expect(nameOf(listToggle(view))).toBe('Hide session list');
+      expect(listToggle(view).attributes('aria-keyshortcuts')).toBe('Control+Meta+S');
+      expect(view.find(`#${listToggle(view).attributes('aria-controls')}`).exists()).toBe(true);
+      expect(nameOf(railToggle(view))).toBe('Hide details');
+      expect(
+        view
+          .find(`#${railToggle(view).attributes('aria-controls')}`)
+          .find('[data-test="details-rail"]')
+          .exists(),
+      ).toBe(true);
+    });
+
+    it('hides the session list beside the conversation and remembers it', async () => {
+      const { view, router } = await render(OPEN);
+      expect(listShown(view)).toBe(true);
+
+      await listToggle(view).trigger('click');
+      expect(listShown(view)).toBe(false);
+      expect(nameOf(listToggle(view))).toBe('Show session list');
+      expect(listToggle(view).attributes('aria-controls')).toBeUndefined();
+      expect(localStorage.getItem(STORAGE_KEYS.agentsListHidden)).toBe('true');
+
+      // With no conversation open there is nothing to give the room to: the list shows.
+      await router.push('/agents');
+      await flushPromises();
+      expect(listShown(view)).toBe(true);
+      expect(listToggle(view).exists()).toBe(false);
+
+      await router.push(OPEN);
+      await flushPromises();
+      expect(listShown(view)).toBe(false);
+      await listToggle(view).trigger('click');
+      expect(listShown(view)).toBe(true);
+      expect(localStorage.getItem(STORAGE_KEYS.agentsListHidden)).toBe('false');
+    });
+
+    it('toggles the list with ⌃⌘S, handing focus in it to its toggle', async () => {
+      const { view } = await render(OPEN);
+      selectedRows(view)[0]!.element.focus();
+
+      shortcut();
+      await flushPromises();
+      expect(listShown(view)).toBe(false);
+      expect(document.activeElement).toBe(listToggle(view).element);
+
+      shortcut();
+      await flushPromises();
+      expect(listShown(view)).toBe(true);
+    });
+
+    it('leaves ⌃⌘S alone while no conversation is open', async () => {
+      const { view } = await render('/agents');
+      const event = new KeyboardEvent('keydown', {
+        key: 's',
+        code: 'KeyS',
+        ctrlKey: true,
+        metaKey: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(event);
+      await flushPromises();
+      expect(event.defaultPrevented).toBe(false);
+      expect(listShown(view)).toBe(true);
+      expect(localStorage.getItem(STORAGE_KEYS.agentsListHidden)).toBeNull();
+    });
+
+    it('closes and opens the rail beside the conversation on a wide window, remembering it', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH + 200);
+      const { view } = await render(OPEN);
+      expect(railPlace(view)).toBe('beside');
+
+      await railToggle(view).trigger('click');
+      expect(railPlace(view)).toBe('closed');
+      expect(rail(view).exists()).toBe(false);
+      expect(nameOf(railToggle(view))).toBe('Show details');
+      expect(localStorage.getItem(STORAGE_KEYS.agentsRailOpen)).toBe('false');
+
+      await railToggle(view).trigger('click');
+      expect(railPlace(view)).toBe('beside');
+      expect(localStorage.getItem(STORAGE_KEYS.agentsRailOpen)).toBe('true');
+    });
+
+    it('opens with the panels as they were left', async () => {
+      localStorage.setItem(STORAGE_KEYS.agentsListHidden, 'true');
+      localStorage.setItem(STORAGE_KEYS.agentsRailOpen, 'false');
+      const { view } = await render(OPEN);
+
+      expect(listShown(view)).toBe(false);
+      expect(railPlace(view)).toBe('closed');
+    });
+
+    it('opens the rail over the conversation on a narrow window: closed at first, not remembered', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      expect(railPlace(view)).toBe('closed');
+
+      await railToggle(view).trigger('click');
+      await flushPromises();
+      expect(railPlace(view)).toBe('over');
+      const panel = view.find<HTMLElement>('[data-agents-part="rail"]');
+      expect(panel.classes()).toContain('agents-rail--over');
+      expect(document.activeElement).toBe(panel.element);
+      expect(localStorage.getItem(STORAGE_KEYS.agentsRailOpen)).toBeNull();
+
+      // Escape closes it, and focus goes back to its toggle.
+      await panel.trigger('keydown', { key: 'Escape' });
+      await flushPromises();
+      expect(railPlace(view)).toBe('closed');
+      expect(document.activeElement).toBe(railToggle(view).element);
+    });
+
+    it('keeps what the overlaid rail covers out of reach, and closes it on Escape from anywhere', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      const conversation = view.find<HTMLElement>('[data-test="agents-conversation"]');
+      expect(conversation.attributes('inert')).toBeUndefined();
+
+      await railToggle(view).trigger('click');
+      await flushPromises();
+      // Inert under the rail: neither Tab (Shift+Tab from the rail) nor the pointer reaches it.
+      expect(conversation.element.inert).toBe(true);
+
+      // Escape with focus outside the rail (back on its toggle) still closes it.
+      railToggle(view).element.focus();
+      await railToggle(view).trigger('keydown', { key: 'Escape' });
+      await flushPromises();
+      expect(railPlace(view)).toBe('closed');
+      expect(conversation.element.inert).toBe(false);
+      expect(document.activeElement).toBe(railToggle(view).element);
+    });
+
+    it('closes the overlaid rail on Escape with focus on the body, after a click on the conversation', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      await railToggle(view).trigger('click');
+      await flushPromises();
+      expect(railPlace(view)).toBe('over');
+
+      // A click on the inert conversation leaves focus on the body, outside the screen.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement) focused.blur();
+      expect(document.activeElement).toBe(document.body);
+      expect(escape()).toBe(true);
+      await flushPromises();
+      expect(railPlace(view)).toBe('closed');
+      expect(view.find<HTMLElement>('[data-test="agents-conversation"]').element.inert).toBe(false);
+    });
+
+    it('leaves Escape to a dialog or menu, and to whatever already took it', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH - 80);
+      const { view } = await render(OPEN);
+      await railToggle(view).trigger('click');
+      await flushPromises();
+
+      for (const role of ['dialog', 'menu', 'listbox']) {
+        const owner = document.createElement('div');
+        owner.setAttribute('role', role);
+        const inside = document.createElement('button');
+        owner.append(inside);
+        document.body.append(owner);
+        expect(escape(inside)).toBe(false);
+        owner.remove();
+      }
+      const dialog = document.createElement('dialog');
+      document.body.append(dialog);
+      expect(escape(dialog)).toBe(false);
+      dialog.remove();
+
+      // Something earlier (a tooltip) took this Escape.
+      const taken = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      taken.preventDefault();
+      document.body.dispatchEvent(taken);
+      await flushPromises();
+      expect(railPlace(view)).toBe('over');
+    });
+
+    it('leaves the conversation usable beside a wide rail, and Escape alone there', async () => {
+      mainArea(RAIL_INLINE_MIN_WIDTH + 200);
+      const { view } = await render(OPEN);
+      expect(railPlace(view)).toBe('beside');
+      expect(view.find<HTMLElement>('[data-test="agents-conversation"]').element.inert).toBe(false);
+      expect(escape()).toBe(false);
+      await flushPromises();
+      expect(railPlace(view)).toBe('beside');
+    });
+
+    it('never puts the rail under the conversation: it is beside it or over it', async () => {
+      for (const width of [RAIL_INLINE_MIN_WIDTH + 200, RAIL_INLINE_MIN_WIDTH - 80, 560]) {
+        mainArea(width);
+        // oxlint-disable-next-line no-await-in-loop -- one screen at a time
+        const { view } = await render(OPEN);
+        if (railPlace(view) === 'closed') {
+          // oxlint-disable-next-line no-await-in-loop -- one screen at a time
+          await railToggle(view).trigger('click');
+        }
+        expect(['beside', 'over']).toContain(railPlace(view));
+        // The rail is the conversation's sibling, in the same row under the header.
+        const body = view.find('.agents-body').element;
+        expect(view.find('[data-agents-part="rail"]').element.parentElement).toBe(body);
+        wrapper?.unmount();
+        wrapper = null;
+        vi.restoreAllMocks();
+        clearMocks();
+      }
     });
   });
 

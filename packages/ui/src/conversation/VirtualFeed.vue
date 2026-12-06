@@ -91,9 +91,13 @@ defineExpose({ scrollToBottom, reset, following });
   outline-offset: -2px;
 }
 
+/* A parent may centre the items in a column of its own (`--feed-column`, gutters included) while
+   the feed scrolls from edge to edge. */
 .virtual-feed-list {
-  margin: 0;
-  padding: 0;
+  box-sizing: border-box;
+  max-width: var(--feed-column, none);
+  margin: 0 auto;
+  padding: 0 var(--feed-gutter, 0);
   list-style: none;
 }
 

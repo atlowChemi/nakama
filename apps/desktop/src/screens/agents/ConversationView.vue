@@ -118,7 +118,7 @@ const reading = computed(
   <div ref="root" class="conversation" tabindex="-1" data-test="conversation">
     <EmptyState
       v-if="block"
-      class="conversation-block"
+      class="conversation-block conversation-column"
       :title="block.title"
       :hint="block.hint"
       tone="plain"
@@ -127,7 +127,7 @@ const reading = computed(
     />
     <p
       v-else-if="reading"
-      class="conversation-reading"
+      class="conversation-reading conversation-column"
       role="status"
       data-test="conversation-reading"
     >
@@ -171,7 +171,7 @@ const reading = computed(
     <section
       v-if="asks.length > 0"
       ref="pending"
-      class="conversation-pending"
+      class="conversation-pending conversation-column"
       aria-label="Waiting for you"
       data-test="conversation-pending"
     >
@@ -188,6 +188,7 @@ const reading = computed(
     </section>
     <SessionComposer
       v-if="offersComposer(session)"
+      class="conversation-column"
       :session
       :items="composerItems"
       :queued
@@ -199,6 +200,23 @@ const reading = computed(
 </template>
 
 <style scoped>
+/*
+ * CNV-7: what the conversation says sits in a centred column about 760 px wide, with a gutter on
+ * each side; the feed scrolls from edge to edge, its items in the same column.
+ */
+.conversation {
+  --conversation-column: calc(760px + 2 * var(--conversation-gutter));
+  --conversation-gutter: 24px;
+}
+
+.conversation-column {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--conversation-column);
+  margin-inline: auto;
+  padding-inline: var(--conversation-gutter);
+}
+
 /*
  * At most half the pane, so the conversation keeps the rest; a long ask scrolls. In a short pane
  * it gives way before the feed does, and scrolls.
@@ -227,13 +245,18 @@ const reading = computed(
 }
 
 .conversation-reading {
-  margin: auto;
+  margin-block: auto;
+  text-align: center;
   color: var(--color-muted);
   font-size: var(--text-sm);
 }
 
+/* In the column, inside its gutters. */
 .conversation-stale {
-  margin: 0;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--conversation-gutter));
+  max-width: 760px;
+  margin: 12px auto 0;
   padding: 8px 12px;
   border: 1px solid var(--color-amber-border);
   border-radius: var(--radius-sm);
@@ -243,6 +266,9 @@ const reading = computed(
 
 /* The feed keeps room for a few items, whatever follows it: the waits and the composer. */
 .conversation-feed {
+  --feed-column: var(--conversation-column);
+  --feed-gutter: var(--conversation-gutter);
+
   flex: 1;
   min-height: 160px;
 }
