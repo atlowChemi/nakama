@@ -13,9 +13,13 @@ terminal's input queue, as if typed. Unprivileged it works only on the caller's 
 terminal; as root, on any. `tty-plan` checks the gates and writes a one-shot plan; you run the
 printed `sudo … tty-push PLAN` yourself.
 
-Everything lives in one throwaway folder, ~/nakama-rpl6-probe (RPL6_PROBE_ROOT overrides it):
+Root runs only a root-owned copy, /usr/local/libexec/nakama-rpl6/rpl6probe.py, that you install
+with sudo (`setup` prints the lines), with a Python whose files only root can change. Under sudo,
+`tty-push` acts as you and takes root only for the TIOCSTI ioctl itself.
 
-    bin/                a copy of this file: the hooks and the sudo command run it
+Everything else lives in one throwaway folder, ~/nakama-rpl6-probe (RPL6_PROBE_ROOT overrides it):
+
+    bin/                a copy of this file: the hooks run it
     config/             CLAUDE_CONFIG_DIR for terminal sessions, with the probe's hooks
     play-cli/           the folder terminal sessions run in
     capture/            hook records, the live log, notes, plans, pushes, transcripts
@@ -39,8 +43,9 @@ Commands (run from a terminal app, not inside a Claude session):
                                 check the gates and write a one-shot plan (valid 120 s); prints
                                 the sudo command to run. TARGET is cli or a session id prefix
     tty-push PLAN [--unprivileged]
-                                (under sudo) re-check every gate, push the plan's bytes, drop
-                                root, wait for the hook. --unprivileged tries without root
+                                (under sudo, from the root-owned copy) re-check the plan's text
+                                and every gate, push the bytes, drop root, wait for the hook.
+                                --unprivileged tries without root
     idle SESSION_ID             the hooks' view of the session: idle, question, or why not
     report                      print a redacted timeline: pushes, transcript lines, hook prompts
     cleanup                     remove the hooks, sign the isolated login out (only when its
@@ -50,6 +55,7 @@ Commands (run from a terminal app, not inside a Claude session):
     hook EVENT                  (the hook command itself; reads the payload on stdin)
 """
 
+import contextlib
 import ctypes
 import ctypes.util
 import datetime
@@ -123,8 +129,94 @@ REAL_SUPPORT_DIR = os.path.realpath(os.path.expanduser("~/Library/Application Su
 HOME = os.path.realpath(os.path.expanduser("~"))
 
 
+# The copy that root runs. The user installs it with sudo, so no program running as the user can
+# change the code root runs; tty-push refuses to run as root from anywhere else.
+ROOT_COPY_DIR = "/usr/local/libexec/nakama-rpl6"
+ROOT_COPY = ROOT_COPY_DIR + "/rpl6probe.py"
+# Interpreters for the sudo line, best first. /usr/bin/python3 is a stub that runs Xcode's or the
+# Command Line Tools' Python; Xcode's sits under /Applications, which the admin group can write.
+ROOT_PYTHONS = ["/Library/Developer/CommandLineTools/usr/bin/python3", "/usr/bin/python3"]
+
+
 def default_root():
     return os.path.realpath(os.path.expanduser(os.environ.get("RPL6_PROBE_ROOT", "~/nakama-rpl6-probe")))
+
+
+def chain_problem(path):
+    """None when the file and every folder above it are owned by root and not writable by group or
+    others, so that only root can change it; else why not."""
+    cur = os.path.realpath(path)
+    while True:
+        try:
+            st = os.lstat(cur)
+        except OSError as err:
+            return "%s: %s" % (cur, os.strerror(err.errno))
+        if st.st_uid != 0:
+            return "%s is not owned by root" % cur
+        if st.st_mode & 0o022:
+            return "%s is writable by its group or by others" % cur
+        if cur == os.sep:
+            return None
+        cur = os.path.dirname(cur)
+
+
+def root_code_problem(script=None):
+    """Why this process must not run as root: its script, interpreter or standard library could be
+    changed by a program running as the user. None when all three are root's alone."""
+    for path in (script or __file__, sys.executable, os.path.dirname(os.__file__)):
+        problem = chain_problem(path)
+        if problem:
+            return problem
+    return None
+
+
+def root_python():
+    """(interpreter, None) for the sudo line: the first whose real Python is root's alone."""
+    why = "no Python found"
+    for candidate in ROOT_PYTHONS:
+        if not os.path.exists(candidate):
+            continue
+        try:
+            out = subprocess.run([candidate, "-I", "-c", "import os, sys; print(sys.executable); print(os.__file__)"],
+                                 capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as err:
+            why = "%s: %s" % (candidate, err)
+            continue
+        lines = out.stdout.split("\n")
+        if out.returncode != 0 or len(lines) < 2:
+            why = "%s did not run" % candidate
+            continue
+        why = chain_problem(lines[0]) or chain_problem(os.path.dirname(lines[1]))
+        if not why:
+            return candidate, None
+        why = "%s runs %s, and %s" % (candidate, os.path.realpath(lines[0]), why)
+    return None, why
+
+
+def file_hash(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def root_copy_problem():
+    """None when the root-owned copy is installed, root's alone, and the same as this kit."""
+    if not os.path.exists(ROOT_COPY):
+        return "the root-owned copy %s is not installed" % ROOT_COPY
+    problem = chain_problem(ROOT_COPY)
+    if problem:
+        return "the root-owned copy is not root's alone: %s" % problem
+    if file_hash(ROOT_COPY) != file_hash(os.path.realpath(__file__)):
+        return "%s differs from this kit" % ROOT_COPY
+    return None
+
+
+def install_lines():
+    source = shlex.quote(os.path.realpath(__file__))
+    return ["sudo install -d -o root -g wheel -m 0755 %s" % ROOT_COPY_DIR,
+            "sudo install -o root -g wheel -m 0755 %s %s" % (source, ROOT_COPY)]
 
 
 def hook_root():
@@ -195,10 +287,31 @@ def write_json_atomic(path, value):
 
 def read_json(path, default=None):
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return default
+    try:
+        with os.fdopen(fd, "rb") as f:
+            return json.loads(f.read().decode("utf-8"))
     except (OSError, ValueError):
         return default
+
+
+def read_private_json(path, uid):
+    """(value, None) or (None, why): a regular file owned by `uid` and private to it, checked on the
+    open file itself (no symlink, no swap between the check and the read)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as err:
+        return None, os.strerror(err.errno)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_mode & 0o077:
+            return None, "not a private file of yours"
+        try:
+            return json.loads(f.read(65536).decode("utf-8")), None
+        except (OSError, ValueError):
+            return None, "unreadable"
 
 
 def append_line(path, line):
@@ -371,6 +484,16 @@ def cmd_setup(_args):
     write_json_atomic(os.path.join(p.capture, "setup.json"), info)
     append_line(p.log, "%s  setup done" % clock(now()))
     print("Claude Code: %s; Claude Desktop: %s; macOS %s" % (info["claude_version"] or "not on PATH", info["desktop_version"] or "?", info["macos"]))
+    problem = root_copy_problem()
+    if problem:
+        print("root-owned copy: %s. The sudo step runs only that copy. Read the script, then type:" % problem)
+        for line in install_lines():
+            print("  " + line)
+        print("  (sha256 of this kit: %s)" % file_hash(os.path.realpath(__file__)))
+    else:
+        print("root-owned copy: %s, the same as this kit" % ROOT_COPY)
+    python, why = root_python()
+    print("Python for the sudo step: %s" % (python or "NONE: %s" % why))
     print("next: run `~/nakama-rpl6-probe/bin/rpl6probe.py watch` in its own tab")
 
 
@@ -525,12 +648,8 @@ def load_records(p):
         if not isinstance(record, dict):
             continue
         payload = {}
-        if record.get("stdin_file"):
-            try:
-                with open(os.path.join(p.records, record["stdin_file"]), "rb") as f:
-                    payload = json.loads(f.read().decode("utf-8"))
-            except (OSError, ValueError):
-                payload = {}
+        if isinstance(record.get("stdin_file"), str) and "/" not in record["stdin_file"]:
+            payload = read_json(os.path.join(p.records, record["stdin_file"]), {})
         record["_payload"] = payload if isinstance(payload, dict) else {}
         records.append(record)
     records.sort(key=lambda r: r.get("start", 0))
@@ -563,10 +682,11 @@ def sessions(p, records=None):
             s["ended"] = True
     # One process can report more than one session id: the VS Code terminal gave two SessionStarts
     # 2 s apart on one pid and tty, and only the second wrote a transcript (/clear does the same).
-    # Only the newest session on a process is live; the older ones are never targets.
+    # Only the newest session on a process is live; the older ones are never targets, even when the
+    # newest has ended and an older one never got its SessionEnd.
     newest = {}
     for s in by_id.values():
-        if s.get("claude_pid") and not s.get("ended"):
+        if s.get("claude_pid"):
             key = str(s["claude_pid"])
             if key not in newest or s.get("started", s["first"]) > newest[key].get("started", newest[key]["first"]):
                 newest[key] = s
@@ -633,9 +753,17 @@ def cmd_idle(args):
 # Processes and terminals
 
 
+def run_cmd(argv, **kw):
+    """subprocess.run; under tty-push's sudo the child runs entirely as the user, never as root."""
+    if _USER_IDS is None or os.getuid() != 0:
+        return subprocess.run(argv, **kw)
+    with as_root():
+        return subprocess.run(argv, user=_USER_IDS[0], group=_USER_IDS[1], extra_groups=[], **kw)
+
+
 def run_ps(fields, pid):
     try:
-        out = subprocess.run(["/bin/ps", "-o", fields, "-p", str(int(pid))], capture_output=True, text=True, timeout=10)
+        out = run_cmd(["/bin/ps", "-o", fields, "-p", str(int(pid))], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return out.stdout.strip() or None
@@ -721,6 +849,13 @@ def own_tty():
     return None
 
 
+def is_claude_executable(path):
+    """The native Claude Code binary, as ps names it: a file named claude (the launcher link, or
+    Desktop's bundled CLI), or a version file of the native install, .../claude/versions/2.1.332.
+    npm's node-based install is not accepted."""
+    return os.path.basename(path) == "claude" or re.search(r"/claude/versions/[0-9]+(\.[0-9]+)+$", path) is not None
+
+
 def process_problem(p, s, uid, info=None, env=None):
     """None when the session's claude process can safely receive typed bytes; else why not.
     `info` and `env` are passed by the self-test."""
@@ -730,7 +865,7 @@ def process_problem(p, s, uid, info=None, env=None):
         return "the session's process (pid %s) is gone" % pid
     if info["uid"] != uid:
         return "the session's process belongs to another user"
-    if os.path.basename(info["comm"]) not in ("claude", "node") and "claude" not in info["comm"]:
+    if not is_claude_executable(info["comm"]):
         return "pid %s is not claude (%s)" % (pid, os.path.basename(info["comm"]))
     if not tty_device(info["tty"]):
         return "the session's process has no terminal (%s)" % info["tty"]
@@ -926,14 +1061,55 @@ def cmd_desktop_pipe_check(args):
 
 
 def tiocsti(fd, data):
-    for byte in data:
-        fcntl.ioctl(fd, termios.TIOCSTI, bytes([byte]))
+    """Push bytes one by one. An OSError carries .call and .pushed, the bytes that went in."""
+    for i, byte in enumerate(data):
+        try:
+            fcntl.ioctl(fd, termios.TIOCSTI, bytes([byte]))
+        except OSError as err:
+            err.call, err.pushed = "TIOCSTI", i
+            raise
 
 
 def queued(fd):
     """Bytes waiting in a terminal's input queue."""
-    buf = fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0")
+    try:
+        buf = fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0")
+    except OSError as err:
+        err.call, err.pushed = "FIONREAD", 0
+        raise
     return struct.unpack("i", buf)[0]
+
+
+def os_error_text(err):
+    if getattr(err, "call", None) == "TIOCSTI":
+        return "TIOCSTI refused by macOS: errno %d (%s)" % (err.errno, os.strerror(err.errno))
+    return "%s failed: errno %s (%s)" % (getattr(err, "call", "a terminal call"), err.errno, os.strerror(err.errno or 0))
+
+
+_USER_IDS = None
+
+
+@contextlib.contextmanager
+def as_root():
+    """Root for the TIOCSTI ioctl only; tty-push runs as the user otherwise (see become_user)."""
+    if _USER_IDS is None or os.getuid() != 0:
+        yield
+        return
+    os.seteuid(0)
+    try:
+        yield
+    finally:
+        os.seteuid(_USER_IDS[0])
+
+
+def become_user(uid, gid):
+    """Under sudo: act as the user (effective ids) for everything but TIOCSTI, so root never
+    reads or writes a file of the probe folder and never runs a command."""
+    global _USER_IDS
+    os.setgroups([gid])
+    os.setegid(gid)
+    os.seteuid(uid)
+    _USER_IDS = (uid, gid)
 
 
 def cmd_tiocsti_self(_args):
@@ -1092,7 +1268,13 @@ def cmd_tty_plan(args):
     if problem:
         log_event(p, now(), "cli %s" % s["session_id"][:8], "PLAN %s refused: %s" % (case, problem))
         die("refused: %s" % problem, 1)
+    root_side = root_copy_problem()
+    if root_side:
+        die("refused: %s. Install it first, typing these yourself:\n  %s" % (root_side, "\n  ".join(install_lines())), 1)
     plan_id = "%s-%s" % (case.lower(), uuid.uuid4().hex[:8])
+    line, why = sudo_line(plan_id)
+    if why:
+        die("refused: %s" % why, 1)
     plan = {
         "id": plan_id, "created": now(), "case": case, "expect": expect, "session_id": s["session_id"],
         "claude_pid": s["claude_pid"], "tty": info["tty"], "terminal": terminal_app(s["claude_pid"]),
@@ -1106,17 +1288,17 @@ def cmd_tty_plan(args):
     print("plan %s: %s %s into session %s, pid %s, %s in %s. Gates passed: %s, claude in the foreground." % (
         plan_id, plan["kind"], json.dumps(plan["display"], ensure_ascii=False), s["session_id"][:8], s["claude_pid"], info["tty"],
         plan["terminal"], expect))
+    if keys is not None:
+        label = question_label(records, s["session_id"], keys)
+        print("the key picks %s" % (json.dumps(label, ensure_ascii=False) if label else "an option this kit cannot name: the answer will be unchecked"))
     print("valid %d s, once. Run it yourself:" % PLAN_TTL)
-    script = p.script
-    if script.startswith(HOME + os.sep) and shlex.quote(script) == script:
-        script = "~" + script[len(HOME):]
-    print("  sudo /usr/bin/python3 -I %s tty-push %s" % (shlex.quote(script) if not script.startswith("~") else script, plan_id))
+    print("  " + line)
 
 
 def frontmost():
     try:
-        asn = subprocess.run(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=5).stdout.strip()
-        out = subprocess.run(["/usr/bin/lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True, timeout=5).stdout
+        asn = run_cmd(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=5).stdout.strip()
+        out = run_cmd(["/usr/bin/lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True, timeout=5).stdout
         found = re.search(r'"LSDisplayName"="([^"]*)"', out)
         return found.group(1) if found else "?"
     except (OSError, subprocess.SubprocessError):
@@ -1124,21 +1306,25 @@ def frontmost():
 
 
 def plan_problem(p, plan_id, uid, at=None):
-    """(plan, None) or (None, why): the plan file must be the user's own, private, fresh, unused."""
+    """(plan, None) or (None, why): the plan file must be the user's own, private, fresh, unused.
+    Single use and expiry guard against running a plan twice or late by accident. They are no
+    defence against a program running as the user, which can write a new plan at any time: that
+    is why the root side re-validates everything in the plan (plan_payload) and every gate."""
     if not re.match(r"^[a-z0-9-]{1,40}$", plan_id or ""):
         return None, "not a plan id"
     path = os.path.join(p.plans, plan_id + ".json")
-    try:
-        st = os.lstat(path)
-    except OSError:
-        used = os.path.exists(path + ".used")
+    if not os.path.lexists(path):
+        used = os.path.lexists(path + ".used")
         return None, "plan already used: make a new one with tty-plan" if used else "no such plan"
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_mode & 0o077:
+    plan, why = read_private_json(path, uid)
+    if why and why != "unreadable":  # another owner, readable by others, or a symlink (ELOOP)
         return None, "the plan file is not a private file of yours"
-    plan = read_json(path)
-    if not isinstance(plan, dict) or plan.get("id") != plan_id:
+    if why or not isinstance(plan, dict) or plan.get("id") != plan_id:
         return None, "the plan file is unreadable"
-    age = (at or now()) - float(plan.get("created", 0))
+    try:
+        age = (at or now()) - float(plan.get("created", 0))
+    except (TypeError, ValueError):
+        return None, "the plan file is unreadable"
     if age > PLAN_TTL or age < -5:
         return None, "plan expired (%d s old, valid %d s): make a new one" % (age, PLAN_TTL)
     return plan, None
@@ -1154,79 +1340,174 @@ def claim_plan(p, plan_id):
 
 
 def drop_root(uid, gid):
-    if os.geteuid() == 0:
+    """For good: real, effective and saved ids all become the user's."""
+    if os.getuid() == 0 or os.geteuid() == 0:
+        if os.geteuid() != 0:
+            os.seteuid(0)
         os.setgroups([])
         os.setgid(gid)
         os.setuid(uid)
 
 
-def push_bytes(fd, data, check):
+def push_bytes(fd, data, check, inject=tiocsti):
     """TIOCSTI in small chunks, waiting for claude to read each one: a full input queue drops
-    bytes. `check` runs before each chunk and returns a reason to stop, or None."""
-    for i in range(0, len(data), CHUNK):
-        why = check()
-        if why:
-            return i, why
-        end = now() + 5
-        while queued(fd) > QUEUE_HIGH:
-            if now() > end:
-                return i, "claude stopped reading its input"
-            time.sleep(0.02)
-        tiocsti(fd, data[i : i + CHUNK])
-    return len(data), None
+    bytes. `check` runs before each chunk and returns a reason to stop, or None. Returns (bytes
+    pushed, why it stopped or None); a failed ioctl is reported with the bytes that went in."""
+    pushed = 0
+    try:
+        for i in range(0, len(data), CHUNK):
+            why = check()
+            if why:
+                return pushed, why
+            end = now() + 5
+            while queued(fd) > QUEUE_HIGH:
+                if now() > end:
+                    return pushed, "claude stopped reading its input"
+                time.sleep(0.02)
+            chunk = data[i : i + CHUNK]
+            inject(fd, chunk)
+            pushed += len(chunk)
+    except OSError as err:
+        return pushed + getattr(err, "pushed", 0), os_error_text(err)
+    return pushed, None
 
 
 def wait_drained(fd, seconds):
+    """None once claude has read the whole input queue; else why not."""
     end = now() + seconds
-    while now() < end:
-        if queued(fd) == 0:
-            return True
-        time.sleep(0.02)
-    return False
+    try:
+        while now() < end:
+            if queued(fd) == 0:
+                return None
+            time.sleep(0.02)
+    except OSError as err:
+        return os_error_text(err)
+    return "claude did not read the text"
 
 
-def confirm(p, plan, since):
-    """Delivery as the session reports it: the UserPromptSubmit with exactly the text, or for a
-    question the AskUserQuestion's PostToolUse with its answers."""
+def plan_payload(plan):
+    """(body, enter, expected prompt, expect) rebuilt from the plan's kind and text with the same
+    encoders and limits as tty-plan. The plan's stored bytes must equal them, and `expect` must be
+    the one its kind needs. Raises ValueError."""
+    kind, display, expect = plan.get("kind"), plan.get("display"), plan.get("expect")
+    if not isinstance(display, str):
+        raise ValueError("the plan has no text")
+    if kind == "text":
+        body, enter, expected = encode_text(display)
+    elif kind == "paste":
+        body, enter, expected = encode_paste(display)
+    elif kind == "keys":
+        body, enter, expected = encode_keys(display)
+    else:
+        raise ValueError("unknown plan kind %r" % kind)
+    needs = "question" if kind == "keys" else "idle"
+    if expect != needs:
+        raise ValueError("a %s push needs expect %s, the plan says %r" % (kind, needs, expect))
+    if plan.get("body") != body.hex() or plan.get("enter") != enter.hex():
+        raise ValueError("the plan's bytes are not its text's")
+    return body, enter, expected, needs
+
+
+def question_label(records, sid, keys):
+    """The option label a single digit picks in the session's open AskUserQuestion, when that is
+    knowable (one question, the digit within its options); else None."""
+    if not re.match(r"^[1-9]$", (keys or "").strip()):
+        return None
+    for r in reversed(records):
+        payload = r["_payload"]
+        if payload.get("session_id") != sid or payload.get("agent_id"):
+            continue
+        if r["hook"] in ("PermissionRequest", "PreToolUse") and payload.get("tool_name") == QUESTION_TOOL:
+            questions = (payload.get("tool_input") or {}).get("questions")
+            if not isinstance(questions, list) or len(questions) != 1 or not isinstance(questions[0], dict):
+                return None
+            options = questions[0].get("options") or []
+            n = int(keys.strip())
+            if n > len(options) or not isinstance(options[n - 1], dict):
+                return None
+            return options[n - 1].get("label")
+    return None
+
+
+def hook_verdict(plan, hook, payload, expected_prompt, expected_answer):
+    """What one hook says about the push, or None when it is not the push's hook."""
+    if plan["expect"] == "idle" and hook == "UserPromptSubmit":
+        got = payload.get("prompt") or ""
+        if got.strip() == expected_prompt.strip():
+            return "prompt-exact"
+        return "prompt-different %s" % json.dumps(short(got, 60), ensure_ascii=False)
+    if plan["expect"] == "question" and hook == "PostToolUse" and payload.get("tool_name") == QUESTION_TOOL:
+        answers = question_answers(payload)
+        shown = json.dumps(answers, ensure_ascii=False)
+        if expected_answer is None:
+            return "answered-unchecked %s" % shown
+        if answers == [expected_answer]:
+            return "answered %s" % shown
+        return "answered-other %s (expected %s)" % (shown, json.dumps([expected_answer], ensure_ascii=False))
+    return None
+
+
+def confirm(p, plan, since, expected_prompt, expected_answer):
+    """Delivery as the session reports it: the UserPromptSubmit with the text (outer whitespace
+    aside), or for a question the AskUserQuestion's PostToolUse, checked against the option the
+    key picks when that is knowable."""
     end = now() + CONFIRM_WAIT
     while now() < end:
         for r in load_records(p):
             payload = r["_payload"]
             if payload.get("session_id") != plan["session_id"] or payload.get("agent_id") or r.get("start", 0) <= since:
                 continue
-            if plan["expect"] == "idle" and r["hook"] == "UserPromptSubmit":
-                return "prompt-exact" if payload.get("prompt") == plan["expected_prompt"] else "prompt-different %s" % json.dumps(short(payload.get("prompt", ""), 60))
-            if plan["expect"] == "question" and r["hook"] == "PostToolUse" and payload.get("tool_name") == QUESTION_TOOL:
-                return "answered %s" % json.dumps(question_answers(payload), ensure_ascii=False)
+            verdict = hook_verdict(plan, r["hook"], payload, expected_prompt, expected_answer)
+            if verdict:
+                return verdict
         time.sleep(0.25)
     return "nothing within %d s" % CONFIRM_WAIT
+
+
+def sudo_line(plan_id):
+    python, problem = root_python()
+    if problem:
+        return None, "no Python whose files only root can change: %s" % problem
+    return "sudo %s -I %s tty-push %s" % (python, ROOT_COPY, plan_id), None
 
 
 def cmd_tty_push(args):
     args = list(args)
     unprivileged = flag(args, "--unprivileged")
     if len(args) != 1:
-        die("usage: sudo /usr/bin/python3 -I ~/nakama-rpl6-probe/bin/rpl6probe.py tty-push PLAN [--unprivileged]")
+        die("usage: sudo PYTHON -I %s tty-push PLAN, as tty-plan prints it (or tty-push PLAN --unprivileged, without sudo)" % ROOT_COPY)
     if unprivileged:
-        if os.geteuid() == 0:
+        if os.geteuid() == 0 or os.getuid() == 0:
             die("--unprivileged is for running without sudo")
         uid, gid = os.getuid(), os.getgid()
         p = Paths(default_root())
     else:
         if os.geteuid() != 0 or not os.environ.get("SUDO_UID"):
             die("tty-push needs root: run the sudo command tty-plan printed (or add --unprivileged to see it refused)")
+        problem = root_code_problem()
+        if problem:
+            die("refusing to run as root: %s. Root runs only the root-owned copy %s with a root-owned Python, "
+                "as tty-plan prints it; `rpl6 setup` shows how to install it" % (problem, ROOT_COPY))
         uid, gid = int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", "20"))
+        if uid == 0:
+            die("run sudo from your own account, not from root")
         user_home = os.path.realpath(pwd.getpwuid(uid).pw_dir)
-        p = Paths(hook_root())
-        problem = root_problem(p.root, user_home)
-        if problem or os.path.dirname(p.root) != user_home:
-            die("refusing: run the copy in ~/nakama-rpl6-probe/bin, not %s" % __file__)
+        become_user(uid, gid)  # from here on root only for the TIOCSTI ioctl itself
+        p = Paths(os.path.join(user_home, "nakama-rpl6-probe"))
+        if root_problem(p.root, user_home):
+            die("refusing: %s" % root_problem(p.root, user_home))
         for path in (p.root, p.capture, p.plans, p.records):
             st = os.lstat(path)
             if st.st_uid != uid or not stat.S_ISDIR(st.st_mode):
                 die("refusing: %s is not your own folder" % path)
     require_setup(p)
     plan, problem = plan_problem(p, args[0], uid)
+    payload = None
+    if not problem:
+        try:
+            payload = plan_payload(plan)
+        except ValueError as err:
+            problem = "the plan does not hold: %s" % err
     if not problem and not claim_plan(p, plan["id"]):
         problem = "plan already used"
     if problem:
@@ -1234,78 +1515,84 @@ def cmd_tty_push(args):
         label = args[0] if re.match(r"^[a-z0-9-]{1,40}$", args[0]) else "?"
         log_event(p, now(), "cli -", "PLAN %s refused at push: %s" % (label, problem))
         die("refused: " + problem, 1)
-    who = "cli %s" % plan["session_id"][:8]
+    body, enter, expected_prompt, expect = payload
+    total = len(body) + len(enter)
+    who = "cli %s" % str(plan.get("session_id"))[:8]
     records = load_records(p)
-    s = next((x for x in sessions(p, records) if x["session_id"] == plan["session_id"]), None)
+    s = next((x for x in sessions(p, records) if x["session_id"] == plan.get("session_id")), None)
 
     def fail(why, pushed=0):
         drop_root(uid, gid)
-        entry = {"t": now(), "case": plan["case"], "plan": plan["id"], "session_id": plan["session_id"], "kind": plan["kind"],
+        if pushed:
+            why = "%s; %d of %d bytes were pushed and may sit in the session's input line: clear it by hand" % (why, pushed, total)
+        entry = {"t": now(), "case": plan.get("case"), "plan": plan["id"], "session_id": plan.get("session_id"), "kind": plan["kind"],
                  "display": plan["display"], "root": not unprivileged, "refused": why, "pushed_bytes": pushed}
         append_line(p.pushed, json.dumps(entry, ensure_ascii=False))
-        log_event(p, now(), who, "PUSH %s refused: %s" % (plan["case"], why))
-        print("RESULT tty-push case=%s refused=%s pushed-bytes=%d" % (plan["case"], json.dumps(why), pushed))
+        log_event(p, now(), who, "PUSH %s refused: %s" % (plan.get("case"), why))
+        print("RESULT tty-push case=%s refused=%s pushed-bytes=%d" % (plan.get("case"), json.dumps(why), pushed))
         sys.exit(1)
 
     if s is None:
         fail("the plan's session is no longer in the hooks")
-    if str(s.get("claude_pid")) != str(plan["claude_pid"]):
+    if str(s.get("claude_pid")) != str(plan.get("claude_pid")):
         fail("the session's process changed since the plan")
-    problem = gate(p, s, plan["expect"], uid, records)
+    problem = gate(p, s, expect, uid, records)
     if problem:
         fail(problem)
     info = proc_info(s["claude_pid"])
-    if info["tty"] != plan["tty"]:
+    if not info or info["tty"] != plan.get("tty"):
         fail("the session's terminal changed since the plan")
+    if info["tty"] == own_tty():
+        fail("the target is the terminal this command runs in: run Control in another app")
     device = tty_device(info["tty"])
-    st = os.stat(device)
-    if not stat.S_ISCHR(st.st_mode) or st.st_uid != uid:
-        fail("%s is not a terminal of yours" % device)
-    body, enter = bytes.fromhex(plan["body"]), bytes.fromhex(plan["enter"])
-    front_before = frontmost()
     try:
-        fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NOFOLLOW)
+        fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NOFOLLOW)  # as the user: the device is theirs
     except OSError as err:
         fail("cannot open %s: %s" % (device, os.strerror(err.errno)))
+    st = os.fstat(fd)
+    if not stat.S_ISCHR(st.st_mode) or st.st_uid != uid:
+        os.close(fd)
+        fail("%s is not a terminal of yours" % device)
+    expected_answer = question_label(records, s["session_id"], plan["display"]) if plan["kind"] == "keys" else None
+    front_before = frontmost()
 
     def recheck():
-        return gate(p, s, plan["expect"], uid)
+        return gate(p, s, expect, uid)
+
+    def inject(fd_, data):
+        with as_root():
+            tiocsti(fd_, data)
 
     t0 = now()
-    try:
-        pushed, why = push_bytes(fd, body, recheck)
-        if not why and enter:
-            if not wait_drained(fd, 5):
-                why = "claude did not read the text"
-            else:
-                time.sleep(0.15)
-                why = process_problem(p, s, uid)
-                if not why:
-                    tiocsti(fd, enter)
-                    pushed += len(enter)
-    except OSError as err:
-        os.close(fd)
-        fail("TIOCSTI refused by macOS: errno %d (%s)" % (err.errno, os.strerror(err.errno)))
+    pushed, why = push_bytes(fd, body, recheck, inject)
+    if not why and enter:
+        why = wait_drained(fd, 5)
+        if not why:
+            time.sleep(0.15)
+            why = process_problem(p, s, uid)
+        if not why:
+            n, why = push_bytes(fd, enter, lambda: None, inject)
+            pushed += n
     os.close(fd)
     t1 = now()
-    drop_root(uid, gid)
     if why:
-        fail("%s; %d of %d bytes were pushed: clear the session's message box by hand" % (why, pushed, len(body) + len(enter)), pushed)
+        fail(why, pushed)
+    drop_root(uid, gid)
     front_after = frontmost()
-    entry = {"t": t0, "case": plan["case"], "plan": plan["id"], "session_id": plan["session_id"], "kind": plan["kind"],
-             "display": plan["display"], "root": not unprivileged, "tty": plan["tty"], "terminal": plan["terminal"],
+    entry = {"t": t0, "case": plan.get("case"), "plan": plan["id"], "session_id": plan["session_id"], "kind": plan["kind"],
+             "display": plan["display"], "root": not unprivileged, "tty": plan["tty"], "terminal": plan.get("terminal"),
              "pushed_bytes": pushed, "push_ms": int((t1 - t0) * 1000), "front_before": front_before, "front_after": front_after}
     log_event(p, t0, who, "PUSH %s %s %s into %s (%s), %d bytes in %d ms; front %s -> %s" % (
-        plan["case"], plan["kind"], json.dumps(plan["display"], ensure_ascii=False), plan["tty"], plan["terminal"], pushed,
+        plan.get("case"), plan["kind"], json.dumps(plan["display"], ensure_ascii=False), plan["tty"], plan.get("terminal"), pushed,
         entry["push_ms"], front_before, front_after))
     print("pushed %d bytes into %s in %d ms; waiting up to %d s for the session's hook" % (pushed, plan["tty"], entry["push_ms"], CONFIRM_WAIT))
-    entry["hook"] = confirm(p, plan, t0 - 0.5)
+    entry["hook"] = confirm(p, plan, t0 - 0.5, expected_prompt, expected_answer)
     entry["front_end"] = frontmost()
     append_line(p.pushed, json.dumps(entry, ensure_ascii=False))
-    log_event(p, now(), who, "PUSH %s hook: %s" % (plan["case"], entry["hook"]))
+    log_event(p, now(), who, "PUSH %s hook: %s" % (plan.get("case"), entry["hook"]))
     print("RESULT tty-push case=%s root=%s hook=%s bytes=%d ms=%d front-before=%s front-after=%s front-end=%s terminal=%s" % (
-        plan["case"], not unprivileged, entry["hook"].split()[0], pushed, entry["push_ms"], json.dumps(front_before),
-        json.dumps(front_after), json.dumps(entry["front_end"]), json.dumps(plan["terminal"])))
+        plan.get("case"), not unprivileged, entry["hook"], pushed, entry["push_ms"], json.dumps(front_before),
+        json.dumps(front_after), json.dumps(entry["front_end"]), json.dumps(plan.get("terminal"))))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1538,6 +1825,8 @@ def cmd_cleanup(_args):
               "Keychain Access > login > search \"Claude Code-credentials-\" > the item created during the probe > Delete. "
               "Never delete the item named exactly \"Claude Code-credentials\": that is your normal login.")
     write_private(p.closed, b"")
+    if os.path.lexists(ROOT_COPY_DIR):
+        print("the root-owned copy is still installed. Remove it yourself:\n  sudo rm -r %s" % ROOT_COPY_DIR)
     print("kept %s for the write-up; `purge` deletes the folder. Run `sudo -k` to drop sudo's cached password." % p.capture)
 
 
@@ -1614,6 +1903,10 @@ def cmd_selftest(_args):
     check("sessions: an older id on the same process is superseded", str(by_sid[sid]["problem"]).startswith("superseded"), True)
     check("sessions: the newest id on the process is the target", by_sid[sid2]["problem"], None)
     check("target: cli picks the newest id on the process", (find_target(p, "cli", later)[0] or {}).get("session_id"), sid2)
+    ended_newest = later + [rec("SessionEnd", 5, session_id=sid2)]
+    by_sid = {s["session_id"]: s for s in sessions(p, ended_newest)}
+    check("sessions: an older id stays superseded when the newest ended", str(by_sid[sid]["problem"]).startswith("superseded"), True)
+    check("target: no target once the newest id ended", find_target(p, "cli", ended_newest)[0], None)
     check("target: a superseded id is refused by the gate", str(gate(p, find_target(p, sid[:8], later)[0], "idle", os.getuid(), later)).startswith(
         "not a probe target: superseded"), True)
 
@@ -1630,6 +1923,10 @@ def cmd_selftest(_args):
     check("process: real config", process_problem(p, s, os.getuid(), fg, {"CLAUDE_CONFIG_DIR": REAL_CLAUDE_DIR}),
           "the session's process does not run with the probe's CLAUDE_CONFIG_DIR")
     check("process: no config at all", process_problem(p, s, os.getuid(), fg, {}), "the session's process does not run with the probe's CLAUDE_CONFIG_DIR")
+    for exe, want in (("claude", True), ("/u/.local/bin/claude", True), ("/u/.local/share/claude/versions/2.1.332", True),
+                      ("/A/claude.app/Contents/MacOS/claude", True), ("node", False), ("/tmp/claudette", False),
+                      ("/tmp/myclaude", False), ("/tmp/claude/versions/x", False)):
+        check("process: %s is %sclaude" % (exe, "" if want else "not "), is_claude_executable(exe), want)
     check("tty: ttys009", tty_device("ttys009"), "/dev/ttys009")
     check("tty: ?? refused", tty_device("??"), None)
     check("tty: path tricks refused", tty_device("../disk0"), None)
@@ -1658,6 +1955,72 @@ def cmd_selftest(_args):
     check("plan: claimed once", claim_plan(p, "t2-abcd1234"), True)
     check("plan: not twice", claim_plan(p, "t2-abcd1234"), False)
     check("plan: used", plan_problem(p, "t2-abcd1234", os.getuid())[1], "plan already used: make a new one with tty-plan")
+
+    link = os.path.join(p.plans, "t3-abcd1234.json")
+    os.symlink(os.path.join(p.plans, "t2-abcd1234.json.used"), link)
+    check("plan: a symlink is refused", plan_problem(p, "t3-abcd1234", os.getuid())[1], "the plan file is not a private file of yours")
+    os.remove(link)
+
+    def plan_of(kind, display, expect):
+        enc = {"text": encode_text, "paste": encode_paste, "keys": encode_keys}[kind]
+        body, enter, _ = enc(display)
+        return {"kind": kind, "display": display, "expect": expect, "body": body.hex(), "enter": enter.hex()}
+
+    def payload_problem(plan):
+        try:
+            plan_payload(plan)
+            return None
+        except ValueError as err:
+            return str(err)
+
+    check("payload: a text plan holds", plan_payload(plan_of("text", "yes", "idle"))[3], "idle")
+    check("payload: a keys plan holds", plan_payload(plan_of("keys", "2", "question"))[:2], (b"2", b""))
+    check("payload: expect busy refused", "needs expect idle" in str(payload_problem(plan_of("text", "yes", "busy"))), True)
+    check("payload: keys at idle refused", "needs expect question" in str(payload_problem(plan_of("keys", "2", "idle"))), True)
+    swapped = dict(plan_of("text", "yes", "idle"), body=b"rm -rf ~".hex())
+    check("payload: bytes other than the text refused", payload_problem(swapped), "the plan's bytes are not its text's")
+    escaped = dict(plan_of("text", "yes", "idle"), display="yes\x1b[201~")
+    check("payload: an escape in the text refused", payload_problem(escaped) is not None, True)
+    long_text = dict(plan_of("text", "yes", "idle"), display="x" * (MAX_TEXT + 1))
+    check("payload: over the byte cap refused", payload_problem(long_text) is not None, True)
+    check("payload: unknown kind refused", "unknown plan kind" in str(payload_problem(dict(plan_of("text", "yes", "idle"), kind="raw"))), True)
+
+    question = rec("PermissionRequest", 4, tool_name=QUESTION_TOOL, tool_input={"questions": [{"question": "Which?", "options": [
+        {"label": "Red"}, {"label": "Green"}, {"label": "Blue"}]}]})
+    check("question: key 2 picks Green", question_label([start, question], sid, "2"), "Green")
+    check("question: key 4 is unknowable", question_label([start, question], sid, "4"), None)
+    check("question: arrows are unknowable", question_label([start, question], sid, "down,enter"), None)
+    idle_plan, q_plan = {"expect": "idle"}, {"expect": "question"}
+    check("verdict: prompt with outer whitespace", hook_verdict(idle_plan, "UserPromptSubmit", {"prompt": " yes\n"}, "yes", None), "prompt-exact")
+    check("verdict: another prompt", hook_verdict(idle_plan, "UserPromptSubmit", {"prompt": "no"}, "yes", None).split()[0], "prompt-different")
+    answered = {"tool_name": QUESTION_TOOL, "tool_response": {"answers": {"Which?": "Green"}}}
+    check("verdict: the expected answer", hook_verdict(q_plan, "PostToolUse", answered, None, "Green"), 'answered ["Green"]')
+    check("verdict: another answer", hook_verdict(q_plan, "PostToolUse", answered, None, "Red").split()[0], "answered-other")
+    check("verdict: unknowable answer", hook_verdict(q_plan, "PostToolUse", answered, None, None).split()[0], "answered-unchecked")
+
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    os.close(w_fd)
+    check("push: FIONREAD failing is reported as such", push_bytes(r_fd, b"abc", lambda: None), (0, "FIONREAD failed: errno 9 (Bad file descriptor)"))
+    check("push: drain check failing is reported", wait_drained(r_fd, 1), "FIONREAD failed: errno 9 (Bad file descriptor)")
+
+    def half(fd, data):
+        err = OSError(13, os.strerror(13))
+        err.call, err.pushed = "TIOCSTI", 3
+        raise err
+
+    master, slave = pty.openpty()
+    check("push: a refusal mid-chunk counts what went in", push_bytes(slave, b"abcdef", lambda: None, half),
+          (3, "TIOCSTI refused by macOS: errno 13 (Permission denied)"))
+    check("push: TIOCSTI on a terminal that is not ours", push_bytes(slave, b"abc", lambda: None)[0], 0)
+    os.close(master)
+    os.close(slave)
+
+    mine = os.path.join(tmp, "mine.py")
+    write_private(mine, b"")
+    check("root code: a file of the user's is refused", "is not owned by root" in str(chain_problem(mine)), True)
+    check("root code: this checkout is refused", root_code_problem(mine) is not None, True)
+    check("root code: a system binary is root's alone", chain_problem("/bin/ls"), None)
 
     check("root: the real ~/.claude refused", root_problem(REAL_CLAUDE_DIR) is not None, True)
     check("root: home refused", root_problem(HOME) is not None, True)

@@ -9,14 +9,16 @@
 >   separate throwaway copy with its own profile. That copy exits at once and leaves your running
 >   Desktop alone.
 > - **Route 2 runs a script as root.** You type each `sudo` command yourself, in Control, and you
->   type your password only into sudo's own prompt. Nothing stores it. The script runs from your
->   probe folder, which any program running as you can change. Run it only during the probe, and
->   finish with `sudo -k`.
+>   type your password only into sudo's own prompt. Nothing stores it. Root runs only a copy you
+>   install with `sudo` into `/usr/local/libexec/nakama-rpl6/`, which no program running as you can
+>   change. It refuses to run as root from anywhere else. Installing it trusts the script as it is
+>   in your checkout at that moment, so read it first. Remove the copy at cleanup (F3) and finish
+>   with `sudo -k`.
 
 - **Date and versions:** 2026-12-06, macOS 26.4.1, Claude Code 2.1.332, Claude Desktop 18.35363.2.
 - **Issue:** none.
-- **Answer, short:** route 1 is closed: Desktop refuses to start with a debugging switch
-  ([Phase 0](#phase-0-claude-desktops-appasar-read-only)). Route 2 works: `TIOCSTI` as root types
+- **Answer, short:** route 1 is closed: Desktop refuses to start with a debugging switch (read from
+  its code, [Phase 0](#phase-0-claude-desktops-appasar-read-only); D2 not run). Route 2 works: `TIOCSTI` as root types
   into a terminal session exactly as the user would, in Terminal.app and in VS Code's terminal,
   with the window behind another app, hidden or minimized. Free text, a multi-line paste and an
   `AskUserQuestion` answer all landed, with no focus change or flicker, in about 200 ms. Without
@@ -98,13 +100,14 @@ with the pipe, to confirm the refusal on this Mac.
 ## What the kit does
 
 [`scripts/rpl6probe.py`](scripts/rpl6probe.py) uses only the standard library and runs on macOS's
-`/usr/bin/python3`. It needs no Nakama build, no compiled helper and no new dependency. It keeps
+own Python 3.9. It needs no Nakama build, no compiled helper and no new dependency. It keeps
 RPL-P5's hooks, isolated sign-in, keychain checks, report and pass rule, and drops the socket and
-Accessibility parts. Everything lives in one throwaway folder, `~/nakama-rpl6-probe/`:
+Accessibility parts. Root runs only the copy installed in `/usr/local/libexec/nakama-rpl6/` (see
+[Root](#root)). Everything else lives in one throwaway folder, `~/nakama-rpl6-probe/`:
 
 | Folder             | What it is                                                                                           |
 | ------------------ | ---------------------------------------------------------------------------------------------------- |
-| `bin/`             | A copy of the script: the hooks run it, and so does the `sudo` command                               |
+| `bin/`             | A copy of the script: the hooks run it                                                               |
 | `config/`          | `CLAUDE_CONFIG_DIR` for the terminal sessions: the probe's hooks, its own login, its own transcripts |
 | `play-cli/`        | The folder terminal sessions run in                                                                  |
 | `capture/`         | Hook records, the live log `events.log`, notes, one-shot plans, pushes, transcript copies            |
@@ -115,27 +118,38 @@ Accessibility parts. Everything lives in one throwaway folder, `~/nakama-rpl6-pr
   `Notification`, `Stop` and `SessionEnd`, as in RPL-P5.
 - **`rpl6 tty-plan TARGET …`** runs every gate below as you, then writes a **one-shot plan**: the
   exact bytes, the session, its process and its terminal. A plan is valid for 120 s and can be used
-  once. The command prints the `sudo` line to run. It never pushes anything itself.
+  once. The command prints the `sudo` line to run. It never pushes anything itself. It refuses
+  when the root-owned copy is missing or differs from the kit, and prints the lines to install it.
   - `--text T`: one line, then Enter. Used for free text and for an end-of-turn answer.
   - `--paste T`: several lines (`\n` between them) as one bracketed paste
     (`ESC[200~ … ESC[201~`), then Enter, as a terminal sends a paste.
   - `--keys K --expect question`: keys for an open `AskUserQuestion`, such as `2`, `down,enter` or
     `enter`, sent with nothing added.
-- **`sudo … tty-push PLAN`** runs as root and checks again that:
-  - the plan file is yours, private, fresh and unused, and it is consumed before anything else
-    happens;
+- **`sudo … tty-push PLAN`** runs the root-owned copy. It refuses to run as root unless the
+  script, the Python it runs on and Python's standard library are root's alone: owned by root, in
+  folders owned by root, none writable by a group or others. Then it switches to acting as you,
+  and takes root back only for the `TIOCSTI` call itself. Acting as you, it checks again that:
+  - the plan file is yours and private (opened without following a symlink, checked on the open
+    file), fresh and unused, and it is consumed before anything is pushed;
+  - the plan's text passes the same rules as in `tty-plan` (length, no control characters or
+    escape sequences, keys from the list), its bytes are exactly that text's encoding, and it
+    waits for the state its kind needs (`idle` for text, `question` for keys), whatever the plan
+    file says;
   - the probe folder is yours;
-  - every gate still passes;
+  - every gate still passes, including that the target is not the terminal `sudo` runs in;
   - the session's process and terminal are the plan's;
   - the terminal device is yours.
 
   Then it opens the terminal and pushes the bytes in chunks of 32, waiting while more than 64 sit
   unread, since a full input queue drops bytes. It re-runs the gates before each chunk. Before
   Enter it waits until Claude has read everything, then checks the process once more. Then it
-  **drops root** and waits up to 30 s for the session's hook. The hook is the only confirmation:
-  `UserPromptSubmit` with exactly the text, or the question's `PostToolUse` with its answer. It
-  also records the front app before, right after and at the end. `--unprivileged` runs the same
-  command without root, for T2-0.
+  **drops root for good** and waits up to 30 s for the session's hook. The hook is the only
+  confirmation: `UserPromptSubmit` with the text (outer whitespace aside), or the question's
+  `PostToolUse`. For a single digit, `tty-plan` names the option it picks, and the answer must be
+  that option (`answered`); otherwise the kit cannot tell, and says `answered-unchecked`. A push
+  that stops part-way reports how many bytes went in and why, and warns that they may sit in the
+  session's input line. It also records the front app before, right after and at the end.
+  `--unprivileged` runs the same command without root, for T2-0.
 
 - **The gates.** A push is refused unless all of these hold:
   - **the hooks** of the session say `idle`: the last hook was `Stop`, with no
@@ -145,7 +159,8 @@ Accessibility parts. Everything lives in one throwaway folder, `~/nakama-rpl6-pr
     by id prefix or as the only one (`cli`). Desktop sessions, other configs and other folders are
     never targets. When one process has reported more than one session id, only the id of its
     newest `SessionStart` is a target; the older ones are `superseded` (added after V-S2);
-  - **its process**: the `CLAUDE_PID` from its hooks is alive and yours, is `claude`, was started
+  - **its process**: the `CLAUDE_PID` from its hooks is alive and yours, is the native `claude`
+    binary (a file named `claude`, or a version file of the native install), was started
     with the probe's `CLAUDE_CONFIG_DIR` (read from the process's own environment) and has a
     terminal;
   - **Claude is in the foreground of that terminal and not stopped.** Otherwise the shell would
@@ -153,11 +168,11 @@ Accessibility parts. Everything lives in one throwaway folder, `~/nakama-rpl6-pr
     Claude;
   - **the text**: at most 2,000 bytes, with no control characters or escape sequences of its own
     (only `--paste` may hold line breaks), and keys only from a fixed list;
-  - **not the terminal you run Control in.**
-- **`rpl6 tiocsti-self`** is step 1. It checks whether macOS still has TIOCSTI at all, on two
+  - **not the terminal you run Control in,** checked by `tty-plan` and again by `tty-push`.
+- **`rpl6 tiocsti-self`** is T0. It checks whether macOS still has TIOCSTI at all, on two
   pseudo-terminals the command makes for itself. **`rpl6 asar-check`** and **`rpl6
   desktop-pipe-check`** are route 1's two steps. **`rpl6 selftest`** checks the gates, encodings,
-  plan rules and the asar reader without a session. **`rpl6 report`** prints the redacted
+  plan rules, the root-side checks, push errors and the asar reader without a session. **`rpl6 report`** prints the redacted
   timeline to paste back: paths, the user name and session ids are replaced, also inside notes and
   refusal lines.
 
@@ -176,10 +191,19 @@ is still exempt (T2).
   item.
 - **No Desktop session is used.** Your running Desktop is never quit, relaunched, typed into or
   read. D2 starts a separate copy with `~/nakama-rpl6-probe/desktop-profile` as its profile.
-- **Root's reach.** The `sudo` step opens one terminal device: the one the plan names, which must
-  still belong to the probe session's foreground `claude`. It drops root before writing anything.
-  It cannot type into your other terminals, because each gate ties the push to the probe's own
-  config and folder. A session started any other way is never a target.
+- **Root's reach.** <a id="root"></a>The `sudo` step runs only the root-owned copy, on a Python
+  whose files only root can change (the Command Line Tools' Python where it exists: Xcode's lives
+  under `/Applications`, which the admin group can write). It acts as you for every file it reads
+  and writes and every command it runs; root is used for one call, `TIOCSTI`, on one terminal
+  device: the one the plan names, which must still belong to the probe session's foreground
+  `claude`. It cannot type into your other terminals, because each gate ties the push to the
+  probe's own config and folder. A session started any other way is never a target.
+- **What stays possible for a program running as you.** It can write a plan, or forge hook
+  records, at any time. Single use and the 120 s limit only stop a plan being run twice or late
+  by accident; they are no defence against such a program. What it cannot do is change the code
+  root runs, or get anything past the root side's own checks: the text rules, the target's
+  process, terminal and foreground state, which it reads from the system, not from the probe
+  folder. At worst it gets a valid text typed into the probe's own session.
 - **Never touched:** `~/.claude`, `~/.claude.json`, `~/.nakama`,
   `~/Library/Application Support/Claude`.
 - **What you paste back:** `rpl6 report` output, and the `RESULT` lines. Read it first.
@@ -236,13 +260,14 @@ you to confirm** instead of acting, answer `no` in the session.
 
 ## Setup
 
-| #   | Where   | Do or type exactly                                   | You should see                                                                                                 |
-| --- | ------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| S1  | Control | `cd <checkout of this branch>`                       |                                                                                                                |
-| S2  | Control | `alias rpl6="$PWD/docs/probes/scripts/rpl6probe.py"` | Nothing                                                                                                        |
-| S3  | Control | `rpl6 selftest`                                      | `RESULT selftest failed=0`                                                                                     |
-| S4  | Control | `rpl6 setup`                                         | `terminal sessions: CLAUDE_CONFIG_DIR=…`, then the Claude Code, Claude Desktop and macOS versions. _Note_ them |
-| S5  | Watch   | `~/nakama-rpl6-probe/bin/rpl6probe.py watch`         | `following …/events.log`, `setup done`. Leave it open                                                          |
+| #   | Where   | Do or type exactly                                                        | You should see                                                                                                                                                                                                                                                                              |
+| --- | ------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | Control | `cd <checkout of this branch>`                                            |                                                                                                                                                                                                                                                                                             |
+| S2  | Control | `alias rpl6="$PWD/docs/probes/scripts/rpl6probe.py"`                      | Nothing                                                                                                                                                                                                                                                                                     |
+| S3  | Control | `rpl6 selftest`                                                           | `RESULT selftest failed=0`                                                                                                                                                                                                                                                                  |
+| S4  | Control | `rpl6 setup`                                                              | `terminal sessions: CLAUDE_CONFIG_DIR=…`, then the Claude Code, Claude Desktop and macOS versions. _Note_ them                                                                                                                                                                              |
+| S4b | Control | Read the script, then type the two `sudo install …` lines that S4 printed | Nothing. They copy the kit to `/usr/local/libexec/nakama-rpl6/rpl6probe.py`, owned by root. Run `rpl6 setup` again: it says `root-owned copy: … the same as this kit` and names the Python the `sudo` lines use. If it says `Python for the sudo step: NONE`, stop and tell the coordinator |
+| S5  | Watch   | `~/nakama-rpl6-probe/bin/rpl6probe.py watch`                              | `following …/events.log`, `setup done`. Leave it open                                                                                                                                                                                                                                       |
 
 ## Part D: Claude Desktop, route 1
 
@@ -310,7 +335,7 @@ integrated terminal.
 | --- | ------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | F1  | Control | `rpl6 report > ~/nakama-rpl6-probe/capture/report.txt`, then open that file | Each session's transcript lines with `origin`, `promptSource` and `turnOrigin`, each hook prompt, each `PUSH` with its hook result and front apps, each refusal, and the files created. Read it, then paste it with your notes. Compare T1's `yes` with T2's: the fields should be the same |
 | F2  | CLI     | `/exit`                                                                     |                                                                                                                                                                                                                                                                                             |
-| F3  | Control | `rpl6 cleanup`                                                              | `removed hooks: …`, `keychain: probe login in its own item …`, `signed the isolated login out: yes, its item is gone`. If it says `NOT signing out`, follow its instructions                                                                                                                |
+| F3  | Control | `rpl6 cleanup`                                                              | `removed hooks: …`, `keychain: probe login in its own item …`, `signed the isolated login out: yes, its item is gone`. If it says `NOT signing out`, follow its instructions. Then type the `sudo rm -r /usr/local/libexec/nakama-rpl6` line it prints                                      |
 | F4  | Control | `sudo -k`                                                                   | Nothing: sudo forgets your password now, not in five minutes                                                                                                                                                                                                                                |
 | F5  | Control | After the write-up is merged: `rpl6 purge`                                  | `deleted ~/nakama-rpl6-probe`                                                                                                                                                                                                                                                               |
 
@@ -326,7 +351,16 @@ typing as root needs a privileged helper.
   helper reads the caller's audit token (`LOCAL_PEERTOKEN`, or the XPC connection's). It checks the
   caller's code signature against a fixed requirement (Nakama's team id and bundle id), and the
   caller's user is the console user. Checking the pid alone is not enough, since pids are reused.
-- **What it trusts:** nothing from the request but the session id and the text. It finds the
+- **Its own code:** root runs only code that the user's account cannot change: the signed helper
+  in Nakama's bundle, checked by `SMAppService` and code signing. The probe's version of this rule
+  is the root-owned copy and its ownership check; an independent review of the first kit found
+  that it had root run a file in the user's own folder, which any program running as the user
+  could have edited before the password was typed.
+- **What it trusts:** nothing from the request but the session id and the text, and it validates
+  both as if hostile: the probe's first kit took the plan's bytes and wait state as written, so a
+  plan saying `expect: busy` would have pushed mid-turn (also found by the review; the kit now
+  rebuilds the bytes from the text and fixes the state by kind). It does as little as possible as
+  root: the probe acts as the user and takes root for the `TIOCSTI` call only. It finds the
   process and terminal itself and repeats every gate above: the session's own hooks, `claude` in the
   foreground and not stopped, the terminal owned by the console user, a text without escape
   sequences, at most once per request, rate-limited. The `claude` binary's signature (Anthropic's
@@ -366,7 +400,11 @@ typing as root needs a privileged helper.
 ## Results
 
 Run on 2026-12-06 by the owner, with the kit at 82d14d5. macOS 26.4.1, Claude Code 2.1.332, Claude
-Desktop 18.35363.2; `selftest` passed. The transcript lines below are field sets, not copies: no
+Desktop 18.35363.2; `selftest` passed. Everything the kit gained after the run is covered by the
+selftest only, not by a live run: the superseded rule, the redaction fixes, the root-owned copy
+with its ownership checks, the root side acting as the user, the re-validated plan, the push
+error reports, the answer check and the tighter `claude` match. In the run, root ran the copy in
+the probe folder. The transcript lines below are field sets, not copies: no
 ids, paths or prompts. Cleanup ran afterwards: the hooks are removed, and the isolated login is
 signed out, with its keychain item gone.
 
@@ -376,7 +414,8 @@ signed out, with its keychain item gone.
 - **D2** was skipped on purpose. D1 already shows the refusal in the code, and starting a second
   Desktop needs a reason this probe no longer has.
 
-Route 1 is closed. Nothing spoke CDP to any Desktop.
+Route 1 is closed: Desktop refuses to start with a debugging switch, as read from its code. That
+refusal was not observed, since D2 was not run. Nothing spoke CDP to any Desktop.
 
 ### Part T and Part V: TIOCSTI
 
@@ -461,7 +500,7 @@ state was right, and the third try gave the expected refusal.
 
 - **Desktop sessions: no debugging pipe.** Desktop refuses to start with any debugging or
   network-override switch, before any window or profile, unless a short-lived token signed by
-  Anthropic is present. That is a deliberate safety check, and Nakama does not get around it.
+  Anthropic is present (read from its code; D2, which would have shown it, was not run). That is a deliberate safety check, and Nakama does not get around it.
   RPL-P5's Accessibility route stays the only way to reply as the user in Desktop.
 - **Terminal sessions: `TIOCSTI` as root works.** It types into the session's own terminal, in
   Terminal.app and in VS Code's terminal, with the window behind another app, hidden, minimized or
