@@ -41,6 +41,7 @@ function summary(
     attention: null,
     attentions: [],
     plan: null,
+    plan_at: null,
     permission_mode: null,
     effort: null,
     process: null,

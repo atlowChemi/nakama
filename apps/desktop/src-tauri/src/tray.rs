@@ -471,6 +471,7 @@ mod tests {
             attention: None,
             attentions: Vec::new(),
             plan: None,
+            plan_at: None,
             permission_mode: None,
             effort: None,
             process: None,

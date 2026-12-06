@@ -72,6 +72,7 @@ fn session(id: &str, status: SessionStatus, attentions: Vec<Attention>) -> Sessi
         attention: attentions.first().cloned(),
         attentions,
         plan: None,
+        plan_at: None,
         permission_mode: None,
         effort: None,
         process: None,

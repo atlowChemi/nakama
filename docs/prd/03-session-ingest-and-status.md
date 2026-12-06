@@ -50,9 +50,10 @@ without polling.
   - Idle to Working on a prompt or a tool call; Working to Idle on turn finished or failed.
   - Working to Needs you on a permission or question; Needs you to Working when answered or resumed.
   - Any state to Ended on session end or process exit. Ended has no way out except a newer
-    `session.started` (a resumed session), which makes the session Idle; other events after the
-    end do not reopen it. The one exception is a stale end (FR-16): any event newer than it
-    revives the session (Q49).
+    `session.started` (a resumed session), which makes the session Idle, or a newer event from
+    another process than the one the end ended (a resume whose `session.started` Nakama never
+    got, Q89); other events after the end do not reopen it. The other exception is a stale end
+    (FR-16): any event newer than it revives the session (Q49).
 - **FR-9** A session is created from whatever event arrives first, not only `session.started`.
 - **FR-10** A `turn.finished` after a Desktop question (PRD 04, FR-8) maps to Needs you (question)
   with its options, not Idle.
@@ -95,8 +96,9 @@ without polling.
 - **FR-14** On the first event carrying a PID, the backend registers a kqueue process-exit
   notification for it. When the process exits, the backend emits a synthetic `session.ended`
   (reason `process_exited`) for each session still open on that process, dated just after the
-  session's newest event. It is a hard end, like a hook's (FR-8): a newer `session.started`, such
-  as a resume on a new PID, revives the session, and a hook's `SessionEnd` that arrives later keeps
+  session's newest event, and naming the process that exited (its `pid`). It is a hard end, like a
+  hook's (FR-8): a newer `session.started`, such as a resume on a new PID, or any newer event of
+  another process (Q89), revives the session, and a hook's `SessionEnd` that arrives later keeps
   its own reason. Only Claude Code sessions are watched: only their PID is known to be the agent
   itself (ING-P1).
 - **FR-15** To protect against PID reuse across Nakama restarts, the backend records the process

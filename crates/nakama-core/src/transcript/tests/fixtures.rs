@@ -9,6 +9,7 @@ use super::{CLI, DESKTOP, DESKTOP_SUBAGENT, kind, parse};
 use crate::transcript::{
     Answer, DecidedBy, Decision, InboxMessage, Item, ItemBody, MAX_INPUT_CHARS, Parser, PlanEdit,
     PromptAuthor, QuestionOutcome, SentMessages, TaskKind, ToolCall, ToolStatus, TranscriptKind,
+    UPDATE_PLAN, WRAP_UP,
 };
 
 fn kinds(items: &[Item]) -> Vec<&'static str> {
@@ -867,4 +868,136 @@ fn a_repeated_harness_line_is_skipped() {
         parser.stats().skipped.get("user:repeats-compact-summary"),
         Some(&2)
     );
+}
+
+/// A Desktop tool call line for the plan tests.
+fn desktop_call(uuid: &str, name: &str, input: &serde_json::Value) -> String {
+    desktop_call_at(uuid, name, input, "2026-12-04T11:47:00.000Z")
+}
+
+/// [`desktop_call`] written at `timestamp`.
+fn desktop_call_at(uuid: &str, name: &str, input: &serde_json::Value, timestamp: &str) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "uuid": uuid,
+        "timestamp": timestamp,
+        "message": {
+            "id": format!("msg-{uuid}"),
+            "content": [{"type": "tool_use", "id": format!("call-{uuid}"), "name": name,
+                         "input": input}],
+        },
+    })
+    .to_string()
+}
+
+fn plan_items(count: usize, in_progress: usize) -> serde_json::Value {
+    (1..=count)
+        .map(|step| {
+            let status = match step.cmp(&in_progress) {
+                std::cmp::Ordering::Less => "completed",
+                std::cmp::Ordering::Equal => "in_progress",
+                std::cmp::Ordering::Greater => "pending",
+            };
+            serde_json::json!({"content": format!("Step {step} of {count}"), "status": status})
+        })
+        .collect()
+}
+
+/// The conversation's plan is the newest `update_plan` with the progress since, across
+/// compactions, `scope` fields and partial updates; a `wrap_up` completes the step in progress.
+/// The details rail shows it, so a plan whose hooks never reached Nakama is still current.
+#[test]
+fn the_conversation_meta_carries_the_newest_plan() {
+    let steps = |parser: &Parser| -> Vec<PlanStepStatus> {
+        let plan = parser.meta().plan.as_ref().expect("a plan");
+        plan.steps.iter().map(|step| step.status).collect()
+    };
+    let mut parser = Parser::new(TranscriptKind::Session);
+    assert_eq!(parser.meta().plan, None);
+    let old = serde_json::json!({"items": plan_items(7, 2), "scope": "continuation"});
+    parser.push_line(desktop_call("u1", UPDATE_PLAN, &old).as_bytes());
+    assert_eq!(steps(&parser).len(), 7);
+    parser.push_line(
+        serde_json::json!({
+            "type": "system", "subtype": "compact_boundary", "uuid": "u2",
+            "timestamp": "2026-12-04T11:00:00.000Z",
+            "compactMetadata": {"trigger": "auto", "preTokens": 452_000},
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let new = serde_json::json!({"items": plan_items(3, 1), "scope": "continuation"});
+    parser.push_line(desktop_call("u3", UPDATE_PLAN, &new).as_bytes());
+    let _ = parser.take_changes();
+    parser.push_line(
+        desktop_call(
+            "u4",
+            UPDATE_PLAN,
+            &serde_json::json!({"done": [1, 2], "start": 3}),
+        )
+        .as_bytes(),
+    );
+    assert_eq!(
+        steps(&parser),
+        [
+            PlanStepStatus::Completed,
+            PlanStepStatus::Completed,
+            PlanStepStatus::InProgress
+        ]
+    );
+    assert!(parser.take_changes().meta.is_some(), "the change is sent");
+    parser
+        .push_line(desktop_call("u5", WRAP_UP, &serde_json::json!({"recap": "Done."})).as_bytes());
+    assert_eq!(steps(&parser), [PlanStepStatus::Completed; 3]);
+    assert!(parser.take_changes().meta.is_some(), "the wrap-up is sent");
+    // A wrap-up that changes nothing sends nothing.
+    parser
+        .push_line(desktop_call("u6", WRAP_UP, &serde_json::json!({"recap": "Again."})).as_bytes());
+    assert!(parser.take_changes().meta.is_none());
+}
+
+/// The plan says when it last changed, so the details rail can prefer the hooks' plan when that is
+/// newer. A `wrap_up` before any plan says nothing; an `update_plan` with no items clears it.
+#[test]
+fn the_conversation_plan_says_when_it_changed_and_when_it_was_cleared() {
+    let ms = |timestamp: &str| crate::transcript::text::timestamp_ms(timestamp);
+    let mut parser = Parser::new(TranscriptKind::Session);
+    parser.push_line(
+        desktop_call_at(
+            "u1",
+            WRAP_UP,
+            &serde_json::json!({"recap": "Nothing planned."}),
+            "2026-12-04T11:40:00.000Z",
+        )
+        .as_bytes(),
+    );
+    assert_eq!(parser.meta().plan, None);
+    assert_eq!(parser.meta().plan_at_ms, None);
+
+    let planned = "2026-12-04T11:47:00.000Z";
+    parser.push_line(
+        desktop_call_at(
+            "u2",
+            UPDATE_PLAN,
+            &serde_json::json!({"items": plan_items(3, 1)}),
+            planned,
+        )
+        .as_bytes(),
+    );
+    assert_eq!(parser.meta().plan_at_ms, ms(planned));
+    let _ = parser.take_changes();
+
+    let cleared = "2026-12-04T12:05:00.000Z";
+    parser.push_line(
+        desktop_call_at(
+            "u3",
+            UPDATE_PLAN,
+            &serde_json::json!({"items": []}),
+            cleared,
+        )
+        .as_bytes(),
+    );
+    let meta = parser.take_changes().meta.expect("the clearing is sent");
+    assert_eq!(meta.plan.map(|plan| plan.steps.len()), Some(0));
+    assert_eq!(meta.plan_at_ms, ms(cleared));
 }

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import EmptyState from '@nakama/ui/blocks/EmptyState.vue';
 import PanelToggle from '@nakama/ui/buttons/PanelToggle.vue';
-import { computed, useId, useTemplateRef } from 'vue';
+import { computed, shallowRef, useId, useTemplateRef } from 'vue';
 
 import AgentsList from './AgentsList.vue';
 import ConversationHeader from './ConversationHeader.vue';
 import ConversationView from './ConversationView.vue';
-import { headerMode } from './details';
+import { type ConversationPlan, headerMode } from './details';
 import DetailsRail from './DetailsRail.vue';
 import { agentRow, CONVERSATION, type RoutedSession } from './list';
 import {
@@ -37,6 +37,8 @@ const header = computed(() => (selected.value ? agentRow(selected.value) : null)
 const mode = computed(() => (selected.value ? headerMode(selected.value) : null));
 // Opening a conversation marks it seen; Mark as read covers a reply read elsewhere (FR-2a).
 const { error: markError, markRead } = useMarkSeen(selected);
+/** The open conversation's plan, as its transcript leaves it (null until read, or none). */
+const conversationPlan = shallowRef<ConversationPlan | null>(null);
 
 // CNV-7: the conversation first. The list hides beside it, the rail opens beside or over it.
 const frame = useTemplateRef<HTMLElement>('frame');
@@ -120,7 +122,11 @@ const railPlace = computed(() => {
               tone="plain"
               data-test="conversation-pane"
             />
-            <ConversationView v-else-if="selected" :session="selected" />
+            <ConversationView
+              v-else-if="selected"
+              :session="selected"
+              @plan="(plan) => (conversationPlan = plan)"
+            />
           </section>
           <!-- Focusable from code only: opened over the conversation, focus moves into it. -->
           <div
@@ -131,7 +137,7 @@ const railPlace = computed(() => {
             tabindex="-1"
             data-agents-part="rail"
           >
-            <DetailsRail :session="selected" :row="header" />
+            <DetailsRail :session="selected" :row="header" :plan="pane ? null : conversationPlan" />
           </div>
         </div>
       </div>

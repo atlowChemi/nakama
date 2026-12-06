@@ -13,6 +13,7 @@ use super::is_end_of_turn;
 use super::is_soft_end;
 use super::order::{Fact, OrderKey, Seen, StartFact};
 use crate::launcher::Launcher;
+use crate::liveness::watchable_process;
 
 mod attention;
 pub(super) mod subagents;
@@ -185,6 +186,19 @@ impl SessionFacts {
         )
     }
 
+    /// When the agent's current plan last changed: its newest full plan or a change since.
+    #[must_use]
+    pub fn plan_updated_at(&self) -> Option<Timestamp> {
+        let base = self.plan.key()?;
+        let changed = self
+            .plan_changes
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at > base)
+            .max();
+        Some(changed.unwrap_or(base).timestamp())
+    }
+
     /// Records a change to the plan's progress, unless the newest full plan is newer.
     fn change_plan(&mut self, change: &PlanChange, at: OrderKey) {
         let order = |(key, change): &(OrderKey, PlanChange)| {
@@ -305,6 +319,53 @@ fn non_blank(value: Option<&String>) -> Option<&String> {
 }
 
 /// Raises `slot` to `at` if `at` is newer.
+/// How many processes' newest events a session keeps ([`Marks::processes`]): a process per
+/// resume, so a handful covers any session; only the newest matter.
+const MAX_PROCESSES: usize = 8;
+
+/// The process a `session.ended` ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EndedProcess {
+    /// Not named by a process liveness can watch, and not a process exit: no other process's
+    /// event revives the session.
+    #[default]
+    Unnamed,
+    /// The end's own process: a hook's end, or liveness's for the process that exited.
+    Pid(u32),
+    /// A process exit that did not name its process (liveness wrote these before they carried the
+    /// PID): any process's newer event revives the session, and liveness then checks that
+    /// process, ending the session again if it is gone.
+    Exited,
+}
+
+impl EndedProcess {
+    fn of(pid: Option<u32>, reason: Option<&str>) -> Self {
+        match (pid, reason) {
+            (Some(pid), _) => Self::Pid(pid),
+            (None, Some(crate::liveness::PROCESS_EXITED_REASON)) => Self::Exited,
+            (None, _) => Self::Unnamed,
+        }
+    }
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `skip_serializing_if` passes a reference"
+    )]
+    const fn is_unnamed(&self) -> bool {
+        matches!(self, Self::Unnamed)
+    }
+
+    /// Whether an event of process `pid` comes from another process than the ended one.
+    const fn is_not(self, pid: u32) -> bool {
+        match self {
+            Self::Unnamed => false,
+            Self::Pid(ended) => ended != pid,
+            Self::Exited => true,
+        }
+    }
+}
+
 fn bump(slot: &mut Option<OrderKey>, at: OrderKey) {
     *slot = (*slot).max(Some(at));
 }
@@ -430,6 +491,10 @@ struct Marks {
     /// Newest event that means a turn is running: `turn.started`, `tool.*`, and
     /// `attention.requested` other than an end-of-turn question.
     activity: Option<OrderKey>,
+    /// [`Marks::activity`] without `tool.finished`: the newest event that starts a turn, a call
+    /// or a wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opening: Option<OrderKey>,
     /// Newest `tool.finished`, of any call.
     tool_finished_any: Option<OrderKey>,
     /// Newest `tool.finished` without a `tool_use_id`.
@@ -481,6 +546,20 @@ struct Marks {
     /// The newest event other than `session.ended`.
     #[serde(default)]
     alive: Option<OrderKey>,
+    /// The process the newest `session.ended` ended.
+    #[serde(default, skip_serializing_if = "EndedProcess::is_unnamed")]
+    ended_process: EndedProcess,
+    /// Each process's newest event other than `session.ended`, by PID, for the processes liveness
+    /// can watch ([`watchable_process`]): at most
+    /// [`MAX_PROCESSES`], the newest. A newer one than the end from another process than the one
+    /// it ended revives the session ([`Marks::resumed_elsewhere`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    processes: Vec<(u32, OrderKey)>,
+    /// The PID of the session's launch and when its process started ([`Launch`]), as the store
+    /// resolved it. A launch that started after the end it ended is another process holding the
+    /// same PID ([`Marks::resumed_elsewhere`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launched: Option<(u32, Timestamp)>,
     /// The newest `turn.finished` that carried the agent's last message: when the agent last
     /// posted one (PRD 03 FR-18b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -520,21 +599,65 @@ impl Marks {
 
     /// Newest event that leaves the session Idle: `session.started`, `turn.finished` or
     /// `turn.failed`.
+    /// The end counts too once another process revived the session: the turn of the process it
+    /// ended died with it.
     fn turn_end(&self) -> Option<OrderKey> {
+        let revived_from = self.session_ended.filter(|_| self.resumed_elsewhere());
         self.session_started
             .max(self.turn_finished)
             .max(self.turn_failed_key)
+            .max(revived_from)
     }
 
     /// Ended while the newest `session.ended` is newer than the newest `session.started`, unless
-    /// it was a stale end and an event since showed the session alive.
+    /// it was a stale end and an event since showed the session alive, or another process has
+    /// sent an event since ([`Marks::resumed_elsewhere`]).
     fn ended(&self) -> bool {
         self.session_ended > self.session_started
             && !(self.ended_soft && self.alive > self.session_ended)
+            && !self.resumed_elsewhere()
     }
 
+    /// Whether a process other than the one the newest end ended sent an event after it: the
+    /// session was resumed there, and its `session.started` never arrived (Nakama was not
+    /// running, or the hook was lost). An end only says its own process is done.
+    fn resumed_elsewhere(&self) -> bool {
+        let Some(end) = self.session_ended else {
+            return false;
+        };
+        let reused = |pid| {
+            self.ended_process == EndedProcess::Pid(pid)
+                && self
+                    .launched
+                    .is_some_and(|(launched, started)| launched == pid && started > end.timestamp())
+        };
+        self.processes
+            .iter()
+            .any(|&(pid, at)| at > end && (self.ended_process.is_not(pid) || reused(pid)))
+    }
+
+    /// Raises process `pid`'s newest event to `at`, keeping the [`MAX_PROCESSES`] newest.
+    fn process_event(&mut self, pid: u32, at: OrderKey) {
+        match self.processes.iter_mut().find(|(known, _)| *known == pid) {
+            Some((_, newest)) => *newest = (*newest).max(at),
+            None => self.processes.push((pid, at)),
+        }
+        if self.processes.len() > MAX_PROCESSES {
+            self.processes
+                .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            self.processes.truncate(MAX_PROCESSES);
+        }
+    }
+
+    /// A turn is running: activity since the newest turn end. In a session another process
+    /// revived, a finished call alone does not count: it can be the dead process's.
     fn running(&self) -> bool {
-        self.activity > self.turn_end()
+        let activity = if self.resumed_elsewhere() {
+            self.opening
+        } else {
+            self.activity
+        };
+        activity > self.turn_end()
     }
 
     /// The agent's newest message, unless the user started a turn, or the session started or
@@ -597,16 +720,14 @@ impl Marks {
     fn apply(&mut self, event: &SessionEvent, at: OrderKey) {
         if !matches!(event.body, EventBody::SessionEnded(_)) {
             bump(&mut self.alive, at);
+            if let Some(pid) = watchable_process(Some(&event.tool), event.pid) {
+                self.process_event(pid, at);
+            }
         }
         self.unread_marks(&event.body, at);
         match &event.body {
             EventBody::SessionStarted(_) => bump(&mut self.session_started, at),
-            EventBody::SessionEnded(body) => {
-                if Some(at) >= self.session_ended {
-                    self.ended_soft = is_soft_end(body.reason.as_deref());
-                }
-                bump(&mut self.session_ended, at);
-            }
+            EventBody::SessionEnded(body) => self.session_ended(event, body, at),
             EventBody::TurnStarted(body) => {
                 if body.task_notification {
                     self.turn_edge(TurnEdge::TaskNotification, at);
@@ -616,6 +737,7 @@ impl Marks {
                 }
                 bump(&mut self.turn_started, at);
                 bump(&mut self.activity, at);
+                bump(&mut self.opening, at);
             }
             EventBody::TurnFinished(body) => {
                 self.turn_edge(TurnEdge::End, at);
@@ -654,6 +776,7 @@ impl Marks {
             EventBody::AttentionRequested(body) => {
                 if !is_end_of_turn(&body.request) {
                     bump(&mut self.activity, at);
+                    bump(&mut self.opening, at);
                 }
                 if let Some(id) = body.tool_use_id.as_deref() {
                     self.call_mut(id).describe(
@@ -714,8 +837,27 @@ impl Marks {
     }
 
     /// Applies a `tool.started`: activity, its call, and the newest call.
+    /// Records a `session.ended`: whether it is soft, and the process it ended, when it is the
+    /// newest.
+    fn session_ended(
+        &mut self,
+        event: &SessionEvent,
+        body: &nakama_schema::SessionEnded,
+        at: OrderKey,
+    ) {
+        if Some(at) >= self.session_ended {
+            self.ended_soft = is_soft_end(body.reason.as_deref());
+            self.ended_process = EndedProcess::of(
+                watchable_process(Some(&event.tool), event.pid),
+                body.reason.as_deref(),
+            );
+        }
+        bump(&mut self.session_ended, at);
+    }
+
     fn tool_started(&mut self, body: &nakama_schema::ToolStarted, at: OrderKey) {
         bump(&mut self.activity, at);
+        bump(&mut self.opening, at);
         self.tool_event(body.agent_id.as_deref(), body.tool_use_id.is_none(), at);
         let turns = self.turns.clone();
         if body.agent_id.is_none() && body.tool_use_id.is_none() {
@@ -1153,9 +1295,19 @@ impl SessionState {
         self.launch.as_ref()
     }
 
-    /// Records the launching app the store resolved for the session's process.
+    /// Records the launching app the store resolved for the session's process. A launch for a
+    /// process that took over an ended process's PID after the end revives the session, as another
+    /// PID's event would.
     pub fn set_launch(&mut self, launch: Option<Launch>) {
+        self.marks.launched = launch
+            .as_ref()
+            .and_then(|launch| Some((launch.pid, launch.started?)));
         self.launch = launch;
+        let status = self.marks.status();
+        if status != self.status {
+            self.status = status;
+            self.status_since = self.last_event_at;
+        }
     }
 
     /// The facts this session keeps when its events are deleted (spec question Q32).

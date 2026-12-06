@@ -536,7 +536,7 @@ fn the_serialized_summary_matches_the_generated_type() {
     let json = serde_json::to_value(&finals[0]).unwrap();
     // Every field is always present, so the UI can read `null` instead of a missing key.
     let fields: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(fields.len(), 29, "{fields:?}");
+    assert_eq!(fields.len(), 30, "{fields:?}");
     assert_eq!(
         json["process"],
         serde_json::json!({ "pid": 4242, "liveness": "running" })

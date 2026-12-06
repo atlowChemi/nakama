@@ -112,6 +112,7 @@ fn session(id: &str, since: Option<u64>) -> SessionSummary {
         attention: attentions.first().cloned(),
         attentions,
         plan: None,
+        plan_at: None,
         permission_mode: None,
         effort: None,
         process: None,
