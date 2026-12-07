@@ -9,6 +9,8 @@
 // composer checks and `refuse()` are exactly RPL-P5's. This file adds:
 //
 //   frame                  read-only: Desktop's window frame, minimized, hidden, the screens
+//   focus-info             read-only: where Desktop's keyboard focus is, against the probe composer
+//                          (roles, DOM classes and ids only, no values or text)
 //   restore-send [TEXT] --variant plain|before|after|hidden [--corner sliver|far] [--dry]
 //                          Part O. The window must be minimized. Restore it in one of four ways,
 //                          gate again on the fresh tree, focus the composer, type TEXT, press Send,
@@ -829,6 +831,78 @@ func requireMinimized(_ w: AXUIElement?, _ stage: String) -> AXUIElement {
     return w
 }
 
+// MARK: - Where Desktop's keyboard focus is
+
+/// Role, subrole, DOM classes and DOM id of an element: never its value, title or text.
+func focusLabel(_ e: AXUIElement?) -> String {
+    guard let e else { return "none" }
+    let classes = (attr(e, "AXDOMClassList") as? [String])?.joined(separator: ".") ?? "-"
+    return "role=\(str(e, kAXRoleAttribute) ?? "-") subrole=\(str(e, kAXSubroleAttribute) ?? "-") classes=\(quote(classes, 80)) dom-id=\(quote(str(e, "AXDOMIdentifier") ?? "-", 40))"
+}
+
+/// How the app's focused element stands to the composer: box, inside-box, ancestor-of-box (the
+/// web area or the window holding it), elsewhere, or none.
+func focusRelation(_ f: AXUIElement?, _ box: AXUIElement) -> String {
+    guard let f else { return "none" }
+    if CFEqual(f, box) { return "box" }
+    if isInside(f, box) { return "inside-box" }
+    if isInside(box, f) { return "ancestor-of-box" }
+    return "elsewhere"
+}
+
+/// The decision, pure (the self-test checks it). A paste may go ahead when:
+/// - app-focus: the app's focused element is the composer or inside it; or
+/// - composer-focus: while Desktop is not the active app, Chromium may report no focused element,
+///   or only the web area or window that holds the composer. Then the composer's own AXFocused
+///   (the page's focused element, where Edit > Paste and Cmd+V land) must be true, Desktop's
+///   focused window must be none or the probe window, and no other text field or text area in
+///   Desktop may report focus.
+/// Anything else (focus elsewhere, another window, a second focused field) refuses.
+func focusDecision(relation: String, composerFocused: Bool, window: String, otherFocused: Int) -> (ok: Bool, mode: String) {
+    if relation == "box" || relation == "inside-box" { return (true, "app-focus") }
+    guard relation == "none" || relation == "ancestor-of-box" else { return (false, "focus-\(relation)") }
+    guard composerFocused else { return (false, "composer-not-focused") }
+    guard window == "none" || window == "probe-window" else { return (false, "focused-window-\(window)") }
+    guard otherFocused == 0 else { return (false, "other-fields-focused") }
+    return (true, "composer-focus")
+}
+
+struct FocusCheck {
+    let ok: Bool
+    let mode: String
+    let detail: String
+}
+
+func checkFocus(_ app: AXUIElement, box: AXUIElement, window: AXUIElement?, tree: Tree) -> FocusCheck {
+    let f = attr(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
+    let relation = focusRelation(f, box)
+    let composerFocused = flag(box, kAXFocusedAttribute) ?? false
+    let fw = attr(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement }
+    let win = fw == nil ? "none" : (window.map { CFEqual(fw!, $0) } ?? false) ? "probe-window" : "another"
+    let editable: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
+    let others = tree.nodes.filter { editable.contains($0.role) && !CFEqual($0.el, box) && (flag($0.el, kAXFocusedAttribute) ?? false) }.count
+    let d = focusDecision(relation: relation, composerFocused: composerFocused, window: win, otherFocused: others)
+    return FocusCheck(ok: d.ok, mode: d.mode, detail: "app-focused=\(relation) composer-focused=\(composerFocused) focused-window=\(win) other-focused-fields=\(others)")
+}
+
+/// Read-only: where Desktop's keyboard focus is, against the probe composer. No values or text.
+func cmdFocusInfo() {
+    requireTrusted()
+    let (claude, app) = requireClaude()
+    let s = screen(app, cfg.o)
+    let f = attr(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
+    let fw = attr(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement }
+    let main = s.tree.window
+    out("Desktop: active=\(claude.isActive) hidden=\(claude.isHidden) frontmost=\(frontmost())")
+    out("app focused element: \(focusLabel(f))")
+    out("focused window: \(fw == nil ? "none" : (main.map { CFEqual(fw!, $0) } ?? false) ? "the main window" : "another window") \(focusLabel(fw))")
+    if let p = s.sessionProblem { out("session on screen: NOT the probe (\(p))") }
+    guard let box = s.messageBoxes.first?.el else { out("RESULT focus-info composer=none \(s.messageBoxes.count) message boxes"); return }
+    out("composer: \(focusLabel(box)) AXFocused=\(flag(box, kAXFocusedAttribute).map(String.init) ?? "unreadable") message-boxes=\(s.messageBoxes.count)")
+    let c = checkFocus(app, box: box, window: main, tree: s.tree)
+    out("RESULT focus-info \(c.detail) verdict=\(c.ok ? "would-paste" : "would-refuse") mode=\(c.mode)")
+}
+
 func cmdFrame() {
     requireTrusted()
     let (claude, app) = requireClaude()
@@ -997,9 +1071,9 @@ func cmdSendImage() {
     // element too), so the focus must be the probe composer, before the pasteboard is touched and
     // again right before the paste.
     let fc = focusComposer(box)
-    let focusedApp = focusedIs(app, box)
-    out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp)")
-    if !focusedApp { refuse("focus", "Desktop's keyboard focus is not in the probe composer: a paste would go elsewhere") }
+    let fcheck = checkFocus(app, box: box, window: window, tree: first.tree)
+    out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused) \(fcheck.detail) check=\(fcheck.mode)")
+    if !fcheck.ok { refuse("focus", "Desktop's keyboard focus is not in the probe composer (\(fcheck.detail), \(fcheck.mode)): a paste would go elsewhere; `rpl7 ax focus-info` shows where it is") }
     let s1 = gate(app, cfg.o, stage: "before-paste", box: box, empty: true)
     let pre2 = newInComposer(s1, baseline)
     if !pre2.isEmpty { refuse("before-paste", "something new showed in the composer before the paste (\(pre2.prefix(3).joined(separator: ", ")))") }
@@ -1007,7 +1081,8 @@ func cmdSendImage() {
     let (meta, pbProblem) = pbSaveSet(png)
     guard let meta else { refuse("pasteboard", pbProblem ?? "?") }
     out("pasteboard saved (\(meta.items) items, \(meta.types) types) and the image put on it")
-    if !focusedIs(app, box) { refuse("focus", "Desktop's keyboard focus left the probe composer before the paste") }
+    let fcheck2 = checkFocus(app, box: box, window: window, tree: s1.tree)
+    if !fcheck2.ok { refuse("focus", "Desktop's keyboard focus left the probe composer before the paste (\(fcheck2.detail), \(fcheck2.mode))") }
     var pasteResult = "?"
     var menuDetails = "-"
     if cfg.via == "menu" {
@@ -1051,7 +1126,7 @@ func cmdSendImage() {
     }
     fronts.append(frontmost())
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) app-focus-in-composer=\(focusedApp) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes) visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes) visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
 }
 
 func cmdAttachPanel() {
@@ -1262,6 +1337,15 @@ func cmdSelftest7() {
     expect("sha256 of abc", sha256hex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     expect("attachments: only what is new counts", extras(["a", "b", "b", "c"], ["a", "a", "b"]) == ["b", "c"])
     expect("attachments: the same set is nothing new", extras(["x", "y"], ["y", "x"]).isEmpty)
+    expect("focus: the composer or inside it passes", focusDecision(relation: "box", composerFocused: false, window: "another", otherFocused: 3).ok
+        && focusDecision(relation: "inside-box", composerFocused: false, window: "none", otherFocused: 0).ok)
+    expect("focus: no app focus, composer focused, probe window, no other field passes",
+        focusDecision(relation: "none", composerFocused: true, window: "none", otherFocused: 0) == (true, "composer-focus")
+        && focusDecision(relation: "ancestor-of-box", composerFocused: true, window: "probe-window", otherFocused: 0).ok)
+    expect("focus: focus elsewhere refuses", !focusDecision(relation: "elsewhere", composerFocused: true, window: "probe-window", otherFocused: 0).ok)
+    expect("focus: composer not focused refuses", !focusDecision(relation: "none", composerFocused: false, window: "none", otherFocused: 0).ok)
+    expect("focus: another window refuses", !focusDecision(relation: "ancestor-of-box", composerFocused: true, window: "another", otherFocused: 0).ok)
+    expect("focus: a second focused field refuses", !focusDecision(relation: "none", composerFocused: true, window: "none", otherFocused: 1).ok)
     expect("menu: exact titles only", titleIs("Paste", "Paste") && !titleIs("Paste and Match Style", "Paste") && !titleIs("paste", "Paste"))
     let saved = SavedWindow(x: 10, y: 20, w: 300, h: 200, minimized: true, hidden: false, pid: 42, t: 1)
     let enc = try? JSONEncoder().encode(saved)
@@ -1291,6 +1375,7 @@ case "check": cmdCheck(cfg.o)
 case "dump": cmdDump(cfg.o)
 case "locate": cmdLocate(cfg.o)
 case "frame": cmdFrame()
+case "focus-info": cmdFocusInfo()
 case "restore-send": cmdRestoreSend()
 case "attachments": cmdAttachments()
 case "send-image": cmdSendImage()
