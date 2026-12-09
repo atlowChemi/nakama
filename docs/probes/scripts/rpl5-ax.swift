@@ -557,6 +557,9 @@ func requireClaude() -> (NSRunningApplication, AXUIElement) {
 var restoreMinimized: AXUIElement?
 /// Text was put in the composer and not sent yet: a refusal leaves it there and says so.
 var typedNotSent = false
+/// What a refusal says about the composer while typedNotSent is set (RPL-P7 rewords both after a paste).
+var leftInBoxIfTyped = "possibly"
+var leftInBoxNote = "text left in the composer, not sent: it is left alone"
 
 func refuse(_ stage: String, _ problem: String) -> Never {
     if let w = restoreMinimized {
@@ -564,8 +567,8 @@ func refuse(_ stage: String, _ problem: String) -> Never {
         restoreMinimized = nil
     }
     out("refused at \(stage): \(problem)")
-    if typedNotSent { out("text left in the composer, not sent: it is left alone") }
-    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160)) left-in-box=\(typedNotSent ? "possibly" : "no")")
+    if typedNotSent { out(leftInBoxNote) }
+    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160)) left-in-box=\(typedNotSent ? leftInBoxIfTyped : "no")")
     exit(4)
 }
 
@@ -584,8 +587,13 @@ func gate(_ app: AXUIElement, _ o: Options, stage: String, box: AXUIElement? = n
     if let p = s.screenProblem { refuse(stage, p) }
     if let box, !CFEqual(box, s.messageBoxes[0].el) { refuse(stage, "the message box is not the same element as at the first gate") }
     if empty, let p = draftProblem(s.messageBoxes[0].el) { refuse(stage, p) }
+    if empty, let check = emptyScreenCheck, let p = check(s) { refuse(stage, p) }
     return s
 }
+
+/// More reasons an empty-composer gate refuses, read from the same screen (RPL-P7 sets it: an
+/// attachment already in the composer). nil here, so RPL-P5 is unchanged.
+var emptyScreenCheck: ((Screen) -> String?)?
 
 func confirm(_ o: Options, _ question: String) -> Bool {
     if o.yes { return true }
