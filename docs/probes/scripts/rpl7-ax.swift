@@ -41,7 +41,12 @@
 //                                       --restore before or after, which park it there
 //                          A hidden Desktop is refused unless --allow-unhide: it is unhidden
 //                          without activating (the window kept parked for offscreen), activated,
-//                          and hidden again at give-back, if macOS lets it
+//                          and hidden again at give-back, if macOS lets it. After the paste every
+//                          poll reads a fresh tree and re-resolves the composer; an attachment shows
+//                          as new elements around it or as a Send button that became enabled with
+//                          no text in it. With --activate, Desktop stays active for at most 1.5 s of
+//                          that wait; one seen only after give-back is refused as attached-late.
+//                          Once a paste was tried, a refusal reports left-in-box=unknown-paste-attempted
 //   attach-panel LABEL [TEXT] [--path NAME]
 //                          press the composer's attach button LABEL, report the file panel, and
 //                          with --path try to pick rpl7-NAME.png in it (Cmd+Shift+G posted to
@@ -69,9 +74,9 @@
 // - Keys posted to Desktop's process (Cmd+V, Cmd+Shift+G, Return, Escape) go only after a check that
 //   the element that will get them is the probe composer or the file panel. Edit > Paste, which
 //   pastes into the focused element too, gets the same check.
-// - With --activate, Desktop is the active app from the activation until the paste attached (or
-//   timed out): the user's own keystrokes would reach Desktop then, so the time is kept short and
-//   printed (active-ms). Ctrl+C or SIGTERM in that time stops the run, hands activation back and
+// - With --activate, Desktop is the active app from the activation until the paste attached and
+//   the text read back, or 1.5 s after the paste: the user's own keystrokes would reach Desktop
+//   then, so the time is kept short and printed (active-ms). Ctrl+C or SIGTERM in that time stops the run, hands activation back and
 //   puts the pasteboard back; so does every other exit path.
 // - Sends are confirmed by the probe session's own hook (UserPromptSubmit with the text, image
 //   tags ignored for image cases only), and an image by the probe session's own transcript, which
@@ -705,6 +710,95 @@ func requireBaseline() -> AttachBaseline {
     return b
 }
 
+/// An enabled Send button in the probe session's web area.
+func enabledSends(_ s: Screen) -> [Node] {
+    s.sendButtons.filter { s.inWantedArea($0) && (flag($0.el, kAXEnabledAttribute) ?? false) }
+}
+
+/// After the paste: a fresh tree on every poll, the composer re-resolved from it (re-pinned when
+/// the old element is gone, as after a restore), and two signs of an attachment: new elements
+/// around the composer against the baseline, or a Send button that became enabled while the
+/// composer holds no text (only when none was enabled before the paste). Keeps what the last read
+/// saw, for the report.
+final class AttachWatch {
+    let app: AXUIElement
+    let baseline: AttachBaseline
+    let sendSign: Bool
+    let window: AXUIElement?
+    let screens: [CGRect]
+    let start: Date
+    var box: AXUIElement
+    var reads = 0
+    var repinned = false
+    var sign = "none"
+    var attachedMs: Int?
+    var newNow: [String] = []
+    var seen: Screen?
+    var lastBoxes = -1
+    var lastScope = -1
+    var lastSends = -1
+    var maxArea = 0
+
+    init(app: AXUIElement, baseline: AttachBaseline, before: Screen, box: AXUIElement, window: AXUIElement?, screens: [CGRect], start: Date) {
+        self.app = app
+        self.baseline = baseline
+        self.sendSign = enabledSends(before).isEmpty
+        self.box = box
+        self.window = window
+        self.screens = screens
+        self.start = start
+    }
+
+    /// One fresh read; true once an attachment shows.
+    func poll() -> Bool {
+        reads += 1
+        let s = screen(app, cfg.o)
+        lastBoxes = s.messageBoxes.count
+        if let w = window { maxArea = max(maxArea, visibleArea(frameOf(w), screens)) }
+        guard s.messageBoxes.count == 1 else { return false }
+        let fresh = s.messageBoxes[0].el
+        if !CFEqual(fresh, box) {
+            // The old composer still in the tree beside a new one is not a re-render: wait.
+            if s.tree.nodes.contains(where: { CFEqual($0.el, box) }) { return false }
+            box = fresh
+            repinned = true
+        }
+        newNow = newInComposer(s, baseline)
+        lastScope = composerScope(s, up: baseline.up).count
+        let sends = enabledSends(s)
+        lastSends = sends.count
+        if !newNow.isEmpty {
+            sign = "ax-new"
+        } else if sendSign && sends.count == 1 && composerEmpty(boxValue(fresh)) {
+            sign = "send-enabled"
+        } else {
+            return false
+        }
+        attachedMs = ms(start)
+        seen = s
+        return true
+    }
+
+    /// Polls until an attachment shows, Ctrl+C, or `seconds` after `from`.
+    func wait(until seconds: Double, after from: Date) {
+        let left = seconds - Date().timeIntervalSince(from)
+        if left <= 0 || attachedMs != nil { return }
+        _ = waitUntil(left, step: 150_000) { Interrupts.shared.caught != 0 || self.poll() }
+    }
+
+    var fields: [String] {
+        ["attach-sign=\(sign)", "attach-reads=\(reads)", "attach-last-boxes=\(lastBoxes)", "attach-last-scope=\(lastScope)",
+         "attach-last-sends-enabled=\(lastSends)", "send-sign=\(sendSign ? "usable" : "unusable-enabled-before-paste")",
+         "box-repinned-after-paste=\(repinned)", "visible-area-after-paste-max=\(maxArea)"]
+    }
+}
+
+/// send-image tried a paste: from then on nothing reports the composer as clear unless the send went out.
+var pasteAttemptedG = false
+
+/// Said on every refusal or failed send once a paste was attempted: the kit never clears the composer.
+let leftoverLine = "AN IMAGE MAY BE IN DESKTOP'S COMPOSER: the paste was attempted. Look at the probe session's composer in Desktop and remove any image (and text) there by hand; the kit never clears it"
+
 // MARK: - Hooks and transcript (through rpl7probe.py)
 
 func runScript(_ args: [String]) -> (Int32, String) {
@@ -853,7 +947,10 @@ func typeAndSend(_ app: AXUIElement, _ claude: NSRunningApplication, box: AXUIEl
     if confirmed { typedNotSent = false }
     let seen = !image ? "not an image case" : confirmed ? imageSeen(since: since, seconds: 15) : "not checked (no hook)"
     var left = "no"
-    if !confirmed {
+    if !confirmed && pasteAttemptedG {
+        left = "unknown-paste-attempted"
+        out(leftoverLine)
+    } else if !confirmed {
         left = windowShownNow(claude, screen(app, cfg.o).tree.window) ? "possibly" : "unknown-window-not-shown"
         out("text or image left in the composer, not sent (\(left)): it is left alone; remove it in Desktop yourself")
     }
@@ -1445,25 +1542,26 @@ func cmdSendImage() {
         pasteResult = "posted"
     }
     typedNotSent = true
+    pasteAttemptedG = true
+    leftInBoxIfTyped = "unknown-paste-attempted"
+    leftInBoxNote = leftoverLine
+    let pasted = Date()
     out("paste via \(cfg.via): \(pasteResult) after \(ms(start)) ms")
     fronts.append(liveFront())
-    var attachedMs: Int?
-    var newNow: [String] = []
-    var seenScreen: Screen?
-    _ = waitUntil(5, step: 150_000) {
-        if Interrupts.shared.caught != 0 { return true }
-        let s = screen(app, cfg.o)
-        newNow = newInComposer(s, baseline)
-        if !newNow.isEmpty { attachedMs = ms(start); seenScreen = s }
-        return !newNow.isEmpty
-    }
+    // A fresh tree and composer on every poll. With --activate, Desktop stays active for at most
+    // 1.5 s of this wait; the rest runs after activation is given back, and an attachment seen only
+    // then is refused (attached-late), since its text can no longer go in while Desktop is active.
+    let watch = AttachWatch(app: app, baseline: baseline, before: s1, box: box, window: window, screens: screens, start: start)
+    watch.wait(until: act != nil ? 1.5 : 5, after: pasted)
     stopIfInterrupted("after-paste")
+    box = watch.box
+    let inTime = watch.attachedMs != nil
     // --activate: the text goes in now, while Desktop's tree is live, and must read back.
     var typed: [String]?
     var textMissing = false
     if act != nil {
         typed = []
-        if let s = seenScreen, !text.isEmpty {
+        if let s = watch.seen, !text.isEmpty {
             let r = typeLive(app, s, box: box, text: text, method: method, start: start)
             typed = r.fields
             textMissing = !r.ok
@@ -1476,20 +1574,28 @@ func cmdSendImage() {
         activation = a.giveBack()
         out("activation: \(activation)")
         if let d = park { parkClosed = d.close().summary; out("window: \(parkClosed)") }
+        if !inTime {
+            watch.wait(until: 5, after: pasted)
+            stopIfInterrupted("after-paste")
+            box = watch.box
+        }
     }
-    out("composer after the paste: \(newNow.isEmpty ? "nothing new in the AX tree" : newNow.prefix(4).joined(separator: ", "))")
+    let attachedMs = watch.attachedMs
+    out("composer after the paste: \(watch.newNow.isEmpty ? "nothing new in the AX tree" : watch.newNow.prefix(4).joined(separator: ", ")) \(watch.fields.joined(separator: " ")) attached-ms=\(attachedMs.map(String.init) ?? "-")")
     usleep(400_000)
     let pbBack = pbRestore()
     out("pasteboard: \(pbBack)")
-    // While Desktop was active its window was shown and its tree live.
+    if act != nil && !inTime && attachedMs != nil {
+        refuse("attached-late", "the attachment showed \(attachedMs!) ms in (\(watch.sign)), after Desktop was given back at 1.5 s: its text could not go in while Desktop was active, so Send is not pressed")
+    }
+    // While Desktop was active its window was shown; a restored window is shown too.
     let shown = act != nil || windowShownNow(claude, window)
     if attachedMs == nil && shown {
-        typedNotSent = false
-        refuse("after-paste", "no attachment showed in the composer within 5 s (window shown, so the tree is live): the paste did not land")
+        refuse("after-paste", "no attachment seen in the composer within 5 s of the paste (\(watch.reads) fresh reads, last: \(watch.lastBoxes) message boxes, \(watch.lastScope) elements around the composer, \(watch.lastSends) enabled Send buttons); the paste may still have landed")
     }
     if attachedMs == nil { out("no attachment visible, but the window is not shown and its tree may be stale: going on; the hook and transcript decide") }
     if textMissing {
-        refuse("text", "the text did not read back in the composer while Desktop was active (\((typed ?? []).joined(separator: " "))): Send not pressed, so the image does not go out without its text. Remove the image and any text from Desktop's composer yourself")
+        refuse("text", "the text did not read back in the composer while Desktop was active (\((typed ?? []).joined(separator: " "))): Send not pressed, so the image does not go out without its text")
     }
     fronts.append(liveFront())
     let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring || act != nil, image: true, typed: typed)
@@ -1499,7 +1605,7 @@ func cmdSendImage() {
     fronts.append(liveFront())
     // With --activate the front app changes on purpose; front-restored says whether it came back.
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check-before=\(fcheck.mode) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") \(activation == "no" ? "" : "\(activation) \(activeNotes.joined(separator: " ")) ")pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes)\(park.map { " " + $0.notes.joined(separator: " ") } ?? "") visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) hidden-after=\(hiddenNow(claude)) frontmost-before=\(frontBefore) frontmost-after=\(liveFront()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check-before=\(fcheck.mode) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") \(watch.fields.joined(separator: " ")) \(activation == "no" ? "" : "\(activation) \(activeNotes.joined(separator: " ")) ")pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes)\(park.map { " " + $0.notes.joined(separator: " ") } ?? "") visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) hidden-after=\(hiddenNow(claude)) frontmost-before=\(frontBefore) frontmost-after=\(liveFront()) front-changed-during=\(changed) total-ms=\(ms(start))")
 }
 
 func cmdAttachPanel() {

@@ -557,6 +557,9 @@ func requireClaude() -> (NSRunningApplication, AXUIElement) {
 var restoreMinimized: AXUIElement?
 /// Text was put in the composer and not sent yet: a refusal leaves it there and says so.
 var typedNotSent = false
+/// What a refusal says about the composer while typedNotSent is set (RPL-P7 rewords both after a paste).
+var leftInBoxIfTyped = "possibly"
+var leftInBoxNote = "text left in the composer, not sent: it is left alone"
 
 func refuse(_ stage: String, _ problem: String) -> Never {
     if let w = restoreMinimized {
@@ -564,8 +567,8 @@ func refuse(_ stage: String, _ problem: String) -> Never {
         restoreMinimized = nil
     }
     out("refused at \(stage): \(problem)")
-    if typedNotSent { out("text left in the composer, not sent: it is left alone") }
-    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160)) left-in-box=\(typedNotSent ? "possibly" : "no")")
+    if typedNotSent { out(leftInBoxNote) }
+    out("RESULT \(CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "?") refused-at=\(stage) reason=\(quote(problem, 160)) left-in-box=\(typedNotSent ? leftInBoxIfTyped : "no")")
     exit(4)
 }
 
