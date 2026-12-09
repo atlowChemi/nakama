@@ -24,11 +24,19 @@
 //   attachments [--baseline] [--scope-up N]
 //                          the elements around the composer; --baseline records them with an empty
 //                          composer, and later calls list only what is new (an attachment)
-//   send-image NAME [TEXT] --via menu|postpid [--restore VARIANT]
+//   send-image NAME [TEXT] --via menu|postpid [--restore VARIANT] [--activate plain|offscreen [--allow-unhide]]
 //                          Part I. Save the pasteboard, put rpl7-NAME.png on it, focus the
 //                          composer, paste with Desktop's own Edit > Paste menu item (AXPress, no
 //                          activation) or with Cmd+V posted to Desktop's process only, restore the
 //                          pasteboard, add TEXT, press Send. --restore unminimizes first (Part O)
+//                          --activate makes Desktop the active app for the paste only, then hands
+//                          activation back to the app that was frontmost before, before typing:
+//                            plain      activate the window where it is (it comes on top)
+//                            offscreen  move the shown window to the sliver corner first and put
+//                                       the frame back after; with a minimized window it needs
+//                                       --restore before or after, which park it there
+//                          A hidden Desktop is refused unless --allow-unhide: activating unhides
+//                          it, and it is hidden again after, if macOS lets it
 //   attach-panel LABEL [TEXT] [--path NAME]
 //                          press the composer's attach button LABEL, report the file panel, and
 //                          with --path try to pick rpl7-NAME.png in it (Cmd+Shift+G posted to
@@ -56,6 +64,10 @@
 // - Keys posted to Desktop's process (Cmd+V, Cmd+Shift+G, Return, Escape) go only after a check that
 //   the element that will get them is the probe composer or the file panel. Edit > Paste, which
 //   pastes into the focused element too, gets the same check.
+// - With --activate, Desktop is the active app from the activation until the paste attached (or
+//   timed out): the user's own keystrokes would reach Desktop then, so the time is kept short and
+//   printed (active-ms). Ctrl+C or SIGTERM in that time stops the run, hands activation back and
+//   puts the pasteboard back; so does every other exit path.
 // - Sends are confirmed by the probe session's own hook (UserPromptSubmit with the text, image
 //   tags ignored for image cases only), and an image by the probe session's own transcript, which
 //   must hold the case's own test image.
@@ -83,9 +95,12 @@ struct P7 {
     var baseline = false
     var pbForce = false
     var pbDiscard = false
+    var activate: String?
+    var allowUnhide = false
 }
 
 let partOVariants: Set<String> = ["plain", "before", "after", "hidden"]
+let activateModes: Set<String> = ["plain", "offscreen"]
 
 func parseP7(_ argv: [String]) -> P7 {
     var p = P7()
@@ -125,6 +140,8 @@ func parseP7(_ argv: [String]) -> P7 {
         case "--baseline": p.baseline = true
         case "--force": p.pbForce = true
         case "--discard": p.pbDiscard = true
+        case "--activate": p.activate = value()
+        case "--allow-unhide": p.allowUnhide = true
         default: p.o.positional.append(args[i])
         }
         i += 1
@@ -140,6 +157,8 @@ func parseP7(_ argv: [String]) -> P7 {
     if let r = p.restore, !partOVariants.contains(r) { fail("--restore is plain, before, after or hidden") }
     guard ["value", "selectedtext"].contains(p.o.method) else { fail("--method is value or selectedtext") }
     if let n = p.scopeUp, n < 1 || n > 12 { fail("--scope-up is 1 to 12") }
+    if let a = p.activate, !activateModes.contains(a) { fail("--activate is plain or offscreen") }
+    if p.allowUnhide && p.activate == nil { fail("--allow-unhide goes with --activate") }
     return p
 }
 
@@ -336,6 +355,17 @@ final class Dance {
     func open(_ screens: [CGRect]) -> String? {
         let w = window
         let target = offscreenOrigin(corner, screens)
+        if variant == "park" {
+            // A shown window (send-image --activate offscreen): only moved, not restored.
+            notes.append("park=\(axError(setPoint(w, target)))")
+            usleep(100_000)
+            if visibleArea(frameOf(w), screens) > 4 {
+                notes.append("park-again=\(axError(setPoint(w, target)))")
+                usleep(100_000)
+            }
+            notes.append("frame-parked=\(rect(frameOf(w)).replacingOccurrences(of: " ", with: "_")) visible-area-parked=\(visibleArea(frameOf(w), screens))")
+            return nil
+        }
         switch variant {
         case "before":
             notes.append("position-set-while-minimized=\(axError(setPoint(w, target)))")
@@ -499,7 +529,7 @@ func pbRestore(force: Bool = false, discard: Bool = false) -> String {
     restorePasteboard(saved)
     let types = saved.reduce(0) { $0 + $1.count }
     let back = savePasteboard()
-    guard back.count == saved.count && back.reduce(0) { $0 + $1.count } >= types else {
+    guard back.count == saved.count && back.reduce(0, { $0 + $1.count }) >= types else {
         return "restored, but the read-back differs (\(back.count) items back of \(saved.count)): check by pasting; \(keep)"
     }
     removeFile(sp); removeFile(mp)
@@ -818,6 +848,7 @@ func closePanel() -> String {
 // MARK: - Exit handler
 
 func cleanupAll() {
+    if let a = activationG { out("CLEANUP activation: \(a.giveBack())") }
     if pbPendingG { out("CLEANUP pasteboard: \(pbRestore())") }
     if panelG != nil { out("CLEANUP file panel: \(closePanel())") }
     if let d = danceG { out("CLEANUP window: \(d.close().summary)") }
@@ -884,6 +915,125 @@ func checkFocus(_ app: AXUIElement, box: AXUIElement, window: AXUIElement?, tree
     let d = focusDecision(relation: relation, composerFocused: composerFocused, window: win, otherFocused: others)
     return FocusCheck(ok: d.ok, mode: d.mode, detail: "app-focused=\(relation) composer-focused=\(composerFocused) focused-window=\(win) other-focused-fields=\(others)")
 }
+
+// MARK: - Activation for the paste (send-image --activate)
+
+/// Why --activate cannot run in this state, or nil. Pure (the self-test checks it). `restore` is
+/// the --restore variant when it applies (the window is minimized), else nil.
+func activateProblem(mode: String?, allowUnhide: Bool, minimized: Bool, restore: String?, hidden: Bool) -> String? {
+    guard let mode else { return nil }
+    if minimized && restore == nil {
+        return "the window is minimized: --activate needs --restore before or after (activating would not show it out of sight)"
+    }
+    if minimized && mode == "offscreen" && restore != "before" && restore != "after" {
+        return "--activate offscreen on a minimized window needs --restore before or after, which park it in the corner"
+    }
+    if (hidden || restore == "hidden") && !allowUnhide {
+        return "Desktop is hidden: activating it unhides it, and Part O found it may not hide again from the background; add --allow-unhide to go ahead"
+    }
+    return nil
+}
+
+/// Ctrl+C, SIGTERM and SIGHUP, seen while they are ignored (holdSignals), so a step can stop
+/// cleanly instead of the process dying mid-way.
+final class Interrupts {
+    static let shared = Interrupts()
+    private var sources: [DispatchSourceSignal] = []
+    private var hit: Int32 = 0
+    private let lock = NSLock()
+
+    func watch() {
+        guard sources.isEmpty else { return }
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            Darwin.signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .global())
+            src.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.lock.lock(); if self.hit == 0 { self.hit = sig }; self.lock.unlock()
+            }
+            src.resume()
+            sources.append(src)
+        }
+    }
+
+    var caught: Int32 { lock.lock(); defer { lock.unlock() }; return hit }
+}
+
+func stopIfInterrupted(_ stage: String) {
+    let sig = Interrupts.shared.caught
+    guard sig != 0 else { return }
+    refuse(stage, "interrupted (\(sig == SIGINT ? "Ctrl+C" : sig == SIGTERM ? "SIGTERM" : "signal \(sig)")): activation is handed back and the pasteboard put back")
+}
+
+/// NSApplication.ActivationOptions.activateIgnoringOtherApps, by value (the name is deprecated).
+let ignoringOtherApps = NSApplication.ActivationOptions(rawValue: 1 << 1)
+
+/// Make `target` the active app: NSRunningApplication, then ignoring other apps, then AXFrontmost.
+/// The way that worked, or nil.
+func activateApp(_ target: NSRunningApplication, wait: Double = 0.7) -> String? {
+    if target.isActive { return "already" }
+    _ = target.activate(options: [])
+    if waitUntil(wait, step: 20_000, { target.isActive }) { return "activate" }
+    if Interrupts.shared.caught != 0 { return nil }
+    _ = target.activate(options: ignoringOtherApps)
+    if waitUntil(wait, step: 20_000, { target.isActive }) { return "activate-ignoring-others" }
+    if Interrupts.shared.caught != 0 { return nil }
+    _ = AXUIElementSetAttributeValue(AXUIElementCreateApplication(target.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if waitUntil(wait, step: 20_000, { target.isActive }) { return "ax-frontmost" }
+    return nil
+}
+
+/// Desktop as the active app, from `activate()` until `giveBack()`, which runs on every exit path.
+final class Activation {
+    let claude: NSRunningApplication
+    let prev: NSRunningApplication
+    let prevID: String
+    let unhide: Bool
+    var asked: Date?
+    var how = "-"
+    var summary = "not-activated"
+    var done = false
+
+    init(claude: NSRunningApplication, prev: NSRunningApplication, unhide: Bool) {
+        self.claude = claude
+        self.prev = prev
+        self.prevID = prev.bundleIdentifier ?? "pid-\(prev.processIdentifier)"
+        self.unhide = unhide
+    }
+
+    func activate() -> Bool {
+        asked = Date()
+        activationG = self
+        let r = activateApp(claude)
+        how = r ?? "failed"
+        return r != nil
+    }
+
+    /// Hands activation back to the app that was frontmost before (hiding Desktop again first if
+    /// it was hidden). Safe to call twice: later calls return the first summary.
+    func giveBack() -> String {
+        if done { return summary }
+        done = true
+        activationG = nil
+        guard let asked else { return summary }
+        var rehide = "n/a"
+        if unhide && !claude.isHidden {
+            // Hiding the active app hands activation to the next app, usually the one before it.
+            let ok = claude.hide()
+            rehide = waitUntil(1.5, step: 20_000, { self.claude.isHidden }) ? "ok" : "failed(hide=\(ok))"
+        }
+        var back = "already"
+        if !prev.isTerminated && !prev.isActive { back = activateApp(prev, wait: 0.5) ?? "failed" }
+        _ = waitUntil(0.5, step: 20_000) { !self.claude.isActive }
+        let activeMs = ms(asked)
+        let restored = !claude.isActive && frontmost() == prevID
+        summary = "activate-how=\(how) active-ms=\(activeMs) give-back=\(back) front-restored=\(restored)(\(frontmost())) rehide=\(rehide)"
+        if !restored { out("ACTIVATION NOT HANDED BACK (\(summary)): click the app you were in yourself") }
+        return summary
+    }
+}
+
+var activationG: Activation?
 
 /// Read-only: where Desktop's keyboard focus is, against the probe composer. No values or text.
 func cmdFocusInfo() {
@@ -1021,7 +1171,9 @@ func cmdAttachments() {
 
 func cmdSendImage() {
     requireTrusted()
-    guard let name = cfg.o.positional.first else { fail("usage: send-image NAME [TEXT] --via menu|postpid [--restore VARIANT]") }
+    guard let name = cfg.o.positional.first else {
+        fail("usage: send-image NAME [TEXT] --via menu|postpid [--restore VARIANT] [--activate plain|offscreen [--allow-unhide]]")
+    }
     let png = imagePath(name)
     expectedImageG = name
     let text = cfg.o.positional.count > 1 ? cfg.o.positional[1] : ""
@@ -1040,14 +1192,33 @@ func cmdSendImage() {
     let hiddenBefore = claude.isHidden
     let restoring = cfg.restore != nil && minimizedBefore
     let method = cfg.methodSet ? cfg.o.method : ((hiddenBefore || cfg.restore == "hidden") ? "selectedtext" : "value")
-    out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore) via=\(cfg.via) restore=\(cfg.restore ?? "no") method=\(method)")
-    guard confirm(cfg.o, "Put rpl7-\(name).png on your pasteboard (saved first, put back after), paste it into the session on screen (\(cfg.o.title)) via \(cfg.via)\(text.isEmpty ? "" : ", type \(quote(text))") and press Send?") else {
+    // --activate: checked before anything changes.
+    var prevApp: NSRunningApplication?
+    if let mode = cfg.activate {
+        if let p = activateProblem(mode: mode, allowUnhide: cfg.allowUnhide, minimized: minimizedBefore, restore: restoring ? cfg.restore : nil, hidden: hiddenBefore) {
+            refuse("activate", p)
+        }
+        guard window != nil else { refuse("activate", "Claude has no window") }
+        if !claude.isActive {
+            guard let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != claude.processIdentifier else {
+                refuse("activate", "cannot tell which app is frontmost, so activation could not be handed back")
+            }
+            prevApp = f
+        }
+    }
+    let activateWhat = cfg.activate.map { m in
+        claude.isActive ? " (Desktop is already the active app: --activate changes nothing)"
+            : ", making Desktop the active app for the paste only (\(m)\(m == "offscreen" ? ", the window moved to the screen's corner" : ""); do not type until it is done)"
+    } ?? ""
+    out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore) via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") method=\(method)")
+    guard confirm(cfg.o, "Put rpl7-\(name).png on your pasteboard (saved first, put back after), paste it into the session on screen (\(cfg.o.title)) via \(cfg.via)\(activateWhat)\(text.isEmpty ? "" : ", type \(quote(text))") and press Send?") else {
         out("RESULT send-image cancelled"); exit(1)
     }
     let start = Date()
     let since = start.timeIntervalSince1970
     _ = gate(app, cfg.o, stage: "after-confirm", box: box, empty: true)
     holdSignals()
+    if prevApp != nil { Interrupts.shared.watch() }
     let screens = screensAX()
     var dance: Dance?
     var sampler: Sampler?
@@ -1069,11 +1240,12 @@ func cmdSendImage() {
     fronts.append(frontmost())
     // Both routes paste into whatever has Desktop's keyboard focus (Edit > Paste acts on the focused
     // element too), so the focus must be the probe composer, before the pasteboard is touched and
-    // again right before the paste.
+    // again right before the paste. With --activate, the paste waits for the stricter app-focus
+    // after activating, so a background read that fails here is only reported.
     let fc = focusComposer(box)
     let fcheck = checkFocus(app, box: box, window: window, tree: first.tree)
     out("focus: set=\(fc.set) caret-to-end=\(fc.range) focused-after=\(fc.focused) \(fcheck.detail) check=\(fcheck.mode)")
-    if !fcheck.ok { refuse("focus", "Desktop's keyboard focus is not in the probe composer (\(fcheck.detail), \(fcheck.mode)): a paste would go elsewhere; `rpl7 ax focus-info` shows where it is") }
+    if !fcheck.ok && prevApp == nil { refuse("focus", "Desktop's keyboard focus is not in the probe composer (\(fcheck.detail), \(fcheck.mode)): a paste would go elsewhere; `rpl7 ax focus-info` shows where it is") }
     let s1 = gate(app, cfg.o, stage: "before-paste", box: box, empty: true)
     let pre2 = newInComposer(s1, baseline)
     if !pre2.isEmpty { refuse("before-paste", "something new showed in the composer before the paste (\(pre2.prefix(3).joined(separator: ", ")))") }
@@ -1081,8 +1253,50 @@ func cmdSendImage() {
     let (meta, pbProblem) = pbSaveSet(png)
     guard let meta else { refuse("pasteboard", pbProblem ?? "?") }
     out("pasteboard saved (\(meta.items) items, \(meta.types) types) and the image put on it")
-    let fcheck2 = checkFocus(app, box: box, window: window, tree: s1.tree)
-    if !fcheck2.ok { refuse("focus", "Desktop's keyboard focus left the probe composer before the paste (\(fcheck2.detail), \(fcheck2.mode))") }
+    var fcheck2 = checkFocus(app, box: box, window: window, tree: s1.tree)
+    if !fcheck2.ok && prevApp == nil { refuse("focus", "Desktop's keyboard focus left the probe composer before the paste (\(fcheck2.detail), \(fcheck2.mode))") }
+    // --activate: park the window (offscreen), activate, wait for app-focus in the composer.
+    var act: Activation?
+    var park: Dance?
+    var activeNotes: [String] = []
+    if let prev = prevApp, let window {
+        if sampler == nil {
+            let sm = Sampler()
+            sm.begin(window, claude)
+            sampler = sm
+        }
+        if cfg.activate == "offscreen" && !restoring {
+            guard let d = Dance.begin(window: window, claude: claude, variant: "park", corner: cfg.corner, order: cfg.order) else {
+                refuse("save-state", "could not read the window's frame or write the state file: nothing moved")
+            }
+            park = d
+            _ = d.open(screens)
+            out("parked: \(d.notes.joined(separator: " "))")
+        }
+        stopIfInterrupted("activate")
+        let a = Activation(claude: claude, prev: prev, unhide: hiddenBefore || cfg.restore == "hidden")
+        act = a
+        guard a.activate() else {
+            stopIfInterrupted("activate")
+            refuse("activate", "Desktop did not become the active app (tried activate, ignoring other apps, AXFrontmost)")
+        }
+        out("Desktop active (\(a.how)) after \(ms(a.asked!)) ms")
+        let t = Date()
+        var refocused = false
+        let focused = waitUntil(2, step: 50_000) {
+            if Interrupts.shared.caught != 0 { return true }
+            fcheck2 = checkFocus(app, box: box, window: window, tree: s1.tree)
+            if fcheck2.mode == "app-focus" && claude.isActive { return true }
+            if !refocused && Date().timeIntervalSince(t) > 0.6 { _ = focusComposer(box); refocused = true }
+            return false
+        }
+        stopIfInterrupted("activate")
+        activeNotes += ["refocused=\(refocused)", "visible-area-active=\(visibleArea(frameOf(window), screens))"]
+        if !focused || !claude.isActive {
+            refuse("focus", "after activating, Desktop's focused element is not the probe composer within 2 s (\(fcheck2.detail), \(fcheck2.mode), active=\(claude.isActive)): a paste would go elsewhere")
+        }
+        out("app-focus in the composer after \(ms(t)) ms (\(fcheck2.detail))")
+    }
     var pasteResult = "?"
     var menuDetails = "-"
     if cfg.via == "menu" {
@@ -1101,32 +1315,41 @@ func cmdSendImage() {
     var attachedMs: Int?
     var newNow: [String] = []
     _ = waitUntil(5, step: 150_000) {
+        if Interrupts.shared.caught != 0 { return true }
         let s = screen(app, cfg.o)
         newNow = newInComposer(s, baseline)
         if !newNow.isEmpty { attachedMs = ms(start) }
         return !newNow.isEmpty
     }
+    stopIfInterrupted("after-paste")
+    // Activation back at once, before anything else; then the parked frame.
+    var activation = "no"
+    var parkClosed = "n/a"
+    if let a = act {
+        activation = a.giveBack()
+        out("activation: \(activation)")
+        if let d = park { parkClosed = d.close().summary; out("window: \(parkClosed)") }
+    }
     out("composer after the paste: \(newNow.isEmpty ? "nothing new in the AX tree" : newNow.prefix(4).joined(separator: ", "))")
     usleep(400_000)
     let pbBack = pbRestore()
     out("pasteboard: \(pbBack)")
-    let shown = windowShown(claude, window)
+    // While Desktop was active its window was shown and its tree live.
+    let shown = act != nil || windowShown(claude, window)
     if attachedMs == nil && shown {
         typedNotSent = false
         refuse("after-paste", "no attachment showed in the composer within 5 s (window shown, so the tree is live): the paste did not land")
     }
     if attachedMs == nil { out("no attachment visible, but the window is not shown and its tree may be stale: going on; the hook and transcript decide") }
     fronts.append(frontmost())
-    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring, image: true)
-    var closed = "n/a"
-    var ex = Exposure()
-    if let d = dance {
-        closed = d.close().summary
-        ex = exposure(sampler?.end() ?? [], screens)
-    }
+    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring || act != nil, image: true)
+    var closed = parkClosed
+    if let d = dance { closed = d.close().summary }
+    let ex = exposure(sampler?.end() ?? [], screens)
     fronts.append(frontmost())
+    // With --activate the front app changes on purpose; front-restored says whether it came back.
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes) visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check-before=\(fcheck.mode) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") \(activation == "no" ? "" : "\(activation) \(activeNotes.joined(separator: " ")) ")pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes)\(park.map { " " + $0.notes.joined(separator: " ") } ?? "") visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) hidden-after=\(claude.isHidden) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
 }
 
 func cmdAttachPanel() {
@@ -1346,6 +1569,22 @@ func cmdSelftest7() {
     expect("focus: composer not focused refuses", !focusDecision(relation: "none", composerFocused: false, window: "none", otherFocused: 0).ok)
     expect("focus: another window refuses", !focusDecision(relation: "ancestor-of-box", composerFocused: true, window: "another", otherFocused: 0).ok)
     expect("focus: a second focused field refuses", !focusDecision(relation: "none", composerFocused: true, window: "none", otherFocused: 1).ok)
+    expect("activate: none asked is no problem", activateProblem(mode: nil, allowUnhide: false, minimized: true, restore: nil, hidden: true) == nil)
+    expect("activate: shown window, plain or offscreen, goes ahead",
+        activateProblem(mode: "plain", allowUnhide: false, minimized: false, restore: nil, hidden: false) == nil
+        && activateProblem(mode: "offscreen", allowUnhide: false, minimized: false, restore: nil, hidden: false) == nil)
+    expect("activate: minimized without --restore refuses", activateProblem(mode: "plain", allowUnhide: false, minimized: true, restore: nil, hidden: false) != nil)
+    expect("activate: offscreen on a minimized window needs before or after",
+        activateProblem(mode: "offscreen", allowUnhide: false, minimized: true, restore: "before", hidden: false) == nil
+        && activateProblem(mode: "offscreen", allowUnhide: false, minimized: true, restore: "after", hidden: false) == nil
+        && activateProblem(mode: "offscreen", allowUnhide: false, minimized: true, restore: "plain", hidden: false) != nil)
+    expect("activate: hidden refuses unless --allow-unhide",
+        activateProblem(mode: "plain", allowUnhide: false, minimized: false, restore: nil, hidden: true) != nil
+        && activateProblem(mode: "offscreen", allowUnhide: true, minimized: false, restore: nil, hidden: true) == nil
+        && activateProblem(mode: "plain", allowUnhide: false, minimized: true, restore: "hidden", hidden: false) != nil)
+    let act = parseP7(["send-image", "red", "--title", "nakama-probe", "--activate", "offscreen", "--allow-unhide"])
+    expect("options: --activate and --allow-unhide", act.activate == "offscreen" && act.allowUnhide && act.o.positional == ["red"])
+    expect("options: no --activate by default", parseP7(["send-image", "red"]).activate == nil)
     expect("menu: exact titles only", titleIs("Paste", "Paste") && !titleIs("Paste and Match Style", "Paste") && !titleIs("paste", "Paste"))
     let saved = SavedWindow(x: 10, y: 20, w: 300, h: 200, minimized: true, hidden: false, pid: 42, t: 1)
     let enc = try? JSONEncoder().encode(saved)
