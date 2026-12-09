@@ -169,14 +169,72 @@ func holdSignals() {
     for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGPIPE] { signal(sig, SIG_IGN) }
 }
 
+/// Waits for `done`, turning the main run loop in between (see "Live app state").
 func waitUntil(_ seconds: Double, step: useconds_t = 50_000, _ done: () -> Bool) -> Bool {
     let start = Date()
     while Date().timeIntervalSince(start) < seconds {
         if done() { return true }
-        usleep(step)
+        pumpRunLoop(Double(step) / 1_000_000)
     }
     return done()
 }
+
+// MARK: - Live app state
+//
+// NSRunningApplication's isActive and isHidden, and NSWorkspace's frontmostApplication, are updated
+// by notifications that arrive only while the main run loop runs. This tool otherwise never runs
+// it, so they keep the values they had when first read. The kit reads them through Accessibility
+// instead (the app element's AXFrontmost and AXHidden, the system-wide AXFocusedApplication), and
+// its waits turn the run loop so the cached values follow too; they are only the last fallback.
+
+func pumpRunLoop(_ seconds: Double) {
+    let until = Date().addingTimeInterval(seconds)
+    _ = RunLoop.current.run(mode: .default, before: until)
+    let left = until.timeIntervalSinceNow
+    if left > 0 { usleep(useconds_t(left * 1_000_000)) }
+}
+
+/// The active app's pid, from the system-wide AXFocusedApplication; nil when unreadable.
+func axFocusedAppPid() -> pid_t? {
+    guard let v = attr(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute) else { return nil }
+    var pid: pid_t = 0
+    return AXUIElementGetPid(v as! AXUIElement, &pid) == .success && pid > 0 ? pid : nil
+}
+
+/// Whether `r` is the active app now, and what said so: its AXFrontmost, else the system-wide
+/// focused application, else the cached isActive after a turn of the run loop.
+func activeNow(_ r: NSRunningApplication) -> (active: Bool, source: String) {
+    if let f = flag(AXUIElementCreateApplication(r.processIdentifier), kAXFrontmostAttribute) { return (f, "ax-frontmost") }
+    if let pid = axFocusedAppPid() { return (pid == r.processIdentifier, "ax-focused-app") }
+    pumpRunLoop(0)
+    return (r.isActive, "cached")
+}
+
+func isActiveNow(_ r: NSRunningApplication) -> Bool { activeNow(r).active }
+
+func hiddenNow(_ r: NSRunningApplication) -> Bool {
+    if let h = flag(AXUIElementCreateApplication(r.processIdentifier), "AXHidden") { return h }
+    pumpRunLoop(0)
+    return r.isHidden
+}
+
+/// The active app now (AX first, NSWorkspace after a turn of the run loop).
+func frontApp() -> NSRunningApplication? {
+    if let pid = axFocusedAppPid(), let r = NSRunningApplication(processIdentifier: pid) { return r }
+    pumpRunLoop(0)
+    return NSWorkspace.shared.frontmostApplication
+}
+
+func appID(_ r: NSRunningApplication) -> String { r.bundleIdentifier ?? "pid-\(r.processIdentifier)" }
+
+/// RPL-P5's windowShown, with the hidden state read live.
+func windowShownNow(_ claude: NSRunningApplication, _ window: AXUIElement?) -> Bool {
+    guard let window else { return false }
+    return !hiddenNow(claude) && !(flag(window, kAXMinimizedAttribute) ?? true)
+}
+
+/// The active app's bundle id now: RPL-P5's frontmost(), read live.
+func liveFront() -> String { frontApp().map(appID) ?? "?" }
 
 // MARK: - The state folder
 
@@ -280,7 +338,7 @@ final class Sampler {
         lock.lock(); running = true; lock.unlock()
         Thread {
             while self.isRunning() {
-                let s = Sample(ms: ms(self.start), frame: frameOf(w), minimized: isMinimized(w), hidden: app.isHidden)
+                let s = Sample(ms: ms(self.start), frame: frameOf(w), minimized: isMinimized(w), hidden: hiddenNow(app))
                 self.lock.lock(); self.items.append(s); self.lock.unlock()
                 usleep(40_000)
             }
@@ -343,7 +401,7 @@ final class Dance {
     /// Records the window as it is, on disk first, so `recover` can put it back after a crash.
     static func begin(window: AXUIElement, claude: NSRunningApplication, variant: String, corner: String, order: String) -> Dance? {
         guard let f = frameOf(window) else { return nil }
-        let saved = SavedWindow(x: f.minX, y: f.minY, w: f.width, h: f.height, minimized: isMinimized(window), hidden: claude.isHidden,
+        let saved = SavedWindow(x: f.minX, y: f.minY, w: f.width, h: f.height, minimized: isMinimized(window), hidden: hiddenNow(claude),
                                 pid: claude.processIdentifier, t: Date().timeIntervalSince1970)
         guard let path = statePath("window.json"), let data = try? JSONEncoder().encode(saved), writePrivate(path, data) else { return nil }
         let d = Dance(window: window, claude: claude, variant: variant, corner: corner, order: order, saved: saved)
@@ -371,9 +429,9 @@ final class Dance {
             notes.append("position-set-while-minimized=\(axError(setPoint(w, target)))")
             notes.append("frame-read-while-minimized=\(rect(frameOf(w)).replacingOccurrences(of: " ", with: "_"))")
         case "hidden":
-            if !claude.isHidden {
+            if !hiddenNow(claude) {
                 let ok = claude.hide()
-                let hid = waitUntil(2) { self.claude.isHidden }
+                let hid = waitUntil(2) { hiddenNow(self.claude) }
                 notes.append("hide-app=\(ok) hidden=\(hid)")
                 if !hid { return "Desktop did not hide within 2 s" }
             } else {
@@ -393,7 +451,7 @@ final class Dance {
                 usleep(100_000)
             }
         }
-        if variant == "hidden" { notes.append("hidden-after-unminimize=\(claude.isHidden)") }
+        if variant == "hidden" { notes.append("hidden-after-unminimize=\(hiddenNow(claude))") }
         notes.append("frame-open=\(rect(frameOf(w)).replacingOccurrences(of: " ", with: "_")) visible-area-open=\(visibleArea(frameOf(w), screens))")
         return nil
     }
@@ -438,16 +496,16 @@ final class Dance {
             if isMinimized(w) { _ = setMinimized(w, false); _ = waitUntil(3) { !isMinimized(w) } }
             exact = sameFrame(frameOf(w), want)
         }
-        if saved.hidden != claude.isHidden {
+        if saved.hidden != hiddenNow(claude) {
             if saved.hidden { claude.hide() } else { claude.unhide() }
-            _ = waitUntil(2) { self.claude.isHidden == self.saved.hidden }
-            bits.append("app-hidden-restored=\(claude.isHidden == saved.hidden)")
+            _ = waitUntil(2) { hiddenNow(self.claude) == self.saved.hidden }
+            bits.append("app-hidden-restored=\(hiddenNow(claude) == saved.hidden)")
         }
         let minOK = isMinimized(w) == saved.minimized
-        let hidOK = claude.isHidden == saved.hidden
+        let hidOK = hiddenNow(claude) == saved.hidden
         let ok = exact && minOK && hidOK
         if ok { removeFile(statePath("window.json")) }
-        let summary = "frame-restored=\(exact ? "exact" : "MISMATCH") minimized-after=\(isMinimized(w)) hidden-after=\(claude.isHidden) \(bits.joined(separator: " "))"
+        let summary = "frame-restored=\(exact ? "exact" : "MISMATCH") minimized-after=\(isMinimized(w)) hidden-after=\(hiddenNow(claude)) \(bits.joined(separator: " "))"
         if !ok {
             out("WINDOW NOT BACK AS IT WAS (\(summary)): run `rpl7 ax recover`; if that fails, drag Desktop's window back by hand")
         }
@@ -770,7 +828,7 @@ func typeAndSend(_ app: AXUIElement, _ claude: NSRunningApplication, box: AXUIEl
     let seen = !image ? "not an image case" : confirmed ? imageSeen(since: since, seconds: 15) : "not checked (no hook)"
     var left = "no"
     if !confirmed {
-        left = windowShown(claude, screen(app, cfg.o).tree.window) ? "possibly" : "unknown-window-not-shown"
+        left = windowShownNow(claude, screen(app, cfg.o).tree.window) ? "possibly" : "unknown-window-not-shown"
         out("text or image left in the composer, not sent (\(left)): it is left alone; remove it in Desktop yourself")
     }
     f += ["press=\(press)", "hook-confirmed=\(confirmed)", "image-in-transcript=\(quote(seen, 200))", "left-in-box=\(left)"]
@@ -971,15 +1029,15 @@ let ignoringOtherApps = NSApplication.ActivationOptions(rawValue: 1 << 1)
 /// Make `target` the active app: NSRunningApplication, then ignoring other apps, then AXFrontmost.
 /// The way that worked, or nil.
 func activateApp(_ target: NSRunningApplication, wait: Double = 0.7) -> String? {
-    if target.isActive { return "already" }
+    if isActiveNow(target) { return "already" }
     _ = target.activate(options: [])
-    if waitUntil(wait, step: 20_000, { target.isActive }) { return "activate" }
+    if waitUntil(wait, step: 20_000, { isActiveNow(target) }) { return "activate" }
     if Interrupts.shared.caught != 0 { return nil }
     _ = target.activate(options: ignoringOtherApps)
-    if waitUntil(wait, step: 20_000, { target.isActive }) { return "activate-ignoring-others" }
+    if waitUntil(wait, step: 20_000, { isActiveNow(target) }) { return "activate-ignoring-others" }
     if Interrupts.shared.caught != 0 { return nil }
     _ = AXUIElementSetAttributeValue(AXUIElementCreateApplication(target.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    if waitUntil(wait, step: 20_000, { target.isActive }) { return "ax-frontmost" }
+    if waitUntil(wait, step: 20_000, { isActiveNow(target) }) { return "ax-frontmost" }
     return nil
 }
 
@@ -997,7 +1055,7 @@ final class Activation {
     init(claude: NSRunningApplication, prev: NSRunningApplication, unhide: Bool) {
         self.claude = claude
         self.prev = prev
-        self.prevID = prev.bundleIdentifier ?? "pid-\(prev.processIdentifier)"
+        self.prevID = appID(prev)
         self.unhide = unhide
     }
 
@@ -1017,17 +1075,17 @@ final class Activation {
         activationG = nil
         guard let asked else { return summary }
         var rehide = "n/a"
-        if unhide && !claude.isHidden {
+        if unhide && !hiddenNow(claude) {
             // Hiding the active app hands activation to the next app, usually the one before it.
             let ok = claude.hide()
-            rehide = waitUntil(1.5, step: 20_000, { self.claude.isHidden }) ? "ok" : "failed(hide=\(ok))"
+            rehide = waitUntil(1.5, step: 20_000, { hiddenNow(self.claude) }) ? "ok" : "failed(hide=\(ok))"
         }
         var back = "already"
-        if !prev.isTerminated && !prev.isActive { back = activateApp(prev, wait: 0.5) ?? "failed" }
-        _ = waitUntil(0.5, step: 20_000) { !self.claude.isActive }
+        if !prev.isTerminated && !isActiveNow(prev) { back = activateApp(prev, wait: 0.5) ?? "failed" }
+        _ = waitUntil(0.5, step: 20_000) { !isActiveNow(self.claude) }
         let activeMs = ms(asked)
-        let restored = !claude.isActive && frontmost() == prevID
-        summary = "activate-how=\(how) active-ms=\(activeMs) give-back=\(back) front-restored=\(restored)(\(frontmost())) rehide=\(rehide)"
+        let restored = !isActiveNow(claude) && liveFront() == prevID
+        summary = "activate-how=\(how) active-check=\(activeNow(claude).source) active-ms=\(activeMs) give-back=\(back) front-restored=\(restored)(\(liveFront())) rehide=\(rehide)"
         if !restored { out("ACTIVATION NOT HANDED BACK (\(summary)): click the app you were in yourself") }
         return summary
     }
@@ -1043,7 +1101,7 @@ func cmdFocusInfo() {
     let f = attr(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
     let fw = attr(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement }
     let main = s.tree.window
-    out("Desktop: active=\(claude.isActive) hidden=\(claude.isHidden) frontmost=\(frontmost())")
+    out("Desktop: active=\(isActiveNow(claude)) hidden=\(hiddenNow(claude)) frontmost=\(liveFront())")
     out("app focused element: \(focusLabel(f))")
     out("focused window: \(fw == nil ? "none" : (main.map { CFEqual(fw!, $0) } ?? false) ? "the main window" : "another window") \(focusLabel(fw))")
     if let p = s.sessionProblem { out("session on screen: NOT the probe (\(p))") }
@@ -1063,10 +1121,10 @@ func cmdFrame() {
     let f = frameOf(window)
     var saved = "none"
     if let p = statePath("window.json"), let d = FileManager.default.contents(atPath: p), let s = try? JSONDecoder().decode(SavedWindow.self, from: d) {
-        saved = "\(rect(s.frame)) minimized=\(s.minimized) hidden=\(s.hidden) matches-now=\(sameFrame(f, s.frame) && isMinimized(window) == s.minimized && claude.isHidden == s.hidden)"
+        saved = "\(rect(s.frame)) minimized=\(s.minimized) hidden=\(s.hidden) matches-now=\(sameFrame(f, s.frame) && isMinimized(window) == s.minimized && hiddenNow(claude) == s.hidden)"
         out("a run left a saved window state: \(saved). `rpl7 ax recover` puts it back")
     }
-    out("RESULT frame windows=\(count) frame=\(rect(f).replacingOccurrences(of: " ", with: "_")) minimized=\(isMinimized(window)) hidden=\(claude.isHidden) visible-area=\(visibleArea(f, screens)) frontmost=\(frontmost()) saved-state=\(saved == "none" ? "none" : "present")")
+    out("RESULT frame windows=\(count) frame=\(rect(f).replacingOccurrences(of: " ", with: "_")) minimized=\(isMinimized(window)) hidden=\(hiddenNow(claude)) visible-area=\(visibleArea(f, screens)) frontmost=\(liveFront()) saved-state=\(saved == "none" ? "none" : "present")")
 }
 
 func cmdRestoreSend() {
@@ -1076,7 +1134,7 @@ func cmdRestoreSend() {
     let method = cfg.methodSet ? cfg.o.method : (cfg.variant == "hidden" ? "selectedtext" : "value")
     if fileExists(statePath("window.json")) { fail("a run left a saved window state: run `rpl7 ax recover` first") }
     let (claude, app) = requireClaude()
-    let frontBefore = frontmost()
+    let frontBefore = liveFront()
     var fronts = [frontBefore]
     let first: Screen
     if cfg.dry {
@@ -1087,7 +1145,7 @@ func cmdRestoreSend() {
     }
     let window = requireMinimized(first.tree.window, "first-gate")
     var box = first.messageBoxes.first?.el
-    let hiddenBefore = claude.isHidden
+    let hiddenBefore = hiddenNow(claude)
     out("gate: PASS (\(first.evidence)); minimized=true hidden=\(hiddenBefore) variant=\(cfg.variant) corner=\(cfg.corner) method=\(method)\(cfg.dry ? " DRY: nothing is typed" : "")")
     let what = cfg.dry ? "restore Desktop's minimized window (\(cfg.variant)), then put it back, typing nothing"
         : "restore Desktop's minimized window (\(cfg.variant)), type \(quote(text)) into the session on screen (\(cfg.o.title)), press Send, then put the window back"
@@ -1106,7 +1164,7 @@ func cmdRestoreSend() {
     let t = Date()
     if let p = dance.open(screens) { refuse("restore", p) }
     let restoredMs = ms(t)
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     out("restored after \(restoredMs) ms: \(dance.notes.joined(separator: " "))")
     var result: [String] = []
     var readyMs = 0
@@ -1117,7 +1175,7 @@ func cmdRestoreSend() {
         repinned = re
         readyMs = ms(t)
         out("gate passed on the fresh tree after \(readyMs) ms\(repinned ? " (message box re-pinned)" : "")")
-        fronts.append(frontmost())
+        fronts.append(liveFront())
         if !cfg.dry {
             let focusFirst = cfg.o.focus ?? true
             if focusFirst {
@@ -1126,18 +1184,18 @@ func cmdRestoreSend() {
                 result += ["focus-set=\(fc.set)", "focused-after=\(fc.focused)"]
                 _ = gate(app, cfg.o, stage: "after-focus", box: b, empty: true)
             }
-            fronts.append(frontmost())
+            fronts.append(liveFront())
             result += typeAndSend(app, claude, box: b, text: text, method: method, since: since, start: start, waitSend: true, image: false)
         }
     } else {
         usleep(800_000)
     }
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     let closed = dance.close()
     let e = exposure(sampler.end(), screens)
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT restore-send variant=\(cfg.variant) corner=\(cfg.corner) order=\(cfg.order) dry=\(cfg.dry) method=\(method) \(result.joined(separator: " ")) \(dance.notes.joined(separator: " ")) window-restored-ms=\(restoredMs) gate-ready-ms=\(readyMs) box-repinned=\(repinned) visible-ms=\(e.visibleMs) first-visible-ms=\(e.firstVisibleMs.map(String.init) ?? "-") max-visible-area=\(e.maxArea) window-area=\(e.windowArea) \(closed.summary) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    out("RESULT restore-send variant=\(cfg.variant) corner=\(cfg.corner) order=\(cfg.order) dry=\(cfg.dry) method=\(method) \(result.joined(separator: " ")) \(dance.notes.joined(separator: " ")) window-restored-ms=\(restoredMs) gate-ready-ms=\(readyMs) box-repinned=\(repinned) visible-ms=\(e.visibleMs) first-visible-ms=\(e.firstVisibleMs.map(String.init) ?? "-") max-visible-area=\(e.maxArea) window-area=\(e.windowArea) \(closed.summary) frontmost-before=\(frontBefore) frontmost-after=\(liveFront()) front-changed-during=\(changed) total-ms=\(ms(start))")
     exit(closed.ok ? 0 : 5)
 }
 
@@ -1181,7 +1239,7 @@ func cmdSendImage() {
     if fileExists(statePath("window.json")) { fail("a run left a saved window state: run `rpl7 ax recover` first") }
     let baseline = requireBaseline()
     let (claude, app) = requireClaude()
-    let frontBefore = frontmost()
+    let frontBefore = liveFront()
     var fronts = [frontBefore]
     let first = gate(app, cfg.o, stage: "first-gate", empty: true)
     var box = first.messageBoxes[0].el
@@ -1189,7 +1247,7 @@ func cmdSendImage() {
     if !pre.isEmpty { refuse("first-gate", "the composer may already hold an attachment (\(pre.count) new elements since the baseline: \(pre.prefix(3).joined(separator: ", ")))") }
     let window = first.tree.window
     let minimizedBefore = window.map(isMinimized) ?? false
-    let hiddenBefore = claude.isHidden
+    let hiddenBefore = hiddenNow(claude)
     let restoring = cfg.restore != nil && minimizedBefore
     let method = cfg.methodSet ? cfg.o.method : ((hiddenBefore || cfg.restore == "hidden") ? "selectedtext" : "value")
     // --activate: checked before anything changes.
@@ -1199,15 +1257,15 @@ func cmdSendImage() {
             refuse("activate", p)
         }
         guard window != nil else { refuse("activate", "Claude has no window") }
-        if !claude.isActive {
-            guard let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != claude.processIdentifier else {
+        if !isActiveNow(claude) {
+            guard let f = frontApp(), f.processIdentifier != claude.processIdentifier else {
                 refuse("activate", "cannot tell which app is frontmost, so activation could not be handed back")
             }
             prevApp = f
         }
     }
     let activateWhat = cfg.activate.map { m in
-        claude.isActive ? " (Desktop is already the active app: --activate changes nothing)"
+        isActiveNow(claude) ? " (Desktop is already the active app: --activate changes nothing)"
             : ", making Desktop the active app for the paste only (\(m)\(m == "offscreen" ? ", the window moved to the screen's corner" : ""); do not type until it is done)"
     } ?? ""
     out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore) via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") method=\(method)")
@@ -1237,7 +1295,7 @@ func cmdSendImage() {
         danceNotes = d.notes.joined(separator: " ")
         out("restored (\(cfg.restore!)) and gated after \(ms(t)) ms")
     }
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     // Both routes paste into whatever has Desktop's keyboard focus (Edit > Paste acts on the focused
     // element too), so the focus must be the probe composer, before the pasteboard is touched and
     // again right before the paste. With --activate, the paste waits for the stricter app-focus
@@ -1280,20 +1338,20 @@ func cmdSendImage() {
             stopIfInterrupted("activate")
             refuse("activate", "Desktop did not become the active app (tried activate, ignoring other apps, AXFrontmost)")
         }
-        out("Desktop active (\(a.how)) after \(ms(a.asked!)) ms")
+        out("Desktop active (\(a.how), checked by \(activeNow(claude).source)) after \(ms(a.asked!)) ms, front app \(liveFront())")
         let t = Date()
         var refocused = false
         let focused = waitUntil(2, step: 50_000) {
             if Interrupts.shared.caught != 0 { return true }
             fcheck2 = checkFocus(app, box: box, window: window, tree: s1.tree)
-            if fcheck2.mode == "app-focus" && claude.isActive { return true }
+            if fcheck2.mode == "app-focus" && isActiveNow(claude) { return true }
             if !refocused && Date().timeIntervalSince(t) > 0.6 { _ = focusComposer(box); refocused = true }
             return false
         }
         stopIfInterrupted("activate")
         activeNotes += ["refocused=\(refocused)", "visible-area-active=\(visibleArea(frameOf(window), screens))"]
-        if !focused || !claude.isActive {
-            refuse("focus", "after activating, Desktop's focused element is not the probe composer within 2 s (\(fcheck2.detail), \(fcheck2.mode), active=\(claude.isActive)): a paste would go elsewhere")
+        if !focused || !isActiveNow(claude) {
+            refuse("focus", "after activating, Desktop's focused element is not the probe composer within 2 s (\(fcheck2.detail), \(fcheck2.mode), active=\(isActiveNow(claude))): a paste would go elsewhere")
         }
         out("app-focus in the composer after \(ms(t)) ms (\(fcheck2.detail))")
     }
@@ -1311,7 +1369,7 @@ func cmdSendImage() {
     }
     typedNotSent = true
     out("paste via \(cfg.via): \(pasteResult) after \(ms(start)) ms")
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     var attachedMs: Int?
     var newNow: [String] = []
     _ = waitUntil(5, step: 150_000) {
@@ -1335,21 +1393,21 @@ func cmdSendImage() {
     let pbBack = pbRestore()
     out("pasteboard: \(pbBack)")
     // While Desktop was active its window was shown and its tree live.
-    let shown = act != nil || windowShown(claude, window)
+    let shown = act != nil || windowShownNow(claude, window)
     if attachedMs == nil && shown {
         typedNotSent = false
         refuse("after-paste", "no attachment showed in the composer within 5 s (window shown, so the tree is live): the paste did not land")
     }
     if attachedMs == nil { out("no attachment visible, but the window is not shown and its tree may be stale: going on; the hook and transcript decide") }
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring || act != nil, image: true)
     var closed = parkClosed
     if let d = dance { closed = d.close().summary }
     let ex = exposure(sampler?.end() ?? [], screens)
-    fronts.append(frontmost())
+    fronts.append(liveFront())
     // With --activate the front app changes on purpose; front-restored says whether it came back.
     let changed = fronts.contains { $0 != frontBefore }
-    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check-before=\(fcheck.mode) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") \(activation == "no" ? "" : "\(activation) \(activeNotes.joined(separator: " ")) ")pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes)\(park.map { " " + $0.notes.joined(separator: " ") } ?? "") visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) hidden-after=\(claude.isHidden) frontmost-before=\(frontBefore) frontmost-after=\(frontmost()) front-changed-during=\(changed) total-ms=\(ms(start))")
+    out("RESULT send-image image=rpl7-\(name).png via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") minimized-before=\(minimizedBefore) hidden-before=\(hiddenBefore) focus-set=\(fc.set) focused-after=\(fc.focused) focus-check-before=\(fcheck.mode) focus-check=\(fcheck2.mode) menu=\(quote(menuDetails, 80)) paste=\(pasteResult) attached-in-ax=\(attachedMs != nil) attached-ms=\(attachedMs.map(String.init) ?? "-") \(activation == "no" ? "" : "\(activation) \(activeNotes.joined(separator: " ")) ")pasteboard=\(quote(pbBack, 400)) \(sent.joined(separator: " ")) \(danceNotes)\(park.map { " " + $0.notes.joined(separator: " ") } ?? "") visible-ms=\(ex.visibleMs) max-visible-area=\(ex.maxArea) window=\(quote(closed, 120)) hidden-after=\(hiddenNow(claude)) frontmost-before=\(frontBefore) frontmost-after=\(liveFront()) front-changed-during=\(changed) total-ms=\(ms(start))")
 }
 
 func cmdAttachPanel() {
@@ -1364,7 +1422,7 @@ func cmdAttachPanel() {
     let baseline = requireBaseline()
     let (claude, app) = requireClaude()
     let pid = claude.processIdentifier
-    let frontBefore = frontmost()
+    let frontBefore = liveFront()
     func find(_ s: Screen, _ stage: String) -> Node {
         let found = s.buttons.filter { $0.trimmed == wanted }
         guard found.count == 1 else { refuse(stage, "\(found.count) buttons labelled \(quote(wanted)) outside the sidebar (want exactly 1)") }
@@ -1396,7 +1454,7 @@ func cmdAttachPanel() {
         if let w = appWindows(app).first(where: { w in !before.contains { CFEqual($0, w) } }) { panel = w; return true }
         return false
     }
-    let frontAfterPress = frontmost()
+    let frontAfterPress = liveFront()
     guard let panel else {
         out("RESULT attach-panel panel=none front-before=\(frontBefore) front-after=\(frontAfterPress) note=\(quote("no sheet or new window in Desktop within 4 s; a panel run by another process is not read"))")
         return
@@ -1464,7 +1522,7 @@ func cmdAttachPanel() {
         let method = cfg.methodSet ? cfg.o.method : "value"
         sent = ["attached-in-ax=\(attached)"] + typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: true, image: true)
     }
-    out("RESULT attach-panel label=\(quote(wanted)) panel=\(role)/\(sub.isEmpty ? "-" : sub) panel-focused=\(panelFocused(panel, app) || opened) buttons=\(buttons.count) fields=\(fields.count) path=\(file != nil) \(steps.joined(separator: " ")) panel-end=\(closing) \(sent.joined(separator: " ")) front-before=\(frontBefore) front-after-press=\(frontAfterPress) front-after=\(frontmost()) total-ms=\(ms(start))")
+    out("RESULT attach-panel label=\(quote(wanted)) panel=\(role)/\(sub.isEmpty ? "-" : sub) panel-focused=\(panelFocused(panel, app) || opened) buttons=\(buttons.count) fields=\(fields.count) path=\(file != nil) \(steps.joined(separator: " ")) panel-end=\(closing) \(sent.joined(separator: " ")) front-before=\(frontBefore) front-after-press=\(frontAfterPress) front-after=\(liveFront()) total-ms=\(ms(start))")
 }
 
 func cmdPB() {
