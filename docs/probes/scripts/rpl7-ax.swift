@@ -29,14 +29,19 @@
 //                          composer, paste with Desktop's own Edit > Paste menu item (AXPress, no
 //                          activation) or with Cmd+V posted to Desktop's process only, restore the
 //                          pasteboard, add TEXT, press Send. --restore unminimizes first (Part O)
-//                          --activate makes Desktop the active app for the paste only, then hands
-//                          activation back to the app that was frontmost before, before typing:
+//                          --activate makes Desktop the active app for the paste and the text: it
+//                          pastes, sets the text while Desktop's tree is live and checks it reads
+//                          back, then hands activation back to the app that was in front (unless
+//                          the user has moved to another app meanwhile: then it is left alone) and
+//                          presses Send from the background. Text that does not read back is
+//                          refused without pressing Send, so an image never goes out without it:
 //                            plain      activate the window where it is (it comes on top)
 //                            offscreen  move the shown window to the sliver corner first and put
 //                                       the frame back after; with a minimized window it needs
 //                                       --restore before or after, which park it there
-//                          A hidden Desktop is refused unless --allow-unhide: activating unhides
-//                          it, and it is hidden again after, if macOS lets it
+//                          A hidden Desktop is refused unless --allow-unhide: it is unhidden
+//                          without activating (the window kept parked for offscreen), activated,
+//                          and hidden again at give-back, if macOS lets it
 //   attach-panel LABEL [TEXT] [--path NAME]
 //                          press the composer's attach button LABEL, report the file panel, and
 //                          with --path try to pick rpl7-NAME.png in it (Cmd+Shift+G posted to
@@ -790,11 +795,32 @@ func focusComposer(_ box: AXUIElement) -> (set: String, range: String, focused: 
     return (set, range, flag(box, kAXFocusedAttribute) ?? false)
 }
 
-/// Text (optional) and Send, then the hook and the transcript. Returns RESULT fields.
+/// --activate: the text, set while Desktop is still active and its tree live, then read back
+/// from the box. `s` is the screen read that saw the attachment, a moment ago: the gate runs on it
+/// (hooks idle, the probe session, the same message box, no text in it) without a second read.
+func typeLive(_ app: AXUIElement, _ s: Screen, box: AXUIElement, text: String, method: String, start: Date) -> (fields: [String], ok: Bool) {
+    let g = Date()
+    if let p = hookIdle(cfg.o) { refuse("before-text", p) }
+    if let p = s.screenProblem { refuse("before-text", p) }
+    if !CFEqual(box, s.messageBoxes[0].el) { refuse("before-text", "the message box is not the same element as at the first gate") }
+    if let p = draftProblem(box) { refuse("before-text", p) }
+    let gateMs = ms(g)
+    let attribute = method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
+    let r = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
+    typedNotSent = true
+    let t = Date()
+    var inBox = false
+    _ = waitUntil(1, step: 30_000) { inBox = holdsExactly(boxValue(box), text); return inBox }
+    out("set \(attribute) while Desktop is active: \(axError(r)) after \(ms(start)) ms; in the box after \(ms(t)) ms: \(inBox)")
+    return (["typed-via=\(attribute)", "typed-while-active=true", "set=\(axError(r))", "text-in-box=\(inBox)", "text-gate-ms=\(gateMs)", "text-check-ms=\(ms(t))"], r == .success && inBox)
+}
+
+/// Text (optional) and Send, then the hook and the transcript. Returns RESULT fields. With
+/// `typed`, the text is already in the box (typeLive) and only Send is left.
 func typeAndSend(_ app: AXUIElement, _ claude: NSRunningApplication, box: AXUIElement, text: String, method: String,
-                 since: Double, start: Date, waitSend: Bool, image: Bool) -> [String] {
-    var f: [String] = []
-    if !text.isEmpty {
+                 since: Double, start: Date, waitSend: Bool, image: Bool, typed: [String]? = nil) -> [String] {
+    var f: [String] = typed ?? []
+    if !text.isEmpty && typed == nil {
         _ = gate(app, cfg.o, stage: "before-text", box: box, empty: true)
         let attribute = method == "value" ? kAXValueAttribute : kAXSelectedTextAttribute
         let r = AXUIElementSetAttributeValue(box, attribute as CFString, text as CFString)
@@ -1041,6 +1067,14 @@ func activateApp(_ target: NSRunningApplication, wait: Double = 0.7) -> String? 
     return nil
 }
 
+/// What give-back does, pure (the self-test checks it), from the front app's pid at that moment:
+/// Desktop still in front → hand it back; the app from before already in front → nothing; any
+/// other app → the user moved there while Desktop was active, so leave them where they are.
+func giveBackPlan(frontPid: pid_t?, claudePid: pid_t, prevPid: pid_t) -> String {
+    guard let f = frontPid, f != claudePid else { return "give-back" }
+    return f == prevPid ? "already" : "skipped-user-moved"
+}
+
 /// Desktop as the active app, from `activate()` until `giveBack()`, which runs on every exit path.
 final class Activation {
     let claude: NSRunningApplication
@@ -1048,6 +1082,8 @@ final class Activation {
     let prevID: String
     let unhide: Bool
     var asked: Date?
+    /// Desktop was unhidden for the paste (before activating): give-back hides it again.
+    var unhid = false
     var how = "-"
     var summary = "not-activated"
     var done = false
@@ -1057,36 +1093,46 @@ final class Activation {
         self.prev = prev
         self.prevID = appID(prev)
         self.unhide = unhide
+        activationG = self
     }
 
     func activate() -> Bool {
         asked = Date()
-        activationG = self
         let r = activateApp(claude)
         how = r ?? "failed"
         return r != nil
     }
 
-    /// Hands activation back to the app that was frontmost before (hiding Desktop again first if
-    /// it was hidden). Safe to call twice: later calls return the first summary.
+    /// Hands activation back to the app that was frontmost before, but only if Desktop is still
+    /// in front: if the user moved to another app meanwhile, they are left there. Hides Desktop
+    /// again first if it was hidden. Safe to call twice: later calls return the first summary.
     func giveBack() -> String {
         if done { return summary }
         done = true
         activationG = nil
-        guard let asked else { return summary }
+        guard asked != nil || unhid else { return summary }
+        let front = frontApp()
+        let plan = giveBackPlan(frontPid: front?.processIdentifier, claudePid: claude.processIdentifier, prevPid: prev.processIdentifier)
         var rehide = "n/a"
         if unhide && !hiddenNow(claude) {
             // Hiding the active app hands activation to the next app, usually the one before it.
             let ok = claude.hide()
             rehide = waitUntil(1.5, step: 20_000, { hiddenNow(self.claude) }) ? "ok" : "failed(hide=\(ok))"
         }
-        var back = "already"
-        if !prev.isTerminated && !isActiveNow(prev) { back = activateApp(prev, wait: 0.5) ?? "failed" }
-        _ = waitUntil(0.5, step: 20_000) { !isActiveNow(self.claude) }
-        let activeMs = ms(asked)
+        var back = plan
+        if plan == "skipped-user-moved" {
+            back = "skipped-user-moved(\(front.map(appID) ?? "?"))"
+        } else if !prev.isTerminated && !isActiveNow(prev) {
+            back = activateApp(prev, wait: 0.5) ?? "failed"
+        } else {
+            back = "already"
+        }
+        if plan != "skipped-user-moved" { _ = waitUntil(0.5, step: 20_000) { !isActiveNow(self.claude) } }
+        let activeMs = asked.map(ms) ?? 0
         let restored = !isActiveNow(claude) && liveFront() == prevID
-        summary = "activate-how=\(how) active-check=\(activeNow(claude).source) active-ms=\(activeMs) give-back=\(back) front-restored=\(restored)(\(liveFront())) rehide=\(rehide)"
-        if !restored { out("ACTIVATION NOT HANDED BACK (\(summary)): click the app you were in yourself") }
+        let restoredText = plan == "skipped-user-moved" ? "skipped" : "\(restored)"
+        summary = "activate-how=\(how) active-check=\(activeNow(claude).source) active-ms=\(activeMs) give-back=\(back) front-restored=\(restoredText)(\(liveFront())) rehide=\(rehide)"
+        if !restored && plan != "skipped-user-moved" { out("ACTIVATION NOT HANDED BACK (\(summary)): click the app you were in yourself") }
         return summary
     }
 }
@@ -1249,7 +1295,8 @@ func cmdSendImage() {
     let minimizedBefore = window.map(isMinimized) ?? false
     let hiddenBefore = hiddenNow(claude)
     let restoring = cfg.restore != nil && minimizedBefore
-    let method = cfg.methodSet ? cfg.o.method : ((hiddenBefore || cfg.restore == "hidden") ? "selectedtext" : "value")
+    // With --activate the text goes in while Desktop is active and shown, so AXValue serves.
+    let method = cfg.methodSet ? cfg.o.method : (cfg.activate == nil && (hiddenBefore || cfg.restore == "hidden") ? "selectedtext" : "value")
     // --activate: checked before anything changes.
     var prevApp: NSRunningApplication?
     if let mode = cfg.activate {
@@ -1332,8 +1379,38 @@ func cmdSendImage() {
             out("parked: \(d.notes.joined(separator: " "))")
         }
         stopIfInterrupted("activate")
-        let a = Activation(claude: claude, prev: prev, unhide: hiddenBefore || cfg.restore == "hidden")
+        // The app in front now, in case the user moved since the confirmation: it gets activation back.
+        let prevNow = frontApp().flatMap { $0.processIdentifier == claude.processIdentifier ? nil : $0 } ?? prev
+        let a = Activation(claude: claude, prev: prevNow, unhide: hiddenBefore || cfg.restore == "hidden")
+        if prevNow.processIdentifier != prev.processIdentifier { activeNotes.append("front-app-changed-before-activation=\(appID(prevNow))") }
         act = a
+        if hiddenNow(claude) {
+            // Hidden (--allow-unhide): unhide without activating, keep the window parked while it
+            // comes back, then activate. Give-back hides it again.
+            let parked = visibleArea(frameOf(window), screens)
+            a.unhid = true
+            var how = "ax-hidden-false"
+            if AXUIElementSetAttributeValue(app, "AXHidden" as CFString, kCFBooleanFalse) != .success {
+                how = "unhide(\(claude.unhide()))"
+            }
+            let unhidden = waitUntil(1, step: 20_000) { !hiddenNow(claude) }
+            var maxSeen = visibleArea(frameOf(window), screens)
+            var reparks = 0
+            if cfg.activate == "offscreen" {
+                let target = offscreenOrigin(cfg.corner, screens)
+                let t = Date()
+                while Date().timeIntervalSince(t) < 0.5 {
+                    let area = visibleArea(frameOf(window), screens)
+                    maxSeen = max(maxSeen, area)
+                    if area > max(parked, 0) + 4 { _ = setPoint(window, target); reparks += 1 }
+                    pumpRunLoop(0.02)
+                }
+            }
+            activeNotes += ["unhide=\(how)", "unhidden=\(unhidden)", "visible-area-unhidden=\(maxSeen)", "reparks=\(reparks)",
+                            "visible-area-reparked=\(visibleArea(frameOf(window), screens))"]
+            out("unhidden (\(how), \(unhidden)) before activating: \(activeNotes.joined(separator: " "))")
+            stopIfInterrupted("unhide")
+        }
         guard a.activate() else {
             stopIfInterrupted("activate")
             refuse("activate", "Desktop did not become the active app (tried activate, ignoring other apps, AXFrontmost)")
@@ -1372,15 +1449,27 @@ func cmdSendImage() {
     fronts.append(liveFront())
     var attachedMs: Int?
     var newNow: [String] = []
+    var seenScreen: Screen?
     _ = waitUntil(5, step: 150_000) {
         if Interrupts.shared.caught != 0 { return true }
         let s = screen(app, cfg.o)
         newNow = newInComposer(s, baseline)
-        if !newNow.isEmpty { attachedMs = ms(start) }
+        if !newNow.isEmpty { attachedMs = ms(start); seenScreen = s }
         return !newNow.isEmpty
     }
     stopIfInterrupted("after-paste")
-    // Activation back at once, before anything else; then the parked frame.
+    // --activate: the text goes in now, while Desktop's tree is live, and must read back.
+    var typed: [String]?
+    var textMissing = false
+    if act != nil {
+        typed = []
+        if let s = seenScreen, !text.isEmpty {
+            let r = typeLive(app, s, box: box, text: text, method: method, start: start)
+            typed = r.fields
+            textMissing = !r.ok
+        }
+    }
+    // Activation back at once; then the parked frame.
     var activation = "no"
     var parkClosed = "n/a"
     if let a = act {
@@ -1399,8 +1488,11 @@ func cmdSendImage() {
         refuse("after-paste", "no attachment showed in the composer within 5 s (window shown, so the tree is live): the paste did not land")
     }
     if attachedMs == nil { out("no attachment visible, but the window is not shown and its tree may be stale: going on; the hook and transcript decide") }
+    if textMissing {
+        refuse("text", "the text did not read back in the composer while Desktop was active (\((typed ?? []).joined(separator: " "))): Send not pressed, so the image does not go out without its text. Remove the image and any text from Desktop's composer yourself")
+    }
     fronts.append(liveFront())
-    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring || act != nil, image: true)
+    let sent = typeAndSend(app, claude, box: box, text: text, method: method, since: since, start: start, waitSend: restoring || act != nil, image: true, typed: typed)
     var closed = parkClosed
     if let d = dance { closed = d.close().summary }
     let ex = exposure(sampler?.end() ?? [], screens)
@@ -1640,6 +1732,10 @@ func cmdSelftest7() {
         activateProblem(mode: "plain", allowUnhide: false, minimized: false, restore: nil, hidden: true) != nil
         && activateProblem(mode: "offscreen", allowUnhide: true, minimized: false, restore: nil, hidden: true) == nil
         && activateProblem(mode: "plain", allowUnhide: false, minimized: true, restore: "hidden", hidden: false) != nil)
+    expect("give-back: Desktop still in front hands it back", giveBackPlan(frontPid: 10, claudePid: 10, prevPid: 20) == "give-back"
+        && giveBackPlan(frontPid: nil, claudePid: 10, prevPid: 20) == "give-back")
+    expect("give-back: the app from before already in front does nothing", giveBackPlan(frontPid: 20, claudePid: 10, prevPid: 20) == "already")
+    expect("give-back: another app in front means the user moved: left alone", giveBackPlan(frontPid: 30, claudePid: 10, prevPid: 20) == "skipped-user-moved")
     let act = parseP7(["send-image", "red", "--title", "nakama-probe", "--activate", "offscreen", "--allow-unhide"])
     expect("options: --activate and --allow-unhide", act.activate == "offscreen" && act.allowUnhide && act.o.positional == ["red"])
     expect("options: no --activate by default", parseP7(["send-image", "red"]).activate == nil)
