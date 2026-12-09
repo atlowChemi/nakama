@@ -44,8 +44,10 @@
 //                          and hidden again at give-back, if macOS lets it. After the paste every
 //                          poll reads a fresh tree and re-resolves the composer; an attachment shows
 //                          as new elements around it or as a Send button that became enabled with
-//                          no text in it. With --activate, Desktop stays active for at most 1.5 s of
-//                          that wait; one seen only after give-back is refused as attached-late.
+//                          no text in it. With --activate, activation is handed back 1.5 s after it
+//                          was asked for (at least 1 s after the paste), even mid-poll; an attachment
+//                          seen only after give-back is refused as attached-late. Every gate that
+//                          wants an empty composer also refuses when Send is enabled with no text.
 //                          Once a paste was tried, a refusal reports left-in-box=unknown-paste-attempted
 //   attach-panel LABEL [TEXT] [--path NAME]
 //                          press the composer's attach button LABEL, report the file panel, and
@@ -75,7 +77,7 @@
 //   the element that will get them is the probe composer or the file panel. Edit > Paste, which
 //   pastes into the focused element too, gets the same check.
 // - With --activate, Desktop is the active app from the activation until the paste attached and
-//   the text read back, or 1.5 s after the paste: the user's own keystrokes would reach Desktop
+//   the text read back, at most 1.5 s (1 s after the paste if that is later): the user's own keystrokes would reach Desktop
 //   then, so the time is kept short and printed (active-ms). Ctrl+C or SIGTERM in that time stops the run, hands activation back and
 //   puts the pasteboard back; so does every other exit path.
 // - Sends are confirmed by the probe session's own hook (UserPromptSubmit with the text, image
@@ -715,6 +717,22 @@ func enabledSends(_ s: Screen) -> [Node] {
     s.sendButtons.filter { s.inWantedArea($0) && (flag($0.el, kAXEnabledAttribute) ?? false) }
 }
 
+/// Send stays disabled on an empty composer, so Send enabled with no text means something else is
+/// in it: an attachment (I0). Pure (the self-test checks it).
+func attachmentSignProblem(composerText: String, sendsEnabled: Int) -> String? {
+    composerEmpty(composerText) && sendsEnabled > 0 ? "the composer may already hold an attachment (Send is enabled with no text)" : nil
+}
+
+/// Set once the kit itself may have put an attachment in the composer (a paste, a file panel):
+/// from then on an enabled Send is expected and the empty-composer gates no longer read it.
+var attachmentExpectedG = false
+
+/// Every empty-composer gate (RPL-P5's gate through emptyScreenCheck, freshGate, the baseline).
+func emptyComposerProblem(_ s: Screen) -> String? {
+    if attachmentExpectedG || s.messageBoxes.count != 1 { return nil }
+    return attachmentSignProblem(composerText: boxValue(s.messageBoxes[0].el), sendsEnabled: enabledSends(s).count)
+}
+
 /// After the paste: a fresh tree on every poll, the composer re-resolved from it (re-pinned when
 /// the old element is gone, as after a restore), and two signs of an attachment: new elements
 /// around the composer against the baseline, or a Send button that became enabled while the
@@ -779,11 +797,30 @@ final class AttachWatch {
         return true
     }
 
-    /// Polls until an attachment shows, Ctrl+C, or `seconds` after `from`.
-    func wait(until seconds: Double, after from: Date) {
-        let left = seconds - Date().timeIntervalSince(from)
-        if left <= 0 || attachedMs != nil { return }
-        _ = waitUntil(left, step: 150_000) { Interrupts.shared.caught != 0 || self.poll() }
+    private let ended = DispatchSemaphore(value: 0)
+    private var joined = false
+
+    /// Polls on a background thread until an attachment shows, Ctrl+C, or `end`. Its fields are
+    /// read only after join() returned true.
+    func start(until end: Date) {
+        DispatchQueue.global().async {
+            while Interrupts.shared.caught == 0 && Date() < end {
+                if self.poll() { break }
+                usleep(150_000)
+            }
+            self.ended.signal()
+        }
+    }
+
+    /// Waits for the polls to end, but not past `deadline` (a poll under way does not hold it up)
+    /// or Ctrl+C. True when they ended. Turns the run loop meanwhile.
+    func join(by deadline: Date) -> Bool {
+        if joined { return true }
+        while true {
+            if ended.wait(timeout: .now()) == .success { joined = true; return true }
+            if Date() >= deadline || Interrupts.shared.caught != 0 { return false }
+            pumpRunLoop(min(0.01, max(0.001, deadline.timeIntervalSinceNow)))
+        }
     }
 
     var fields: [String] {
@@ -860,7 +897,7 @@ func freshGate(_ app: AXUIElement, box: inout AXUIElement, needIdle: Bool, needE
         let idle = needIdle ? hookIdle(cfg.o) : nil
         let s = screen(app, cfg.o)
         let problem = idle ?? (needIdle ? s.screenProblem : s.sessionProblem.map { "not the probe session: \($0)" })
-            ?? (needEmpty && s.messageBoxes.count == 1 ? draftProblem(s.messageBoxes[0].el) : nil)
+            ?? (needEmpty && s.messageBoxes.count == 1 ? draftProblem(s.messageBoxes[0].el) ?? emptyComposerProblem(s) : nil)
         if problem == nil && s.messageBoxes.count == 1 { fresh = s; break }
         why = problem ?? "\(s.messageBoxes.count) message boxes"
         usleep(150_000)
@@ -892,7 +929,7 @@ func focusComposer(_ box: AXUIElement) -> (set: String, range: String, focused: 
 /// --activate: the text, set while Desktop is still active and its tree live, then read back
 /// from the box. `s` is the screen read that saw the attachment, a moment ago: the gate runs on it
 /// (hooks idle, the probe session, the same message box, no text in it) without a second read.
-func typeLive(_ app: AXUIElement, _ s: Screen, box: AXUIElement, text: String, method: String, start: Date) -> (fields: [String], ok: Bool) {
+func typeLive(_ app: AXUIElement, _ s: Screen, box: AXUIElement, text: String, method: String, start: Date, deadline: Date) -> TypedLive {
     let g = Date()
     if let p = hookIdle(cfg.o) { refuse("before-text", p) }
     if let p = s.screenProblem { refuse("before-text", p) }
@@ -904,9 +941,31 @@ func typeLive(_ app: AXUIElement, _ s: Screen, box: AXUIElement, text: String, m
     typedNotSent = true
     let t = Date()
     var inBox = false
-    _ = waitUntil(1, step: 30_000) { inBox = holdsExactly(boxValue(box), text); return inBox }
+    // Read back until the active-time deadline (at least 50 ms); the rest of the 1 s after give-back.
+    _ = waitUntil(min(1, max(0.05, deadline.timeIntervalSinceNow)), step: 30_000) { inBox = holdsExactly(boxValue(box), text); return inBox }
     out("set \(attribute) while Desktop is active: \(axError(r)) after \(ms(start)) ms; in the box after \(ms(t)) ms: \(inBox)")
-    return (["typed-via=\(attribute)", "typed-while-active=true", "set=\(axError(r))", "text-in-box=\(inBox)", "text-gate-ms=\(gateMs)", "text-check-ms=\(ms(t))"], r == .success && inBox)
+    return TypedLive(box: box, text: text, set: t, setOK: r == .success, inBox: inBox,
+                     fields: ["typed-via=\(attribute)", "typed-while-active=true", "set=\(axError(r))", "text-gate-ms=\(gateMs)"])
+}
+
+/// typeLive's outcome. finish() gives a read-back still missing at give-back the rest of its 1 s.
+struct TypedLive {
+    let box: AXUIElement
+    let text: String
+    let set: Date
+    let setOK: Bool
+    var inBox: Bool
+    var fields: [String]
+    var afterGiveBack = "n/a"
+
+    mutating func finish() -> (fields: [String], ok: Bool) {
+        if setOK && !inBox {
+            let b = box, t = text
+            inBox = waitUntil(max(0, 1 - Date().timeIntervalSince(set)), step: 30_000) { holdsExactly(boxValue(b), t) }
+            afterGiveBack = String(inBox)
+        }
+        return (fields + ["text-in-box=\(inBox)", "text-in-box-after-give-back=\(afterGiveBack)", "text-check-ms=\(ms(set))"], setOK && inBox)
+    }
 }
 
 /// Text (optional) and Send, then the hook and the transcript. Returns RESULT fields. With
@@ -1352,7 +1411,7 @@ func cmdAttachments() {
     let sigs = scope.compactMap(signature)
     out("composer scope (\(up) levels up): \(scope.count) elements, \(sigs.count) with a role that could be an attachment")
     if cfg.baseline {
-        if let p = draftProblem(s.messageBoxes[0].el) { refuse("gate", p) }
+        if let p = draftProblem(s.messageBoxes[0].el) ?? emptyComposerProblem(s) { refuse("gate", p) }
         guard let path = statePath("attach-baseline.json"), let d = try? JSONEncoder().encode(AttachBaseline(up: up, signatures: sigs)), writePrivate(path, d) else {
             fail("could not write the baseline")
         }
@@ -1367,7 +1426,7 @@ func cmdAttachments() {
     for x in new { out("  new since the baseline: \(x)") }
     for x in gone { out("  gone since the baseline: \(x)") }
     for n in composerScope(s, up: b.up) where n.role == "AXImage" { out("  image element: \(describe(n)) label=\(quote(n.label))") }
-    out("RESULT attachments new=\(new.count) gone=\(gone.count) up=\(b.up) composer-empty=\(composerEmpty(boxValue(s.messageBoxes[0].el)))")
+    out("RESULT attachments new=\(new.count) gone=\(gone.count) up=\(b.up) scope=\(scopeNow.count) baseline=\(b.signatures.count) composer-empty=\(composerEmpty(boxValue(s.messageBoxes[0].el))) sends-enabled=\(enabledSends(s).count)")
 }
 
 func cmdSendImage() {
@@ -1412,6 +1471,8 @@ func cmdSendImage() {
         isActiveNow(claude) ? " (Desktop is already the active app: --activate changes nothing)"
             : ", making Desktop the active app for the paste only (\(m)\(m == "offscreen" ? ", the window moved to the screen's corner" : ""); do not type until it is done)"
     } ?? ""
+    let scopeFirst = composerScope(first, up: baseline.up).compactMap(signature)
+    out("baseline: scope=\(scopeFirst.count) baseline=\(baseline.signatures.count) gone-since-baseline=\(extras(baseline.signatures, scopeFirst).count) sends-enabled=\(enabledSends(first).count)")
     out("gate: PASS (\(first.evidence)); minimized=\(minimizedBefore) hidden=\(hiddenBefore) via=\(cfg.via) restore=\(cfg.restore ?? "no") activate=\(cfg.activate ?? "no") method=\(method)")
     guard confirm(cfg.o, "Put rpl7-\(name).png on your pasteboard (saved first, put back after), paste it into the session on screen (\(cfg.o.title)) via \(cfg.via)\(activateWhat)\(text.isEmpty ? "" : ", type \(quote(text))") and press Send?") else {
         out("RESULT send-image cancelled"); exit(1)
@@ -1543,28 +1604,30 @@ func cmdSendImage() {
     }
     typedNotSent = true
     pasteAttemptedG = true
+    attachmentExpectedG = true
     leftInBoxIfTyped = "unknown-paste-attempted"
     leftInBoxNote = leftoverLine
     let pasted = Date()
     out("paste via \(cfg.via): \(pasteResult) after \(ms(start)) ms")
     fronts.append(liveFront())
-    // A fresh tree and composer on every poll. With --activate, Desktop stays active for at most
-    // 1.5 s of this wait; the rest runs after activation is given back, and an attachment seen only
-    // then is refused (attached-late), since its text can no longer go in while Desktop is active.
+    // A fresh tree and composer on every poll, on a background thread. With --activate, activation
+    // is handed back at a fixed deadline, even mid-poll: 1.5 s after asking for it, but never less
+    // than 1 s after the paste. The polls go on after give-back until 5 s after the paste, and an
+    // attachment seen only then is refused (attached-late): its text can no longer go in while
+    // Desktop is active.
     let watch = AttachWatch(app: app, baseline: baseline, before: s1, box: box, window: window, screens: screens, start: start)
-    watch.wait(until: act != nil ? 1.5 : 5, after: pasted)
+    watch.start(until: pasted.addingTimeInterval(5))
+    let activeDeadline = act.map { max($0.asked!.addingTimeInterval(1.5), pasted.addingTimeInterval(1)) }
+    let inTime = watch.join(by: activeDeadline ?? .distantFuture) && watch.attachedMs != nil
     stopIfInterrupted("after-paste")
-    box = watch.box
-    let inTime = watch.attachedMs != nil
+    if inTime { box = watch.box }
     // --activate: the text goes in now, while Desktop's tree is live, and must read back.
     var typed: [String]?
-    var textMissing = false
+    var live: TypedLive?
     if act != nil {
         typed = []
-        if let s = watch.seen, !text.isEmpty {
-            let r = typeLive(app, s, box: box, text: text, method: method, start: start)
-            typed = r.fields
-            textMissing = !r.ok
+        if inTime, let s = watch.seen, !text.isEmpty {
+            live = typeLive(app, s, box: box, text: text, method: method, start: start, deadline: activeDeadline!)
         }
     }
     // Activation back at once; then the parked frame.
@@ -1574,11 +1637,17 @@ func cmdSendImage() {
         activation = a.giveBack()
         out("activation: \(activation)")
         if let d = park { parkClosed = d.close().summary; out("window: \(parkClosed)") }
-        if !inTime {
-            watch.wait(until: 5, after: pasted)
-            stopIfInterrupted("after-paste")
-            box = watch.box
-        }
+    }
+    var textMissing = false
+    if var l = live {
+        let r = l.finish()
+        typed = r.fields
+        textMissing = !r.ok
+    }
+    if !inTime {
+        _ = watch.join(by: .distantFuture)
+        stopIfInterrupted("after-paste")
+        box = watch.box
     }
     let attachedMs = watch.attachedMs
     out("composer after the paste: \(watch.newNow.isEmpty ? "nothing new in the AX tree" : watch.newNow.prefix(4).joined(separator: ", ")) \(watch.fields.joined(separator: " ")) attached-ms=\(attachedMs.map(String.init) ?? "-")")
@@ -1586,7 +1655,7 @@ func cmdSendImage() {
     let pbBack = pbRestore()
     out("pasteboard: \(pbBack)")
     if act != nil && !inTime && attachedMs != nil {
-        refuse("attached-late", "the attachment showed \(attachedMs!) ms in (\(watch.sign)), after Desktop was given back at 1.5 s: its text could not go in while Desktop was active, so Send is not pressed")
+        refuse("attached-late", "the attachment showed \(attachedMs!) ms in (\(watch.sign)), after Desktop was given back: its text could not go in while Desktop was active, so Send is not pressed")
     }
     // While Desktop was active its window was shown; a restored window is shown too.
     let shown = act != nil || windowShownNow(claude, window)
@@ -1646,6 +1715,7 @@ func cmdAttachPanel() {
     let before = appWindows(app)
     let r = AXUIElementPerformAction(button.el, kAXPressAction as CFString)
     out("AXPress \(quote(wanted)): \(axError(r))")
+    attachmentExpectedG = true // a file the panel opens attaches: Send enabled with no text is expected now
     var panel: AXUIElement?
     _ = waitUntil(4, step: 100_000) {
         if let s = sheetsOf(main).first { panel = s; return true }
@@ -1842,6 +1912,10 @@ func cmdSelftest7() {
         && giveBackPlan(frontPid: nil, claudePid: 10, prevPid: 20) == "give-back")
     expect("give-back: the app from before already in front does nothing", giveBackPlan(frontPid: 20, claudePid: 10, prevPid: 20) == "already")
     expect("give-back: another app in front means the user moved: left alone", giveBackPlan(frontPid: 30, claudePid: 10, prevPid: 20) == "skipped-user-moved")
+    expect("attachment sign: Send enabled with no text refuses", attachmentSignProblem(composerText: "", sendsEnabled: 1) != nil
+        && attachmentSignProblem(composerText: "\n", sendsEnabled: 1) != nil)
+    expect("attachment sign: no enabled Send with no text passes", attachmentSignProblem(composerText: "\n", sendsEnabled: 0) == nil)
+    expect("attachment sign: text in the box is the draft check's, not this one", attachmentSignProblem(composerText: "draft", sendsEnabled: 1) == nil)
     let act = parseP7(["send-image", "red", "--title", "nakama-probe", "--activate", "offscreen", "--allow-unhide"])
     expect("options: --activate and --allow-unhide", act.activate == "offscreen" && act.allowUnhide && act.o.positional == ["red"])
     expect("options: no --activate by default", parseP7(["send-image", "red"]).activate == nil)
@@ -1868,6 +1942,7 @@ case "selftest-rpl5": cmdSelftest()
 default: break
 }
 cfg = parseP7(argv)
+emptyScreenCheck = emptyComposerProblem
 atexit { cleanupAll() }
 switch cfg.o.command {
 case "check": cmdCheck(cfg.o)

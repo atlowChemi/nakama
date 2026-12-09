@@ -587,8 +587,13 @@ func gate(_ app: AXUIElement, _ o: Options, stage: String, box: AXUIElement? = n
     if let p = s.screenProblem { refuse(stage, p) }
     if let box, !CFEqual(box, s.messageBoxes[0].el) { refuse(stage, "the message box is not the same element as at the first gate") }
     if empty, let p = draftProblem(s.messageBoxes[0].el) { refuse(stage, p) }
+    if empty, let check = emptyScreenCheck, let p = check(s) { refuse(stage, p) }
     return s
 }
+
+/// More reasons an empty-composer gate refuses, read from the same screen (RPL-P7 sets it: an
+/// attachment already in the composer). nil here, so RPL-P5 is unchanged.
+var emptyScreenCheck: ((Screen) -> String?)?
 
 func confirm(_ o: Options, _ question: String) -> Bool {
     if o.yes { return true }
